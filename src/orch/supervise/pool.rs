@@ -482,12 +482,13 @@ fn accept_verified(
                     }
                     base::require_slug("review unit", &review_unit)?;
                     let id = format!("review/{}/{review_unit}", lease.attempt_id);
+                    let review_attempt = orch::current_attempt(store, &review_unit)?;
                     orch::events::append_event(
                         store,
                         "review_pending",
                         Some(&writer.module),
                         Some(&review_unit),
-                        json!({"id":id,"role":"reviewer","attempt":lease.attempt_id}),
+                        json!({"id":id,"role":"reviewer","attempt":lease.attempt_id,"review_attempt":review_attempt}),
                     )?;
                 }
                 Ok(())
@@ -629,16 +630,9 @@ fn worker(
         }
     }
     let mut release = Release(store, unit, &attempt, true);
-    let command = match codex::slots::load_runtime(home)? {
-        Some((settings, _))
-            if std::env::var_os("AXIOM_CODEX_CMD").is_none()
-                && !settings.codex_command.is_empty() =>
-        {
-            settings.codex_command
-        }
-        _ => base::resolve_command("AXIOM_CODEX_CMD", "codex")?,
-    };
+    let command = cycle::worker_command(home)?;
     let server = resources.checkout(home, &command);
+    let protected = AppServer::in_home(command.clone(), home.to_owned());
     let routing = orch::brief_gate::for_attempt(
         &server,
         store,
@@ -766,7 +760,7 @@ fn worker(
         ));
     }
     cycle::final_matrix(store, unit, repo, &attempt)?;
-    cycle::require_selfcheck(store, unit, &attempt)?;
+    cycle::run_selfcheck(&protected, home, store, unit, &attempt, repo)?;
     lifecycle::release_claim(store, unit, &attempt)?;
     release.3 = false;
     Ok(report)

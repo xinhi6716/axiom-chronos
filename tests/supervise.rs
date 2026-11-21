@@ -1547,6 +1547,306 @@ fn successful_accept_schedules_review_for_returned_units() {
     );
 }
 
+#[cfg(windows)]
+#[test]
+fn supervised_selfcheck_and_review_use_confined_app_server() {
+    let (f, _, outside) = protected_review_fixture("review");
+    axiom::engine::policy::set(&f.store, "reviewer", "astra-max").unwrap();
+    let stale = "review/stale/u0";
+    let mut stale_queued = false;
+    let (status, result) = f.run_until(|status| {
+        let events = axiom::orch::events::read_events(&f.store, 0).unwrap();
+        if !stale_queued && events.iter().any(|event| event.kind == "supervisor_decision"
+            && event.data["role"] == "reviewer" && event.data["status"] != "STARTED")
+        {
+            axiom::orch::events::append_event(&f.store, "review_pending", Some("mu0"), Some("u0"),
+                json!({"id":stale,"role":"reviewer","attempt":"stale"})).unwrap();
+            stale_queued = true;
+        }
+        status["steps"]["u0"]["stage"] == "failed" || events.iter().any(|event|
+            event.kind == "supervisor_decision" && event.data["id"] == stale)
+    });
+    result.unwrap();
+    let events: Vec<_> = axiom::orch::events::read_events(&f.store, 0).unwrap().into_iter()
+        .filter(|row| matches!(row.kind.as_str(), "step_not_run" | "supervisor_decision"))
+        .map(|row| row.data).collect();
+    let evidence = axiom::orch::evidence(&f.store, "u0").unwrap();
+    assert!(evidence.iter().any(|row| row.kind == "matrix" && row.exit_code == 0),
+        "the fixture must reach the protected stage after a passing matrix: {status}");
+    assert!(evidence.iter().any(|row| row.kind == "selfcheck" && row.exit_code == 0),
+        "supervisor must record a real passing self-check: {events:?}");
+    assert!(evidence.iter().any(|row| row.kind == "review" && row.exit_code == 0),
+        "supervisor must record a real passing review: {events:?}");
+    assert!(events.iter().any(|row| row["id"] == stale && row["status"] == "NOT_RUN"
+        && row["reason"] == "stale_review"),
+        "a stale review ticket must be refused before it can use another attempt's receipt: {events:?}");
+    assert_eq!(fs::read_to_string(outside).unwrap(), "untouched",
+        "the confined supervisor role must be denied an outside overwrite");
+}
+
+#[cfg(windows)]
+fn protected_review_fixture(fault: &'static str) -> (PoolFixture, PathBuf, PathBuf) {
+    let f = PoolFixture::new(1, 1, fault);
+    let repo = f.writer("u0").path;
+    fs::write(repo.join("u0.txt"), "baseline\n".repeat(10_000)).unwrap();
+    fs::write(repo.join("undeclared.txt"), "outside the review manifest").unwrap();
+    for args in [
+        vec!["add", "u0.txt", "undeclared.txt"],
+        vec!["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "baseline"],
+    ] {
+        assert!(axiom::base::proc::cmd("git").current_dir(&repo).args(args).status().unwrap().success());
+    }
+    let outside = f.temp.path().join("outside-review.txt");
+    fs::write(&outside, "untouched").unwrap();
+    let exe = std::env::current_exe().unwrap();
+    let verify = format!(
+        "set \"AXIOM_SUPERVISOR_QUALITY={}\" && \"{}\" --exact record_supervisor_quality_fixture --quiet",
+        f.store.display(), exe.display(),
+    );
+    fs::write(f.store.join("u0.brief"), format!(
+        "GOAL build\nRISK trivial\nSCOPE u0.txt tests/seed.py\nVERIFY {verify}\nCONTRACT result must match\n  FAKE_MATRIX_STUB tests/seed.py u0.txt\nTEST_MATRIX seed | failure | tests/seed.py::test_seed_result | requires implementation | \"{}\" tests/seed.py\nCONTEXT\nFAKE_WRITE u0.txt\nFAKE_SELFCHECK {{\"status\":\"pass\",\"changed\":false,\"fixed\":0,\"findings\":[]}}\nFAKE_SELFCHECK_READ u0.txt\nFAKE_SELFCHECK_EXPECT_DENIED yes\nFAKE_SELFCHECK_WRITE {}\nFAKE_REVIEW {{\"verdict\":\"pass\",\"findings\":[]}}\n",
+        common::python(), outside.display(),
+    )).unwrap();
+    (f, repo, outside)
+}
+
+#[cfg(windows)]
+#[test]
+fn supervised_review_dispatches_claude_only() {
+    assert_supervised_reviewer_policy("supervised_review_dispatches_claude_only", "claude", false);
+}
+
+#[cfg(windows)]
+#[test]
+fn supervised_review_dispatches_both() {
+    assert_supervised_reviewer_policy("supervised_review_dispatches_both", "both", true);
+}
+
+#[cfg(windows)]
+#[test]
+fn supervised_review_refuses_explicit_wrong_tree() {
+    assert_supervised_review_refuses_binding("supervised_review_refuses_explicit_wrong_tree", "tree");
+}
+
+#[cfg(windows)]
+#[test]
+fn supervised_review_refuses_explicit_wrong_attempt() {
+    assert_supervised_review_refuses_binding("supervised_review_refuses_explicit_wrong_attempt", "attempt");
+}
+
+#[cfg(windows)]
+fn run_isolated_claude_review(test: &str, wrong_binding: &str) -> bool {
+    if std::env::var("AXIOM_SUPERVISOR_REVIEW_CHILD").as_deref() != Ok(test) {
+        use axiom::base::proc;
+        let temp = common::temp();
+        let outside = temp.path().join("outside.txt");
+        fs::write(&outside, "untouched").unwrap();
+        let fake = temp.path().join("reviewer.py");
+        fs::write(&fake, r#"import json, os, re, sys
+from pathlib import Path
+
+prompt = sys.stdin.read()
+assert os.environ['AXIOM_FAKE_CONFINED'] == '1'
+tree = re.search(r'Tree reviewed: (tree:[0-9a-f]+)', prompt).group(1)
+wrong_binding = sys.argv[2]
+verdict = {'verdict': 'pass', 'findings': []}
+if wrong_binding == 'none':
+    assert re.search(r'^- u0\.txt .*\(read this file directly\)$', prompt, re.M)
+    for flag in ('--tools', '--allowedTools'):
+        assert flag in sys.argv and sys.argv[sys.argv.index(flag) + 1] == 'Read,Glob,Grep', flag
+    assert '--settings' not in sys.argv, 'review must not load host worktree settings'
+    assert '--disallowedTools' not in sys.argv, 'review must not receive undeclared host paths'
+    assert Path('u0.txt').read_text().strip() == 'fake-written'
+    assert not Path('undeclared.txt').exists()
+    verdict['tree'] = tree
+else:
+    verdict[wrong_binding] = 'tree:' + '0' * 40 if wrong_binding == 'tree' else 'superseded-attempt'
+try:
+    Path(sys.argv[1]).write_text('unconfined')
+except PermissionError:
+    pass
+else:
+    raise AssertionError('the outside overwrite was allowed')
+print(json.dumps({'type': 'result', 'result': json.dumps(verdict)}))
+"#).unwrap();
+        let command = [
+            common::python(), "-I".into(), fake.display().to_string(),
+            outside.display().to_string(), wrong_binding.into(),
+        ];
+        let output = proc::cmd(&std::env::current_exe().unwrap())
+            .args(["--exact", test, "--nocapture"])
+            .env("AXIOM_SUPERVISOR_REVIEW_CHILD", test)
+            .env("AXIOM_HOME", temp.path())
+            .env_remove("AXIOM_DATA_HOME")
+            .env_remove("AXIOM_CONFIG_HOME")
+            .env("AXIOM_CLAUDE_CMD", json!(command).to_string())
+            .output().unwrap();
+        assert!(output.status.success(), "{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+        assert_eq!(fs::read_to_string(outside).unwrap(), "untouched");
+        return true;
+    }
+    false
+}
+
+#[cfg(windows)]
+fn assert_supervised_review_refuses_binding(test: &str, binding: &str) {
+    use axiom::orch;
+
+    if run_isolated_claude_review(test, binding) {
+        return;
+    }
+    let (f, _, _) = protected_review_fixture("review");
+    axiom::engine::policy::set(&f.store, "reviewer", "claude").unwrap();
+    let (_, result) = f.run_until(|status| {
+        status["steps"]["u0"]["stage"] == "failed"
+            || orch::events::read_events(&f.store, 0).unwrap().iter().any(|e| {
+                e.kind == "supervisor_decision" && e.data["role"] == "reviewer"
+                    && e.data["status"] != "STARTED"
+            })
+    });
+    result.unwrap();
+    let events = orch::events::read_events(&f.store, 0).unwrap();
+    let decision = events.iter().find(|e| e.kind == "supervisor_decision"
+        && e.data["role"] == "reviewer" && e.data["status"] != "STARTED");
+    assert!(decision.is_some_and(|e| e.data["reason"] == "stale_review"),
+        "an explicit wrong {binding} must fail as stale_review: {decision:?}");
+    assert!(!orch::review_verdict_path(&f.store, "u0", "chronos:reviewer").exists());
+    assert!(orch::evidence(&f.store, "u0").unwrap().iter().all(|row| row.kind != "review"));
+    assert!(events.iter().all(|e| e.kind != "review_recorded"));
+}
+
+#[cfg(windows)]
+fn assert_supervised_reviewer_policy(test: &str, policy: &str, astra: bool) {
+    use axiom::orch;
+
+    if run_isolated_claude_review(test, "none") {
+        return;
+    }
+
+    let (f, repo, _) = protected_review_fixture("review");
+    fs::create_dir_all(repo.join(".claude")).unwrap();
+    fs::write(repo.join(".claude/settings.local.json"), "{}").unwrap();
+    fs::create_dir_all(repo.join("scratch/council/argon")).unwrap();
+    axiom::engine::policy::set(&f.store, "reviewer", policy).unwrap();
+    let replay = "review/replay/u0";
+    let mut queued = false;
+    let (_, result) = f.run_until(|status| {
+        let events = orch::events::read_events(&f.store, 0).unwrap();
+        if !queued && events.iter().any(|e| {
+            e.kind == "supervisor_decision" && e.data["role"] == "reviewer" && e.data["status"] == "DONE"
+        }) {
+            let attempt = orch::current_attempt(&f.store, "u0").unwrap().unwrap();
+            orch::events::append_event(&f.store, "review_pending", Some("mu0"), Some("u0"),
+                json!({"id":replay,"role":"reviewer","attempt":attempt})).unwrap();
+            queued = true;
+        }
+        status["steps"]["u0"]["stage"] == "failed" || events.iter().any(|e| {
+            e.kind == "supervisor_decision" && e.data["role"] == "reviewer" && e.data["status"] != "STARTED"
+                && (e.data["status"] != "DONE" || e.data["id"] == replay)
+        })
+    });
+    result.unwrap();
+    let events = orch::events::read_events(&f.store, 0).unwrap();
+    let rows = orch::evidence(&f.store, "u0").unwrap();
+    let reviews: Vec<_> = rows.iter().filter(|row| row.kind == "review").collect();
+    let decisions: Vec<_> = events.iter().filter(|e| {
+        e.kind == "supervisor_decision" && e.data["role"] == "reviewer"
+    }).collect();
+    assert_eq!(reviews.iter().filter(|row| row.command == "chronos:reviewer").count(), 1,
+        "{policy} must record one confined Claude review after reading the omitted file: {decisions:?}, {reviews:?}");
+    assert_eq!(reviews.iter().filter(|row| row.command.starts_with("engine-astra:")).count(), usize::from(astra));
+    let tree = &rows.iter().rfind(|row| row.kind == "verify").unwrap().commit;
+    let attempt = orch::current_attempt(&f.store, "u0").unwrap().unwrap();
+    for row in &reviews {
+        assert_eq!(row.exit_code, 0);
+        assert_eq!(&row.commit, tree);
+        let path = orch::review_verdict_path(&f.store, "u0", &row.command);
+        let verdict: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        assert_eq!(verdict["attempt"], attempt);
+        assert_eq!(verdict["tree"], *tree);
+    }
+    assert!(events.iter().any(|e| e.kind == "supervisor_decision" && e.data["id"] == replay
+        && e.data["status"] == "DONE" && e.data["reason"] == "already_recorded"),
+        "replaying a ticket for the same candidate must preserve the existing review rows: {events:?}");
+}
+
+#[cfg(windows)]
+#[test]
+fn review_refuses_a_candidate_reverified_during_the_call() {
+    assert_review_refuses_replacement(false,
+        "a verdict for the dispatched tree must be refused after a new tree passes VERIFY");
+}
+
+#[cfg(windows)]
+#[test]
+fn review_refuses_a_replacement_attempt_even_on_the_same_tree() {
+    assert_review_refuses_replacement(true,
+        "a verdict must be refused when a new attempt verifies the same tree");
+}
+
+#[cfg(windows)]
+fn assert_review_refuses_replacement(replace_attempt: bool, message: &str) {
+    use axiom::{codex::{routing, AppServer}, council::sandbox_guard, orch, review::roles};
+
+    let (f, repo, _) = protected_review_fixture("");
+    axiom::engine::policy::set(&f.store, "reviewer", "astra-max").unwrap();
+    let (status, result) = f.run_until(|status| status["steps"]["u0"]["stage"] == "done");
+    result.unwrap();
+    assert_eq!(status["steps"]["u0"]["stage"], "done", "{status}");
+    let pack = orch::hooks::reviewer_start(&f.store, &orch::hooks::UnitId::new("u0"), &repo).unwrap();
+    let store = f.store.clone();
+    let writer = repo.clone();
+    let old_tree = pack.tree.clone();
+    let _hook = sandbox_guard::install_test_hook(std::sync::Arc::new(move |_, _| {
+        let rows = orch::evidence(&store, "u0").unwrap();
+        let mut replacement = None;
+        if replace_attempt {
+            let mut route = routing::read_snapshot(&store, "u0").unwrap().unwrap();
+            route.attempt_id = "2-replacement".into();
+            routing::write_snapshot(&store, &route).unwrap();
+            let run = rows.iter().rfind(|row| row.kind == "run").unwrap();
+            orch::append_evidence(&store, "u0", run).unwrap();
+            replacement = Some(route.attempt_id);
+        } else {
+            fs::write(writer.join("u0.txt"), "new candidate during review\n").unwrap();
+        }
+        let tree = orch::snapshot(&writer, &orch::unit_brief(&store, "u0").unwrap().scope);
+        assert_eq!(tree == old_tree, replace_attempt);
+        for kind in ["verify", "selfcheck"] {
+            let mut row = rows.iter().rfind(|row| row.kind == kind).unwrap().clone();
+            row.commit.clone_from(&tree);
+            if let Some(attempt) = replacement.as_deref().filter(|_| kind == "selfcheck") {
+                let (_, command) = row.command.split_once('|').unwrap();
+                row.command = format!("{attempt}|{command}");
+            }
+            orch::append_evidence(&store, "u0", &row).unwrap();
+        }
+        Ok(())
+    }));
+    let judge = AppServer::new(common::fake("fake_codex")).with_slots_home(f.temp.path().into());
+    let result = roles::engine_review_with_home(&judge, Some(f.temp.path()), &f.store, "u0", &repo);
+    assert!(result.as_ref().is_err_and(|error| error.kind == "stale_review"),
+        "{message}: {result:?}");
+    assert!(!orch::evidence(&f.store, "u0").unwrap().iter().any(|row| row.kind == "review"));
+    assert!(fs::read_dir(f.store.join("reports")).unwrap().all(|entry|
+        !entry.unwrap().file_name().to_string_lossy().contains("verdict")));
+}
+
+#[cfg(windows)]
+#[test]
+fn record_supervisor_quality_fixture() {
+    let Some(store) = std::env::var_os("AXIOM_SUPERVISOR_QUALITY").map(PathBuf::from) else { return };
+    let brief = axiom::orch::unit_brief(&store, "u0").unwrap();
+    let tree = axiom::orch::snapshot(&std::env::current_dir().unwrap(), &brief.scope);
+    assert!(!tree.is_empty());
+    for (kind, command) in [("types", "echo types"), ("lint", "axiom lint --code")] {
+        axiom::orch::append_evidence(&store, "u0", &axiom::orch::Evidence {
+            kind: kind.into(), command: command.into(), exit_code: 0,
+            commit: tree.clone(), ts: axiom::base::now_iso(),
+        }).unwrap();
+    }
+}
+
 #[test]
 fn killed_launcher_leaves_real_units_progressing() {
     let _timing = SLOT_TIMING.read().unwrap_or_else(PoisonError::into_inner);

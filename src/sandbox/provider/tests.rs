@@ -63,7 +63,7 @@ fn provider_stages_credentials_and_cleans_private_runtime() {
         "--exact".into(),
         "sandbox::provider::tests::confined_provider_probe".into(),
     ];
-    let mut child = launch(Provider::Codex, &command, &[], &scope, None).unwrap();
+    let mut child = launch(Provider::Codex, &command, &[], &scope, Confinement::Required, None).unwrap();
     assert!(
         !stale_path.exists(),
         "an abandoned provider stage must be recovered"
@@ -132,7 +132,7 @@ fn oversized_provider_executable_is_cached_across_launches() {
         "--nocapture".into(),
     ];
     let run = || {
-        let launched = launch(Provider::Codex, &argv, &[], &scope, None);
+        let launched = launch(Provider::Codex, &argv, &[], &scope, Confinement::Required, None);
         assert!(
             launched.is_ok(),
             "the sandbox must launch a provider executable above the 256 MiB data limit: {:?}",
@@ -168,7 +168,7 @@ fn oversized_provider_executable_is_cached_across_launches() {
 
     fs::write(home.join("config.toml"), "[sandbox]\nmax_input_bytes = 1\n").unwrap();
     assert!(
-        launch(Provider::Codex, &argv, &[], &scope, None)
+        launch(Provider::Codex, &argv, &[], &scope, Confinement::Required, None)
             .is_err_and(|err| err.kind == "sandbox_input_limit_exceeded"),
         "declared launch data must still consume the input budget"
     );
