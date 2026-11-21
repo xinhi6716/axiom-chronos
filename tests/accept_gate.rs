@@ -1800,6 +1800,30 @@ fn unit_with_run(store: &Path, scope: &str, command: &str, base: &str) {
 }
 
 #[test]
+fn accept_refuses_a_unit_whose_scope_cannot_be_snapshotted() {
+    let root = tempfile::tempdir().unwrap();
+    let work = root.path().join("repo");
+    fs::create_dir(&work).unwrap();
+    let tree = repo(&work);
+    let store = report_store(root.path());
+    fs::write(root.path().join("outside.txt"), "outside the candidate").unwrap();
+    unit_with_run(&store, "../outside.txt", "echo ok", &tree);
+    fs::write(
+        store.join("modules.md"),
+        "## m\nPURPOSE p\nPATHS candidate.txt\nDEPENDS none\nCONTRACT c\nACCEPT t `echo ok`\n",
+    )
+    .unwrap();
+
+    let result = orch::record_accept(&store, "m", &work);
+    let rows = orch::evidence(&store, "u").unwrap();
+    assert!(
+        result.as_ref().is_err_and(|err| err.message.contains("snapshot"))
+            && rows.iter().all(|r| r.kind != "accept"),
+        "ACCEPT must refuse an unsnapshotable unit scope before publishing evidence"
+    );
+}
+
+#[test]
 fn core_ruling_verify_and_accept_use_two_reusable_numbered_targets() {
     use axiom::storage::{
         ledger::normalize,
@@ -2524,6 +2548,66 @@ print(json.dumps(row))
         let store = orch::store_for_goal(&home, &goal).unwrap();
         fs::create_dir_all(&store).unwrap();
         (home, store, work)
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn cross_host_fulltest_without_composition_records_unavailable() {
+        isolated(
+            "installed_evidence::cross_host_fulltest_without_composition_records_unavailable",
+            |root| {
+                let work = root.join("work");
+                let store = root.join("store");
+                fs::create_dir(&work).unwrap();
+                fs::create_dir(&store).unwrap();
+                fulltest_fixture(&work, &store);
+                let tree = orch::snapshot(&work, &[".".into()]);
+                record_full_rows(
+                    &store,
+                    &[full_row(&tree, "windows", 0), full_row(&tree, "linux", 0)],
+                );
+                assert!(validation::integration_gate(&store, &work, &tree).is_ok());
+
+                let result = validation::fulltest(&store, &work, Some("linux"));
+                let log = fs::read_to_string(store.join("evidence/full.jsonl")).unwrap();
+                let record: Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
+                assert!(
+                    result.is_err_and(|error| error.kind == "platform_unavailable"
+                        && error.message.contains("Linux validation runner is not installed"))
+                        && record["cause"] == "platform_unavailable"
+                        && record["status"] == "missing"
+                        && record["exit"].is_null()
+                        && validation::integration_gate(&store, &work, &tree).is_err(),
+                    "missing Linux composition must refuse FULL TEST and invalidate an earlier pass: {record}"
+                );
+            },
+        );
+    }
+
+    #[test]
+    fn numbered_lane_propagates_data_home_configuration_failure() {
+        if std::env::var_os("ACCEPT_GATE_FORBIDDEN_DATA_OVERRIDE").is_some() {
+            let result = validation::lane_target(0);
+            assert!(
+                result.is_err_and(|error| error.kind == "default_home_forbidden"),
+                "a data-home configuration failure must reach the lane caller"
+            );
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let status = axiom::base::proc::cmd(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "installed_evidence::numbered_lane_propagates_data_home_configuration_failure",
+            ])
+            .env("ACCEPT_GATE_FORBIDDEN_DATA_OVERRIDE", "1")
+            .env("AXIOM_TEST_FORBID_DEFAULT_HOME", "1")
+            .env("AXIOM_HOME", root.path().join("config"))
+            .env("AXIOM_DATA_HOME", root.path().join("data"))
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert!(!root.path().join("config/build-lanes").exists());
     }
 
     #[test]
