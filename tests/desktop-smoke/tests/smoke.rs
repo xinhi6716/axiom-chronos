@@ -15,7 +15,7 @@ fn research_rail_opens_and_tracks_the_page(cx: &mut TestAppContext) {
         gpui_kit::init(cx);
         theme::apply(ThemeMode::Dark, None, cx);
         i18n::set(i18n::Lang::En, cx);
-        cx.set_global(Store::open(true));
+        cx.set_global(Store::open(true).expect("open temporary settings"));
     });
     let state = cx.new(|_| {
         let mut state = demo::state();
@@ -63,7 +63,7 @@ fn shell_startup_preserves_existing_focus(cx: &mut TestAppContext) {
         gpui_kit::init(cx);
         theme::apply(ThemeMode::Dark, None, cx);
         i18n::set(i18n::Lang::En, cx);
-        cx.set_global(Store::open(true));
+        cx.set_global(Store::open(true).expect("open temporary settings"));
         let state = cx.new(|_| demo::state());
         gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
             let focused = cx.focus_handle();
@@ -93,7 +93,7 @@ fn new_wish_label_fits_the_rail(cx: &mut TestAppContext) {
                 let (window, _) = cx.update(|cx| {
                     theme::apply(mode, None, cx);
                     i18n::set(lang, cx);
-                    cx.set_global(Store::open(true));
+                    cx.set_global(Store::open(true).expect("open temporary settings"));
                     let state = cx.new(|_| {
                         let mut state = demo::state();
                         state.reduce_motion = true;
