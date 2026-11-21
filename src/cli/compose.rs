@@ -21,7 +21,7 @@ pub fn compose() {
         });
         crate::orch::ext::install_steer(crate::service::steer::command);
         crate::orch::ext::install_lint(lint);
-        crate::orch::ext::install_setup(super::orch_upper);
+        crate::orch::ext::install_setup(orch_upper);
         crate::research_program::install_domain();
         crate::prose::install_command_factory(|program| crate::base::proc::cmd(program));
         crate::install_cli_evidence_gates();
@@ -182,6 +182,10 @@ impl StoreSource for OrchReviewStoreSource {
         }
         Ok(ReviewInput { events, fixes })
     }
+}
+
+pub(crate) fn orch_upper(store: &Path, args: &[String]) -> Option<Res<serde_json::Value>> {
+    super::orch_upper(store, args)
 }
 
 fn lint(args: &[String]) -> Option<i32> {
