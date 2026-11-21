@@ -232,6 +232,97 @@ fn hook_module_under_800_lines() {
     assert!(lines < 800, "hook/mod.rs must stay under 800 lines: {lines}");
 }
 
+fn installed_registry(plugin: &Path) -> Value {
+    serde_json::from_str(&fs::read_to_string(plugin.join("registry/gates.json")).unwrap()).unwrap()
+}
+
+fn check_prompt_caps(_plugin: &Path, _registry: &Value) -> Result<(), String> {
+    Err("not_implemented: registered caps".into())
+}
+
+fn check_prompt_rules(_path: &str, _prompt: &str, _registry: &Value) -> Result<(), String> {
+    Err("not_implemented: registered rules".into())
+}
+
+#[test]
+fn registered_prompt_caps_fail_closed() {
+    let home = tempfile::tempdir().unwrap();
+    let plugin = axiom::engine::plugin_dir(home.path()).unwrap();
+    let original = installed_registry(&plugin);
+    assert_eq!(check_prompt_caps(&plugin, &original), Ok(()), "installed prompts must satisfy their registered caps");
+
+    let mut registry = original.clone();
+    let rows = registry["entries"].as_array_mut().unwrap();
+    let index = rows.iter().position(|row| row["id"] == "prompt.dispatch").unwrap();
+    let dispatch = rows[index].clone();
+    rows[index]["value"] = json!(1);
+    assert!(check_prompt_caps(&plugin, &registry).is_err_and(|e| e.contains("exceeds cap: engine/DISPATCH.md")), "a registered one-byte cap must reject the installed prompt");
+
+    for (replacement, message) in [(None, "missing cap"), (Some(json!(-1)), "invalid cap")] {
+        let mut registry = original.clone();
+        let rows = registry["entries"].as_array_mut().unwrap();
+        if let Some(value) = replacement {
+            rows[index]["value"] = value;
+        } else {
+            rows.remove(index);
+        }
+        assert!(check_prompt_caps(&plugin, &registry).is_err_and(|e| e.contains(message) && e.contains("engine/DISPATCH.md")), "registry must reject {message}");
+    }
+    let mut duplicate = original.clone();
+    duplicate["entries"].as_array_mut().unwrap().push(dispatch);
+    assert!(check_prompt_caps(&plugin, &duplicate).is_err_and(|e| e.contains("duplicate cap") && e.contains("engine/DISPATCH.md")), "two rows must not define the same cap");
+
+    fs::remove_file(plugin.join("DISPATCH.md")).unwrap();
+    assert!(check_prompt_caps(&plugin, &original).is_err_and(|e| e.contains("unreadable prompt: engine/DISPATCH.md")), "unreadable installed prompts must fail the gate");
+}
+
+#[test]
+fn prompt_restating_code_enforced_rule_fails() {
+    let home = tempfile::tempdir().unwrap();
+    let plugin = axiom::engine::plugin_dir(home.path()).unwrap();
+    let registry = installed_registry(&plugin);
+    let path = "engine/DISPATCH.md";
+    assert!(check_prompt_rules(path, "Lock the `store`\r\nbefore `claims`.", &registry)
+        .is_err_and(|e| e.contains(path) && e.contains("rule.lock-order")), "must detect a restatement of the installed lock-order rule");
+    assert_eq!(check_prompt_rules(path, "Summarize store updates. Before continuing, inspect claims.", &registry), Ok(()), "unrelated instructions must remain allowed");
+
+    let mut registry = registry;
+    let row = registry["entries"].as_array_mut().unwrap().iter_mut().find(|r| r["id"] == "rule.lock-order").unwrap();
+    row["asserts"] = json!("Summarize an ambiguous change");
+    row["level"] = json!("prose");
+    row["failure_example"] = json!("Naming a conclusion before describing the uncertainty");
+    let instruction = "Summarize an ambiguous change.";
+    assert_eq!(check_prompt_rules(path, instruction, &registry), Ok(()), "judgment rules with examples may appear in prompts");
+    let row = registry["entries"].as_array_mut().unwrap().iter_mut().find(|r| r["id"] == "rule.lock-order").unwrap();
+    row.as_object_mut().unwrap().remove("failure_example");
+    assert!(check_prompt_rules(path, instruction, &registry).is_err_and(|e| e.contains("failure_example")), "judgment rules must supply a failure example");
+}
+
+#[test]
+fn indirect_prompt_wording_assertions_are_refused() {
+    let source = r#"
+        use axiom::engine::FILES;
+        fn prompt() -> &'static str { FILES.iter().find(|row| row.0 == "DISPATCH.md").unwrap().1 }
+        const WISH: &str = include_str!("../engine/skills/wish/SKILL.md");
+        #[test]
+        fn embedded_alias() { let text = prompt(); assert!(text.contains("pinned words")); }
+        #[test]
+        fn included_const() { let pinned = WISH.starts_with("pinned words"); assert!(pinned); }
+        #[test]
+        fn ordinary_contract() { assert!(invoke().contains("error reason")); }
+        #[test]
+        fn size_budget() { assert!(WISH.replace("\r\n", "\n").len() < 8072); }
+    "#;
+    let home = tempfile::tempdir().unwrap();
+    let plugin = axiom::engine::plugin_dir(home.path()).unwrap();
+    let pins = prompt_wording_tests(source, &installed_registry(&plugin));
+    assert_eq!(pins, ["embedded_alias", "included_const"], "must detect indirect wording pins without flagging behavior or size checks");
+}
+
+fn prompt_wording_tests(_source: &str, _registry: &Value) -> Vec<String> {
+    Vec::new()
+}
+
 #[test]
 fn every_prompt_under_cap() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
