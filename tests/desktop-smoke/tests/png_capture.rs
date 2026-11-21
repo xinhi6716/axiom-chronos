@@ -190,6 +190,7 @@ fn splash_only_fixture_fails_gate() {
 #[test]
 fn wait_ready_times_out_without_content_ready() {
     use png_support::*;
+    use std::cell::Cell;
     use std::time::{Duration, Instant};
     let dir = tempfile::tempdir().unwrap();
     let log = dir.path().join("perf.jsonl");
@@ -205,14 +206,26 @@ fn wait_ready_times_out_without_content_ready() {
         ("later ordered pair", format!("{ready}{first}{ready}"), true),
     ] {
         std::fs::write(&log, text).unwrap();
-        let deadline = Instant::now() + Duration::from_millis(20);
-        let result = wait_ready(log.to_str().unwrap(), deadline);
-        let finished = Instant::now();
+        let start = Instant::now();
+        let clock = Cell::new(start);
+        let deadline = start + Duration::from_millis(20);
+        let result = wait_ready_with_clock(
+            log.to_str().unwrap(),
+            deadline,
+            || Ok(()),
+            || clock.get(),
+            |delay| clock.set(clock.get() + delay),
+        );
+        let finished = clock.get();
         match result {
-            Ok(()) if should_be_ready => {}
+            Ok(()) if should_be_ready => {
+                if finished != start {
+                    errors.push(format!("{label}: existing readiness should not require a poll interval"));
+                }
+            }
             Err(error) if !should_be_ready && error.contains("content_ready timed out") => {
-                if finished < deadline {
-                    errors.push(format!("{label}: returned timeout before the deadline"));
+                if finished != deadline {
+                    errors.push(format!("{label}: must return timeout at the deadline"));
                 }
             }
             other => errors.push(format!("{label}: ready={should_be_ready}, got {other:?}")),
