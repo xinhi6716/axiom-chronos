@@ -54,8 +54,9 @@ fn prototype_launch_scopes_switcher_and_requires_fresh_observation() {
     std::fs::write(&exe, b"fake switcher").unwrap();
     let root = scratch.canonicalize().unwrap();
     let result = launch_with(&scratch, "arena-1", "first", "first.png".as_ref(), &exe, |command, policy| {
-        assert_eq!(policy.read, vec![exe.canonicalize().unwrap()]);
-        assert_eq!(policy.write, vec![root.clone()]);
+        assert_eq!(policy.read, vec![root.clone(), exe.canonicalize().unwrap()]);
+        assert_eq!(policy.write.len(), 1);
+        assert!(!policy.write[0].starts_with(&root));
         assert!(!policy.network);
         assert_eq!(command.get_current_dir(), Some(root.as_path()));
         let args = command.get_args().collect::<Vec<_>>();
@@ -94,6 +95,44 @@ fn switcher_inputs_are_readonly() {
         Ok(())
     });
     assert_eq!(receipt.unwrap().sha256, png_support::hash(b"observation"));
+    #[cfg(windows)]
+    {
+        use png_support::prototype::run_sandboxed;
+        let executable = std::env::current_exe().unwrap();
+        std::fs::copy(executable, &exe).unwrap();
+        std::fs::write(scratch.join("asset.txt"), b"native switcher asset").unwrap();
+        let artifact = std::path::Path::new("native.png");
+        let launch = |reject| {
+            launch_with(&scratch, "arena-1", "first", artifact, &exe, |planned, policy| {
+                let mut command = axiom::base::proc::checked_cmd(planned.get_program())?;
+                command.current_dir(planned.get_current_dir().unwrap())
+                    .args(["--exact", "fake_prototype_switcher"])
+                    .env("AXIOM_TEST_PROTOTYPE_OUTPUT", planned.get_args().last().unwrap());
+                run_sandboxed(command, policy, |_| move || {
+                    if reject {
+                        Err(axiom::base::Failure::new("prototype_isolation", "rejected test observation"))
+                    } else {
+                        Ok(())
+                    }
+                })
+            })
+        };
+        let failed = launch(true);
+        assert_eq!(failed.unwrap_err().kind, "prototype_isolation", "the Windows sandboxed switcher must execute before isolation rejects it");
+        assert!(!scratch.join(artifact).exists(), "rejected native output remains private");
+        let valid = launch(false);
+        assert!(valid.is_ok(), "a Windows sandboxed switcher can retry the same observation: {valid:?}");
+        assert_eq!(valid.unwrap().sha256, png_support::hash(b"native switcher asset"));
+        assert_eq!(std::fs::read(scratch.join(artifact)).unwrap(), b"native switcher asset");
+    }
+}
+
+#[test]
+fn fake_prototype_switcher() {
+    let Some(output) = std::env::var_os("AXIOM_TEST_PROTOTYPE_OUTPUT") else { return; };
+    let asset = std::fs::read("asset.txt").unwrap();
+    assert!(std::fs::write("asset.txt", b"mutated").is_err(), "sandbox input cannot be modified");
+    std::fs::write(output, asset).unwrap();
 }
 
 #[test]
