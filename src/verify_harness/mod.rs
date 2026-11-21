@@ -17,9 +17,11 @@ mod run;
 pub use driver::{poll_child, DriverControl, DriverExit, Execution};
 pub use maintain::{maintenance, maintenance_policy};
 pub use repro::{repro_enabled, repro_gate, verify_existing_fix};
-pub use run::{proof, run, setup, smoke_ok, smoke_ok_for, ProofBinding, UnitProof};
+pub use run::{run, setup, smoke_ok_for, ProofBinding, UnitProof};
 
 pub(crate) use run::setup_available;
+
+const PROOF: &str = "verify/proof.json";
 
 pub struct Harness {
     pub dir: PathBuf,
@@ -34,6 +36,19 @@ pub fn detect(project: &Path) -> Option<Harness> {
         dir: project.join(relative),
         features: found.features,
     })
+}
+
+pub fn proof(store: &Path) -> Res<Option<Value>> {
+    let record = read_json(&store.join(PROOF))?;
+    if let Some(record) = &record {
+        run::retained(record, store)?;
+    }
+    Ok(record)
+}
+
+/// The scaffold entry lacks an authoritative tree and attempt, so it fails closed.
+pub fn smoke_ok(store: &Path, unit: &str) -> Res<()> {
+    smoke_ok_for(store, unit, "", None)
 }
 
 fn error(kind: &str, message: impl Into<String>) -> Failure {

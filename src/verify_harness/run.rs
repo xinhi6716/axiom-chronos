@@ -1,6 +1,6 @@
 use super::{
-    artifact, error, git, git_oid, hash, io, portable, project, project_and_store, read_json,
-    run_dir, store_lock, write_json, DriverExit, Execution, Harness,
+    artifact, error, git, git_oid, hash, io, portable, project, project_and_store, proof,
+    read_json, run_dir, store_lock, write_json, DriverExit, Execution, Harness, PROOF,
 };
 use crate::base::{self, proc, Res};
 use serde_json::{json, Value};
@@ -13,7 +13,6 @@ use std::{
 };
 
 const STAGES: [&str; 5] = ["launch", "doctor", "drive", "evidence", "cleanup"];
-const PROOF: &str = "verify/proof.json";
 
 pub(crate) fn setup_available(project: &Path) -> Res<bool> {
     let root = fs::canonicalize(project).map_err(io)?;
@@ -139,7 +138,7 @@ fn unit_record(store: &Path, unit: &str) -> PathBuf {
     store.join("verify").join(format!("unit-{unit}.json"))
 }
 
-fn retained(record: &Value, store: &Path) -> Res<()> {
+pub(super) fn retained(record: &Value, store: &Path) -> Res<()> {
     let proof = &record["e04_proof"];
     if record["v"] != 1 || !matches!(proof["status"].as_str(), Some("PASS" | "FAIL" | "NOT_RUN")) {
         return Err(error("verify_record", "invalid verification proof record"));
@@ -168,14 +167,6 @@ fn retained(record: &Value, store: &Path) -> Res<()> {
         }
     }
     Ok(())
-}
-
-pub fn proof(store: &Path) -> Res<Option<Value>> {
-    let record = read_json(&store.join(PROOF))?;
-    if let Some(record) = &record {
-        retained(record, store)?;
-    }
-    Ok(record)
 }
 
 fn not_run(check: &str, missing_tool: &str, reason: &str) -> Value {
@@ -474,11 +465,6 @@ pub fn setup(
         }
     }
     record(&store, &repo, None, None, harness, spec, execution).map(Some)
-}
-
-/// The scaffold entry lacks an authoritative tree and attempt, so it fails closed.
-pub fn smoke_ok(store: &Path, unit: &str) -> Res<()> {
-    smoke_ok_for(store, unit, "", None)
 }
 
 pub fn smoke_ok_for(
