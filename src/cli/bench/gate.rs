@@ -1,4 +1,5 @@
 use super::{
+    provenance::{alternating_runs, scoring_fingerprint, validate_unit_sources},
     stats::{
         exact_u64, finite_number, measured_fractions, now_unix_secs, sha256_hex, summarize,
         to_posix, write_json,
@@ -13,6 +14,17 @@ use std::{
 };
 
 pub const LIMITS_PATH: &str = "tools/bench/limits.json";
+
+pub fn repeat_order_len(repeats: usize) -> Result<usize, String> {
+    if repeats < 5 {
+        return Err("at least five repeats are required".into());
+    }
+    let count = repeats.checked_mul(2).ok_or("repeat count overflow")?;
+    std::alloc::Layout::array::<String>(count)
+        .and_then(|_| std::alloc::Layout::array::<Value>(repeats))
+        .map_err(|e| format!("repeats cannot be represented: {e}"))?;
+    Ok(count)
+}
 
 pub fn inconclusive(reasons: Vec<String>) -> Value {
     json!({
@@ -160,7 +172,11 @@ pub fn compare(base: &Value, change: &Value, limits: &Value, require_faster: boo
         let noise = prev_spread
             .max(cur_spread)
             .max(before * base_noise_floor.max(change_noise_floor));
-        let improvement = if higher { after - before } else { before - after };
+        let improvement = if higher {
+            after - before
+        } else {
+            before - after
+        };
         let threshold = before * base_threshold.max(change_threshold);
         let prev_samples: Vec<f64> = previous["samples"]
             .as_array()
@@ -175,9 +191,15 @@ pub fn compare(base: &Value, change: &Value, limits: &Value, require_faster: boo
             .map(|v| v.as_f64().unwrap())
             .collect();
         let base_min = prev_samples.iter().copied().fold(f64::INFINITY, f64::min);
-        let base_max = prev_samples.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        let base_max = prev_samples
+            .iter()
+            .copied()
+            .fold(f64::NEG_INFINITY, f64::max);
         let change_min = cur_samples.iter().copied().fold(f64::INFINITY, f64::min);
-        let change_max = cur_samples.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        let change_max = cur_samples
+            .iter()
+            .copied()
+            .fold(f64::NEG_INFINITY, f64::max);
         let separated = if higher {
             change_min > base_max
         } else {
@@ -252,6 +274,9 @@ pub fn combine(parts: &[Value], order: &[String]) -> Result<Value, String> {
     let mut metric_names = BTreeSet::new();
 
     for part in parts {
+        if scoring_fingerprint(part) != scoring_fingerprint(&data) {
+            return Err("scoring inputs changed between repeats".into());
+        }
         if let Some(r) = part.get("runs").and_then(Value::as_array) {
             runs.extend(r.iter().cloned());
         }
@@ -345,8 +370,20 @@ pub fn run_gate_with<F>(
 where
     F: FnMut(&[String], &Path, usize, &Value, &Value) -> Result<Value, String>,
 {
-    fs::create_dir_all(out).map_err(|e| format!("{}: {e}", out.display()))?;
-    let limits_path = base_tree.join(LIMITS_PATH);
+    let order_len = repeat_order_len(repeats)?;
+    let mut base_parts = Vec::new();
+    let mut change_parts = Vec::new();
+    let mut order = Vec::new();
+    base_parts
+        .try_reserve_exact(repeats)
+        .map_err(|e| format!("cannot allocate base repeats: {e}"))?;
+    change_parts
+        .try_reserve_exact(repeats)
+        .map_err(|e| format!("cannot allocate change repeats: {e}"))?;
+    order
+        .try_reserve_exact(order_len)
+        .map_err(|e| format!("cannot allocate repeat order: {e}"))?;
+    let limits_path = base_limits_path(base_tree)?;
     let frozen = fs::read(&limits_path).map_err(|e| format!("{}: {e}", limits_path.display()))?;
     let limits: Value =
         serde_json::from_slice(&frozen).map_err(|e| format!("invalid base limits.json: {e}"))?;
@@ -359,9 +396,7 @@ where
     let claim = json!({"text": claim_text, "written_at": now_unix_secs()});
     let settings_val = Value::Object(settings);
 
-    let mut base_parts = Vec::with_capacity(repeats);
-    let mut change_parts = Vec::with_capacity(repeats);
-    let mut order = Vec::with_capacity(repeats * 2);
+    fs::create_dir_all(out).map_err(|e| format!("{}: {e}", out.display()))?;
 
     for index in 0..repeats {
         for (side, cmd_argv) in [("base", base), ("change", change)] {
@@ -370,7 +405,10 @@ where
             let mut part = measure_fn(cmd_argv, &out.join(&sub_name), 1, &settings_val, &claim)?;
             if let Some(runs) = part.get_mut("runs").and_then(Value::as_array_mut) {
                 for run in runs {
-                    if let Some(art) = run.get("artifacts").and_then(Value::as_str).map(str::to_owned)
+                    if let Some(art) = run
+                        .get("artifacts")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned)
                     {
                         run["artifacts"] = json!(to_posix(&Path::new(&sub_name).join(art)));
                     }
@@ -389,10 +427,19 @@ where
 
     let combined_base = combine(&base_parts, &order)?;
     let combined_change = combine(&change_parts, &order)?;
-    let mut result = compare(&combined_base, &combined_change, &limits, false);
-    let after_bytes =
-        fs::read(&limits_path).map_err(|e| format!("{}: {e}", limits_path.display()))?;
-    if after_bytes != frozen {
+    let pair_reasons = alternating_runs(&combined_base, &combined_change);
+    let mut result = if pair_reasons.is_empty() {
+        compare(&combined_base, &combined_change, &limits, false)
+    } else {
+        inconclusive(pair_reasons)
+    };
+    let after_bytes = base_limits_path(base_tree).and_then(|path| {
+        if path != limits_path {
+            return Err("base limits moved during run".into());
+        }
+        fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))
+    });
+    if after_bytes.as_ref() != Ok(&frozen) {
         result = inconclusive(vec!["base limits changed during run".into()]);
     }
     if let Some(obj) = result.as_object_mut() {
@@ -407,7 +454,8 @@ where
 
 pub fn performance_unit(unit: &Value, root: &Path, base_tree: Option<&Path>) -> Value {
     let run = || -> Result<Value, Vec<String>> {
-        let root = fs::canonicalize(root).map_err(|e| vec![format!("performance evidence: {e}")])?;
+        let root =
+            fs::canonicalize(root).map_err(|e| vec![format!("performance evidence: {e}")])?;
         let Some(base_tree) = base_tree else {
             return Err(vec!["--base-tree is required for --validate-unit".into()]);
         };
@@ -417,11 +465,8 @@ pub fn performance_unit(unit: &Value, root: &Path, base_tree: Option<&Path>) -> 
         if unit_obj.contains_key("limits") {
             return Err(vec!["performance unit cannot supply limits".into()]);
         }
-        let base_tree =
-            fs::canonicalize(base_tree).map_err(|e| vec![format!("performance evidence: {e}")])?;
-        let limits_file = fs::canonicalize(base_tree.join(LIMITS_PATH))
-            .map_err(|e| vec![format!("performance evidence: {e}")])?;
-        if limits_file.starts_with(&root) || !limits_file.starts_with(&base_tree) {
+        let limits_file = base_limits_path(base_tree).map_err(|e| vec![e])?;
+        if limits_file.starts_with(&root) {
             return Err(vec![
                 "limits must be inside the base tree and outside the evidence root".into(),
             ]);
@@ -449,20 +494,47 @@ pub fn performance_unit(unit: &Value, root: &Path, base_tree: Option<&Path>) -> 
             paths.insert(key, resolved);
         }
 
-        let baseline: Value = serde_json::from_slice(
-            &fs::read(&paths["baseline"]).map_err(|e| vec![format!("performance evidence: {e}")])?,
-        )
-        .map_err(|e| vec![format!("performance evidence: {e}")])?;
-        let after: Value = serde_json::from_slice(
-            &fs::read(&paths["after"]).map_err(|e| vec![format!("performance evidence: {e}")])?,
-        )
-        .map_err(|e| vec![format!("performance evidence: {e}")])?;
+        let read = |path: &Path| {
+            fs::read(path)
+                .map_err(|e| vec![format!("performance evidence {}: {e}", path.display())])
+        };
+        let parse = |bytes: &[u8]| {
+            serde_json::from_slice::<Value>(bytes)
+                .map_err(|e| vec![format!("performance evidence: {e}")])
+        };
+        let baseline_bytes = read(&paths["baseline"])?;
+        let after_bytes = read(&paths["after"])?;
+        let baseline = parse(&baseline_bytes)?;
+        let after = parse(&after_bytes)?;
 
         let mut reasons: Vec<String> = Vec::new();
         for (side, item) in [("baseline", &baseline), ("after", &after)] {
             for r in validate(item) {
                 reasons.push(format!("{side}: {r}"));
             }
+        }
+        if paths["baseline"] == paths["after"] || baseline_bytes == after_bytes {
+            reasons.push("baseline and after must be distinct measurements".into());
+        }
+        reasons.extend(alternating_runs(&baseline, &after));
+        for (side, item) in [("baseline", &baseline), ("after", &after)] {
+            if let Err(e) = validate_unit_sources(item, &paths[side], &root) {
+                reasons.push(format!("{side}: {e}"));
+            }
+        }
+        let profile_bytes = read(&paths["profile"])?;
+        let profile = serde_json::from_slice::<Value>(&profile_bytes).ok();
+        if !profile.is_some_and(|value| {
+            value["version"] == json!(1)
+                && value["baseline_results_sha256"] == json!(sha256_hex(&baseline_bytes))
+                && value["limiter"] == baseline["method"]["limiter"]
+                && ["source", "observation"].into_iter().all(|key| {
+                    value["evidence"][key]
+                        .as_str()
+                        .is_some_and(|v| !v.trim().is_empty())
+                })
+        }) {
+            reasons.push("profile provenance must bind the limiter to the baseline results digest and name its evidence".into());
         }
         for (side, item) in [("baseline", &baseline), ("after", &after)] {
             let prof_rel = item
@@ -504,6 +576,17 @@ pub fn performance_unit(unit: &Value, root: &Path, base_tree: Option<&Path>) -> 
         Ok(val) => val,
         Err(reasons) => inconclusive(reasons),
     }
+}
+
+fn base_limits_path(base_tree: &Path) -> Result<PathBuf, String> {
+    let tree = fs::canonicalize(base_tree)
+        .map_err(|e| format!("base tree {}: {e}", base_tree.display()))?;
+    let path = tree.join(LIMITS_PATH);
+    let resolved = fs::canonicalize(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if resolved != path {
+        return Err("limits must be inside the base tree at its fixed limits path".into());
+    }
+    Ok(resolved)
 }
 
 pub fn find_tree(executable: &Path) -> Result<PathBuf, String> {

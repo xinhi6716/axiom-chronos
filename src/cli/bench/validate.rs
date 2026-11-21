@@ -1,5 +1,9 @@
 use super::stats::{
-    finite_number, is_close, json_pointer, measured_fractions, summarize, TIMING_METRICS,
+    exact_u64, finite_number, is_close, json_pointer, measured_fractions, summarize, TIMING_METRICS,
+};
+use super::{
+    scorer::SCORE_METRICS,
+    workload::{ORCH_READS, UNIT_COUNT},
 };
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
@@ -149,7 +153,9 @@ pub fn validate(data: &Value) -> Vec<String> {
     }
     let digest = script.get("sha256").and_then(Value::as_str);
     let digest_ok = digest.is_some_and(|d| {
-        d.len() == 64 && d.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        d.len() == 64
+            && d.bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
     });
     if !digest_ok {
         reasons.push("script sha256 is missing or malformed".into());
@@ -165,6 +171,11 @@ pub fn validate(data: &Value) -> Vec<String> {
     };
     if repeats.is_none_or(|r| runs.len() as i64 != r) {
         reasons.push("run count disagrees with repeats".into());
+    }
+    if method.get("scenario").and_then(Value::as_str) == Some("150-unit-v1") {
+        validate_workload(data, runs, &mut reasons);
+    } else {
+        reasons.push("unsupported benchmark scenario".into());
     }
 
     let declared: Vec<&str> = match root.get("declared") {
@@ -224,8 +235,78 @@ pub fn validate(data: &Value) -> Vec<String> {
         }
     }
 
-    validate_runs(runs, method, claim_text, claim_written, digest, &mut reasons);
+    validate_runs(
+        runs,
+        method,
+        claim_text,
+        claim_written,
+        digest,
+        &mut reasons,
+    );
     dedup(reasons)
+}
+
+fn validate_workload(data: &Value, runs: &[Value], reasons: &mut Vec<String>) {
+    let expected_ids: BTreeSet<String> = (0..UNIT_COUNT)
+        .map(|index| format!("u{index:03}"))
+        .collect();
+    let expected_work = runs
+        .len()
+        .checked_mul(UNIT_COUNT)
+        .and_then(|n| u64::try_from(n).ok());
+    if data["method"]["unit_count"].as_u64() != Some(UNIT_COUNT as u64)
+        || expected_work.is_none()
+        || exact_u64(data["method"].get("work_count")) != expected_work
+    {
+        reasons
+            .push("work_count must account for 150 distinct verified units in every repeat".into());
+    }
+    for run in runs {
+        let eligible = run["verified_units"].as_array().is_some_and(|ids| {
+            ids.len() == UNIT_COUNT
+                && ids
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
+                    .eq(expected_ids.iter().map(String::as_str))
+        });
+        if !eligible || run["score"]["finished"] != json!(true) {
+            reasons.push(
+                "each repeat requires 150 distinct verified units and a finished score".into(),
+            );
+        }
+    }
+    let metric_units = SCORE_METRICS
+        .into_iter()
+        .map(|(name, unit)| (name.to_owned(), unit))
+        .chain(
+            TIMING_METRICS
+                .into_iter()
+                .map(|(_, name)| (name.to_owned(), "ms")),
+        )
+        .chain(
+            ORCH_READS
+                .into_iter()
+                .map(|(name, _)| (format!("orch_{name}_ms"), "ms")),
+        )
+        .chain([("orch_map_ms".to_owned(), "ms")]);
+    for (name, unit) in metric_units {
+        let metric = &data["metrics"][&name];
+        if metric["unit"].as_str() != Some(unit)
+            || !metric["samples"].as_array().is_some_and(|raw| {
+                if name == "ready_to_start_s" {
+                    raw.len() >= runs.len()
+                } else {
+                    raw.len() == runs.len()
+                }
+            })
+        {
+            reasons.push(format!(
+                "{name}: required workload metric and per-repeat raw samples"
+            ));
+        }
+    }
 }
 
 fn validate_checklist(
@@ -246,7 +327,9 @@ fn validate_checklist(
             reasons.push(format!("checklist.{question} lacks an answer"));
             continue;
         }
-        let evidence = answer.and_then(|a| a.get("evidence")).and_then(Value::as_array);
+        let evidence = answer
+            .and_then(|a| a.get("evidence"))
+            .and_then(Value::as_array);
         let evidence_ok = evidence.is_some_and(|items| {
             let strs: Option<Vec<&str>> = items.iter().map(Value::as_str).collect();
             strs.is_some_and(|list| {
@@ -329,8 +412,10 @@ fn validate_runs(
             reasons.push("run must be an object".into());
             continue;
         };
-        if robj.get("status").and_then(Value::as_str) == Some("timeout") {
-            reasons.push("benchmark repeat timed out".into());
+        match robj.get("status").and_then(Value::as_str) {
+            Some("timeout") => reasons.push("benchmark repeat timed out".into()),
+            Some("failed") => reasons.push("benchmark repeat failed".into()),
+            _ => {}
         }
         let start = finite_number(robj.get("started_at"));
         if start.is_none() || claim_written.is_none() || claim_written.unwrap() > start.unwrap() {

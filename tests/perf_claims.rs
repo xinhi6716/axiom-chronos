@@ -49,7 +49,35 @@ fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 fn vetted() -> Value {
-    serde_json::from_str(include_str!("../tools/bench/fixtures/vetted.json")).unwrap()
+    let mut data: Value =
+        serde_json::from_str(include_str!("../tools/bench/fixtures/vetted.json")).unwrap();
+    let units: Vec<_> = (0..150).map(|index| format!("u{index:03}")).collect();
+    data["method"]["work_count"] = json!(750);
+    data["script"]["scoring_inputs"] = json!({
+        "scorer": {"sha256": sha256_hex(b"fixture scorer")},
+        "tariff": {"sha256": sha256_hex(b"fixture tariff")},
+    });
+    for run in data["runs"].as_array_mut().unwrap() {
+        run["verified_units"] = json!(units);
+        run["score"] = json!({"finished": true});
+    }
+    for (name, value, unit) in [
+        ("orch_unit_list_ms", 100.0, "ms"),
+        ("orch_unit_counts_ms", 100.0, "ms"),
+        ("orch_ready_ms", 100.0, "ms"),
+        ("orch_map_ms", 100.0, "ms"),
+        ("accept_throughput", 1.0, "accepts/s"),
+        ("ready_to_start_p95_s", 0.1, "s"),
+        ("ready_to_start_s", 0.1, "s"),
+        ("codex_busy_share", 0.5, "ratio"),
+        ("codex_mean_concurrency", 2.0, "workers"),
+        ("codex_tokens_per_verified_unit", 20.0, "tokens/unit"),
+        ("claude_tokens_per_verified_unit", 10.0, "tokens/unit"),
+    ] {
+        data["metrics"][name] = metric(&[value; 5]);
+        data["metrics"][name]["unit"] = json!(unit);
+    }
+    data
 }
 
 fn metric(samples: &[f64]) -> Value {
@@ -70,11 +98,7 @@ fn metric(samples: &[f64]) -> Value {
 }
 
 fn limits() -> Value {
-    let mut map = serde_json::Map::new();
-    for name in ["orch_status_ms", "orch_accept_ms", "end_to_end_ms"] {
-        map.insert(name.into(), json!({"direction": "lower", "max_ratio": 1.05}));
-    }
-    json!({"version": 1, "metrics": map})
+    serde_json::from_str(include_str!("../tools/bench/limits.json")).unwrap()
 }
 
 fn write_limits(tree: &Path, rules: &Value) -> Vec<u8> {
@@ -100,20 +124,57 @@ fn run_axiom_bench(args: &[&str], home: &Path) -> (i32, Value, String) {
     (code, parsed, stderr)
 }
 
-fn check_unit(mut baseline: Value, mut after: Value, profile: bool) -> (i32, Value) {
+fn write_unit_evidence(root: &Path, mut baseline: Value, mut after: Value, profile: bool) {
+    for (name, data, offset) in [("base", &mut baseline, 0), ("after", &mut after, 2)] {
+        data["method"]["profile_artifact"] = json!("profile.txt");
+        let registration = json!({
+            "source": {"command": [name]},
+            "method": {"scenario": data["method"]["scenario"]},
+            "claim": data["claim"],
+            "script": data["script"],
+        });
+        let dir = root.join(format!("{name}-measurements"));
+        fs::create_dir_all(dir.join("scoring-inputs")).unwrap();
+        fs::write(dir.join("scoring-inputs/scorer.py"), "fixture scorer").unwrap();
+        fs::write(dir.join("scoring-inputs/tariff.json"), "fixture tariff").unwrap();
+        let registration = registration.to_string();
+        let digest = sha256_hex(registration.as_bytes());
+        fs::write(dir.join("registration.json"), registration).unwrap();
+        for (index, run) in data["runs"].as_array_mut().unwrap().iter_mut().enumerate() {
+            let run_name = format!("run-{index:03}");
+            let store = dir.join(&run_name).join("home/orchestrate/bench");
+            fs::create_dir_all(&store).unwrap();
+            let units = (0..150).map(|i| format!("u{i:03}\tverified\n")).collect::<String>();
+            fs::write(store.join("units.tsv"), format!("id\tstate\n{units}")).unwrap();
+            fs::write(dir.join(&run_name).join("score.json"), run["score"].to_string()).unwrap();
+            run["artifacts"] = json!(format!("{name}-measurements/{run_name}"));
+            run["registration_sha256"] = json!(digest);
+            run["measurement_id"] = json!(sha256_hex(format!("{digest}/{run_name}").as_bytes()));
+            let start = 101 + index * 4 + offset;
+            run["started_at"] = json!(start);
+            run["finished_at"] = json!(start + 1);
+        }
+        fs::write(root.join(format!("{name}.json")), data.to_string()).unwrap();
+    }
+    if profile {
+        let bytes = fs::read(root.join("base.json")).unwrap();
+        fs::write(root.join("profile.txt"), json!({
+            "version": 1,
+            "baseline_results_sha256": sha256_hex(&bytes),
+            "limiter": baseline["method"]["limiter"],
+            "evidence": {"source": "fixture profile", "observation": "parser dominates sampled stacks"},
+        }).to_string()).unwrap();
+    }
+}
+
+fn check_unit(baseline: Value, after: Value, profile: bool) -> (i32, Value) {
     let temp = common::temp();
     let root = temp.path();
-    baseline["method"]["profile_artifact"] = json!("profile.txt");
-    after["method"]["profile_artifact"] = json!("profile.txt");
-    fs::write(root.join("baseline.json"), baseline.to_string()).unwrap();
-    fs::write(root.join("after.json"), after.to_string()).unwrap();
-    if profile {
-        fs::write(root.join("profile.txt"), "separate profiling run").unwrap();
-    }
+    write_unit_evidence(root, baseline, after, profile);
     let unit_path = root.join("unit.json");
     fs::write(
         &unit_path,
-        json!({"baseline": "baseline.json", "after": "after.json", "profile": "profile.txt"})
+        json!({"baseline": "base.json", "after": "after.json", "profile": "profile.txt"})
             .to_string(),
     )
     .unwrap();
@@ -579,9 +640,7 @@ fn rust_bench_matches_python_on_fixtures() {
         if let Some(f) = mutate {
             f(&mut after);
         }
-        fs::write(case_dir.join("base.json"), base.to_string()).unwrap();
-        fs::write(case_dir.join("after.json"), after.to_string()).unwrap();
-        fs::write(case_dir.join("profile.txt"), "separate profiling run").unwrap();
+        write_unit_evidence(&case_dir, base, after, true);
         let unit_path = case_dir.join("unit.json");
         fs::write(
             &unit_path,
@@ -1029,10 +1088,7 @@ fn performance_unit_needs_vetted_files() {
     let missing = bench::performance_unit(&json!({}), root, Some(&base_tree));
     assert_eq!(missing["verdict"], "inconclusive", "missing evidence must refuse done");
     assert_eq!(missing["passed"], false);
-    for name in ["base.json", "after.json"] {
-        fs::write(root.join(name), vetted().to_string()).unwrap();
-    }
-    fs::write(root.join("profile.txt"), "profiled serial fraction 0.5").unwrap();
+    write_unit_evidence(root, vetted(), vetted(), true);
     let unit = json!({"baseline": "base.json", "after": "after.json", "profile": "profile.txt"});
     assert_eq!(
         bench::performance_unit(&unit, root, Some(&base_tree))["passed"],
@@ -1060,9 +1116,7 @@ fn performance_unit_uses_only_base_limits() {
 
     let mut after = vetted();
     after["metrics"]["orch_status_ms"] = metric(&[103.0; 5]);
-    fs::write(evidence.join("base.json"), vetted().to_string()).unwrap();
-    fs::write(evidence.join("after.json"), after.to_string()).unwrap();
-    fs::write(evidence.join("profile.txt"), "separate profiling run").unwrap();
+    write_unit_evidence(&evidence, vetted(), after, true);
     let unit_path = evidence.join("unit.json");
     let home = root.join("home");
 
@@ -1135,18 +1189,21 @@ fn alternating_runs_and_base_limits() {
         &root.join("out"),
         5,
         &json!({}),
-        move |cmd, _out, repeats, _method, claim| {
+        move |cmd, out, repeats, _method, claim| {
             calls_ref.lock().unwrap().push((cmd[0].clone(), repeats));
             let mut data = vetted();
             data["claim"] = claim.clone();
             data["method"]["repeats"] = json!(repeats);
+            data["method"]["work_count"] = json!(150);
             data["runs"] = json!([data["runs"][0].clone()]);
             data["runs"][0]["claim_text"] = claim["text"].clone();
-            data["runs"][0]["started_at"] = json!(claim["written_at"].as_f64().unwrap() + 1.0);
+            stamp_fake_gate_repeat(&mut data["runs"][0], out, claim);
             data["runs"][0]["artifacts"] = json!("run-000");
             let mut metrics = serde_json::Map::new();
             for (k, v) in data["metrics"].as_object().unwrap() {
-                metrics.insert(k.clone(), metric(&[v["samples"][0].as_f64().unwrap()]));
+                let mut summary = metric(&[v["samples"][0].as_f64().unwrap()]);
+                summary["unit"] = v["unit"].clone();
+                metrics.insert(k.clone(), summary);
             }
             if cmd[0] == change_exe_clone {
                 metrics.insert("new_ms".into(), metric(&[10.0]));
@@ -1192,17 +1249,20 @@ fn runs_alternate_ab() {
         &root.join("out"),
         5,
         &json!({}),
-        move |cmd, _out, repeats, _method, claim| {
+        move |cmd, out, repeats, _method, claim| {
             calls_ref.lock().unwrap().push((cmd[0].clone(), repeats));
             let mut data = vetted();
             data["claim"] = claim.clone();
             data["method"]["repeats"] = json!(repeats);
+            data["method"]["work_count"] = json!(150);
             data["runs"] = json!([data["runs"][0].clone()]);
             data["runs"][0]["claim_text"] = claim["text"].clone();
-            data["runs"][0]["started_at"] = json!(claim["written_at"].as_f64().unwrap() + 1.0);
+            stamp_fake_gate_repeat(&mut data["runs"][0], out, claim);
             let mut metrics = serde_json::Map::new();
             for (k, v) in data["metrics"].as_object().unwrap() {
-                metrics.insert(k.clone(), metric(&[v["samples"][0].as_f64().unwrap()]));
+                let mut summary = metric(&[v["samples"][0].as_f64().unwrap()]);
+                summary["unit"] = v["unit"].clone();
+                metrics.insert(k.clone(), summary);
             }
             data["metrics"] = Value::Object(metrics);
             Ok(data)
@@ -1717,6 +1777,16 @@ fn measure_fake_variant(
     (temp, value)
 }
 
+fn stamp_fake_gate_repeat(run: &mut Value, out: &Path, claim: &Value) {
+    let name = out.file_name().unwrap().to_str().unwrap();
+    let (index, side) = name.split_once('-').unwrap();
+    let offset = index.parse::<u64>().unwrap() * 4 + if side == "base" { 0 } else { 2 };
+    let start = claim["written_at"].as_f64().unwrap() + offset as f64 + 1.0;
+    run["started_at"] = json!(start);
+    run["finished_at"] = json!(start + 1.0);
+    run["measurement_id"] = json!(name);
+}
+
 #[test]
 fn round3_outside_checkout_requires_fake_before_spawn() {
     let temp = common::temp();
@@ -1895,7 +1965,12 @@ fn round3_unit_gate_refuses_same_measurement_for_both_sides() {
 
 #[test]
 fn round3_unit_gate_refuses_unbound_profile() {
-    let (_, result) = check_unit(vetted(), vetted(), true);
+    let temp = common::temp();
+    let root = temp.path();
+    write_unit_evidence(root, vetted(), vetted(), true);
+    fs::write(root.join("profile.txt"), "separate profiling run").unwrap();
+    let unit = json!({"baseline":"base.json","after":"after.json","profile":"profile.txt"});
+    let result = bench::performance_unit(&unit, root, Some(&common::repo_root()));
     assert!(
         result["reasons"].as_array().is_some_and(|rows| rows.iter().any(|r|
             r.as_str().is_some_and(|s| s.contains("profile provenance")))),

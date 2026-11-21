@@ -1,10 +1,26 @@
 use super::{
     proc_exec::{python_exe, strip_verbatim_prefix},
     stats::{exact_u64, finite_number},
+    workload::UNIT_COUNT,
 };
 use crate::base::proc::cmd;
 use serde_json::{json, Map, Value};
-use std::{collections::BTreeMap, fs, path::Path, sync::Mutex};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::Path,
+    sync::Mutex,
+};
+
+pub const SCORE_METRICS: [(&str, &str); 7] = [
+    ("accept_throughput", "accepts/s"),
+    ("claude_tokens_per_verified_unit", "tokens/unit"),
+    ("codex_busy_share", "ratio"),
+    ("codex_mean_concurrency", "workers"),
+    ("codex_tokens_per_verified_unit", "tokens/unit"),
+    ("ready_to_start_p95_s", "s"),
+    ("ready_to_start_s", "s"),
+];
 
 const SCORER_BRIDGE: &str = r#"import importlib.util, json, sys
 from pathlib import Path
@@ -27,7 +43,12 @@ out = {
 print(json.dumps(out, allow_nan=False))
 "#;
 
-fn run_scorer(scorer_file: &Path, tariff_file: &Path, store: &Path) -> Result<Value, String> {
+fn run_scorer(
+    scorer_file: &Path,
+    tariff_file: &Path,
+    store: &Path,
+    env: &BTreeMap<String, String>,
+) -> Result<Value, String> {
     if !scorer_file.is_file() {
         return Err(format!("missing scorer: {}", scorer_file.display()));
     }
@@ -36,13 +57,16 @@ fn run_scorer(scorer_file: &Path, tariff_file: &Path, store: &Path) -> Result<Va
     }
     let output = cmd(python_exe())
         .args([
-            "-I",
+            "-IB",
             "-c",
             SCORER_BRIDGE,
             &strip_verbatim_prefix(scorer_file),
             &strip_verbatim_prefix(store),
             &strip_verbatim_prefix(tariff_file),
         ])
+        .current_dir(store)
+        .env_clear()
+        .envs(env)
         .output()
         .map_err(|e| format!("spawn scorer: {e}"))?;
     if !output.status.success() {
@@ -53,36 +77,46 @@ fn run_scorer(scorer_file: &Path, tariff_file: &Path, store: &Path) -> Result<Va
             stderr.trim()
         ));
     }
-    serde_json::from_slice::<Value>(&output.stdout)
-        .map_err(|e| format!("invalid scorer JSON: {e}"))
+    serde_json::from_slice::<Value>(&output.stdout).map_err(|e| format!("invalid scorer JSON: {e}"))
 }
 
-fn count_verified_units(store: &Path) -> Result<u64, String> {
-    let text = fs::read_to_string(store.join("units.tsv"))
-        .map_err(|e| format!("read units.tsv: {e}"))?;
+pub fn verified_units(path: &Path) -> Result<BTreeSet<String>, String> {
+    let text = fs::read_to_string(path).map_err(|e| format!("read {}: {e}", path.display()))?;
     let mut lines = text.lines();
     let Some(header) = lines.next() else {
-        return Ok(0);
+        return Err(format!("empty {}", path.display()));
     };
-    let state_col = header
-        .split('\t')
-        .position(|col| col.trim() == "state")
-        .ok_or_else(|| "units.tsv missing state column".to_owned())?;
-    let mut verified: u64 = 0;
+    let col = |name| {
+        header
+            .split('\t')
+            .position(|col| col.trim() == name)
+            .ok_or_else(|| format!("{} missing {name} column", path.display()))
+    };
+    let (id_col, state_col) = (col("id")?, col("state")?);
+    let mut verified = BTreeSet::new();
     for line in lines {
         if line.trim().is_empty() {
             continue;
         }
         if line.split('\t').nth(state_col).map(str::trim) == Some("verified") {
-            verified = verified
-                .checked_add(1)
-                .ok_or_else(|| "verified unit count overflow".to_owned())?;
+            let id = line
+                .split('\t')
+                .nth(id_col)
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+                .ok_or_else(|| format!("{} has verified row without an ID", path.display()))?;
+            if !verified.insert(id.to_owned()) {
+                return Err(format!("{}: duplicate verified unit {id}", path.display()));
+            }
         }
     }
     Ok(verified)
 }
 
 fn checked_sum_object(map: &Map<String, Value>) -> Option<u64> {
+    if map.is_empty() {
+        return None;
+    }
     let mut total: u64 = 0;
     for value in map.values() {
         let n = exact_u64(Some(value))?;
@@ -91,18 +125,75 @@ fn checked_sum_object(map: &Map<String, Value>) -> Option<u64> {
     Some(total)
 }
 
+fn claude_tokens(payload: &Value, scored: &Value, store: &Path) -> Option<u64> {
+    if payload["messages"].is_null() {
+        return checked_sum_object(scored.get("claude_tokens")?.as_object()?);
+    }
+    let messages = payload["messages"].as_array()?;
+    let mut any_claude = false;
+    let mut total = 0u64;
+    for message in messages {
+        if !message.get("model")?.as_str()?.starts_with("claude-") {
+            continue;
+        }
+        any_claude = true;
+        if message
+            .get("usage_known")
+            .is_some_and(|known| known.as_bool() != Some(true))
+        {
+            return None;
+        }
+        let usage = message.get("usage")?.as_object()?;
+        let cache_writes = match usage.get("cache_creation") {
+            None | Some(Value::Null) => exact_u64(usage.get("cache_creation_input_tokens"))?,
+            Some(breakdown) => {
+                let amount = exact_u64(breakdown.get("ephemeral_5m_input_tokens"))?
+                    .checked_add(exact_u64(breakdown.get("ephemeral_1h_input_tokens"))?)?;
+                if let Some(reported) = usage.get("cache_creation_input_tokens") {
+                    if exact_u64(Some(reported))? != amount {
+                        return None;
+                    }
+                }
+                amount
+            }
+        };
+        total = total.checked_add(cache_writes)?;
+        for key in ["input_tokens", "cache_read_input_tokens", "output_tokens"] {
+            total = total.checked_add(exact_u64(usage.get(key))?)?;
+        }
+    }
+    if any_claude {
+        return Some(total);
+    }
+    let marker: Value =
+        serde_json::from_slice(&fs::read(store.join("scripted-review.json")).ok()?).ok()?;
+    (marker["units"].as_u64() == Some(UNIT_COUNT as u64)
+        && marker["model_calls"].as_u64() == Some(0))
+    .then_some(0)
+}
+
 pub fn score_metrics(
     scorer_file: &Path,
     tariff_file: &Path,
     store: &Path,
+    env: &BTreeMap<String, String>,
     errors: &Mutex<Vec<Value>>,
-) -> Result<(BTreeMap<String, (Vec<f64>, String)>, Value, u64), String> {
-    let payload = run_scorer(scorer_file, tariff_file, store)?;
+) -> Result<
+    (
+        BTreeMap<String, (Vec<f64>, String)>,
+        Value,
+        BTreeSet<String>,
+    ),
+    String,
+> {
+    let payload = run_scorer(scorer_file, tariff_file, store, env)?;
     let mut scored = payload
         .get("scored")
+        .filter(|value| value.is_object())
         .cloned()
         .ok_or_else(|| "scorer missing scored object".to_owned())?;
-    let verified = count_verified_units(store)?;
+    let verified_ids = verified_units(&store.join("units.tsv"))?;
+    let verified = verified_ids.len();
     let mut metrics: BTreeMap<String, (Vec<f64>, String)> = BTreeMap::new();
 
     for key in [
@@ -140,8 +231,7 @@ pub fn score_metrics(
                     }
                 }
                 "unit_state" => {
-                    if let (Some(u), Some(m)) =
-                        (event.get("unit").and_then(Value::as_str), module)
+                    if let (Some(u), Some(m)) = (event.get("unit").and_then(Value::as_str), module)
                     {
                         modules.insert(u.to_owned(), m.to_owned());
                     }
@@ -186,7 +276,16 @@ pub fn score_metrics(
                 })
                 .or_else(|| claims.get(module).copied());
             if let Some(r) = ready {
-                waits.push(start.saturating_sub(r).max(0) as f64 / 1000.0);
+                match start.checked_sub(r) {
+                    Some(wait) if r > 0 && wait >= 0 => waits.push(wait as f64 / 1000.0),
+                    _ => {
+                        super::workload::report_error(
+                            errors,
+                            "score",
+                            "invalid ready-to-start timestamps".into(),
+                        );
+                    }
+                }
             }
         }
         if !waits.is_empty() {
@@ -198,10 +297,15 @@ pub fn score_metrics(
         let unknown_empty = scored
             .get("unknown_usage")
             .and_then(Value::as_array)
-            .is_none_or(Vec::is_empty);
+            .is_some_and(Vec::is_empty);
         if unknown_empty {
             if let Some(codex_map) = scored.get("codex_tokens").and_then(Value::as_object) {
-                if let Some(total) = checked_sum_object(codex_map) {
+                if let Some(total) = ["cached", "uncached", "output"]
+                    .into_iter()
+                    .try_fold(0u64, |total, key| {
+                        total.checked_add(exact_u64(codex_map.get(key))?)
+                    })
+                {
                     metrics.insert(
                         "codex_tokens_per_verified_unit".into(),
                         (vec![total as f64 / verified as f64], "tokens/unit".into()),
@@ -209,68 +313,17 @@ pub fn score_metrics(
                 }
             }
         }
-        if let Some(claude_map) = scored.get("claude_tokens").and_then(Value::as_object) {
-            if let Some(total) = checked_sum_object(claude_map) {
-                metrics.insert(
-                    "claude_tokens_per_verified_unit".into(),
-                    (vec![total as f64 / verified as f64], "tokens/unit".into()),
-                );
-            }
-        } else if let Some(messages) = payload.get("messages").and_then(Value::as_array) {
-            let claude_msgs: Vec<&Value> = messages
-                .iter()
-                .filter(|m| {
-                    m.get("model")
-                        .and_then(Value::as_str)
-                        .is_some_and(|s| s.starts_with("claude-"))
-                })
-                .collect();
-            let mut total: Option<u64> = Some(0);
-            for msg in &claude_msgs {
-                let Some(usage) = msg.get("usage").and_then(Value::as_object) else {
-                    total = None;
-                    break;
-                };
-                let writes =
-                    if let Some(creation) = usage.get("cache_creation").and_then(Value::as_object) {
-                        checked_sum_object(creation)
-                    } else {
-                        Some(exact_u64(usage.get("cache_creation_input_tokens")).unwrap_or(0))
-                    };
-                let Some(w) = writes else {
-                    total = None;
-                    break;
-                };
-                let mut msg_sum = w;
-                for key in ["input_tokens", "cache_read_input_tokens", "output_tokens"] {
-                    let add = exact_u64(usage.get(key)).unwrap_or(0);
-                    msg_sum = match msg_sum.checked_add(add) {
-                        Some(v) => v,
-                        None => {
-                            total = None;
-                            break;
-                        }
-                    };
-                }
-                total = total.and_then(|acc| acc.checked_add(msg_sum));
-                if total.is_none() {
-                    break;
-                }
-            }
-            if let Some(sum) = total {
-                if !claude_msgs.is_empty() || store.join("scripted-review.json").is_file() {
-                    metrics.insert(
-                        "claude_tokens_per_verified_unit".into(),
-                        (vec![sum as f64 / verified as f64], "tokens/unit".into()),
-                    );
-                }
-            }
+        if let Some(total) = claude_tokens(&payload, &scored, store) {
+            metrics.insert(
+                "claude_tokens_per_verified_unit".into(),
+                (vec![total as f64 / verified as f64], "tokens/unit".into()),
+            );
         }
         if let (Some(accept_runs), Some(wall_clock_s)) = (
             finite_number(scored.get("accept_runs")),
             finite_number(scored.get("wall_clock_s")),
         ) {
-            if wall_clock_s > 0.0 {
+            if accept_runs > 0.0 && accept_runs.fract() == 0.0 && wall_clock_s > 0.0 {
                 metrics.insert(
                     "accept_throughput".into(),
                     (vec![accept_runs / wall_clock_s], "accepts/s".into()),
@@ -279,27 +332,24 @@ pub fn score_metrics(
         }
     }
 
-    if scored.get("finished") != Some(&Value::Bool(true)) || verified != 150 {
-        errors.lock().unwrap_or_else(|e| e.into_inner()).push(json!({
-            "command": "score",
-            "error": "synthetic workload did not finish all 150 units"
-        }));
-    }
-    let required = [
-        "accept_throughput",
-        "claude_tokens_per_verified_unit",
-        "codex_busy_share",
-        "codex_mean_concurrency",
-        "codex_tokens_per_verified_unit",
-        "ready_to_start_p95_s",
-        "ready_to_start_s",
-    ];
-    for name in required {
-        if !metrics.contains_key(name) {
-            errors.lock().unwrap_or_else(|e| e.into_inner()).push(json!({
+    if scored.get("finished") != Some(&Value::Bool(true)) || verified != UNIT_COUNT {
+        errors
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(json!({
                 "command": "score",
-                "error": format!("missing measurement: {name}")
+                "error": "synthetic workload did not finish all 150 units"
             }));
+    }
+    for (name, _) in SCORE_METRICS {
+        if !metrics.contains_key(name) {
+            errors
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(json!({
+                    "command": "score",
+                    "error": format!("missing measurement: {name}")
+                }));
             if name.contains("tokens") {
                 if let Some(obj) = scored.as_object_mut() {
                     let arr = obj
@@ -315,5 +365,5 @@ pub fn score_metrics(
             }
         }
     }
-    Ok((metrics, scored, verified))
+    Ok((metrics, scored, verified_ids))
 }

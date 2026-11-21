@@ -3,6 +3,7 @@ mod host;
 mod measure;
 mod probe;
 mod proc_exec;
+mod provenance;
 mod scorer;
 mod stats;
 mod validate;
@@ -76,10 +77,10 @@ fn measure_command(args: &[String]) -> i32 {
                 }
                 "--build-command" => {
                     let raw = arg_value(args, &mut i, "--build-command")?;
-                    build_command = Some(
-                        serde_json::from_str::<Vec<String>>(&raw)
-                            .map_err(|e| format!("--build-command must be a JSON string array: {e}"))?,
-                    );
+                    build_command =
+                        Some(serde_json::from_str::<Vec<String>>(&raw).map_err(|e| {
+                            format!("--build-command must be a JSON string array: {e}")
+                        })?);
                 }
                 flag => return Err(format!("unrecognized option: {flag}")),
             }
@@ -134,7 +135,11 @@ fn measure_command(args: &[String]) -> i32 {
                 "errors": error_count,
             })
         );
-        Ok(if error_count > 0 || probe_failed { 1 } else { 0 })
+        Ok(if error_count > 0 || probe_failed {
+            1
+        } else {
+            0
+        })
     };
     match run() {
         Ok(code) => code,
@@ -206,7 +211,9 @@ fn gate_command(args: &[String]) -> i32 {
     let result = if let Some(unit_path) = validate_unit {
         match read_json_file(&unit_path) {
             Ok(unit) => {
-                let root = unit_path.parent().unwrap_or_else(|| std::path::Path::new("."));
+                let root = unit_path
+                    .parent()
+                    .unwrap_or_else(|| std::path::Path::new("."));
                 performance_unit(&unit, root, base_tree.as_deref())
             }
             Err(e) => gate::inconclusive(vec![e]),
@@ -216,9 +223,15 @@ fn gate_command(args: &[String]) -> i32 {
             eprintln!("axiom bench gate: --base, --change and at least five repeats are required");
             return 2;
         };
-        if repeats < 5 {
-            eprintln!("axiom bench gate: --base, --change and at least five repeats are required");
+        if let Err(e) = gate::repeat_order_len(repeats) {
+            eprintln!("axiom bench gate: {e}");
             return 2;
+        }
+        if let Some(workers) = workers {
+            if let Err(e) = measure::validate_workers(workers) {
+                eprintln!("axiom bench gate: {e}");
+                return 2;
+            }
         }
         let run = || -> Result<Value, String> {
             let tree = match base_tree {
@@ -234,9 +247,10 @@ fn gate_command(args: &[String]) -> i32 {
                     method
                         .get("workers")
                         .and_then(Value::as_u64)
-                        .map(|n| n as usize)
+                        .and_then(|n| usize::try_from(n).ok())
                 })
                 .unwrap_or(4);
+            measure::validate_workers(w)?;
             let repo_root = proc_exec::default_repo_root().or_else(|| Some(tree.clone()));
             let base_cmd = proc_exec::resolve_command(&base_path);
             let change_cmd = proc_exec::resolve_command(&change_path);

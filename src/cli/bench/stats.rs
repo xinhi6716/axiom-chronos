@@ -45,7 +45,7 @@ pub fn exact_u64(value: Option<&Value>) -> Option<u64> {
         return Some(u);
     }
     if let Some(f) = v.as_f64() {
-        if f.is_finite() && f >= 0.0 && f.fract() == 0.0 && f <= (u64::MAX as f64) {
+        if f.is_finite() && f >= 0.0 && f.fract() == 0.0 && f < (u64::MAX as f64) {
             let candidate = f as u64;
             if (candidate as f64) == f {
                 return Some(candidate);

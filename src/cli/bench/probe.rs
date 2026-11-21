@@ -1,12 +1,15 @@
 use super::{
-    proc_exec::{execute, isolated_env, strip_verbatim_prefix},
+    measure::validate_workers,
+    proc_exec::{execute, fake_model_command, isolated_env, strip_verbatim_prefix},
     stats::write_json,
+    workload::report_error,
 };
 use crate::base::proc::cmd;
 use regex::Regex;
 use serde_json::{json, Value};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
+    fmt::Write as _,
     fs::{self, OpenOptions},
     io::Write,
     path::Path,
@@ -97,12 +100,15 @@ pub fn parallel_builds(
     wrapper_exe: &Path,
     repo_root: Option<&Path>,
 ) -> Result<Value, String> {
-    if workers < 1 {
-        return Err("positive workers required".into());
-    }
+    validate_workers(workers)?;
     validate_cargo_build_command(build_command)?;
+    let mut targets = Vec::new();
+    targets
+        .try_reserve_exact(workers)
+        .map_err(|e| format!("cannot allocate workers: {e}"))?;
     fs::create_dir_all(out).map_err(|e| format!("{}: {e}", out.display()))?;
-    let out = fs::canonicalize(out).unwrap_or_else(|_| out.to_path_buf());
+    let out = fs::canonicalize(out).map_err(|e| format!("{}: {e}", out.display()))?;
+    let fake_model = fake_model_command(repo_root, &out)?;
     let repo = out.join("coupled");
     fs::create_dir(&repo).map_err(|e| format!("{}: {e}", repo.display()))?;
     fs::create_dir(repo.join("src")).map_err(|e| format!("{}: {e}", repo.display()))?;
@@ -118,11 +124,16 @@ pub fn parallel_builds(
         "version = 4\n\n[[package]]\nname = \"coupled\"\nversion = \"0.0.0\"\n",
     )
     .map_err(|e| e.to_string())?;
-    let lib = (0..workers)
-        .map(|i| format!("pub mod m{i};"))
-        .collect::<Vec<_>>()
-        .join("\n")
-        + "\n";
+    let mut lib = String::new();
+    let lib_size = workers
+        .checked_mul(32)
+        .ok_or_else(|| "workers overflow build manifest capacity".to_owned())?;
+    lib.try_reserve(lib_size)
+        .map_err(|e| format!("cannot allocate worker modules: {e}"))?;
+    for index in 0..workers {
+        writeln!(lib, "pub mod m{index};").map_err(|e| e.to_string())?;
+        targets.push(strip_verbatim_prefix(&out.join(format!("target-{index}"))));
+    }
     fs::write(repo.join("src/lib.rs"), lib).map_err(|e| e.to_string())?;
     for index in 0..workers {
         let next = (index + 1) % workers;
@@ -150,39 +161,50 @@ pub fn parallel_builds(
     } else {
         let p = out.join("rustc-wrapper");
         let escaped = wrapper_bin.replace('\'', "'\\''");
-        fs::write(&p, format!("#!/bin/sh\nexec '{escaped}' bench rustc-wrapper \"$@\"\n"))
-            .map_err(|e| e.to_string())?;
+        fs::write(
+            &p,
+            format!("#!/bin/sh\nexec '{escaped}' bench rustc-wrapper \"$@\"\n"),
+        )
+        .map_err(|e| e.to_string())?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(&p, fs::Permissions::from_mode(0o755));
+            fs::set_permissions(&p, fs::Permissions::from_mode(0o755))
+                .map_err(|e| format!("{}: {e}", p.display()))?;
         }
         p
     };
 
     let errors = Mutex::new(Vec::<Value>::new());
-    let targets: Vec<String> = (0..workers)
-        .map(|i| strip_verbatim_prefix(&out.join(format!("target-{i}"))))
-        .collect();
     let wrapper_json = json!(wrapper_argv).to_string();
     let launcher_str = strip_verbatim_prefix(&launcher);
     let log_str = strip_verbatim_prefix(&compiler_events.join("compilers.jsonl"));
 
-    std::thread::scope(|scope| {
-        let mut handles = Vec::with_capacity(workers);
-        for index in 0..workers {
+    std::thread::scope(|scope| -> Result<(), String> {
+        let mut handles = Vec::new();
+        handles
+            .try_reserve_exact(workers)
+            .map_err(|e| format!("cannot allocate worker handles: {e}"))?;
+        for (index, target) in targets.iter().enumerate() {
             let out = &out;
             let repo = &repo;
-            let targets = &targets;
+            let fake_model = &fake_model;
             let errors = &errors;
             let launcher_str = &launcher_str;
             let log_str = &log_str;
             let wrapper_json = &wrapper_json;
-            handles.push(scope.spawn(move || {
+            let handle = std::thread::Builder::new().spawn_scoped(scope, move || {
                 let home = out.join(format!("home-{index}"));
-                let _ = fs::create_dir_all(&home);
-                let mut env = isolated_env(&home, &home.join("store"), repo_root);
-                env.insert("CARGO_TARGET_DIR".into(), targets[index].clone());
+                if let Err(e) = fs::create_dir_all(&home) {
+                    report_error(
+                        errors,
+                        "coupled build",
+                        format!("create {}: {e}", home.display()),
+                    );
+                    return;
+                }
+                let mut env = isolated_env(&home, &home.join("store"), fake_model);
+                env.insert("CARGO_TARGET_DIR".into(), target.clone());
                 env.insert("RUSTC_WRAPPER".into(), launcher_str.clone());
                 env.insert("BENCH_BUILD_LOG".into(), log_str.clone());
                 env.insert("BENCH_WORKERS".into(), workers.to_string());
@@ -198,16 +220,30 @@ pub fn parallel_builds(
                     None,
                     None,
                 );
-            }));
+            });
+            match handle {
+                Ok(handle) => handles.push(handle),
+                Err(e) => {
+                    report_error(
+                        &errors,
+                        "coupled build",
+                        format!("spawn worker {index}: {e}"),
+                    );
+                    break;
+                }
+            }
         }
         for h in handles {
-            let _ = h.join();
+            if h.join().is_err() {
+                report_error(&errors, "coupled build", "build worker panicked".into());
+            }
         }
-    });
+        Ok(())
+    })?;
 
     let mut records: Vec<Value> = Vec::new();
-    let entries =
-        fs::read_dir(&compiler_events).map_err(|e| format!("{}: {e}", compiler_events.display()))?;
+    let entries = fs::read_dir(&compiler_events)
+        .map_err(|e| format!("{}: {e}", compiler_events.display()))?;
     for entry in entries {
         let entry = entry.map_err(|e| e.to_string())?;
         let name = entry.file_name().to_string_lossy().into_owned();
@@ -219,29 +255,21 @@ pub fn parallel_builds(
             }
         }
     }
-    let combined_text = records
-        .iter()
-        .map(|r| format!("{r}\n"))
-        .collect::<String>();
+    let combined_text = records.iter().map(|r| format!("{r}\n")).collect::<String>();
     fs::write(&log, combined_text).map_err(|e| e.to_string())?;
 
-    let mut sorted = records.clone();
-    sorted.sort_by_key(|r| r.get("at_ns").and_then(Value::as_u64).unwrap_or(0));
-    let mut active = BTreeSet::new();
-    let mut peak = 0usize;
-    for row in &sorted {
-        let pid = row.get("pid").and_then(Value::as_u64).unwrap_or(0);
-        if row.get("event").and_then(Value::as_str) == Some("start") {
-            active.insert(pid);
-        } else {
-            active.remove(&pid);
+    let (peak, distinct) = match compiler_overlap(&records, &targets) {
+        Ok(counts) => counts,
+        Err(error) => {
+            report_error(&errors, "compiler evidence", error);
+            (0, 0)
         }
-        peak = peak.max(active.len());
-    }
+    };
     let final_errors = errors.into_inner().unwrap_or_else(|e| e.into_inner());
-    let passed = final_errors.is_empty() && active.is_empty() && peak >= workers;
+    let passed = final_errors.is_empty() && distinct == workers;
     let result = json!({
         "max_rustc": peak,
+        "max_distinct_targets": distinct,
         "workers": workers,
         "targets": targets,
         "events": records,
@@ -250,6 +278,73 @@ pub fn parallel_builds(
     });
     write_json(&out.join("build-results.json"), &result)?;
     Ok(result)
+}
+
+fn compiler_overlap(records: &[Value], targets: &[String]) -> Result<(usize, usize), String> {
+    let assigned: BTreeSet<&str> = targets.iter().map(String::as_str).collect();
+    let mut sorted = Vec::new();
+    for row in records {
+        let fields = row["at_ns"]
+            .as_u64()
+            .filter(|&at| at != 0)
+            .zip(
+                row["pid"]
+                    .as_u64()
+                    .and_then(|n| u32::try_from(n).ok())
+                    .filter(|&pid| pid != 0),
+            )
+            .zip(
+                row["target"]
+                    .as_str()
+                    .filter(|target| assigned.contains(target)),
+            );
+        let Some(((timestamp, pid), target)) = fields else {
+            return Err("compiler event needs a valid time, PID and assigned target".into());
+        };
+        let start = match row["event"].as_str() {
+            Some("start") => true,
+            Some("finish") => false,
+            _ => return Err("compiler event needs a start or finish".into()),
+        };
+        sorted.push((timestamp, start, pid, target, &row["argv"]));
+    }
+    sorted.sort_by_key(|&(timestamp, start, ..)| (timestamp, start));
+    let mut active = BTreeMap::new();
+    let mut active_targets = BTreeMap::<&str, usize>::new();
+    let (mut peak, mut distinct) = (0, 0);
+    for (timestamp, start, pid, target, argv) in sorted {
+        if start {
+            if active.insert(pid, (timestamp, target, argv)).is_some() {
+                return Err(format!("compiler PID {pid} already started"));
+            }
+            let count = active_targets.entry(target).or_default();
+            *count = count.checked_add(1).ok_or("compiler count overflow")?;
+        } else {
+            if !active
+                .remove(&pid)
+                .is_some_and(|(began, assigned, command)| {
+                    began < timestamp && assigned == target && command == argv
+                })
+            {
+                return Err(format!("compiler PID {pid} has no matching start"));
+            }
+            let count = active_targets
+                .get_mut(target)
+                .ok_or("compiler target not active")?;
+            *count = count
+                .checked_sub(1)
+                .ok_or("compiler target count underflow")?;
+            if *count == 0 {
+                active_targets.remove(target);
+            }
+        }
+        peak = peak.max(active.len());
+        distinct = distinct.max(active_targets.len());
+    }
+    if !active.is_empty() {
+        return Err("compiler start without a matching finish".into());
+    }
+    Ok((peak, distinct))
 }
 
 pub fn rustc_wrapper_command(args: &[String]) -> i32 {
@@ -279,12 +374,14 @@ pub fn rustc_wrapper_command(args: &[String]) -> i32 {
         base.with_file_name(format!("{stem}.{pid}.jsonl"))
     });
 
-    let record = |event: &str| {
-        if let Some(path) = &per_pid_log {
+    let record = |event: &str| -> Result<(), String> {
+        if measured {
+            let path = per_pid_log.as_ref().ok_or("missing compiler log path")?;
             let at_ns = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
-                .map(|d| d.as_nanos() as u64)
-                .unwrap_or(0);
+                .map_err(|e| e.to_string())?
+                .as_nanos();
+            let at_ns = u64::try_from(at_ns).map_err(|e| e.to_string())?;
             let row = json!({
                 "event": event,
                 "pid": pid,
@@ -292,15 +389,17 @@ pub fn rustc_wrapper_command(args: &[String]) -> i32 {
                 "target": target,
                 "argv": args,
             });
-            if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(path) {
-                let _ = writeln!(f, "{row}");
-            }
+            let result = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+                .and_then(|mut file| writeln!(file, "{row}"));
+            result.map_err(|e| format!("write {}: {e}", path.display()))?;
         }
+        Ok(())
     };
 
-    if measured {
-        record("start");
-    }
+    let start = record("start");
     let code = match child.wait() {
         Ok(status) => status.code().unwrap_or(1),
         Err(e) => {
@@ -308,8 +407,9 @@ pub fn rustc_wrapper_command(args: &[String]) -> i32 {
             1
         }
     };
-    if measured {
-        record("finish");
+    if let Err(e) = start.and(record("finish")) {
+        eprintln!("axiom bench rustc-wrapper: {e}");
+        return 1;
     }
     code
 }
