@@ -2,7 +2,7 @@ use super::{
     derive_state, events, evidence, overlaps, parse_brief, parse_map, read_claims, read_units,
     standing_unit, Brief, Map, Module, Unit,
 };
-use crate::base::{Failure, Res};
+use crate::{base::{Failure, Res}, playbook::{self, Checkpoint}};
 use std::{
     cmp::Reverse,
     collections::{HashMap, HashSet, VecDeque},
@@ -105,18 +105,29 @@ struct Dag {
     standing: Vec<Option<usize>>,
 }
 
+pub(super) fn scaffold(map: Option<&Map>, track: &str) -> bool {
+    map.and_then(|map| map.module_kind(track)).map_or(track == "scaffold", |kind| kind == "scaffold")
+}
+
+pub(super) fn checkpoint_error() -> Failure {
+    Failure::new("checkpoint_required", "the requested design checkpoint needs sign-off on the current modules.md before implementation")
+}
+
+fn load_map(store: &Path) -> Res<(Option<Map>, Option<String>)> {
+    match fs::read_to_string(store.join("modules.md")) {
+        Ok(text) => Ok((Some(parse_map(&text).map_err(|e| Failure::new("invalid_argument", e))?), Some(text))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok((None, None)),
+        Err(e) => Err(Failure::new("io", e.to_string())),
+    }
+}
+
 impl Dag {
     fn load(store: &Path) -> Res<Self> {
-        Self::with_units(store, read_units(store)?)
+        Self::with_units(read_units(store)?, load_map(store)?.0)
     }
 
-    fn with_units(store: &Path, units: Vec<Unit>) -> Res<Self> {
+    fn with_units(units: Vec<Unit>, map: Option<Map>) -> Res<Self> {
         let io = |err: std::io::Error| Failure::new("io", err.to_string());
-        let map = match fs::read_to_string(store.join("modules.md")) {
-            Ok(text) => Some(parse_map(&text).map_err(|e| Failure::new("invalid_argument", e))?),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            Err(e) => return Err(io(e)),
-        };
         let module_indices: HashMap<_, _> = map
             .iter()
             .flat_map(|m| &m.modules)
@@ -145,7 +156,11 @@ impl Dag {
                     Failure::new("invalid_argument", format!("brief {} {e}", unit.brief))
                 })?)
             };
-            let phase = Phase::from_brief(brief.as_ref(), &unit.track);
+            let phase = if scaffold(map.as_ref(), &unit.track) {
+                Phase::Scaffold
+            } else {
+                Phase::from_brief(brief.as_ref(), &unit.track)
+            };
             let map_module = map.as_ref().zip(module).map(|(m, i)| &m.modules[i]);
             let risk = risk(&unit.id, map_module, brief.as_ref());
             nodes.push(Node {
@@ -299,10 +314,22 @@ pub(super) fn ready_units_with_states(
     free: usize,
     states: &HashMap<String, String>,
 ) -> Res<Vec<String>> {
+    let (map, text) = load_map(store)?;
+    let checkpoint = playbook::checkpoint_state(store, "goal.json", (text.as_deref(), None))?;
+    ready_units_for_map(store, free, states, map, checkpoint)
+}
+
+pub(super) fn ready_units_for_map(
+    store: &Path,
+    free: usize,
+    states: &HashMap<String, String>,
+    map: Option<Map>,
+    checkpoint: Checkpoint,
+) -> Res<Vec<String>> {
     if free == 0 {
         return Ok(vec![]);
     }
-    let dag = Dag::load(store)?;
+    let dag = Dag::with_units(read_units(store)?, map)?;
     let claims = read_claims(store)?;
     let claimed: HashSet<_> = claims.iter().map(|c| c.unit.as_str()).collect();
     let mut scope: Vec<_> = claims.iter().map(|c| c.scope.as_slice()).collect();
@@ -322,6 +349,7 @@ pub(super) fn ready_units_with_states(
         }
         pending[i] = !verified[i];
         runnable[i] = !running
+            && (checkpoint == Checkpoint::Open || scaffold(dag.map.as_ref(), &node.unit.track))
             && states.get(&node.unit.track).is_none_or(|s| s != events::MODULE_RELEASED)
             && node.unit.state != "verified"
             && matches!(state.as_str(), "pending" | "failed")
@@ -368,7 +396,12 @@ pub(super) fn missing_for_claim(
     units: &[Unit],
     claims: &[super::DiskClaim],
 ) -> Res<Vec<String>> {
-    let dag = Dag::with_units(store, units.to_vec())?;
+    let (map, text) = load_map(store)?;
+    let kind = scaffold(map.as_ref(), &unit.track).then_some("scaffold");
+    if playbook::checkpoint_state(store, "goal.json", (text.as_deref(), kind))? == Checkpoint::Required {
+        return Err(checkpoint_error());
+    }
+    let dag = Dag::with_units(units.to_vec(), map)?;
     let deps = dag.prerequisites(dag.ids[&unit.id]);
     let mut verified = vec![false; dag.nodes.len()];
     let mut accepted = vec![false; dag.nodes.len()];

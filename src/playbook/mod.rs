@@ -12,6 +12,7 @@ use std::path::Path;
 
 pub use answers::forensics_follow_up;
 pub use catalog::{catalog, reply_fields as try_reply_fields, Entry, Step};
+pub use gates::{checkpoint_state, Checkpoint};
 pub use intake::{design_checkpoint, effective_mode};
 pub use reply::{install_narrator_prose_check, resolved_reply};
 

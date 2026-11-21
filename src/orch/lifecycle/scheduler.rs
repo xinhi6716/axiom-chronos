@@ -1,6 +1,7 @@
 use crate::{
     base::{goal, Failure, Res},
     orch::{self, events},
+    playbook::{self, Checkpoint},
     seams::{self, ConflictVerdict},
 };
 use serde::Serialize;
@@ -41,6 +42,10 @@ pub struct ScheduleReply {
     pub events_truncated: bool,
 }
 fn map(store: &Path) -> Res<orch::Map> {
+    Ok(map_with_text(store)?.0)
+}
+
+fn map_with_text(store: &Path) -> Res<(orch::Map, String)> {
     let text = std::fs::read_to_string(store.join("modules.md")).map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
             Failure::new("no_map", "modules.md not found")
@@ -48,7 +53,12 @@ fn map(store: &Path) -> Res<orch::Map> {
             Failure::new("io", e.to_string())
         }
     })?;
-    orch::parse_map(&text).map_err(|e| Failure::new("invalid_argument", e))
+    let map = orch::parse_map(&text).map_err(|e| Failure::new("invalid_argument", e))?;
+    Ok((map, text))
+}
+
+fn checkpoint_allows(checkpoint: Checkpoint, map: &orch::Map, module: &str) -> bool {
+    checkpoint == Checkpoint::Open || orch::dag::scaffold(Some(map), module)
 }
 fn store_home_project(store: &Path) -> Res<(&Path, &str)> {
     let project_store = if store
@@ -355,10 +365,11 @@ fn claim_ready_using(
     hold: impl FnOnce() -> Res<Option<String>>,
 ) -> Res<Vec<String>> {
     orch::with_lock(store, false, || {
-        let map = map(store)?;
+        let (map, text) = map_with_text(store)?;
         if hold()?.is_some() {
             return Ok(vec![]);
         }
+        let checkpoint = playbook::checkpoint_state(store, "goal.json", (Some(&text), None))?;
         let state = states(store)?;
         let mut active = Vec::new();
         for m in &map.modules {
@@ -371,8 +382,8 @@ fn claim_ready_using(
             }
         }
         let mut out = vec![];
-        for m in map.modules {
-            if state
+        for m in &map.modules {
+            if !checkpoint_allows(checkpoint, &map, &m.id) || state
                 .get(&m.id)
                 .is_some_and(|s| s == events::MODULE_CLAIMED || s == events::MODULE_RELEASED)
                 || module_verified(store, &m.id)?
@@ -386,7 +397,7 @@ fn claim_ready_using(
                     break;
                 }
             }
-            if ready && checks.blocking(store, &m, &active)?.is_none() {
+            if ready && checks.blocking(store, m, &active)?.is_none() {
                 events::append_event(
                     store,
                     events::MODULE_CLAIMED,
@@ -395,7 +406,7 @@ fn claim_ready_using(
                     json!({"depends":m.depends}),
                 )?;
                 out.push(m.id.clone());
-                active.push(m);
+                active.push(m.clone());
             }
         }
         Ok(out)
@@ -419,7 +430,7 @@ fn claim_using(
 ) -> Res<()> {
     let mut checks = ConflictChecks::prepare(store, inputs)?;
     orch::with_lock(store, false, || {
-        let map = map(store)?;
+        let (map, text) = map_with_text(store)?;
         let m = map
             .modules
             .iter()
@@ -427,6 +438,10 @@ fn claim_using(
             .ok_or_else(|| Failure::new("not_found", format!("module {module} not found")))?;
         if let Some(reason) = hold()? {
             return Err(Failure::new("held", reason));
+        }
+        let kind = orch::dag::scaffold(Some(&map), module).then_some("scaffold");
+        if playbook::checkpoint_state(store, "goal.json", (Some(&text), kind))? == Checkpoint::Required {
+            return Err(orch::dag::checkpoint_error());
         }
         if module_verified(store, module)? {
             return Err(Failure::new(
@@ -546,7 +561,8 @@ fn next_using(
         claim_ready_using(store, checks, || claim_hold(&current))?;
         let all = events::read_events(store, after)?;
         observed = observed.max(all.last().map_or(after, |e| e.seq));
-        let m = map(store)?;
+        let (m, text) = map_with_text(store)?;
+        let checkpoint = playbook::checkpoint_state(store, "goal.json", (Some(&text), None))?;
         let state = states(store)?;
         let held = inputs().hold()?;
         let mut running = vec![];
@@ -620,7 +636,7 @@ fn next_using(
             let cap = crate::codex::slots::cap(home)?;
             let occupied = crate::codex::slots::in_use(home)?;
             let free = usize::try_from(cap.saturating_sub(occupied)).unwrap_or(usize::MAX);
-            orch::dag::ready_units_with_states(store, free, &state)?
+            orch::dag::ready_units_for_map(store, free, &state, Some(m.clone()), checkpoint)?
         } else {
             Vec::new()
         };
@@ -640,10 +656,11 @@ fn next_using(
         if signal || !units_ready.is_empty() || held.is_some() || done || timed_out {
             let start = running
                 .iter()
-                .filter(|m| {
+                .filter(|module| {
                     held.is_none()
+                        && checkpoint_allows(checkpoint, &m, module)
                         && all.iter().any(|e| {
-                            e.kind == events::MODULE_CLAIMED && e.module.as_ref() == Some(*m)
+                            e.kind == events::MODULE_CLAIMED && e.module.as_ref() == Some(*module)
                         })
                 })
                 .cloned()
