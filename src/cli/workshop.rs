@@ -7,12 +7,13 @@ use crate::{
         host::{Host, HostConfig, Status},
         router::BackendRouter,
         services::{
-            BackendHeldSlots, ClaudeBackend, CodexBackend, ModelBackend, ModelCall, ModelReply,
+            BackendHeldSlots, CodexBackend, ModelBackend, ModelCall, ModelReply,
             NoNetwork, Services,
         },
     },
 };
 use std::{
+    path::PathBuf,
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex,
@@ -23,42 +24,35 @@ use std::{
 
 struct LazyBackend {
     codex: bool,
-    backend: Mutex<Option<Arc<dyn ModelBackend>>>,
+    home: PathBuf,
 }
 impl ModelBackend for LazyBackend {
     fn call(&self, call: &ModelCall, cancel: &AtomicBool) -> Res<ModelReply> {
-        let backend = {
-            let mut slot = self.backend.lock().unwrap();
-            if slot.is_none() {
-                let (env, executable) = if self.codex {
-                    ("AXIOM_CODEX_CMD", "codex")
-                } else {
-                    ("AXIOM_CLAUDE_CMD", "claude")
-                };
-                let command = base::resolve_command(env, executable)
-                    .map_err(|e| Failure::new("unavailable", e.message))?;
-                *slot = Some(if self.codex {
-                    Arc::new(CodexBackend {
-                        server: Arc::new(codex::AppServer::new(command)),
-                    })
-                } else {
-                    Arc::new(ClaudeBackend { command })
-                });
-            }
-            slot.as_ref().unwrap().clone()
+        if !self.codex {
+            return Err(Failure::new(
+                "sandbox_unavailable", "Workshop has no confined Claude launcher",
+            ));
+        }
+        crate::workshop::services::cancelled(cancel)?;
+        let command = base::resolve_command("AXIOM_CODEX_CMD", "codex")?;
+        let scope = base::proc::ReadScope::new(&self.home, &call.cwd);
+        let server = codex::AppServer::in_home(command, self.home.clone())
+            .confined(Box::new(move |argv, args| crate::seams::launch_codex(argv, args, &scope)));
+        let backend = CodexBackend {
+            server: Arc::new(server),
         };
         backend.call(call, cancel)
     }
 }
 fn host() -> Res<Host> {
+    let home = base::axiom_home()?;
+    let engine_home = codex::slots::home()?;
     let backend = |codex| {
         Arc::new(LazyBackend {
             codex,
-            backend: Mutex::new(None),
+            home: home.clone(),
         }) as Arc<dyn ModelBackend>
     };
-    let home = base::axiom_home()?;
-    let engine_home = codex::slots::home()?;
     let laya_home = engine_home.clone();
     let claude = backend(false);
     let router = BackendRouter {
@@ -183,7 +177,7 @@ mod tests {
             let _probe = crate::council::sandbox_guard::install_test_hook(Arc::new(|_, _| {
                 Err(Failure::new("sandbox_unavailable", "Workshop fixture disabled confinement"))
             }));
-            let role = LazyBackend { codex: true, backend: Mutex::new(None) };
+            let role = LazyBackend { codex: true, home: home.clone() };
             let result = role.call(&ModelCall {
                 provider: Provider::Codex,
                 model: "gpt-6-astra".into(),

@@ -118,9 +118,20 @@ pub(crate) fn launch(
     args: &[String],
     scope: &base::proc::ReadScope,
 ) -> Res<sandbox::provider::Child> {
+    launch_with(provider, argv, args, scope, sandbox::Confinement::OwnerOptOut)
+}
+
+fn launch_with(
+    provider: sandbox::provider::Provider,
+    argv: &[String],
+    args: &[String],
+    scope: &base::proc::ReadScope,
+    confinement: sandbox::Confinement,
+) -> Res<sandbox::provider::Child> {
     let hook = HOOK.with_borrow(Clone::clone);
     let result = sandbox::provider::launch(
-        provider, argv, args, scope, hook.as_deref().map(|hook| hook as &sandbox::provider::Inspect),
+        provider, argv, args, scope, confinement,
+        hook.as_deref().map(|hook| hook as &sandbox::provider::Inspect),
     );
     OBSERVATION.with_borrow_mut(|slot| {
         if let Some(observed) = slot {
@@ -139,7 +150,14 @@ pub(crate) fn launch_codex(argv: &[String], args: &[String], scope: &base::proc:
 }
 
 pub(crate) fn install_codex_launcher() {
-    crate::seams::install_codex_launcher(launch_codex);
+    crate::seams::install_codex_launcher(launch_codex_required);
+}
+
+pub(crate) fn launch_codex_required(
+    argv: &[String], args: &[String], scope: &base::proc::ReadScope,
+) -> Res<base::proc::ManagedLaunch> {
+    launch_with(sandbox::provider::Provider::Codex, argv, args, scope, sandbox::Confinement::Required)
+        .map(sandbox::provider::Child::app)
 }
 
 pub(super) fn record(work: &Path) -> Res<Option<super::Council>> {
