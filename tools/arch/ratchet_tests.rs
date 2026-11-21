@@ -27,6 +27,58 @@ fn upward_fixture() -> (tempfile::TempDir, serde_json::Value) {
 }
 
 #[test]
+fn candidate_baseline_edit_is_caught_without_integrator_variable() {
+    let (dir, mut reference) = upward_fixture();
+    let repo = dir.path();
+    let path = repo.join("engine/arch/baseline.json");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    reference["upward"] = json!([{
+        "from": "lower", "to": "upper", "owners": ["first"],
+        "owner_files": {"first": ["src/lower/mod.rs"]},
+        "break_side": "from", "method": "seam trait"
+    }]);
+    reference["presentation_bypass"] = json!([]);
+    reference["research_bypass"] = json!([]);
+    fs::write(&path, reference.to_string()).unwrap();
+    git_init_and_commit(repo, "reference with a ruled owner");
+    let output = axiom::base::proc::cmd("git")
+        .current_dir(repo).args(["branch", ratchet::DEFAULT_BASE_REF]).output().unwrap();
+    assert!(output.status.success(), "create base branch: {output:?}");
+    let env = ratchet::GateEnv::default();
+    let clean = ratchet::check_repo_with_env(repo, &path, &env);
+    assert_eq!(clean.code, 0, "E2: unchanged candidate must pass: {clean:?}");
+    reference["upward"][0]["method"] = json!("different method");
+    fs::write(&path, reference.to_string()).unwrap();
+    let bad = ratchet::check_repo_with_env(repo, &path, &env);
+    assert!(
+        bad.code == 1 && bad.stdout.contains("rule: baseline_growth"),
+        "E2: structurally valid candidate tampering must fail at reference comparison: {bad:?}"
+    );
+}
+
+#[test]
+fn live_gate_requires_bypass_fields_with_legacy_reference() {
+    let (dir, reference) = upward_fixture();
+    let repo = dir.path();
+    let path = repo.join("engine/arch/baseline.json");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, reference.to_string()).unwrap();
+    git_init_and_commit(repo, "reference predates R4");
+    let env = ratchet::GateEnv { base_ref: Some("HEAD".into()), ..Default::default() };
+    let bad = ratchet::check_repo_with_env(repo, &path, &env);
+    assert!(
+        bad.code == 2 && bad.stderr.contains("presentation_bypass") && bad.stderr.contains("research_bypass"),
+        "R4: a legacy reference cannot authorize a candidate with both classes missing: {bad:?}"
+    );
+    let mut candidate = reference;
+    candidate["presentation_bypass"] = json!([]);
+    candidate["research_bypass"] = json!([]);
+    fs::write(&path, candidate.to_string()).unwrap();
+    let clean = ratchet::check_repo_with_env(repo, &path, &env);
+    assert_eq!(clean.code, 0, "R4: an explicit empty candidate passes a legacy reference: {clean:?}");
+}
+
+#[test]
 fn gate_rejects_uncommitted_and_untracked_source() {
     let (dir, _) = upward_fixture();
     let repo = dir.path();
@@ -187,6 +239,24 @@ fn presentation_bypass_ratchet_refuses_growth_and_allows_protocol() {
         "R4: expected rule: presentation_bypass\nstdout:\n{}",
         bad.stdout
     );
+
+    fs::write(
+        repo.join("src/service/mod.rs"),
+        "pub mod client; pub mod protocol; pub mod server; pub use protocol::Forwarded;",
+    ).unwrap();
+    fs::write(
+        repo.join("src/service/protocol.rs"),
+        "pub use super::server::Server as Forwarded;",
+    ).unwrap();
+    for path in ["crate::service::protocol::Forwarded", "crate::service::Forwarded"] {
+        fs::write(repo.join("src/desktop/mod.rs"), format!("use {path};")).unwrap();
+        git_init_and_commit(repo, "server item re-exported through the protocol");
+        let bad = ratchet::check_repo(repo, &bp, &ratchet::CheckOptions::default());
+        assert!(
+            bad.code == 1 && bad.stdout.contains("rule: presentation_bypass"),
+            "R4: {path} must use its defining server file: {bad:?}"
+        );
+    }
 }
 
 #[test]
@@ -235,9 +305,9 @@ fn research_bypass_ratchet_refuses_growth_and_exempts_compose_and_workshop_proto
         },
         "layers": [
             {"layer": 0, "name": "base", "modules": ["base", "seams"]},
-            {"layer": 1, "name": "workshop", "modules": ["workshop"]},
-            {"layer": 2, "name": "research", "modules": ["paper", "research_program"]},
-            {"layer": 3, "name": "cli", "modules": ["cli"]}
+            {"layer": 6, "name": "research", "modules": ["paper", "research_program"]},
+            {"layer": 7, "name": "orchestration", "modules": ["workshop"]},
+            {"layer": 10, "name": "cli", "modules": ["cli"]}
         ],
         "upward": [],
         "fan_out_targets": {
@@ -284,6 +354,53 @@ fn research_bypass_ratchet_refuses_growth_and_exempts_compose_and_workshop_proto
         "R4: expected rule: research_bypass\nstdout:\n{}",
         bad.stdout
     );
+    assert!(bad.stdout.contains("rule: upward_edge"), "R4: workshop host stays at layer 7");
+}
+
+#[test]
+fn r4_final_fan_out_treats_workshop_protocol_as_layer_zero() {
+    let dir = common::temp();
+    let repo = dir.path();
+    fs::create_dir_all(repo.join("src/workshop")).unwrap();
+    for (path, source) in [
+        ("lib.rs", "pub mod base; pub mod seams; pub mod paper; pub mod workshop;"),
+        ("base.rs", "pub struct Id;"),
+        ("seams.rs", "pub struct Port;"),
+        ("paper.rs", "use crate::{base::Id, seams::Port, workshop::Manifest};"),
+        ("workshop/mod.rs", "pub mod manifest; pub mod host; pub use manifest::Manifest;"),
+        ("workshop/manifest.rs", "pub struct Manifest; pub use super::host::*;"),
+        ("workshop/host.rs", "pub struct Host;"),
+    ] {
+        fs::write(repo.join("src").join(path), source).unwrap();
+    }
+    let bp = repo.join("baseline.json");
+    fs::write(&bp, json!({
+        "version": 1,
+        "commit": "1111111111111111111111111111111111111111",
+        "cycles": [], "sccs": [], "domain_edges": [], "big_files": [], "fan_out": {},
+        "layers": [
+            {"layer": 0, "name": "base", "modules": ["base", "seams"]},
+            {"layer": 6, "name": "research", "modules": ["paper"]},
+            {"layer": 7, "name": "orchestration", "modules": ["workshop"]}
+        ],
+        "upward": [],
+        "fan_out_targets": {"base": [], "seams": [], "paper": ["base", "seams"], "workshop": []},
+        "presentation_bypass": [], "research_bypass": []
+    }).to_string()).unwrap();
+    git_init_and_commit(repo, "use layer zero workshop protocol at the final fan-out limit");
+    let options = ratchet::CheckOptions { final_check: true, ..Default::default() };
+    let clean = ratchet::check_repo(repo, &bp, &options);
+    assert_eq!(clean.code, 0, "R4 final: protocol must fit the lowered fan-out target: {clean:?}");
+
+    fs::write(repo.join("src/paper.rs"), "use crate::{base::Id, seams::Port, workshop::Manifest, workshop::manifest::Host};").unwrap();
+    git_init_and_commit(repo, "mix a protocol type with a host type re-exported through the protocol");
+    let bad = ratchet::check_repo(repo, &bp, &options);
+    for rule in ["upward_edge", "research_bypass", "fan_out_target"] {
+        assert!(
+            bad.code == 1 && bad.stdout.contains(&format!("rule: {rule}\n")),
+            "R4 final: mixed protocol/host use must trigger {rule}: {bad:?}"
+        );
+    }
 }
 
 #[test]
@@ -421,29 +538,29 @@ fn potato_bypass_reference_only_shrinks_and_final_requires_empty() {
 #[test]
 fn owner_files_shrinking_dropping_narrowing_and_uncovered_refused() {
     let old_with_of = json!({
-        "from": "a",
-        "to": "b",
+        "from": "lower",
+        "to": "upper",
         "owners": ["owner-a"],
-        "owner_files": {"owner-a": ["src/a/first.rs", "src/a/second.rs"]},
+        "owner_files": {"owner-a": ["src/lower/first.rs", "src/lower/second.rs"]},
         "method": "seam trait",
         "break_side": "from"
     });
     let shrunk = json!({
-        "from": "a",
-        "to": "b",
+        "from": "lower",
+        "to": "upper",
         "owners": ["owner-a", "owner-b"],
-        "owner_files": {"owner-a": ["src/a/first.rs"], "owner-b": ["src/a/second.rs"]},
+        "owner_files": {"owner-a": ["src/lower/first.rs"], "owner-b": ["src/lower/second.rs"]},
         "method": "seam trait",
         "break_side": "from"
     });
-    let active = BTreeSet::from(["src/a/first.rs".to_owned(), "src/a/second.rs".to_owned()]);
+    let active = BTreeSet::from(["src/lower/first.rs".to_owned(), "src/lower/second.rs".to_owned()]);
     assert_eq!(
         ratchet::tightening_problem(&old_with_of, &shrunk, Some(&active)),
         Some("ruled owner files may only be extended")
     );
     let dropped = json!({
-        "from": "a",
-        "to": "b",
+        "from": "lower",
+        "to": "upper",
         "owners": ["owner-a"],
         "method": "seam trait",
         "break_side": "from"
@@ -453,8 +570,8 @@ fn owner_files_shrinking_dropping_narrowing_and_uncovered_refused() {
         Some("ruled owner files may only be extended")
     );
     let old_unpartitioned = json!({
-        "from": "a",
-        "to": "b",
+        "from": "lower",
+        "to": "upper",
         "owners": ["owner-a"],
         "method": "seam trait",
         "break_side": "from"
@@ -464,10 +581,10 @@ fn owner_files_shrinking_dropping_narrowing_and_uncovered_refused() {
         Some("ruled owner files cannot narrow an unpartitioned owner")
     );
     let uncovered = json!({
-        "from": "a",
-        "to": "b",
+        "from": "lower",
+        "to": "upper",
         "owners": ["owner-a"],
-        "owner_files": {"owner-a": ["src/a/first.rs"]},
+        "owner_files": {"owner-a": ["src/lower/first.rs"]},
         "method": "seam trait",
         "break_side": "from"
     });
@@ -475,6 +592,38 @@ fn owner_files_shrinking_dropping_narrowing_and_uncovered_refused() {
         ratchet::tightening_problem(&old_unpartitioned, &uncovered, Some(&active)),
         Some("owner_files must cover all measured importer files")
     );
+
+    let (dir, mut baseline) = upward_fixture();
+    let repo = dir.path();
+    fs::write(repo.join("src/lower/mod.rs"), "mod first; mod second;").unwrap();
+    for file in ["src/lower/first.rs", "src/lower/second.rs"] {
+        fs::write(repo.join(file), "use crate::upper::Item;").unwrap();
+    }
+    git_init_and_commit(repo, "measure both upward importers");
+    baseline["presentation_bypass"] = json!([]);
+    baseline["research_bypass"] = json!([]);
+    let check_reference = |before, after, case| {
+        let mut reference = baseline.clone();
+        reference["upward"] = json!([before]);
+        let mut candidate = baseline.clone();
+        candidate["upward"] = json!([after]);
+        let path = repo.join("baseline.json");
+        let reference_path = repo.join("reference.json");
+        fs::write(&path, candidate.to_string()).unwrap();
+        fs::write(&reference_path, reference.to_string()).unwrap();
+        let env = ratchet::GateEnv {
+            baseline_override: Some(reference_path.to_string_lossy().into_owned()),
+            ..Default::default()
+        };
+        let outcome = ratchet::check_repo_with_env(repo, &path, &env);
+        assert!(
+            outcome.code == 1 && outcome.stdout.contains("rule: baseline_growth"),
+            "owner_files: reference comparison must refuse {case}: {outcome:?}"
+        );
+    };
+    check_reference(old_with_of.clone(), shrunk.clone(), "shrinkage");
+    check_reference(old_with_of, dropped, "removal");
+    check_reference(old_unpartitioned, shrunk, "narrowing an unpartitioned owner");
 
     let conflicting_overlap = json!({
         "presentation_bypass": [{

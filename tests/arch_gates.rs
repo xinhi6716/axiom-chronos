@@ -9,6 +9,8 @@ mod ratchet;
 mod ratchet_tests;
 #[path = "../tools/arch/r4_tests.rs"]
 mod r4_tests;
+#[path = "../tools/arch/parity_tests.rs"]
+mod parity_tests;
 
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -158,6 +160,8 @@ fn rust_tool_matches_measure_py_on_deddcbde() {
         "fan_out",
         "domain_edges",
         "pub_mods",
+        "ignored",
+        "private_service_background",
         "group_skips",
         "line_comments",
         "sccs",
@@ -594,27 +598,6 @@ fn ruled_metadata_has_no_unassigned_files() {
             );
         }
     }
-}
-
-#[test]
-fn candidate_baseline_edit_is_caught_without_integrator_variable() {
-    let repo = common::repo_root();
-    let (_, mut data) = baseline();
-    data["upward"][0]["owners"] = serde_json::json!(["nobody"]);
-    let dir = common::temp();
-    let tampered = dir.path().join("baseline.json");
-    fs::write(
-        &tampered,
-        serde_json::to_string_pretty(&data).expect("serialize"),
-    )
-    .expect("write tampered baseline");
-    let outcome = check(&repo, &tampered, &[], false);
-    assert_exit(&outcome, 1, "tampered baseline", "baseline_growth");
-    assert!(
-        outcome.stdout.contains("rule: baseline_growth"),
-        "E2: check() must catch a tampered candidate baseline against the selected reference\nstdout:\n{}",
-        outcome.stdout
-    );
 }
 
 #[test]
