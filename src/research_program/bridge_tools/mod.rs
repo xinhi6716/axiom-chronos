@@ -93,8 +93,8 @@ impl ResearchMember for ProgramMember<'_> {
                     std::time::Duration::from_secs(call.timeout_s),
                     stop,
                 ),
-                _ => council::ask_agy_reading(
-                    &self.setup.argon,
+                _ => council::ask_gemini_reading(
+                    self.setup,
                     &call.prompt,
                     self.cwd,
                     &self.readable(call),

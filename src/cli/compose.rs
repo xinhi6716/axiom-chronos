@@ -23,6 +23,7 @@ pub fn compose() {
         crate::orch::ext::install_lint(lint);
         crate::orch::ext::install_setup(orch_upper);
         crate::research_program::install_domain();
+        crate::council::install_gemini_transport(crate::paper::http::CurlTransport::gemini_json);
         crate::prose::install_command_factory(|program| crate::base::proc::cmd(program));
         crate::install_cli_evidence_gates();
         crate::laya::install_receipt_reader(|path| crate::storage::archive::read(path));

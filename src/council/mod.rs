@@ -34,7 +34,8 @@ use std::{
 };
 
 pub const ENV: &str = "AXIOM_ADVANCED_RESEARCH";
-pub const ARGON_MODEL: &str = "gemini-4-argon-high";
+pub const ARGON_MODEL: &str = "gemini-4-neon-xhigh";
+pub(crate) use member::gemini::install as install_gemini_transport;
 pub const DEFAULT_FABLE_CAP_USD: f64 = 5.0;
 pub const TOOL: &str = "mcp__plugin_chronos_bridge__council";
 pub const SYSTEM_PROMPT: &str = "Advanced research is on for this session: run the council bullet of the wish or research skill with the bridge `council` tool.";
@@ -232,6 +233,8 @@ pub struct Setup {
     pub argon_every_round: bool,
     pub fable: Res<Vec<String>>,
     pub argon: Res<Vec<String>>,
+    gemini_api: bool,
+    gemini_model: String,
     pub fable_cap_usd: f64,
     pub astra_token_cap: u64,
     pub argon_token_cap: u64,
@@ -245,6 +248,8 @@ impl Setup {
             argon_every_round: true,
             fable,
             argon,
+            gemini_api: false,
+            gemini_model: ARGON_MODEL.into(),
             fable_cap_usd: DEFAULT_FABLE_CAP_USD,
             astra_token_cap: 200_000,
             argon_token_cap: 400_000,
@@ -259,10 +264,21 @@ impl Setup {
             return Ok(None);
         }
         let budgets = Budgets::from_env()?;
-        let mut setup = Self::new(
-            commands::resolve("AXIOM_CLAUDE_CMD", "claude"),
-            commands::resolve("AXIOM_AGY_CMD", "agy"),
-        );
+        let use_api = match std::env::var(member::gemini::TRANSPORT_ENV).as_deref() {
+            Ok("agy") => false,
+            Ok("api") | Err(std::env::VarError::NotPresent) => true,
+            _ => return Err(Failure::new("config", "AXIOM_COUNCIL_GEMINI_TRANSPORT must be api or agy")),
+        };
+        let model = member::gemini::model_from_env()?;
+        let argon = if use_api {
+            Err(Failure::new("config", "personal agy is not enabled"))
+        } else {
+            eprintln!("{}", member::gemini::AGY_WARNING);
+            commands::resolve("AXIOM_AGY_CMD", "agy")
+        };
+        let mut setup = Self::new(commands::resolve("AXIOM_CLAUDE_CMD", "claude"), argon);
+        setup.gemini_api = use_api;
+        setup.gemini_model = model;
         setup.fable_cap_usd = budgets.fable_cap_usd;
         setup.astra_token_cap = budgets.astra_token_cap;
         setup.argon_token_cap = budgets.argon_token_cap;
@@ -274,6 +290,10 @@ impl Setup {
             None => settings::load(&base::axiom_home()?)?.argon_every_round,
         };
         Ok(Some(setup))
+    }
+
+    pub fn gemini_model(&self) -> &str {
+        &self.gemini_model
     }
 }
 
@@ -362,6 +382,37 @@ pub(crate) fn ask_agy_scoped(
         scope,
         data_home,
     }, schema_path)
+}
+
+pub(crate) fn ask_gemini_reading(
+    setup: &Setup,
+    prompt: &str,
+    cwd: &Path,
+    readable: &[PathBuf],
+    schema: &Value,
+    schema_path: &Path,
+    timeout: Duration,
+    stop: &AtomicBool,
+) -> CrossReply {
+    let model = setup.gemini_model();
+    let (mut scope, data_home) = match member_paths(cwd) {
+        Ok(paths) => paths,
+        Err(error) => return member_setup_error(model, error),
+    };
+    scope.files.extend(readable.iter().filter(|path| path.is_file()).cloned());
+    let ask = Ask {
+        prompt: prompt.to_owned(), cwd, readable: &[], schema, timeout, stop,
+        raw_path: None, scope: &scope, data_home: &data_home,
+    };
+    let answer = member::gemini::ask(setup, ask, schema_path, "");
+    CrossReply {
+        status: answer.status,
+        output: answer.output,
+        raw: answer.raw,
+        tokens: answer.tokens,
+        model: Some(model.to_owned()),
+        detail: answer.detail,
+    }
 }
 
 fn argon_reply(command: &Res<Vec<String>>, ask: Ask<'_>, schema_path: &Path) -> CrossReply {

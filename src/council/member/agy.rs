@@ -158,15 +158,6 @@ pub(in crate::council) fn ask_agy(
     schema_path: &Path,
     model: &str,
 ) -> Answer {
-    ask_with_leaves(command, ask, schema_path, model, "")
-}
-
-pub(in crate::council) fn ask_argon_with_leaves(command: &Res<Vec<String>>, ask: Ask, schema_path: &Path, leaves: &str) -> Answer {
-    ask_with_leaves(command, ask, schema_path, ARGON_MODEL, leaves)
-}
-
-fn ask_with_leaves(command: &Res<Vec<String>>, mut ask: Ask, schema_path: &Path, model: &str, leaves: &str) -> Answer {
-    ask.prompt.push_str(leaves);
     ask_agy_direct(command, ask, schema_path, model)
 }
 fn ask_agy_direct(command: &Res<Vec<String>>, ask: Ask, schema_path: &Path, model: &str) -> Answer {

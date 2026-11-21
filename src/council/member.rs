@@ -8,7 +8,8 @@ mod claude_call_tests;
 #[cfg(test)]
 mod reading_tests;
 
-pub(super) use agy::{ask_agy, ask_agy_stdin, ask_argon, ask_argon_with_leaves};
+pub(super) use agy::{ask_agy, ask_agy_stdin, ask_argon};
+pub(crate) mod gemini;
 pub(super) use claude::{ask_fable, ask_fable_model};
 pub use claude::{claude_call, MemberUsage};
 pub(crate) use claude::claude_call_scoped;
@@ -324,12 +325,6 @@ impl Meter {
     pub(super) fn charge_answer(&mut self, answer: &mut Answer, model: &str) {
         self.model = model.to_owned();
         let r = answer_receipt(answer, model);
-        if answer.tokens == 0
-            && r.get("input_tokens").and_then(Value::as_u64) == Some(0)
-            && r.get("output_tokens").and_then(Value::as_u64) == Some(0)
-        {
-            return;
-        }
         self.runs += 1;
         let input = r["input_tokens"].as_u64().unwrap_or(0);
         let cached = r["cached_input_tokens"].as_u64().unwrap_or(0).min(input);

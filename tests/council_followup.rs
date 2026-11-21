@@ -314,13 +314,18 @@ prompt = request["contents"][0]["parts"][0]["text"]
 assert "verify through curl" in prompt
 with pathlib.Path(os.environ["AXIOM_FIXTURE_CURL_TRACE"]).open("a", encoding="utf-8") as out:
     print(json.dumps({"model":sys.argv[-1], "api":True}), file=out)
-reply = {"candidates": [{"content": {"parts": [{"thought": True, "text": "internal"}, {"text": '{"stances":[]}'}]}, "finishReason": "STOP"}]}
+if "scenario forbidden" in prompt:
+    print(json.dumps({"error": {"message": fake_key}}) + "\nAXIOM_CURL_STATUS:403", end="")
+    sys.exit(0)
+reply = {"candidates": [{"content": {"parts": [{"thought": True, "text": "internal"}, {"text": '{"approved":true,"stances":[]}'}]}, "finishReason": "STOP"}]}
 if "scenario measured" in prompt:
     reply["usageMetadata"] = {"promptTokenCount": 17, "cachedContentTokenCount": 2,
                               "candidatesTokenCount": 5, "thoughtsTokenCount": 3}
 if "scenario overflow" in prompt:
     reply["usageMetadata"] = {"promptTokenCount": 17, "candidatesTokenCount": 2**64-1,
                               "thoughtsTokenCount": 1}
+if "scenario zero" in prompt:
+    reply["usageMetadata"] = {"promptTokenCount": 0, "candidatesTokenCount": 0}
 print(json.dumps(reply) + "\nAXIOM_CURL_STATUS:200", end="")
 "#).unwrap();
     std::env::set_var(council::ENV, "1");
@@ -337,7 +342,7 @@ print(json.dumps(reply) + "\nAXIOM_CURL_STATUS:200", end="")
     setup.round2_timeout = Duration::from_secs(10);
     let schema = temp.path().join("schema.json");
     fs::write(&schema, r#"{"type":"object","properties":{"changes":{"type":"array"}}}"#).unwrap();
-    for scenario in ["measured", "missing", "overflow"] {
+    for scenario in ["measured", "missing", "overflow", "zero", "forbidden"] {
         let cwd = temp.path().join(scenario);
         fs::create_dir(&cwd).unwrap();
         let plan = cwd.join("plan.json");
@@ -346,11 +351,14 @@ print(json.dumps(reply) + "\nAXIOM_CURL_STATUS:200", end="")
             brief: format!("verify through curl, scenario {scenario}"),
             cwd: cwd.clone(), plan_path: plan, schema_path: schema.clone(),
         };
+        let stop = AtomicBool::new(false);
+        let previous_calls = fs::read_to_string(&trace).map_or(0, |log| log.lines().count());
         let result = council::run(&setup, &request, &|_| CrossReply {
             status: Status::Ok, output: Some(json!({"stances":[]})), raw: None, tokens: 0,
             model: None, detail: None,
-        }, &AtomicBool::new(false));
-        assert!(result.is_ok() && trace.is_file(),
+        }, &stop);
+        let calls = fs::read_to_string(&trace).map_or(0, |log| log.lines().count()) - previous_calls;
+        assert!(result.is_ok() && calls > 0,
             "the composed default council must invoke the fake API curl: {result:?}");
         let saved = fs::read_to_string(cwd.join("council.json")).unwrap();
         assert!(!saved.contains("fixture-only-gemini-key"));
@@ -358,11 +366,21 @@ print(json.dumps(reply) + "\nAXIOM_CURL_STATUS:200", end="")
         let argon = saved["rounds"].as_array().unwrap().iter()
             .flat_map(|round| round["turns"].as_array().unwrap())
             .find(|turn| turn["member"] == "argon").unwrap();
+        if scenario == "forbidden" {
+            assert_eq!(argon["status"], "failed", "{argon}");
+            assert_eq!(argon["detail"], "Gemini API denied access (HTTP 403)");
+            assert_eq!(calls, 1, "the API must not retry HTTP 403");
+            assert!(stop.load(std::sync::atomic::Ordering::SeqCst));
+            continue;
+        }
         assert_eq!(argon["status"], "ok", "{scenario}: {argon}");
         if scenario == "measured" {
             assert_eq!(argon["input_tokens"], 17);
             assert_eq!(argon["cached_input_tokens"], 2);
             assert_eq!(argon["output_tokens"], 8, "API thinking is counted exactly once");
+        } else if scenario == "zero" {
+            assert_eq!(argon["input_tokens"], 0);
+            assert_eq!(argon["output_tokens"], 0, "reported zero remains known");
         } else {
             assert_eq!(argon.get("input_tokens"), Some(&serde_json::Value::Null), "{scenario}");
             assert_eq!(argon.get("usd"), Some(&serde_json::Value::Null), "{scenario}");

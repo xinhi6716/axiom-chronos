@@ -84,6 +84,7 @@ pub fn run_with_events(
     let private = evidence::private_seat_dirs(&request.cwd, &roots, &work);
     let leaves = packet::referenced(&request.brief, &roots, &home, &private)?;
     let mut identity = format!("{}\0{}\0{}", request.brief, sha256(&plan_bytes), setup.argon_every_round);
+    let argon_model = setup.gemini_model();
     if !leaves.content.is_empty() {
         identity.push_str(&sha256(leaves.content.as_bytes()));
     }
@@ -115,16 +116,16 @@ pub fn run_with_events(
     let argon_meter = std::sync::Mutex::new(Meter::open(&dir.join("council-argon-spend.json"), &sha256(request.brief.as_bytes()), setup.fable_cap_usd)?);
     let mut astra_meter = Meter::open(&dir.join("council-astra-spend.json"), &sha256(request.brief.as_bytes()), setup.fable_cap_usd)?;
     let call_argon = |ask: Ask| -> Answer {
-        let mut answer = member::ask_argon_with_leaves(&setup.argon, ask, &schema2_path, &leaves.content);
-        let receipt = member::turn_usage(&answer, ARGON_MODEL);
+        let mut answer = member::gemini::ask(setup, ask, &schema2_path, &leaves.content);
+        let receipt = member::turn_usage(&answer, argon_model);
         argon_meter
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .charge_answer(&mut answer, ARGON_MODEL);
+            .charge_answer(&mut answer, argon_model);
         let charged = (|| -> Res<()> {
             crate::usage::pools::charge(
                 &home,
-                ARGON_MODEL,
+                argon_model,
                 (!receipt.usage_unknown).then_some(answer.tokens),
                 receipt.usd,
                 "council",
@@ -153,7 +154,7 @@ pub fn run_with_events(
     let mut seats = [
         Seat::new("astra", "gpt-6-astra"),
         Seat::new("fable", FABLE_MODEL),
-        Seat::new("argon", ARGON_MODEL),
+        Seat::new("argon", argon_model),
     ];
     let mut claims = Vec::new();
     let mut dropped = 0;

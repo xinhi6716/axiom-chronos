@@ -212,7 +212,7 @@ pub fn council(b: &Bridge, a: &Value) -> Res<Value> {
                     b.home()?,
                     Role::CouncilMember,
                     "council",
-                    council::ARGON_MODEL,
+                    setup.gemini_model(),
                 )
             } else {
                 budgets::check(&store, Role::CouncilMember, "council")
