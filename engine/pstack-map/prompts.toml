@@ -75,9 +75,10 @@ module = "prompts"
 today = "absent"
 state = "mechanism"
 adds_change = true
-code = ["tests/pstack_mechanisms.rs::prompt_wording_tests", "engine/registry/gates.json"]
+code = ["tests/pstack_mechanisms.rs::new_prompt_wording_pins", "tests/pstack_mechanisms.rs::prompt_wording_tests", "engine/registry/gates.json"]
 tests = [
     { fn = "tests/pstack_mechanisms.rs::indirect_prompt_wording_assertions_are_refused", first = "beta1-red", platforms = ["windows"] },
+    { fn = "tests/pstack_mechanisms.rs::whole_test_tree_is_checked_for_prompt_wording", first = "beta1-red", platforms = ["windows"] },
     { fn = "tests/pstack_mechanisms.rs::no_new_prompt_text_only_assertions", first = "pre-existing", platforms = ["windows"] },
 ]
 

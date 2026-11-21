@@ -3,6 +3,15 @@ use serde_json::{json, Value};
 use std::{collections::BTreeSet, fs, path::Path};
 
 const ORCH: &str = "mcp__plugin_chronos_bridge__orch";
+const EXISTING_WORDING_TESTS: &[&str] = &[
+    "agent_window.rs::wish_skill_has_no_auto_compact_window",
+    "narrator.rs::wish_hands_the_digest_to_the_narrator",
+    "narrator.rs::wish_starts_narrator_and_closes_goal_in_parallel",
+    "wish_flow.rs::dispatcher_reports_the_digest_and_reviews_through_the_pack",
+    "wish_flow.rs::empty_memory_and_module_outcomes_are_forwarded",
+    "wish_flow.rs::fix_rounds_are_resolved_by_the_core",
+    "wish_flow.rs::the_core_reads_a_digest_not_the_reports_directory",
+];
 
 #[test]
 fn engine_install_ships_the_prompts_map() {
@@ -535,7 +544,7 @@ fn indirect_prompt_wording_assertions_are_refused() {
         fn line_count() { assert_eq!(WISH.lines().count(), 50); }
         #[test]
         fn tool_list() {
-            let tools: Vec<_> = WISH.lines().find_map(|line| line.strip_prefix("tools:")).unwrap().split(',').collect();
+            let tools = parse_tools(WISH);
             assert!(tools.contains(&"Read"));
         }
         #[test]
@@ -560,23 +569,30 @@ fn indirect_prompt_wording_assertions_are_refused() {
 }
 
 fn prompt_wording_tests(source: &str, registry: &Value) -> Vec<String> {
-    use syn::{visit::Visit, Item};
-
     let registered: Vec<_> = prompt_cap_rows(registry)
         .flat_map(|row| row["scope"].as_array().expect("prompt_cap scope"))
         .map(|entry| entry.as_str().expect("prompt_cap path"))
         .collect();
     let source = syn::parse_file(source).expect("Rust test source");
-    let mut bindings = BTreeSet::new();
-    for item in &source.items {
+    wording_tests_in(&source.items, &registered, BTreeSet::new())
+}
+
+fn wording_tests_in(
+    items: &[syn::Item],
+    paths: &[&str],
+    mut bindings: BTreeSet<String>,
+) -> Vec<String> {
+    use syn::{visit::Visit, Item};
+
+    for item in items {
         if let Item::Use(item) = item {
             collect_assets_imports(&item.tree, false, &mut bindings);
         }
     }
     loop {
         let before = bindings.len();
-        for item in &source.items {
-            let mut refs = PromptRefs::new(&registered, &bindings);
+        for item in items {
+            let mut refs = PromptRefs::new(paths, &bindings);
             let name = match item {
                 Item::Const(item) => {
                     refs.visit_expr(&item.expr);
@@ -604,25 +620,35 @@ fn prompt_wording_tests(source: &str, registry: &Value) -> Vec<String> {
         }
     }
 
-    source
-        .items
-        .iter()
-        .filter_map(|item| {
-            let Item::Fn(test) = item else { return None };
-            if !test.attrs.iter().any(|attr| attr.path().is_ident("test")) {
-                return None;
+    let mut pins = Vec::new();
+    for item in items {
+        match item {
+            Item::Fn(test) if test.attrs.iter().any(|attr| attr.path().is_ident("test")) => {
+                let mut assertions = PromptAssertions {
+                    paths,
+                    bindings: bindings.clone(),
+                    predicates: BTreeSet::new(),
+                    prose: false,
+                    other: false,
+                };
+                assertions.visit_block(&test.block);
+                if assertions.prose && !assertions.other {
+                    pins.push(test.sig.ident.to_string());
+                }
             }
-            let mut assertions = PromptAssertions {
-                paths: &registered,
-                bindings: bindings.clone(),
-                predicates: BTreeSet::new(),
-                prose: false,
-                other: false,
-            };
-            assertions.visit_block(&test.block);
-            (assertions.prose && !assertions.other).then(|| test.sig.ident.to_string())
-        })
-        .collect()
+            Item::Mod(module) => {
+                if let Some((_, items)) = &module.content {
+                    pins.extend(
+                        wording_tests_in(items, paths, bindings.clone())
+                            .into_iter()
+                            .map(|test| format!("{}::{test}", module.ident)),
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+    pins
 }
 
 fn returns_text(output: &syn::ReturnType) -> bool {
@@ -702,10 +728,7 @@ impl<'ast> syn::visit::Visit<'ast> for PromptRefs<'_> {
     }
 
     fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
-        if !matches!(
-            call.method.to_string().as_str(),
-            "len" | "lines" | "split" | "splitn" | "split_once" | "split_whitespace" | "as_bytes"
-        ) {
+        if call.method != "len" {
             self.visit_expr(&call.receiver);
         }
     }
@@ -745,7 +768,9 @@ impl PromptAssertions<'_> {
             Expr::Paren(expr) => self.wording(&expr.expr),
             Expr::Group(expr) => self.wording(&expr.expr),
             Expr::Unary(expr) if matches!(expr.op, UnOp::Not(_)) => self.wording(&expr.expr),
-            Expr::Binary(expr) if matches!(expr.op, BinOp::Eq(_) | BinOp::Ne(_)) => {
+            Expr::Binary(expr)
+                if matches!(expr.op, BinOp::Eq(_) | BinOp::Ne(_) | BinOp::Lt(_) | BinOp::Le(_) | BinOp::Gt(_) | BinOp::Ge(_)) =>
+            {
                 self.wording_comparison(&expr.left, &expr.right)
             }
             Expr::Binary(expr) if matches!(expr.op, BinOp::And(_) | BinOp::Or(_)) => {
@@ -773,7 +798,10 @@ impl PromptAssertions<'_> {
 
     fn wording_comparison(&self, left: &syn::Expr, right: &syn::Expr) -> bool {
         let literal = |expr: &syn::Expr| matches!(expr, syn::Expr::Lit(lit) if matches!(lit.lit, syn::Lit::Str(_)));
-        (self.prompt_ref(left) && literal(right)) || (self.prompt_ref(right) && literal(left))
+        self.wording(left)
+            || self.wording(right)
+            || (self.prompt_ref(left) && literal(right))
+            || (self.prompt_ref(right) && literal(left))
     }
 }
 
@@ -850,24 +878,33 @@ fn no_new_prompt_text_only_assertions() {
     let plugin = axiom::engine::plugin_dir(home.path()).unwrap();
     let registry = installed_registry(&plugin);
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
-    let pins = prompt_wording_pins(&root, &registry);
+    let pins = new_prompt_wording_pins(&root, &registry);
     assert!(pins.is_empty(), "test tree pins prompt wording in {pins:?}");
 }
 
-fn prompt_wording_pins(root: &Path, registry: &Value) -> BTreeSet<String> {
+fn new_prompt_wording_pins(root: &Path, registry: &Value) -> BTreeSet<String> {
     let mut pins = BTreeSet::new();
-    for suite in [
-        "engine_text.rs",
-        "phase11_prompts.rs",
-        "phase7_prompts.rs",
-        "prompt_size.rs",
-        "hook.rs",
-        "pstack_mechanisms.rs",
-    ] {
-        if root.join(suite).exists() {
-            let source = fs::read_to_string(root.join(suite)).unwrap();
-            pins.extend(prompt_wording_tests(&source, registry).into_iter().map(|test| format!("{suite}::{test}")));
+    let mut directories = vec![root.to_path_buf()];
+    while let Some(dir) = directories.pop() {
+        for entry in fs::read_dir(&dir).unwrap_or_else(|e| panic!("read {}: {e}", dir.display())) {
+            let entry = entry.unwrap();
+            let path = entry.path();
+            if entry.file_type().unwrap().is_dir() {
+                directories.push(path);
+            } else if path.extension().is_some_and(|suffix| suffix == "rs") {
+                let source = fs::read_to_string(&path)
+                    .unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+                let suite = path.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/");
+                pins.extend(
+                    prompt_wording_tests(&source, registry)
+                        .into_iter()
+                        .map(|test| format!("{suite}::{test}")),
+                );
+            }
         }
+    }
+    for existing in EXISTING_WORDING_TESTS {
+        pins.remove(*existing);
     }
     pins
 }
@@ -883,11 +920,17 @@ fn whole_test_tree_is_checked_for_prompt_wording() {
         fn pin() { assert!(include_str!("../../engine/DISPATCH.md").contains("pinned words")); }
     "#;
     fs::write(root.join("outside_accept.rs"), source).unwrap();
-    fs::write(root.join("support/nested.rs"), source).unwrap();
+    fs::write(root.join("support/nested.rs"), format!("mod checks {{ {source} }}")).unwrap();
     fs::write(root.join("support/fixture.txt"), source).unwrap();
+    let existing = source.replace("fn pin()", "fn empty_memory_and_module_outcomes_are_forwarded()");
+    fs::write(root.join("wish_flow.rs"), format!("{existing}\n{source}")).unwrap();
     assert_eq!(
-        prompt_wording_pins(&root, &installed_registry(&plugin)),
-        BTreeSet::from(["outside_accept.rs::pin".into(), "support/nested.rs::pin".into()]),
+        new_prompt_wording_pins(&root, &installed_registry(&plugin)),
+        BTreeSet::from([
+            "outside_accept.rs::pin".into(),
+            "support/nested.rs::checks::pin".into(),
+            "wish_flow.rs::pin".into(),
+        ]),
         "must discover Rust wording pins outside the ACCEPT binaries, including nested paths"
     );
 }
