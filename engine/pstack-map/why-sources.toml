@@ -4,10 +4,11 @@ module = "why-sources"
 state = "planned"
 release = "3.1"
 ruling = "PB-51"
-code = ["engine/pstack/sources.toml","src/engine/adjudicator.rs"]
+code = ["engine/pstack/sources.toml", "src/engine/adjudicator.rs"]
 tests = [
   { fn = "tests/adjudicator.rs::thin_trail_starts_one_investigator_per_available_source", first = "beta1-red" },
   { fn = "tests/adjudicator.rs::unavailable_source_recorded_skipped_with_reason", first = "beta1-red" },
   { fn = "tests/adjudicator.rs::null_source_result_recorded", first = "beta1-red" },
   { fn = "tests/pstack_skills.rs::source_roster_installed_with_probes", first = "beta1-red" },
 ]
+remaining = "Thin trails record Git and authenticated GitHub investigations, with null and skipped results. Wire the configured project MCP source adapter."

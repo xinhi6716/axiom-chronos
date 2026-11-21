@@ -5,6 +5,10 @@ today = "partial"
 state = "planned"
 owner = "pstack-gates + core-session"
 remaining = "Default metered fix-rounds adjudication is implemented. Wire stuck dispatch and verify restart of the decision materialization."
+code = ["src/hook/mod.rs", "src/goal/mod.rs", "src/orch/store.rs", "src/engine/policy.rs"]
+tests = [
+  { fn = "tests/adjudicator.rs::fix_rounds_invokes_adjudicator_by_default", first = "beta1-red" },
+]
 
 [[entry]]
 id = "PL-088"
@@ -13,22 +17,10 @@ today = "partial"
 state = "planned"
 owner = "pstack-gates + core-session"
 remaining = "Exercise the blocked-close refusal through the goal entry while an automatic path exists."
-
-[[entry]]
-id = "PM-08"
-module = "pstack-gates"
-today = "partial"
-state = "planned"
-owner = "council + pstack-gates"
-remaining = "Invoke the gated interrogate path for contested cases."
-
-[[entry]]
-id = "PM-18"
-module = "pstack-gates"
-today = "partial"
-state = "planned"
-owner = "registry + pstack-gates"
-remaining = "Record eligible rejected patterns from the production triage path."
+code = ["src/hook/mod.rs", "src/engine/policy.rs"]
+tests = [
+  { fn = "tests/adjudicator.rs::fix_rounds_invokes_adjudicator_by_default", first = "beta1-red" },
+]
 
 [[entry]]
 id = "PM-29"
@@ -37,6 +29,11 @@ today = "partial"
 state = "planned"
 owner = "pstack-gates + accept-gate"
 remaining = "Prove configured author and reviewer family separation at the composed entry points."
+code = ["src/orch/evidence.rs", "src/review/mod.rs"]
+tests = [
+  { fn = "tests/review_hook.rs::same_family_reviewer_is_not_recorded", first = "beta1-red" },
+  { fn = "tests/finding_verification.rs::verifier_same_family_as_reviewer_refused", first = "beta1-red" },
+]
 
 [[entry]]
 id = "PM-40"
@@ -45,38 +42,10 @@ today = "partial"
 state = "planned"
 owner = "pstack-gates + registry"
 remaining = "Join eligible rejection observations into the persistent candidate and strong-pattern triage."
-
-[[entry]]
-id = "PM-43"
-module = "pstack-gates"
-today = "partial"
-state = "planned"
-owner = "registry + pstack-gates"
-remaining = "Verify every ask-by-default class through the composed review triage."
-
-[[entry]]
-id = "PL-007"
-module = "pstack-gates"
-today = "partial"
-state = "planned"
-owner = "registry + pstack-gates"
-remaining = "Fix-round waivers use co-core by default. Connect terminal automatic paths to the goal predicate."
-
-[[entry]]
-id = "PL-011"
-module = "pstack-gates"
-today = "partial"
-state = "planned"
-owner = "accept-gate + pstack-gates"
-remaining = "Wire the required pre-close independent verification."
-
-[[entry]]
-id = "PL-013"
-module = "pstack-gates"
-today = "partial"
-state = "planned"
-owner = "registry + pstack-gates"
-remaining = "Exercise co-core countersigning from the root-layer entry."
+code = ["src/engine/finding_verification.rs"]
+tests = [
+  { fn = "tests/gate_registry.rs::recurring_rejected_pattern_preclassifies_dismiss", first = "beta1-red" },
+]
 
 [[entry]]
 id = "PL-025"
@@ -85,6 +54,10 @@ today = "partial"
 state = "planned"
 owner = "pstack-gates"
 remaining = "Protected findings enter adjudication. Verify all protected classes and retries from the production review path."
+code = ["src/engine/finding_verification.rs", "src/orch/lifecycle.rs", "src/codex/routing.rs"]
+tests = [
+  { fn = "tests/finding_verification.rs::security_finding_not_auto_rejected", first = "beta1-red" },
+]
 
 [[entry]]
 id = "PL-028"
@@ -93,22 +66,10 @@ today = "partial"
 state = "planned"
 owner = "pstack-gates + prompts"
 remaining = "The fix-rounds waiver requires an in-root artifact. Prove the corresponding bug-fix plan gate."
-
-[[entry]]
-id = "PL-157"
-module = "pstack-gates"
-today = "partial"
-state = "planned"
-owner = "playbook-router + pstack-gates"
-remaining = "Connect the selected playbook to all required review lanes."
-
-[[entry]]
-id = "PR-08"
-module = "pstack-gates"
-today = "partial"
-state = "planned"
-owner = "briefs + pstack-gates"
-remaining = "Carry the root-cause requirement into the composed fix workflow."
+code = ["src/engine/adjudicator.rs"]
+tests = [
+  { fn = "tests/adjudicator.rs::root_cause_ruling_without_artifact_refused", first = "beta1-red" },
+]
 
 [[entry]]
 id = "SK-12"
@@ -117,6 +78,10 @@ today = "partial"
 state = "planned"
 owner = "pstack-gates"
 remaining = "Fix-round adjudication records Git line history and authenticated PR discussions. Feed prior-failure and rearchitecture entries through the same trail."
+code = ["src/engine/adjudicator.rs"]
+tests = [
+  { fn = "tests/adjudicator.rs::why_ruling_without_record_trail_refused", first = "beta1-red" },
+]
 
 [[entry]]
 id = "SK-13"
@@ -125,6 +90,11 @@ today = "partial"
 state = "planned"
 owner = "pstack-gates + prose-lint"
 remaining = "Adjudicator, verifier and co-core validate direct citations. Preserve the tiers and evidence in investigation and reporting."
+code = ["src/memory/lint.rs", "src/council/converge.rs", "src/engine/finding_verification.rs"]
+tests = [
+  { fn = "tests/adjudicator.rs::direct_claim_without_resolving_quote_refused", first = "beta1-red" },
+  { fn = "tests/prose_lint.rs::narrator_preserves_confidence_tier", first = "beta1-red" },
+]
 
 [[entry]]
 id = "SK-18"
@@ -133,6 +103,10 @@ today = "partial"
 state = "planned"
 owner = "pstack-gates + engine-integration"
 remaining = "Wire interrogate before review passes and verify complete multi-adversary provenance and grouping."
+code = ["src/engine/finding_verification.rs", "src/engine/policy.rs"]
+tests = [
+  { fn = "tests/interrogate.rs::finding_without_command_dropped", first = "beta1-red" },
+]
 
 [[entry]]
 id = "SK-23"
@@ -141,14 +115,11 @@ today = "partial"
 state = "planned"
 owner = "pstack-gates + accept-gate"
 remaining = "The audit binds to decisions, events and receipts and recovers missing waivers. Invoke it at the durable goal-close entry."
-
-[[entry]]
-id = "SK-26"
-module = "pstack-gates"
-today = "partial"
-state = "planned"
-owner = "pstack-gates"
-remaining = "Keep planned under AM-2026-11-21-18."
+code = ["src/engine/dual_core.rs", "src/engine/policy.rs"]
+tests = [
+  { fn = "tests/interrogate.rs::close_audit_adds_rows_for_unlogged_waivers", first = "beta1-red" },
+  { fn = "tests/accept_gate.rs::report_requires_attention_with_other_family_reviewer", first = "beta1-red" },
+]
 
 [[entry]]
 id = "SK-39"
@@ -157,14 +128,8 @@ today = "partial"
 state = "planned"
 owner = "pstack-gates + engine-integration"
 remaining = "Persisted settings and advisory effort adjustment exist. Connect provider detection, setup migration notices and role launchers."
-
-[[entry]]
-id = "SK-56"
-module = "pstack-gates"
-today = "partial"
-state = "planned"
-owner = "pstack-gates + pstack-skills"
-remaining = "Thin trails record Git and authenticated GitHub investigations, with null and skipped results. Wire the configured project MCP source adapter."
+code = ["src/engine/policy.rs::save_global_models"]
+tests = [{ fn = "tests/models_policy.rs::panel_role_lists_validate_and_write_idempotently", first = "beta1-red" }]
 
 [[entry]]
 id = "SK-57"
@@ -173,6 +138,11 @@ today = "partial"
 state = "planned"
 owner = "pstack-gates + prose-lint"
 remaining = "Prove preservation of unknown search evidence through narration and other readers."
+code = ["src/memory/lint.rs", "src/engine/finding_verification.rs", "src/council/converge.rs"]
+tests = [
+  { fn = "tests/adjudicator.rs::unknown_claim_without_searched_refused", first = "beta1-red" },
+  { fn = "tests/prose_lint.rs::confidence_word_without_citation_flagged", first = "beta1-red" },
+]
 
 [[entry]]
 id = "SK-58"
@@ -181,6 +151,10 @@ today = "partial"
 state = "planned"
 owner = "pstack-gates"
 remaining = "Fix-round adjudication verifies cited PR text and records an unanswered response after a rejected retry. Connect the other why entry points."
+code = ["src/engine/adjudicator.rs"]
+tests = [
+  { fn = "tests/adjudicator.rs::why_answer_quote_not_in_trail_refused", first = "beta1-red" },
+]
 
 [[entry]]
 id = "AG-01"
@@ -189,6 +163,11 @@ today = "partial"
 state = "planned"
 owner = "pstack-gates + pstack-skills"
 remaining = "The Rust lane checks structured rows and in-scope encoding proposals. Connect the verified deletion diff, counters and fix handoff."
+code = ["src/engine/mod.rs", "src/engine/finding_verification.rs", "src/engine/approvals.rs"]
+tests = [
+  { fn = "tests/pstack_skills.rs::comment_sicko_role_installed", first = "beta1-red" },
+  { fn = "tests/interrogate.rs::comment_lane_runs_read_only_and_flags_become_findings", first = "beta1-red" },
+]
 
 [[entry]]
 id = "GD-27"
@@ -197,6 +176,10 @@ today = "partial"
 state = "planned"
 owner = "pstack-gates + briefs"
 remaining = "Proof validation is installed in verify_review. Produce proof fields from the real reviewer and prove a confirmed failing command through both call sites."
+code = ["src/engine/finding_verification.rs"]
+tests = [
+  { fn = "tests/finding_verification.rs::confirmed_finding_without_failing_rerun_is_dropped", first = "beta1-red" },
+]
 
 [[entry]]
 id = "GD-43"
@@ -205,6 +188,8 @@ today = "partial"
 state = "planned"
 owner = "pstack-gates + pstack-skills"
 remaining = "The typed lane request routes added comments to a fresh reviewer and requires an in-scope encoding. Wire the composed review entry."
+code = ["src/engine/lanes.rs::validate_comment_finding"]
+tests = [{ fn = "tests/interrogate.rs::unit_adding_comments_gets_comment_review", first = "beta1-red" }]
 
 [[entry]]
 id = "GD-63"
@@ -213,14 +198,8 @@ today = "partial"
 state = "planned"
 owner = "pstack-gates + accept-gate"
 remaining = "Write and display the row-linked audit at the real close entry."
-
-[[entry]]
-id = "GD-85"
-module = "pstack-gates"
-today = "partial"
-state = "planned"
-owner = "pstack-gates + design-arms"
-remaining = "Interrogate resolves and counts inherited seats, and judges skip aliases. Wire core-stage alias omission and the other panel consumers."
+code = ["src/orch/report.rs::digest"]
+tests = [{ fn = "tests/accept_gate.rs::close_report_has_attention_items_with_row_pointers", first = "beta1-red" }]
 
 [[entry]]
 id = "PK-02"
@@ -229,6 +208,10 @@ today = "partial"
 state = "planned"
 owner = "pstack-gates + ro-sandbox"
 remaining = "Wire the production review and close entries and require strict confinement at launch. Confined Codex and Claude seats, sandbox refusal and a matching failure rerun have local coverage."
+code = ["src/bridge/server.rs", "src/codex/run.rs", "src/orch/lifecycle.rs"]
+tests = [
+  { fn = "tests/interrogate.rs::read_only_lane_that_changes_tree_fails", first = "beta1-red" },
+]
 
 [[entry]]
 id = "PK-04"
@@ -238,6 +221,6 @@ state = "deviation"
 adds_change = true
 code = ["src/engine/policy.rs::save_global_models"]
 tests = [
-  { fn = "tests/models_policy.rs::setup_never_writes_claude_rules_or_agents_md", first = "4595bea6", platforms = ["windows", "linux"] },
+  { fn = "tests/models_policy.rs::setup_never_writes_claude_rules_or_agents_md", first = "beta1-red", red_commit = "4595bea6", platforms = ["windows", "linux"] },
 ]
 deviation = { ruling = "R13", reason = "Use the existing versioned Chronos model settings writer, preserving Claude and project instruction files.", evidence = ["tests/models_policy.rs::setup_never_writes_claude_rules_or_agents_md"] }

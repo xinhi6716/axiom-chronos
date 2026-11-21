@@ -227,7 +227,11 @@ today = "partial"
 state = "planned"
 adds_change = true
 code = ["src/orch/premise.rs"]
-tests = [{ fn = "tests/fix_units.rs::fix_brief_without_root_cause_refused", first = "beta1-red" }]
+tests = [
+  { fn = "tests/fix_units.rs::fix_brief_without_root_cause_refused", first = "beta1-red" },
+]
+owner = "briefs + pstack-gates"
+remaining = "Carry the root-cause requirement into the composed fix workflow."
 
 [[entry]]
 id = "PR-09"

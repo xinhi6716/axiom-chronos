@@ -185,7 +185,7 @@ today = "partial"
 state = "planned"
 adds_change = true
 owner = "pstack-gates + design-arms"
-remaining = "Persist aliases and pool settings through the authoritative model policy. Arena records resolved runner aliases and excludes aliases from judging."
+remaining = "Persist aliases and pool settings through the authoritative model policy. Arena records resolved runner aliases and excludes aliases from judging. Interrogate resolves and counts inherited seats, and judges skip aliases. Wire core-stage alias omission and the other panel consumers."
 code = ["src/engine/arena.rs"]
 tests = [
   { fn = "tests/design_arms.rs::alias_seat_never_judges", first = "beta1-red", platforms = ["windows", "linux"] },

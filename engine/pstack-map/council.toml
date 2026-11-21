@@ -6,7 +6,11 @@ today = "partial"
 state = "planned"
 adds_change = true
 code = ["src/bridge/tools.rs", "src/engine/dual_core.rs"]
-tests = [{ fn = "tests/dual_core.rs::module_map_decision_runs_co_core_by_default", first = "beta1-red" }]
+tests = [
+  { fn = "tests/dual_core.rs::module_map_decision_runs_co_core_by_default", first = "beta1-red" },
+]
+owner = "council + pstack-gates"
+remaining = "Invoke the gated interrogate path for contested cases."
 
 [[entry]]
 id = "PR-06"
@@ -19,21 +23,7 @@ adds_change = true
 code = ["engine/research/audit.schema.json", "src/research_program/plan_schema.rs", "src/research_program/adjudication.rs", "src/research_program/runner.rs"]
 tests = [
   { fn = "tests/plan_schema.rs::change_without_user_or_justification_refused", first = "beta1-red" },
-  { fn = "tests/council_followup.rs::research_regressions::a_narrowed_complexity_ruling_cannot_publish_the_original_change", first = "d353968a" },
-]
-
-[[entry]]
-id = "SK-14"
-# Council validates the fresh audit. Core-session, orch-core and scheduler own the
-# shipped core packet, setup baseline receipt, inconclusive close and ready-unit ordering.
-module = "council"
-today = "partial"
-state = "planned"
-adds_change = true
-code = ["engine/research/audit.schema.json", "src/research_program/plan_schema.rs"]
-tests = [
-  { fn = "tests/plan_schema.rs::plan_without_done_predicate_rejected", first = "beta1-red" },
-  { fn = "tests/plan_schema.rs::change_without_baseline_rejected", first = "beta1-red" },
+  { fn = "tests/council_followup.rs::research_regressions::a_narrowed_complexity_ruling_cannot_publish_the_original_change", first = "beta1-red", red_commit = "d353968a" },
 ]
 
 [[entry]]
@@ -97,7 +87,7 @@ code = ["src/research_program/plan_schema.rs", "src/research_program/location_hi
 # location_history::tests::attaches_each_named_pull_request_discussion_once covers PR references.
 tests = [
   { fn = "tests/plan_schema.rs::change_evidence_must_cite_commit_pr_memory_or_no_record", first = "beta1-red" },
-  { fn = "tests/council_followup.rs::research_regressions::new_draft_locations_reach_history_from_a_git_subdirectory", first = "d353968a" },
+  { fn = "tests/council_followup.rs::research_regressions::new_draft_locations_reach_history_from_a_git_subdirectory", first = "beta1-red", red_commit = "d353968a" },
 ]
 
 [[entry]]
