@@ -5,7 +5,8 @@ use super::status::decode;
 pub(super) fn selected_store(state: &crate::desktop::model::AppState) -> Option<PathBuf> {
     let run = state.run()?;
     let wish = state.ux.wish_ids.get(&run.session)?;
-    wish_store(&crate::desktop::model::facade::settings::axiom_home(), &run.project, Some(wish)).ok()
+    let home = crate::desktop::model::facade::settings::axiom_home().ok()?;
+    wish_store(&home, &run.project, Some(wish)).ok()
 }
 pub(super) struct StatusSource { store: PathBuf }
 impl StatusSource {

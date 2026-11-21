@@ -444,7 +444,7 @@ fn run_list_first_row_clear_of_filter_and_failed_tab_one_line(cx: &mut TestAppCo
             gpui_kit::init(cx);
             theme::apply(ThemeMode::Dark, None, cx);
             i18n::set(Lang::En, cx);
-            cx.set_global(Store::open(true));
+            cx.set_global(Store::open(true).unwrap());
         });
         let mut s = seed();
         s.reduce_motion = true;

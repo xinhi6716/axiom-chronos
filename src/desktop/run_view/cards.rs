@@ -1,5 +1,8 @@
 //! Setup problems, the no-run state, the summary when a run ends and the graph column.
 use super::*;
+
+/// The dim portrait behind the no-runs state.
+const PORTRAIT_SIDE: f32 = 260.0;
 const CHECK_LABEL_WIDTH: f32 = 104.0;
 const EMPTY_CARD_MAX_WIDTH: f32 = 640.0;
 const SUMMARY_CARD_MAX_WIDTH: f32 = 560.0;

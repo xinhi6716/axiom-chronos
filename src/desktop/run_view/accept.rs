@@ -263,7 +263,7 @@ fn stage_rail_fits_two_caption_lines() {
 
 #[test]
 fn panel_states_keep_content_only_for_stale() {
-    use super::{panel_view, PanelView};
+    use super::columns::{panel_view, PanelView};
     use super::super::model::PanelState;
     assert_eq!(panel_view(&PanelState::Loading), PanelView::Skeleton);
     assert_eq!(panel_view(&PanelState::Empty), PanelView::Empty);

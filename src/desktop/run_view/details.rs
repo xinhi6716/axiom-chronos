@@ -1,5 +1,8 @@
 //! The details column: the board, live activity, notices and the details panel, plus the header above the columns.
 use super::*;
+
+const ONE_LINE_CHARS: usize = 400;
+const TOOLTIP_CHARS: usize = 600;
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, IconName, Sizable as _, WindowExt as _};
 use gpui_kit::component::ElementExt as _;
 

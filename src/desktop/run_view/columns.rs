@@ -1,5 +1,20 @@
 //! The Run screen layout: brief, header, stage rail, the three columns and the control bar.
 use super::*;
+use crate::desktop::model::PanelState;
+
+#[derive(Debug, PartialEq)]
+pub(super) enum PanelView { Skeleton, Empty, Content, Error { message: SharedString, keep_content: bool } }
+
+pub(super) fn panel_view(p: &PanelState) -> PanelView {
+    match p {
+        PanelState::Loading => PanelView::Skeleton,
+        PanelState::Empty => PanelView::Empty,
+        PanelState::Ready => PanelView::Content,
+        PanelState::Failed(message) => PanelView::Error { message: message.clone(), keep_content: false },
+        PanelState::Stale(message) => PanelView::Error { message: message.clone(), keep_content: true },
+    }
+}
+
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, IconName, Sizable as _, WindowExt as _};
 use gpui_kit::component::ElementExt as _;
 

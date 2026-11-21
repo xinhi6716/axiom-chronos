@@ -762,126 +762,12 @@ fn figures_of(tally: Tally) -> [f32; 5] {
 }
 
 mod behavior;
+mod render;
+mod scenes;
 fn meta_color(t: &Tokens, progress: Progress) -> Hsla {
     match progress {
         Progress::Unknown | Progress::Pending | Progress::Done => t.muted,
         other => progress_color(t, other),
-    }
-}
-
-fn edit_run(state: &mut AppState, edit: impl FnOnce(&mut Run)) {
-    if let Some(run) = state.current.and_then(|i| state.runs.get_mut(i)) {
-        edit(run);
-    }
-}
-
-fn plan_scene(run: &mut Run) {
-    run.goals.clear();
-    run.modules.clear();
-    run.units.clear();
-    for (i, stage) in run.stages.iter_mut().enumerate() {
-        stage.phase = if i == 0 { Phase::Running } else { Phase::Waiting };
-        stage.note = (i == 0).then(|| "14 min".into());
-    }
-}
-
-fn goals_only_scene(run: &mut Run) {
-    run.modules.clear();
-    run.units.clear();
-    for goal in &mut run.goals {
-        goal.modules.clear();
-    }
-    for (i, stage) in run.stages.iter_mut().enumerate() {
-        stage.phase = match i {
-            0 | 1 => Phase::Done,
-            2 => Phase::Running,
-            _ => Phase::Waiting,
-        };
-    }
-}
-
-fn unlinked_scene(run: &mut Run) {
-    run.goals[2].modules = vec![99];
-    run.goals[1].modules.clear();
-    run.goals.push(GoalItem {
-        id: "G6".into(),
-        title: "A goal whose modules were never named by the plan, with a long title that needs wrapping across lines to read".into(),
-        modules: vec![],
-    });
-    run.goals[3].modules.retain(|&m| m != 11);
-    run.units[1].title = "Retry every transient failure at the shared I/O layer with exponential backoff, keeping the attempt count visible to the caller and never retrying a change that already landed".into();
-}
-
-fn big_scene(run: &mut Run) {
-    let states = [
-        UnitState::Verified,
-        UnitState::Verified,
-        UnitState::Verified,
-        UnitState::Built,
-        UnitState::Pending,
-        UnitState::Failed,
-        UnitState::Pending,
-        UnitState::Verified,
-        UnitState::Running,
-        UnitState::Pending,
-    ];
-    let template = run.units[0].clone();
-    run.goals.clear();
-    run.modules.clear();
-    run.units.clear();
-    for m in 0..64 {
-        let mut units = vec![];
-        for u in 0..10 {
-            let state = if m < 40 { UnitState::Verified } else { states[(m + u) % states.len()] };
-            units.push(run.units.len());
-            let mut unit = template.clone();
-            unit.id = format!("u{m}_{u}").into();
-            unit.title = format!("Implement step {u} of module {m} with its tests").into();
-            unit.module = m;
-            unit.state = state;
-            unit.attempts = (m + u) as u32 % 3;
-            run.units.push(unit);
-        }
-        run.modules.push(Module {
-            id: format!("m{m}").into(),
-            purpose: format!("Module {m}: a part of the plan").into(),
-            depends: vec![],
-            units,
-            contract: None,
-        });
-        if m % 8 == 0 {
-            run.goals.push(GoalItem {
-                id: format!("G{}", m / 8 + 1).into(),
-                title: format!("Deliver the {}th slice of the plan", m / 8 + 1).into(),
-                modules: vec![],
-            });
-        }
-        let last = run.goals.len() - 1;
-        run.goals[last].modules.push(m);
-    }
-}
-
-fn measure(rows: &mut [Row], list_width: f32, density: theme::Density, window: &Window) {
-    let system = window.text_system().clone();
-    let base = window.text_style().font();
-    let wrapper = |size: TypeSize, weight: FontWeight| {
-        system.line_wrapper(Font { weight, ..base.clone() }, theme::font(density, size))
-    };
-    let mut goal = wrapper(TypeSize::Body, FontWeight::SEMIBOLD);
-    let mut module = wrapper(TypeSize::Label, FontWeight::MEDIUM);
-    let mut unit = wrapper(TypeSize::Caption, FontWeight::NORMAL);
-    for row in rows.iter_mut() {
-        let width = px(row.key.title_width(list_width));
-        let fragments = [LineFragment::text(&row.title)];
-        let adjust = IndentAdjustment::default();
-        let lines = 1 + match row.key {
-            RowKey::Goal(_) => goal.wrap_line(&fragments, width, adjust).count(),
-            RowKey::Module { .. } => module.wrap_line(&fragments, width, adjust).count(),
-            RowKey::Unit { .. } => unit.wrap_line(&fragments, width, adjust).count(),
-            RowKey::Section => 0,
-        };
-        row.lines = lines.min(MAX_TITLE_LINES);
-        row.clipped = lines > MAX_TITLE_LINES;
     }
 }
 
@@ -893,5 +779,5 @@ mod tests;
 
 #[cfg(test)]
 fn production_source() -> String {
-    [include_str!("todo.rs"), include_str!("todo/behavior.rs")].iter().map(|s| s.split_once("#[cfg(test)]").map_or(*s, |(prod, _)| prod)).collect::<Vec<_>>().join("\n")
+    [include_str!("todo.rs"), include_str!("todo/behavior.rs"), include_str!("todo/render.rs"), include_str!("todo/scenes.rs")].iter().map(|s| s.split_once("#[cfg(test)]").map_or(*s, |(prod, _)| prod)).collect::<Vec<_>>().join("\n")
 }

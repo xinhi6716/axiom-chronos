@@ -92,7 +92,7 @@ fn unlisted<'a>(keys: &'a [String], listed: &[&str]) -> Vec<&'a str> {
 fn handled_keys_are_checklist_shortcuts() {
     use crate::desktop::model::facade::keys::{Area, SHORTCUTS};
     let source = super::production_source();
-    let handler = source.split_once("    fn on_key(").unwrap().1.split_once("    fn render_row(").unwrap().0;
+    let handler = source.split_once("fn on_key(").unwrap().1.split_once("fn open_cursor_menu(").unwrap().0;
     let arms = regex::Regex::new(r#"(?m)^\s*((?:"[a-z0-9-]+"\s*\|\s*)*"[a-z0-9-]+")\s*=>"#).unwrap();
     let literal = regex::Regex::new(r#""([a-z0-9-]+)""#).unwrap();
     let keys: Vec<String> = arms.captures_iter(handler).flat_map(|a| literal.captures_iter(a.get(1).unwrap().as_str()).map(|m| m[1].to_owned()).collect::<Vec<_>>()).collect();
