@@ -127,7 +127,7 @@ module = "core-session"
 today = "partial"
 state = "mechanism"
 adds_change = true
-code = ["src/engine/interjections.rs::classify", "src/goal/new_task.rs::switch_task", "src/goal/new_task.rs::check_pending", "src/goal/new_task.rs::ensure_checkout", "src/session/run/drive.rs::drive_inner"]
+code = ["src/hook/events.rs::handle", "src/engine/interjections.rs::classify", "src/goal/new_task.rs::switch_task", "src/goal/new_task.rs::check_pending", "src/goal/new_task.rs::ensure_checkout", "src/session/run/drive.rs::drive_inner"]
 tests = [
   { fn = "tests/interjection_receipts.rs::new_task_opens_separate_goal_and_store", first = "beta1-red" },
   { fn = "tests/interjection_receipts.rs::new_task_retries_receipt_io_and_concurrent_requests_without_a_second_wish", first = "605ba544" },
