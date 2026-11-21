@@ -20,8 +20,10 @@ pub struct Policy {
 #[serde(default, deny_unknown_fields)]
 pub struct AdjudicatorPolicy {
     pub enabled: bool,
-    pub max_adjudications: u32,
-    pub max_usd: f64,
+    #[serde(rename = "max_adjudications", skip_serializing)]
+    _legacy_count: Option<u32>,
+    #[serde(rename = "max_usd", skip_serializing)]
+    _legacy_usd: Option<f64>,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -33,9 +35,9 @@ pub enum ReviewerMode {
 impl Default for AdjudicatorPolicy {
     fn default() -> Self {
         Self {
-            enabled: false,
-            max_adjudications: 5,
-            max_usd: 5.0,
+            enabled: true,
+            _legacy_count: None,
+            _legacy_usd: None,
         }
     }
 }
@@ -56,10 +58,7 @@ fn invalid(message: impl Into<String>) -> Failure {
     Failure::new("invalid_argument", message)
 }
 fn validate(p: &Policy) -> Res<()> {
-    if !p.adjudicator.max_usd.is_finite()
-        || p.adjudicator.max_usd < 0.0
-        || p.budgets.values().any(|v| !v.is_finite() || *v < 0.0)
-    {
+    if p.budgets.values().any(|v| !v.is_finite() || *v < 0.0) {
         return Err(invalid("amount must be finite and nonnegative"));
     }
     if let Some(models) = &p.models {
@@ -77,7 +76,7 @@ pub fn load(store: &Path) -> Res<Policy> {
     let fields: serde_json::Value =
         serde_json::from_slice(&bytes).map_err(|e| invalid(e.to_string()))?;
     if fields.get("reviewer").is_none()
-        && crate::codex::routing::routed_store(store).unwrap_or(false)
+        && crate::codex::routing::routed_store(store)?
     {
         p.reviewer = ReviewerMode::AstraMax;
     }
@@ -101,11 +100,6 @@ pub fn set(store: &Path, key: &str, value: &str) -> Res<Policy> {
     let amount = || value.parse::<f64>().map_err(|_| invalid("invalid amount"));
     match key {
         "adjudicator" => p.adjudicator.enabled = boolean()?,
-        "adjudicator.max_adjudications" => {
-            p.adjudicator.max_adjudications =
-                value.parse().map_err(|_| invalid("invalid maximum"))?
-        }
-        "adjudicator.max_usd" => p.adjudicator.max_usd = amount()?,
         "pm_qa" => p.pm_qa = boolean()?,
         "dual_core" => p.dual_core = boolean()?,
         "reviewer" => {
@@ -187,8 +181,6 @@ mod tests {
         assert_eq!(load(d.path()).unwrap(), Policy::default());
         for (k, v) in [
             ("adjudicator", "on"),
-            ("adjudicator.max_adjudications", "7"),
-            ("adjudicator.max_usd", "2.5"),
             ("pm_qa", "on"),
             ("reviewer", "astra-max"),
             ("dual_core", "on"),
@@ -198,8 +190,6 @@ mod tests {
         }
         let p = load(d.path()).unwrap();
         assert!(p.adjudicator.enabled && p.pm_qa && p.dual_core);
-        assert_eq!(p.adjudicator.max_adjudications, 7);
-        assert_eq!(p.adjudicator.max_usd, 2.5);
         assert_eq!(p.reviewer, ReviewerMode::AstraMax);
         assert_eq!(p.budgets[&Role::CoCore], 1.2);
         set(d.path(), "budget.co_core", "none").unwrap();

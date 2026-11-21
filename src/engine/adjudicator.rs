@@ -1,6 +1,6 @@
 use super::{
     asset,
-    budgets::{self, Role},
+    budgets::Role,
     calls::{self, EngineCall},
     kinds, policy,
 };
@@ -116,6 +116,17 @@ fn person(store: &Path, case: &Case, reason: &str) -> Res<Outcome> {
         reason: reason.into(),
     })
 }
+
+fn failed(store: &Path, case: &Case, error: Failure) -> Res<Outcome> {
+    events::append_event(
+        store,
+        "adjudication_failed",
+        None,
+        case.unit(),
+        json!({"case":case.name(),"error_kind":error.kind,"error":error.message}),
+    )?;
+    person(store, case, "failed")
+}
 fn line(store: &Path, text: &str) -> Res<()> {
     fs::create_dir_all(store).map_err(|e| Failure::new("io", e.to_string()))?;
     let mut f = OpenOptions::new()
@@ -147,17 +158,6 @@ pub fn adjudicate(
     if !p.enabled {
         return person(store, case, "disabled");
     }
-    let count = events::read_events(store, 0)?
-        .iter()
-        .filter(|e| e.kind == kinds::ADJUDICATION)
-        .count();
-    if count >= p.max_adjudications as usize {
-        return person(store, case, "cap_count");
-    }
-    let spend = budgets::spent(store, Role::Adjudicator)?;
-    if spend.unknown || spend.usd >= p.max_usd {
-        return person(store, case, "cap_spend");
-    }
     if evidence.is_empty() {
         return person(store, case, "missing_evidence");
     }
@@ -180,17 +180,7 @@ pub fn adjudicate(
     };
     let value = match calls::astra_max(codex, store, &call) {
         Ok(v) => v,
-        Err(e) => {
-            return person(
-                store,
-                case,
-                if e.kind == "budget_exceeded" {
-                    "budget_exceeded"
-                } else {
-                    "failed"
-                },
-            )
-        }
+        Err(e) => return failed(store, case, e),
     };
     let parsed = || -> Option<(String, String, Vec<String>, Option<String>)> {
         let decision = value.get("decision")?.as_str()?.to_owned();
@@ -208,21 +198,38 @@ pub fn adjudicate(
         Some((decision, reason, ids, answer))
     };
     let Some((decision, reason, ids, answer)) = parsed() else {
-        return person(store, case, "failed");
+        return failed(store, case, Failure::new("invalid_response", "invalid adjudication response"));
     };
-    if !case.allowed(&decision) {
-        return person(store, case, "failed");
+    if !case.allowed(&decision) || reason.trim().is_empty() {
+        return failed(store, case, Failure::new("invalid_response", "missing reason or invalid decision for case"));
     }
-    if decision == "pass" && !ids.iter().any(|id| evidence.iter().any(|e| &e.id == id)) {
+    let cited: Vec<_> = evidence.iter().filter(|e| ids.contains(&e.id)).collect();
+    if decision == "pass" && cited.is_empty() {
         return person(store, case, "missing_evidence");
     }
-    let id = format!("adj-{}", count + 1);
+    if decision == "waive" {
+        let mut found = false;
+        for path in cited.iter().filter_map(|e| e.path.as_deref()) {
+            if artifact_path(repo, store, path)?.is_some() {
+                found = true;
+                break;
+            }
+        }
+        if !found {
+            return person(store, case, "missing_runtime_artifact");
+        }
+    }
     let subject = case.subject();
-    events::append_event(
-        store,
-        kinds::ADJUDICATION,
-        None,
-        case.unit(),
+    let rank = base::locks::Rank::Store;
+    let _guard = base::locks::file(&store.join("adjudication.lock"), rank, "record adjudication", rank.deadline())?;
+    let count = events::read_events(store, 0)?
+        .iter()
+        .filter(|e| e.kind == kinds::ADJUDICATION)
+        .count()
+        .checked_add(1)
+        .ok_or_else(|| Failure::new("overflow", "adjudication count overflow"))?;
+    let id = format!("adj-{count}");
+    events::append_event(store, kinds::ADJUDICATION, None, case.unit(),
         json!({"id":id,"case":case.name(),"subject":subject,"decision":decision,"reason":reason,"evidence":ids,"on_behalf_of_person":true}),
     )?;
     line(
@@ -263,15 +270,31 @@ fn excluded(path: &Path) -> bool {
             || s == "core"
     })
 }
-fn add_file(pack: &mut Vec<Evidence>, seen: &mut HashSet<PathBuf>, path: PathBuf) -> Res<()> {
-    if excluded(&path) || !path.is_file() {
+fn artifact_path(repo: &Path, store: &Path, path: &Path) -> Res<Option<PathBuf>> {
+    let canonical = match fs::canonicalize(path) {
+        Ok(canonical) => canonical,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(Failure::new("io", e.to_string())),
+    };
+    for root in [repo, store] {
+        let root = fs::canonicalize(root).map_err(|e| Failure::new("io", e.to_string()))?;
+        if canonical.starts_with(root) {
+            let metadata = fs::metadata(&canonical).map_err(|e| Failure::new("io", e.to_string()))?;
+            return Ok(metadata.is_file().then_some(canonical));
+        }
+    }
+    Ok(None)
+}
+
+fn add_file(pack: &mut Vec<Evidence>, seen: &mut HashSet<PathBuf>, repo: &Path, store: &Path, path: PathBuf) -> Res<()> {
+    if excluded(&path) {
         return Ok(());
     }
-    let canonical = fs::canonicalize(&path).map_err(|e| Failure::new("io", e.to_string()))?;
-    if excluded(&canonical) || !seen.insert(canonical) {
+    let Some(canonical) = artifact_path(repo, store, &path)? else { return Ok(()); };
+    if excluded(&canonical) || !seen.insert(canonical.clone()) {
         return Ok(());
     }
-    let bytes = fs::read(&path).map_err(|e| Failure::new("io", e.to_string()))?;
+    let bytes = fs::read(&canonical).map_err(|e| Failure::new("io", e.to_string()))?;
     pack.push(Evidence {
         id: format!("E{}", pack.len() + 1),
         path: Some(path),
@@ -299,10 +322,10 @@ pub fn evidence_for(store: &Path, repo: &Path, case: &Case) -> Res<Vec<Evidence>
                 }
                 let path = Path::new(name);
                 if path.is_absolute() {
-                    add_file(&mut pack, &mut seen, path.to_path_buf())?;
+                    add_file(&mut pack, &mut seen, repo, store, path.to_path_buf())?;
                 } else {
-                    add_file(&mut pack, &mut seen, repo.join(path))?;
-                    add_file(&mut pack, &mut seen, store.join(path))?;
+                    add_file(&mut pack, &mut seen, repo, store, repo.join(path))?;
+                    add_file(&mut pack, &mut seen, repo, store, store.join(path))?;
                 }
             }
         }
@@ -310,6 +333,8 @@ pub fn evidence_for(store: &Path, repo: &Path, case: &Case) -> Res<Vec<Evidence>
     add_file(
         &mut pack,
         &mut seen,
+        repo,
+        store,
         store.join("reports").join(format!("{unit}.verify.txt")),
     )?;
     for event in events::read_events(store, 0)?

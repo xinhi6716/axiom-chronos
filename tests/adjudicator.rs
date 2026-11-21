@@ -192,7 +192,7 @@ fn missing_or_unknown_evidence_falls_back() {
     );
 }
 #[test]
-fn policy_caps_and_reserved_do_not_call() {
+fn disabled_policy_and_reserved_cases_do_not_call() {
     let f = Fixture::new(json!({}));
     assert_person(f.run(&needs(), item(), true), "reserved");
     for question in [
@@ -224,23 +224,15 @@ fn policy_caps_and_reserved_do_not_call() {
         "reserved",
     );
     assert!(!adjudicator::is_reserved("reorder the payload"));
+    policy::set(&f.store, "adjudicator", "off").unwrap();
     assert_person(f.run(&needs(), item(), false), "disabled");
-    f.enable();
-    policy::set(&f.store, "adjudicator.max_adjudications", "0").unwrap();
-    assert_person(f.run(&needs(), item(), false), "cap_count");
-    policy::set(&f.store, "adjudicator.max_adjudications", "5").unwrap();
-    policy::set(&f.store, "adjudicator.max_usd", "0").unwrap();
-    assert_person(f.run(&needs(), item(), false), "cap_spend");
-    policy::set(&f.store, "adjudicator.max_usd", "5").unwrap();
-    budgets::record(&f.store, Role::Adjudicator, "unknown", None, 0, 0, "test").unwrap();
-    assert_person(f.run(&needs(), item(), false), "cap_spend");
     assert!(f.log().is_empty());
     assert_eq!(
         f.events()
             .iter()
             .filter(|e| e.kind == "person_request")
             .count(),
-        10
+        7
     );
 }
 #[test]
@@ -377,13 +369,12 @@ fn evidence_pack_limits_and_excludes_other_material() {
 }
 
 #[test]
-fn count_cap_uses_adjudication_events_and_spend_cap_uses_spend() {
-    let f = Fixture::new(json!({}));
+fn existing_rulings_and_metered_spend_do_not_cut_off_adjudication() {
+    let f = Fixture::new(json!({"decision":"pass","reason":"confirmed","evidence":["E1"]}));
     f.enable();
-    policy::set(&f.store, "adjudicator.max_adjudications", "1").unwrap();
-    events::append_event(&f.store, "adjudication", None, None, json!({"id":"adj-1"})).unwrap();
-    assert_person(f.run(&needs(), item(), false), "cap_count");
-    policy::set(&f.store, "adjudicator.max_adjudications", "2").unwrap();
+    for _ in 0..5 {
+        ruling(f.run(&needs(), item(), false));
+    }
     budgets::record(
         &f.store,
         Role::Adjudicator,
@@ -394,8 +385,7 @@ fn count_cap_uses_adjudication_events_and_spend_cap_uses_spend() {
         "test",
     )
     .unwrap();
-    assert_person(f.run(&needs(), item(), false), "cap_spend");
-    assert!(f.log().is_empty());
+    assert_eq!(ruling(f.run(&needs(), item(), false)).id, "adj-6");
 }
 
 #[test]
