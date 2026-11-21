@@ -103,7 +103,7 @@ impl Default for ScheduleInputs {
 }
 
 impl ScheduleInputs {
-    fn hold(&self) -> Res<Option<String>> {
+    pub(in crate::orch) fn hold(&self) -> Res<Option<String>> {
         if let Some(id) = self.interjection_paused.clone()? {
             return Ok(Some(format!("interjection {id} paused")));
         }
@@ -115,8 +115,12 @@ impl ScheduleInputs {
 }
 
 fn legacy_holds(store: &Path) -> ScheduleInputs {
+    holds_with_pause(store, crate::engine::interjections::paused(store))
+}
+
+pub(in crate::orch) fn holds_with_pause(store: &Path, paused: Res<Option<String>>) -> ScheduleInputs {
     let mut inputs = ScheduleInputs {
-        interjection_paused: crate::engine::interjections::paused(store),
+        interjection_paused: paused,
         ..Default::default()
     };
     if matches!(inputs.interjection_paused, Ok(None)) {
@@ -127,7 +131,10 @@ fn legacy_holds(store: &Path) -> ScheduleInputs {
 }
 
 fn legacy_inputs(store: &Path) -> ScheduleInputs {
-    let mut inputs = legacy_holds(store);
+    with_repo(store, legacy_holds(store))
+}
+
+fn with_repo(store: &Path, mut inputs: ScheduleInputs) -> ScheduleInputs {
     if matches!(inputs.hold(), Ok(None)) && seams::conflict_oracle().is_some() {
         if let Ok((home, project)) = store_home_project(store) {
             let wish = store
@@ -415,9 +422,16 @@ fn claim_ready_using(
     })
 }
 pub fn claim(store: &Path, module: &str) -> Res<()> {
-    claim_using(store, module, &legacy_inputs(store), || {
-        legacy_holds(store).hold()
-    })
+    claim_with_pause(store, module, || crate::engine::interjections::paused(store))
+}
+
+pub(in crate::orch) fn claim_with_pause(
+    store: &Path,
+    module: &str,
+    paused: impl Fn() -> Res<Option<String>>,
+) -> Res<()> {
+    let holds = || holds_with_pause(store, paused());
+    claim_using(store, module, &with_repo(store, holds()), || holds().hold())
 }
 
 pub fn claim_with_inputs(store: &Path, module: &str, inputs: &ScheduleInputs) -> Res<()> {
@@ -518,14 +532,24 @@ pub fn release(store: &Path, module: &str, reason: &str) -> Res<()> {
     })
 }
 pub fn next(store: &Path, cursor: Option<u64>, timeout: Duration) -> Res<ScheduleReply> {
-    let mut checks = ConflictChecks::prepare(store, &legacy_inputs(store))?;
+    next_with_pause(store, cursor, timeout, || crate::engine::interjections::paused(store))
+}
+
+pub(in crate::orch) fn next_with_pause(
+    store: &Path,
+    cursor: Option<u64>,
+    timeout: Duration,
+    paused: impl Fn() -> Res<Option<String>>,
+) -> Res<ScheduleReply> {
+    let holds = || holds_with_pause(store, paused());
+    let mut checks = ConflictChecks::prepare(store, &with_repo(store, holds()))?;
     next_using(
         store,
         cursor,
         timeout,
         &mut checks,
-        || legacy_holds(store),
-        |_| legacy_holds(store).hold(),
+        holds,
+        |_| holds().hold(),
     )
 }
 
@@ -633,15 +657,16 @@ fn next_using(
             }
         }
         let done = verified.len() == m.modules.len();
-        let (units_ready, race_offers) = if held.is_none() && !done {
+        let selection = if held.is_none() && !done {
             let (home, _) = store_home_project(store)?;
             let cap = crate::codex::slots::cap(home)?;
             let occupied = crate::codex::slots::in_use(home)?;
             let free = usize::try_from(cap.saturating_sub(occupied)).unwrap_or(usize::MAX);
-            orch::dag::ready_offers_for_map(store, free, &state, Some(m.clone()), checkpoint)?
+            orch::dag::ready_offers_for_map(store, free, &state, Some(m.clone()), checkpoint, None)?
         } else {
-            (Vec::new(), Vec::new())
+            orch::dag::Selection::default()
         };
+        let units_ready = selection.ready;
         let signal = all.iter().any(|e| {
             [
                 events::MODULE_CLAIMED,
@@ -688,7 +713,7 @@ fn next_using(
                 },
                 start,
                 units_ready,
-                race_offers,
+                race_offers: selection.races,
                 running,
                 verified,
                 waiting,

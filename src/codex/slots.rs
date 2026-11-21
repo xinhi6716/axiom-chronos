@@ -35,15 +35,16 @@ struct SavedRuntime {
 }
 pub fn save_runtime(home: &Path, r: &Runtime) -> Res<u64> {
     r.validate()?;
-    let previous = load_runtime(home).ok().flatten().map(|(_, version)| version).unwrap_or(0);
+    let folder = home.join("settings");
+    let rank = base::locks::Rank::Routing;
+    let _lock = base::locks::file(&folder.join("runtime.lock"), rank, "save runtime settings", rank.deadline())?;
+    let previous = load_runtime(home)?.map_or(0, |(_, version)| version);
     let version = previous.checked_add(1).ok_or_else(|| Failure::new("codex_slots", "runtime version overflow"))?;
     let bytes = serde_json::to_vec(&serde_json::json!({
         "codex_max_parallel": r.codex_max_parallel,
         "codex_command": r.codex_command,
         "version": version,
     })).map_err(|e| Failure::new("codex_slots", e.to_string()))?;
-    let folder = home.join("settings");
-    fs::create_dir_all(&folder).map_err(failure)?;
     base::atomic_write(&folder.join("runtime.json"), &bytes).map_err(failure)?;
     Ok(version)
 }
@@ -138,12 +139,16 @@ pub fn occupancy(home: &Path) -> Res<Occupancy> {
         let Some(index) = name.strip_suffix(".lock").filter(|n| n.parse::<u64>().is_ok()) else { continue };
         let file = OpenOptions::new().read(true).write(true).open(entry.path()).map_err(failure)?;
         if try_lock(&file)? { continue; }
-        result.total += 1;
+        result.total = result.total.checked_add(1)
+            .ok_or_else(|| Failure::new("codex_slots", "occupancy overflow"))?;
         let model = fs::read(folder.join(format!("{index}.json"))).ok()
             .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
             .and_then(|v| v["model"].as_str().filter(|s| !s.is_empty()).map(str::to_owned));
         match (result.models.as_mut(), model) {
-            (Some(models), Some(model)) => *models.entry(model).or_default() += 1,
+            (Some(models), Some(model)) => {
+                let count = models.entry(model).or_default();
+                *count = count.checked_add(1).ok_or_else(|| Failure::new("codex_slots", "model occupancy overflow"))?;
+            }
             (_, None) => result.models = None,
             _ => {}
         }

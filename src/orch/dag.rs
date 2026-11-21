@@ -185,7 +185,9 @@ pub(super) fn checkpoint_error() -> Failure {
     Failure::new("checkpoint_required", "the requested design checkpoint needs sign-off on the current modules.md before implementation")
 }
 
-fn load_map(store: &Path) -> Res<(Option<Map>, Option<String>)> {
+pub(super) fn load_map(store: &Path) -> Res<(Option<Map>, Option<String>)> {
+    #[cfg(test)]
+    super::evidence::read_count::map();
     match fs::read_to_string(store.join("modules.md")) {
         Ok(text) => Ok((Some(parse_map(&text).map_err(|e| Failure::new("invalid_argument", e))?), Some(text))),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok((None, None)),
@@ -390,7 +392,14 @@ pub(super) fn ready_units_with_states(
 ) -> Res<Vec<String>> {
     let (map, text) = load_map(store)?;
     let checkpoint = playbook::checkpoint_state(store, "goal.json", (text.as_deref(), None))?;
-    Ok(ready_offers_for_map(store, free, states, map, checkpoint)?.0)
+    Ok(ready_offers_for_map(store, free, states, map, checkpoint, None)?.ready)
+}
+
+#[derive(Default)]
+pub(super) struct Selection {
+    pub ready: Vec<String>,
+    pub races: Vec<RaceOffer>,
+    pub waiting: Vec<super::lifecycle::Waiting>,
 }
 
 pub(super) fn ready_offers_for_map(
@@ -399,9 +408,10 @@ pub(super) fn ready_offers_for_map(
     states: &HashMap<String, String>,
     map: Option<Map>,
     checkpoint: Checkpoint,
-) -> Res<(Vec<String>, Vec<RaceOffer>)> {
+    held: Option<&str>,
+) -> Res<Selection> {
     if free == 0 {
-        return Ok((vec![], vec![]));
+        return Ok(Selection::default());
     }
     let dag = Dag::with_units(read_units(store)?, map)?;
     let claims = read_claims(store)?;
@@ -410,7 +420,7 @@ pub(super) fn ready_offers_for_map(
     let mut verified = vec![false; dag.nodes.len()];
     let mut accepted = vec![false; dag.nodes.len()];
     let mut pending = vec![false; dag.nodes.len()];
-    let mut runnable = vec![false; dag.nodes.len()];
+    let mut runnable = vec![None; dag.nodes.len()];
     for (i, node) in dag.nodes.iter().enumerate() {
         if node.brief.is_none() || (dag.map.is_some() && node.module.is_none()) {
             continue;
@@ -422,16 +432,17 @@ pub(super) fn ready_offers_for_map(
             (verified[i], accepted[i]) = dag.input_state(i, &rows);
         }
         pending[i] = !verified[i];
-        runnable[i] = !running
-            && (checkpoint == Checkpoint::Open || scaffold(dag.map.as_ref(), &node.unit.track))
-            && states.get(&node.unit.track).is_none_or(|s| s != events::MODULE_RELEASED)
+        if !running
             && node.unit.state != "verified"
             && matches!(state.as_str(), "pending" | "failed")
-            && rows.iter().filter(|r| r.kind == "run").take(2).count() < 2;
+            && rows.iter().filter(|r| r.kind == "run").take(2).count() < 2
+        {
+            runnable[i] = Some(state);
+        }
     }
     let edges: Vec<_> = (0..dag.nodes.len()).map(|i| dag.prerequisites(i)).collect();
     let chains = critical_paths(&pending, &edges);
-    let mut order: Vec<_> = (0..dag.nodes.len()).filter(|&i| runnable[i]).collect();
+    let mut order: Vec<_> = (0..dag.nodes.len()).filter(|&i| runnable[i].is_some()).collect();
     order.sort_unstable_by_key(|&i| {
         (
             Reverse(chains[i]),
@@ -440,36 +451,72 @@ pub(super) fn ready_offers_for_map(
             i,
         )
     });
-    let mut out = Vec::new();
-    let mut races = Vec::new();
+    let mut selection = Selection::default();
     let mut remaining = free;
     for i in order {
         let deps = &edges[i];
         let node = &dag.nodes[i];
-        if !deps.empty_modules.is_empty()
-            || !deps.inputs.iter().all(|input| input.satisfied(&verified, &accepted))
-        {
-            continue;
-        }
         let Some(brief) = &node.brief else {
             continue;
         };
         let slots = node.race.as_ref().map_or(1, |race| race.arms.len());
-        if slots > remaining {
-            continue;
-        }
-        if scope.iter().any(|s| overlaps(s, &brief.scope)) {
-            continue;
-        }
-        scope.push(&brief.scope);
-        out.push(node.unit.id.clone());
-        races.extend(node.race.clone());
-        remaining -= slots;
-        if remaining == 0 {
-            break;
-        }
+        let reason = if let Some(held) = held {
+            format!("hold {held}")
+        } else if checkpoint == Checkpoint::Required && !scaffold(dag.map.as_ref(), &node.unit.track) {
+            "checkpoint_required".into()
+        } else if states.get(&node.unit.track).is_some_and(|s| s == events::MODULE_RELEASED) {
+            "module_released".into()
+        } else {
+            let missing = dag.unmet(deps, &verified, &accepted);
+            if !missing.is_empty() {
+                format!("wait {}", missing.join(", "))
+            } else if slots > remaining {
+                "waiting for Codex slots".into()
+            } else if scope.iter().any(|s| overlaps(s, &brief.scope)) {
+                "busy".into()
+            } else {
+                scope.push(&brief.scope);
+                selection.ready.push(node.unit.id.clone());
+                selection.races.extend(node.race.clone());
+                remaining -= slots;
+                if remaining == 0 {
+                    break;
+                }
+                continue;
+            }
+        };
+        selection.waiting.push(super::lifecycle::Waiting {
+            unit: node.unit.id.clone(),
+            state: runnable[i].take().expect("only runnable nodes are selected"),
+            next: reason,
+        });
     }
-    Ok((out, races))
+    Ok(selection)
+}
+
+impl Dag {
+    fn unmet(&self, deps: &Prerequisites, verified: &[bool], accepted: &[bool]) -> Vec<String> {
+        let mut missing: Vec<_> = deps.inputs.iter()
+            .filter(|input| !input.satisfied(verified, accepted))
+            .map(|input| input.id.clone())
+            .collect();
+        if let Some(map) = &self.map {
+            missing.extend(deps.empty_modules.iter().map(|&i| {
+                format!("{} (no units registered)", map.modules[i].id)
+            }));
+        }
+        missing
+    }
+}
+
+pub(super) fn ready_for_command(store: &Path, held: Option<&str>) -> Res<(Option<Map>, Selection)> {
+    let (map, text) = load_map(store)?;
+    let checkpoint = if held.is_some() { Checkpoint::Open } else {
+        playbook::checkpoint_state(store, "goal.json", (text.as_deref(), None))?
+    };
+    let states = super::lifecycle::scheduler::states(store)?;
+    let selection = ready_offers_for_map(store, usize::MAX, &states, map.clone(), checkpoint, held)?;
+    Ok((map, selection))
 }
 
 pub(super) fn missing_for_claim(
@@ -494,16 +541,7 @@ pub(super) fn missing_for_claim(
             (verified[target], accepted[target]) = dag.input_state(target, &rows);
         }
     }
-    let mut missing: Vec<_> = deps.inputs.into_iter()
-        .filter(|input| !input.satisfied(&verified, &accepted))
-        .map(|input| input.id)
-        .collect();
-    if let Some(map) = dag.map {
-        missing.extend(deps.empty_modules.into_iter().map(|i| {
-            format!("{} (no units registered)", map.modules[i].id)
-        }));
-    }
-    Ok(missing)
+    Ok(dag.unmet(&deps, &verified, &accepted))
 }
 
 pub fn unit_inputs(store: &Path, unit: &str) -> Res<Vec<String>> {

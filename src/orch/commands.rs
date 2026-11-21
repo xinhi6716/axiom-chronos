@@ -132,6 +132,7 @@ pub fn run_extra(store: &Path, args: &[String], json: bool) -> Option<Output> {
             )),
             "schedule" => {
                 use super::lifecycle::scheduler;
+                let paused = || crate::engine::interjections::paused(store);
                 let sub = args.get(1).map(String::as_str).unwrap_or("");
                 let value = match sub {
                     "next" => {
@@ -154,10 +155,11 @@ pub fn run_extra(store: &Path, args: &[String], json: bool) -> Option<Output> {
                         if seconds > 1800 {
                             return Err(invalid("timeout must be at most 1800 seconds"));
                         }
-                        serde_json::to_value(scheduler::next(
+                        serde_json::to_value(scheduler::next_with_pause(
                             store,
                             cursor,
                             std::time::Duration::from_secs(seconds),
+                            paused,
                         )?)
                         .unwrap()
                     }
@@ -166,7 +168,7 @@ pub fn run_extra(store: &Path, args: &[String], json: bool) -> Option<Output> {
                             .get(2)
                             .filter(|s| !s.starts_with("--"))
                             .ok_or_else(|| invalid("missing module"))?;
-                        scheduler::claim(store, module)?;
+                        scheduler::claim_with_pause(store, module, paused)?;
                         clear_adjudication(store, module, true)?;
                         serde_json::json!({"claimed":module})
                     }
@@ -284,11 +286,16 @@ pub fn run_extra(store: &Path, args: &[String], json: bool) -> Option<Output> {
                 ))
             }
             "ready" => {
-                let ids = super::dag::ready_units(store, usize::MAX)?;
-                let scan = lifecycle::Scan::new(store)?;
-                let waiting: Vec<_> = scan.waiting()?.iter()
-                    .filter(|w| !ids.contains(&w.unit))
-                    .collect();
+                let held = lifecycle::scheduler::holds_with_pause(store, crate::engine::interjections::paused(store)).hold()?;
+                let (map, selection) = super::dag::ready_for_command(store, held.as_deref())?;
+                let ids = selection.ready;
+                let mut waiting = selection.waiting;
+                let scan = match map {
+                    Some(map) => lifecycle::Scan::with_map(store, map)?,
+                    None => lifecycle::Scan::new(store)?,
+                };
+                let accounted: BTreeSet<_> = ids.iter().chain(waiting.iter().map(|w| &w.unit)).cloned().collect();
+                waiting.extend(scan.waiting()?.iter().filter(|w| !accounted.contains(&w.unit)).cloned());
                 let mut text = if ids.is_empty() { "(none ready)".into() } else { ids.join("\n") };
                 for w in &waiting {
                     text.push_str(&format!("\n{}\t{}\t{}", w.unit, w.state, w.next));
