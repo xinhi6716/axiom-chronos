@@ -1,5 +1,5 @@
 #[path = "../isolation_support/mod.rs"]
-mod isolation;
+pub(super) mod isolation;
 use super::{capture_when_ready, Png};
 use std::{
     fs,

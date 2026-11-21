@@ -1,0 +1,29 @@
+{
+  "mode": "change",
+  "surface": "Chronos desktop",
+  "commands": {
+    "launch": ["desk-drive", "--verify-context", "health", "relaunch"],
+    "doctor": ["desk-drive", "--verify-context", "health", "doctor"],
+    "drive": ["desk-drive", "--verify-context", "act", "key", "tab"],
+    "evidence": ["desk-drive", "--verify-context", "inspect", "screenshot", "@artifact"],
+    "cleanup": ["desk-drive", "--verify-context", "health", "cleanup"]
+  },
+  "artifact": "chronos.png",
+  "features": {
+    "mini": { "name": "Mini window", "purpose": "Check the compact Chronos window.", "entry": "Open the Mini target." },
+    "paper": { "name": "Paper", "purpose": "Inspect a deterministic paper workflow.", "entry": "Open Paper in the current research project." },
+    "research": { "name": "Research", "purpose": "Inspect the research workspace and its views.", "entry": "Open Research from the navigation rail." },
+    "run": { "name": "Run overview", "purpose": "Inspect the current run and its controls.", "entry": "Open Run from the navigation rail." },
+    "usage": { "name": "Usage summary", "purpose": "Inspect the displayed usage summary.", "entry": "Open Usage from the navigation rail." }
+  },
+  "adapter": {
+    "bring_up": ["desk-drive", "--verify-context", "health", "relaunch"],
+    "drive_ui": ["desk-drive", "--verify-context", "act", "key", "tab"],
+    "drive_feature": ["desk-drive", "--verify-context", "navigate", "open", "@feature"],
+    "inspect_state": ["desk-drive", "--verify-context", "inspect", "info"],
+    "screenshot": ["desk-drive", "--verify-context", "inspect", "screenshot", "@artifact"],
+    "record": ["desk-drive", "--verify-context", "perf", "record"],
+    "cleanup": ["desk-drive", "--verify-context", "health", "cleanup"]
+  },
+  "harmless_feature": "usage"
+}

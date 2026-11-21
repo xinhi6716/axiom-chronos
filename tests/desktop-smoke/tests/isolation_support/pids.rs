@@ -1,43 +1,32 @@
 use std::{
     fs::{self, OpenOptions},
     io::Write,
-    os::windows::fs::OpenOptionsExt,
     path::Path,
-    thread,
-    time::Duration,
 };
+#[cfg(windows)]
 use windows_sys::Win32::{
     Foundation::{CloseHandle, FILETIME, HANDLE},
     System::Threading::{GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION},
 };
 
-// An exclusive open gives a cross-process lock that is released even on hard kill.
 fn locked<T>(file: &Path, f: impl FnOnce() -> T) -> T {
     let parent = file.parent().expect("pid registry parent");
     fs::create_dir_all(parent).expect("create pid registry directory");
     let lock = file.with_extension("lock");
-    let _handle = loop {
-        match OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .share_mode(0)
-            .open(&lock)
-        {
-            Ok(handle) => break handle,
-            Err(e) if e.raw_os_error() == Some(32) => thread::sleep(Duration::from_millis(10)),
-            Err(e) => panic!("open pid registry lock: {e}"),
-        }
-    };
+    let handle = OpenOptions::new().read(true).write(true).create(true).truncate(false)
+        .open(&lock).expect("open pid registry lock");
+    handle.lock().expect("lock pid registry");
     f()
 }
 
+#[cfg(windows)]
 pub(super) unsafe fn handle_creation_time(h: HANDLE) -> Option<u64> {
     let (mut start, mut exit, mut kernel, mut user): (FILETIME, FILETIME, FILETIME, FILETIME) =
         std::mem::zeroed();
     let ok = GetProcessTimes(h, &mut start, &mut exit, &mut kernel, &mut user) != 0;
     ok.then_some(((start.dwHighDateTime as u64) << 32) | start.dwLowDateTime as u64)
 }
+#[cfg(windows)]
 pub fn creation_time(pid: u32) -> Option<u64> {
     unsafe {
         let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);

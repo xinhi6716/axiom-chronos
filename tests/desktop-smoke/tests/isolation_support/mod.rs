@@ -2,18 +2,17 @@
 mod build_identity;
 mod geometry;
 mod pids;
+mod polling;
 pub use build_identity::verify_build;
 pub use geometry::*;
 pub use pids::*;
+pub use polling::WindowWatch;
 use std::{
     collections::HashMap,
     fs, mem,
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc, Mutex, Once, OnceLock,
-    },
+    process::{Child, Stdio},
+    sync::{Mutex, Once, OnceLock},
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -78,20 +77,22 @@ unsafe extern "system" fn visit_monitor(h: HMONITOR, _: HDC, _: *mut RECT, data:
     }
 }
 pub fn monitors() -> Vec<Monitor> {
+    try_monitors().unwrap_or_else(|error| panic!("{error}"))
+}
+pub fn try_monitors() -> Result<Vec<Monitor>, String> {
     let mut list = Vec::new();
-    assert_ne!(
-        unsafe {
-            EnumDisplayMonitors(
-                std::ptr::null_mut(),
-                std::ptr::null(),
-                Some(visit_monitor),
-                &mut list as *mut _ as LPARAM,
-            )
-        },
-        0,
-        "enumerating monitor details failed"
-    );
-    list
+    let result = unsafe {
+        EnumDisplayMonitors(
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            Some(visit_monitor),
+            &mut list as *mut _ as LPARAM,
+        )
+    };
+    if result == 0 {
+        return Err("no_display: enumerating monitor details failed".into());
+    }
+    Ok(list)
 }
 fn registry() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("target/isolation-pids.jsonl")
@@ -206,6 +207,10 @@ pub struct Launched {
     recorded_service: Mutex<Option<(u32, u64)>>,
 }
 pub fn launch(exe: &Path, home: &Path, args: &[&str], stderr: Stdio) -> Launched {
+    try_launch(exe, home, args, stderr).unwrap_or_else(|error| panic!("{error}"))
+}
+fn try_launch(exe: &Path, home: &Path, args: &[&str], stderr: Stdio) -> Result<Launched, String> {
+    let chosen = launch_place(&try_monitors()?)?;
     FIRST.call_once(|| {
         let observed = std::cell::Cell::new(None);
         sweep(
@@ -222,16 +227,17 @@ pub fn launch(exe: &Path, home: &Path, args: &[&str], stderr: Stdio) -> Launched
             },
         );
     });
-    let chosen = place(&monitors());
     let since = filetime(SystemTime::now());
-    let child = Command::new(exe)
+    let child = axiom::base::proc::cmd(exe)
         .args(args)
         .args(place_args(chosen))
         .env("AXIOM_HOME", home)
+        .env_remove("AXIOM_DATA_HOME")
+        .env_remove("CLAUDE_PLUGIN_DATA")
         .stdout(Stdio::null())
         .stderr(stderr)
         .spawn()
-        .expect("launch application");
+        .map_err(|error| format!("launch {}: {error}", exe.display()))?;
     let launched = Launched {
         child,
         place: chosen,
@@ -250,7 +256,7 @@ pub fn launch(exe: &Path, home: &Path, args: &[&str], stderr: Stdio) -> Launched
         pid,
         creation_time(pid).expect("read launched process creation time"),
     );
-    launched
+    Ok(launched)
 }
 struct Search {
     pid: u32,
@@ -290,7 +296,7 @@ pub fn launch_detached(
     args: &[&str],
     stderr: Stdio,
 ) -> Result<(u32, u64, Place), String> {
-    let launched = launch(exe, home, args, stderr);
+    let launched = try_launch(exe, home, args, stderr)?;
     let pid = launched.child.id();
     let place = launched.place;
     let start = creation_time(pid).ok_or("cannot read the creation time of the launched process")?;
@@ -466,41 +472,7 @@ unsafe extern "system" fn visit_watched_window(hwnd: HWND, data: LPARAM) -> i32 
     1
 }
 
-pub struct WindowWatch {
-    stop: Arc<AtomicBool>,
-    violations: Arc<Mutex<Vec<String>>>,
-    worker: Option<thread::JoinHandle<()>>,
-}
 impl WindowWatch {
-    fn polling(mut poll: impl FnMut() -> Vec<String> + Send + 'static) -> Self {
-        let stop = Arc::new(AtomicBool::new(false));
-        let violations = Arc::new(Mutex::new(Vec::new()));
-        let worker_stop = Arc::clone(&stop);
-        let worker_violations = Arc::clone(&violations);
-        let worker = thread::spawn(move || {
-            loop {
-                let stopping = worker_stop.load(Ordering::Acquire);
-                let errors = poll();
-                {
-                    let mut seen = worker_violations.lock().unwrap();
-                    for error in errors {
-                        if !seen.contains(&error) {
-                            seen.push(error);
-                        }
-                    }
-                }
-                if stopping {
-                    break;
-                }
-                thread::park_timeout(Duration::from_millis(10));
-            }
-        });
-        Self {
-            stop,
-            violations,
-            worker: Some(worker),
-        }
-    }
     pub fn start(pid: u32, place: Place) -> Self {
         let mut displays = None;
         Self::polling(move || {
@@ -510,7 +482,10 @@ impl WindowWatch {
                 {
                     return vec!["window watch cannot set per-monitor DPI awareness".into()];
                 }
-                displays = Some(monitors());
+                match try_monitors().and_then(|found| launch_place(&found).map(|_| found)) {
+                    Ok(found) => displays = Some(found),
+                    Err(error) => return vec![error],
+                }
             }
             let mut snapshot = WindowSnapshot {
                 pid,
@@ -534,38 +509,11 @@ impl WindowWatch {
             snapshot.errors
         })
     }
-    pub fn check(&self) -> Result<(), String> {
-        let violations = self.violations.lock().unwrap_or_else(|e| e.into_inner());
-        if violations.is_empty() {
-            Ok(())
-        } else {
-            Err(violations.join("\n"))
-        }
-    }
-    pub fn finish(&mut self) -> Result<(), String> {
-        self.stop.store(true, Ordering::Release);
-        if let Some(worker) = self.worker.take() {
-            worker.thread().unpark();
-            if worker.join().is_err() {
-                self.violations
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .push("window watch panicked".into());
-            }
-        }
-        self.check()
-    }
-}
-impl Drop for WindowWatch {
-    fn drop(&mut self) {
-        let _ = self.finish();
-    }
 }
 
 #[cfg(test)]
 mod watch_tests {
     use super::*;
-    use std::sync::{atomic::AtomicUsize, mpsc};
 
     #[test]
     fn window_watch_native_wiring_and_poll_interval() {
@@ -576,105 +524,10 @@ mod watch_tests {
             "GetForegroundWindow()", "window_violations("] {
             assert!(start.contains(required), "native start must use the tested worker: {required}");
         }
-        let polling = source.split_once("fnpolling(").unwrap().1
-            .split("pubfnstart(").next().unwrap();
+        let polling: String = include_str!("polling.rs").chars().filter(|c| !c.is_whitespace()).collect();
         let interval = polling.split_once("thread::park_timeout(Duration::from_millis(")
             .expect("bounded polling interval").1.split(')').next().unwrap().parse::<u64>().unwrap();
         assert!((1..=20).contains(&interval));
-    }
-
-    #[test]
-    fn window_watch_retains_late_windows_and_final_snapshot() {
-        let stage = Arc::new(AtomicUsize::new(0));
-        let worker_stage = Arc::clone(&stage);
-        let (sent, received) = mpsc::channel();
-        let test_thread = thread::current().id();
-        let mut watch = WindowWatch::polling(move || {
-            let stage = worker_stage.load(Ordering::Acquire);
-            let monitors = [Monitor {
-                rect: (0, 0, 1000, 800), primary: true,
-                hz: 60, dpi: 96, device: "synthetic primary".into(),
-            }, Monitor {
-                rect: (-1000, 0, 0, 800), primary: false,
-                hz: 60, dpi: 96, device: "synthetic secondary".into(),
-            }];
-            let windows = match stage {
-                1 => vec![WinInfo { hwnd: 4usize as _, pid: 101,
-                    rect: (10, 10, 50, 50), visible: true }],
-                3 => vec![WinInfo { hwnd: 5usize as _, pid: 101,
-                    rect: (-500, 10, -400, 50), visible: true }],
-                _ => vec![WinInfo { hwnd: 6usize as _, pid: 202,
-                    rect: (10, 10, 50, 50), visible: true },
-                    WinInfo { hwnd: 7usize as _, pid: 101,
-                    rect: (10, 10, 50, 50), visible: false }],
-            };
-            let violations = window_violations(&windows, &monitors, Place::Offscreen,
-                if stage == 3 { 101 } else { 202 }, 101);
-            sent.send((stage, thread::current().id())).unwrap();
-            violations
-        });
-        assert!(watch.check().is_ok(), "watch must start successfully");
-        let observed = |wanted| {
-            let deadline = Instant::now() + Duration::from_secs(2);
-            loop {
-                let (stage, id) = received.recv_timeout(deadline.saturating_duration_since(Instant::now()))
-                    .expect("the watch must keep polling without an app launch");
-                assert_ne!(id, test_thread, "poll on the worker thread");
-                if stage == wanted { break; }
-            }
-        };
-        observed(0);
-        assert!(watch.check().is_ok());
-        stage.store(1, Ordering::Release);
-        observed(1);
-        stage.store(2, Ordering::Release);
-        observed(2);
-        assert!(watch.check().is_err(), "a vanished late window must remain recorded");
-        stage.store(3, Ordering::Release);
-        let error = watch.finish().unwrap_err();
-        assert_eq!(error.lines().count(), 4, "deduplicate repeats, retain both HWNDs and foreground: {error}");
-        for message in ["primary", "offscreen", "foreground", "0x4", "0x5"] {
-            assert!(error.contains(message), "missing {message}: {error}");
-        }
-        assert!(watch.worker.is_none(), "finish must join the worker");
-        assert_eq!(watch.finish(), Err(error), "finish must retain the failure");
-    }
-
-    #[test]
-    fn window_watch_reports_worker_panics() {
-        let mut watch = WindowWatch::polling(|| panic!("synthetic sampler panic"));
-        assert!(watch.finish().unwrap_err().contains("window watch panicked"));
-        assert!(watch.worker.is_none());
-    }
-
-    #[test]
-    fn window_watch_finish_during_poll_takes_final_snapshot() {
-        let (entered, waiting) = mpsc::channel();
-        let (release, blocked) = mpsc::channel();
-        let mut first = true;
-        let mut watch = WindowWatch::polling(move || {
-            if first {
-                first = false;
-                entered.send(()).unwrap();
-                blocked.recv().unwrap();
-                Vec::new()
-            } else {
-                vec!["late window observed during shutdown".into()]
-            }
-        });
-        assert!(watch.check().is_ok(), "watch must start successfully");
-        waiting.recv_timeout(Duration::from_secs(2)).unwrap();
-        let stop = Arc::clone(&watch.stop);
-        let finishing = thread::spawn(move || watch.finish());
-        let deadline = Instant::now() + Duration::from_secs(2);
-        while !stop.load(Ordering::Acquire) && Instant::now() < deadline {
-            thread::yield_now();
-        }
-        let stopped_during_poll = stop.load(Ordering::Acquire);
-        release.send(()).unwrap();
-        let result = finishing.join().unwrap();
-        assert!(stopped_during_poll);
-        assert_eq!(result.unwrap_err(), "late window observed during shutdown");
     }
 }
 
@@ -781,7 +634,7 @@ pub mod input {
 #[cfg(test)]
 pub fn spawn_serve(exe: &Path, home: &Path) -> Child {
     use std::os::windows::process::CommandExt;
-    Command::new(exe)
+    axiom::base::proc::cmd(exe)
         .arg("serve")
         .env("AXIOM_HOME", home)
         .stdin(Stdio::null())

@@ -11,6 +11,7 @@ pub enum Command {
     Help,
     InspectInfo,
     InspectScreenshot(Option<PathBuf>),
+    InspectPrototype { scope: String, label: String, artifact: PathBuf },
     InspectTargets,
     NavigateOpen { target: String, state: Option<String> },
     ActClick { x: i32, y: i32 },
@@ -45,6 +46,7 @@ pub const GROUPS: &[(&str, &[(&str, &str)])] = &[
     ("inspect", &[
         ("info", "pid, image path, binary ids and placement of the managed instance"),
         ("screenshot", "[out.png] capture the instance window into evidence/"),
+        ("prototype", "<scope> <label> <artifact> capture one variant from a scoped switcher"),
         ("targets", "list the capture targets the app registers"),
     ]),
     ("navigate", &[("open", "<target> [--state live|empty|error] restart the instance into a view or target")]),
@@ -136,6 +138,16 @@ fn parse_command(args: &[String]) -> Result<Command, String> {
     Ok(match (group.as_str(), name.as_str()) {
         ("inspect", "info") => Command::InspectInfo,
         ("inspect", "screenshot") => Command::InspectScreenshot(rest.first().map(PathBuf::from)),
+        ("inspect", "prototype") => {
+            let [scope, label, artifact] = rest else {
+                return Err(usage(&path, "<scope> <label> <artifact>"));
+            };
+            Command::InspectPrototype {
+                scope: scope.clone(),
+                label: label.clone(),
+                artifact: PathBuf::from(artifact),
+            }
+        }
         ("inspect", "targets") => Command::InspectTargets,
         ("navigate", "open") => {
             let target = rest.first().ok_or_else(|| usage(&path, "<target> [--state S]"))?.clone();
@@ -188,8 +200,18 @@ fn no_session(dir: &Path) -> String {
 
 impl Session {
     pub fn load_optional(dir: &Path) -> Result<Option<Session>, String> {
-        let _ = dir;
-        Ok(None)
+        let file = session_file(dir);
+        let text = match fs::read_to_string(&file) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return match fs::symlink_metadata(&file) {
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                    _ => Err(format!("cannot read {}", file.display())),
+                };
+            }
+            Err(error) => return Err(format!("read {}: {error}", file.display())),
+        };
+        Self::decode(dir, &file, &text).map(Some)
     }
 
     pub fn save(&self, dir: &Path) -> Result<(), String> {
@@ -199,27 +221,54 @@ impl Session {
             "perf_log": self.perf_log, "stderr_log": self.stderr_log, "place": self.place,
         });
         let text = serde_json::to_string_pretty(&record).map_err(|e| e.to_string())?;
-        fs::write(session_file(dir), text + "\n").map_err(|e| format!("write session.json: {e}"))
+        axiom::base::atomic_write(&session_file(dir), (text + "\n").as_bytes())
+            .map_err(|e| format!("write session.json: {e}"))
     }
     pub fn load(dir: &Path) -> Result<Session, String> {
-        let file = session_file(dir);
-        let text = match fs::read_to_string(&file) {
-            Ok(text) => text,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(no_session(dir)),
-            Err(e) => return Err(format!("read {}: {e}", file.display())),
-        };
-        let record: Value = serde_json::from_str(&text).map_err(|e| format!("{} is not valid JSON: {e}", file.display()))?;
+        Self::load_optional(dir)?.ok_or_else(|| no_session(dir))
+    }
+
+    fn decode(dir: &Path, file: &Path, text: &str) -> Result<Session, String> {
+        let record: Value = serde_json::from_str(text).map_err(|e| format!("{} is not valid JSON: {e}", file.display()))?;
         let text_of = |key: &str| record[key].as_str().map(PathBuf::from).ok_or_else(|| format!("session.json has no {key}"));
+        let owned = |key, name| {
+            let recorded = text_of(key)?;
+            let expected = dir.join(name);
+            let recorded_path = std::path::absolute(&recorded).map_err(|e| e.to_string())?;
+            let expected_path = std::path::absolute(&expected).map_err(|e| e.to_string())?;
+            if recorded_path != expected_path {
+                return Err(format!("session.json {key} is outside the session directory"));
+            }
+            verify_run_path(dir, name)?;
+            Ok(recorded)
+        };
+        verify_run_path(dir, "session.json")?;
         Ok(Session {
             pid: record["pid"].as_u64().and_then(|n| u32::try_from(n).ok()).ok_or("session.json has no pid")?,
             start: record["start"].as_u64().ok_or("session.json has no start")?,
             exe: text_of("exe")?,
-            home: text_of("home")?,
-            perf_log: text_of("perf_log")?,
-            stderr_log: text_of("stderr_log")?,
+            home: owned("home", "home")?,
+            perf_log: owned("perf_log", "perf.jsonl")?,
+            stderr_log: owned("stderr_log", "stderr.log")?,
             place: record["place"].as_str().ok_or("session.json has no place")?.to_owned(),
         })
     }
+}
+
+pub fn verify_run_path(dir: &Path, name: &str) -> Result<(), String> {
+    let path = dir.join(name);
+    match fs::symlink_metadata(&path) {
+        Ok(_) => {
+            let root = dir.canonicalize().map_err(|e| format!("read {}: {e}", dir.display()))?;
+            let found = path.canonicalize().map_err(|e| format!("read {}: {e}", path.display()))?;
+            if found != root.join(name) {
+                return Err(format!("{} escapes the session directory", path.display()));
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(format!("read {}: {error}", path.display())),
+    }
+    Ok(())
 }
 
 pub fn tail(path: &Path, lines: usize) -> Result<String, String> {
@@ -250,15 +299,23 @@ pub fn perf_summary(log: &str) -> String {
 
 pub fn cleanup_session(dir: &Path, stop: &dyn Fn(u32, u64) -> Result<(), String>) -> Result<Vec<PathBuf>, String> {
     let session = Session::load(dir)?;
+    verify_run_path(dir, "evidence")?;
     stop(session.pid, session.start)?;
     let evidence = dir.join("evidence");
     fs::create_dir_all(&evidence).map_err(|e| format!("create {}: {e}", evidence.display()))?;
     let mut kept = Vec::new();
-    for source in [&session.perf_log, &session.stderr_log, &session_file(dir)] {
-        if let Some(name) = source.file_name().filter(|_| source.is_file()) {
-            let target = evidence.join(name);
-            fs::copy(source, &target).map_err(|e| format!("keep {}: {e}", source.display()))?;
-            kept.push(target);
+    for name in ["perf.jsonl", "stderr.log", "session.json"] {
+        let source = dir.join(name);
+        match fs::symlink_metadata(&source) {
+            Ok(metadata) if metadata.is_file() => {
+                verify_run_path(&evidence, name)?;
+                let target = evidence.join(name);
+                fs::copy(&source, &target).map_err(|e| format!("keep {}: {e}", source.display()))?;
+                kept.push(target);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound && name != "session.json" => {}
+            Err(error) => return Err(format!("read {}: {error}", source.display())),
+            Ok(_) => return Err(format!("{} is not a regular file", source.display())),
         }
     }
     for source in [&session.perf_log, &session.stderr_log] {
@@ -272,7 +329,7 @@ pub fn cleanup_session(dir: &Path, stop: &dyn Fn(u32, u64) -> Result<(), String>
 }
 
 pub fn run_tool(exe: &Path, args: &[&str]) -> Result<(i32, String, String), String> {
-    let output = std::process::Command::new(exe)
+    let output = axiom::base::proc::cmd(exe)
         .args(args)
         .output()
         .map_err(|e| format!("run {}: {e}", exe.display()))?;

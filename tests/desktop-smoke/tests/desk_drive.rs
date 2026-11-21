@@ -57,6 +57,19 @@ fn shipped_chronos_feature_map_passes_lint() {
     }
     assert_eq!(driver["artifact"], "chronos.png");
     assert_eq!(driver["harmless_feature"], "usage");
+    let features = driver["features"].as_object().expect("the verification engine requires feature metadata");
+    let files: std::collections::BTreeSet<_> = std::fs::read_dir(&feature_map).unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|extension| extension == "md"))
+        .map(|path| path.file_stem().unwrap().to_str().unwrap().to_owned())
+        .filter(|name| name != "README")
+        .collect();
+    assert_eq!(features.keys().cloned().collect::<std::collections::BTreeSet<_>>(), files);
+    for feature in features.values() {
+        for field in ["name", "purpose", "entry"] {
+            assert!(feature[field].as_str().is_some_and(|value| !value.trim().is_empty()), "missing feature {field}");
+        }
+    }
 }
 
 #[test]

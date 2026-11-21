@@ -20,8 +20,10 @@ pub fn place(monitors: &[Monitor]) -> Place {
     }
 }
 pub fn launch_place(monitors: &[Monitor]) -> Result<Place, String> {
-    let _ = monitors;
-    Err("not_implemented".into())
+    if monitors.iter().filter(|monitor| monitor.primary).count() != 1 {
+        return Err("no_display: could not identify the primary display".into());
+    }
+    Ok(place(monitors))
 }
 pub fn place_args(p: Place) -> [&'static str; 2] {
     [

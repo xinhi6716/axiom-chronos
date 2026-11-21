@@ -87,6 +87,10 @@ Stops exactly the recorded pid, and only if its creation time still matches (nev
   `cargo test --locked --offline --manifest-path tests/desktop-smoke/Cargo.toml --test desk_drive -- --ignored six_groups_drive_isolated_instance proving_run_keeps_evidence_after_cleanup`
 - The CLI parsing, session record, log tail, perf summary and evidence-keeping cleanup run without the app in `--test desk_drive`.
 
+The verification engine reads `driver.json`. Put the built `desk-drive` binary on PATH and set `DESK_DRIVE_EXE` if the built Chronos executable is outside the default release location. The engine supplies `AXIOM_VERIFY_OUT` and `AXIOM_VERIFY_FEATURE` for each run. The driver opens that feature, waits for readiness, posts Tab, saves `chronos.png` in the run directory, and cleans up its separate session directory.
+
+For a prototype arena, pass the active frame scratch as `--session` and the single switcher as `--exe`. Run `inspect prototype <scope> <label> <artifact>` once per labelled observation. The switcher receives `--scope`, `--variant`, `--capture`, and the isolated `--place`. It must select the variant, write the observation at the requested path, and exit successfully. The driver emits the scoped SHA-256 receipt on stdout.
+
 ## Proving run
 
 `desk_drive::proving_run_keeps_evidence_after_cleanup` runs this skill end to end on the `usage` feature: launch with `--target usage`, wait for `content_ready`, doctor, screenshot, cleanup, then check that the screenshot, `perf.jsonl` and `stderr.log` still exist. It launches the real app, so it is a manual runner. Status: written and compiled by capture-harness, which may not launch the app (C17); its first run is owed by captures-final on Windows, and until then this skill is a draft in that respect.

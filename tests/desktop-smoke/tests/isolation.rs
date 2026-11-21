@@ -1,7 +1,7 @@
 #[cfg(windows)]
 mod isolation_support;
 #[cfg(not(windows))]
-#[path = "isolation_support/geometry.rs"]
+#[path = "isolation_support/portable.rs"]
 mod isolation_support;
 #[cfg(windows)]
 mod release_support;
@@ -92,6 +92,10 @@ fn harness_without_display_fails_fast_with_named_cause() {
         matches!(result, Err(ref cause) if cause.starts_with("no_display")),
         "an empty display inventory must refuse launch with no_display: {result:?}"
     );
+    let displays = placement::layout();
+    assert_eq!(isolation_support::launch_place(&displays), Ok(isolation_support::Place::Secondary));
+    assert_eq!(isolation_support::launch_place(&displays[..1]), Ok(isolation_support::Place::Offscreen));
+    assert!(isolation_support::launch_place(&displays[1..]).is_err());
 }
 
 #[test]
@@ -121,8 +125,28 @@ fn windows_only_tests_match_registry() {
 fn windows_only_roster(
     registry: &serde_json::Value,
 ) -> Result<std::collections::BTreeSet<(&str, &str)>, String> {
-    let _ = registry;
-    Err("not_implemented".into())
+    let mut roster = std::collections::BTreeSet::new();
+    let rows = registry["windows_only"].as_array().ok_or("missing windows_only roster")?;
+    for row in rows {
+        let Some(path) = row["path"].as_str().and_then(|path| path.strip_prefix("tests/desktop-smoke/tests/")) else {
+            continue;
+        };
+        if !matches!(path, "isolation.rs" | "isolation_support/mod.rs" | "png_capture.rs" | "desk_drive.rs") {
+            continue;
+        }
+        let test = row["test"].as_str().filter(|test| !test.is_empty()).ok_or("missing Windows-only test name")?;
+        if !row["why"].as_str().is_some_and(|why| !why.trim().is_empty())
+            || !row["win32_api"].as_array().is_some_and(|apis| {
+                !apis.is_empty() && apis.iter().all(|api| api.as_str().is_some_and(|api| !api.is_empty()))
+            })
+        {
+            return Err(format!("{path}::{test} must name its Win32 API and reason"));
+        }
+        if !roster.insert((path, test)) {
+            return Err(format!("duplicate Windows-only test {path}::{test}"));
+        }
+    }
+    Ok(roster)
 }
 
 #[cfg(test)]
@@ -164,7 +188,7 @@ mod placement {
         assert_eq!(monitor_of(&m, (-2000, 180, -1920, 300)), None);
     }
 }
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod sweep {
     use super::isolation_support::*;
     use std::cell::RefCell;
@@ -191,6 +215,7 @@ mod sweep {
         assert_eq!(*stopped.borrow(), vec![101]);
         assert!(std::fs::read_to_string(&file).unwrap().is_empty());
     }
+    #[cfg(windows)]
     #[test]
     fn own_creation_time_is_available() {
         assert!(creation_time(std::process::id()).is_some());

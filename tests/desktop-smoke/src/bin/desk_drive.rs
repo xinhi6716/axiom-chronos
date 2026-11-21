@@ -17,7 +17,10 @@ use drive::{Command, Invocation};
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let outcome = drive::parse(&args).and_then(execute);
+    let outcome = match args.split_first() {
+        Some((flag, rest)) if flag == "--verify-context" => verify(rest),
+        _ => drive::parse(&args).and_then(execute),
+    };
     match outcome {
         Ok(text) => print!("{text}"),
         Err(error) => {
@@ -25,6 +28,60 @@ fn main() {
             std::process::exit(2);
         }
     }
+}
+
+fn verify(args: &[String]) -> Result<String, String> {
+    let path = std::env::var_os("AXIOM_VERIFY_OUT").ok_or("missing AXIOM_VERIFY_OUT")?;
+    let root = std::path::Path::new(&path);
+    if !root.is_absolute() {
+        return Err("AXIOM_VERIFY_OUT must be an absolute run directory".into());
+    }
+    let root = root.canonicalize().map_err(|error| format!("AXIOM_VERIFY_OUT: {error}"))?;
+    if !root.is_dir() {
+        return Err("AXIOM_VERIFY_OUT must be a run directory".into());
+    }
+    let feature = std::env::var("AXIOM_VERIFY_FEATURE").map_err(|_| "missing AXIOM_VERIFY_FEATURE")?;
+    axiom::base::require_slug("verification feature", &feature).map_err(|e| e.to_string())?;
+    let args: Vec<String> = args.iter().map(|arg| match arg.as_str() {
+        "@feature" => feature.clone(),
+        _ => arg.clone(),
+    }).collect();
+    let mut invocation = drive::parse(&args)?;
+    if invocation.session.is_some() || invocation.exe.is_some() {
+        return Err("verification uses the run directory and the configured Chronos build".into());
+    }
+    let session = root.join("desk-drive");
+    match std::fs::symlink_metadata(&session) {
+        Ok(metadata) if metadata.is_dir() && session.canonicalize().map_err(|e| e.to_string())? == session => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Ok(_) => {
+            return Err("verification session escapes the run directory".into());
+        }
+        Err(error) => return Err(format!("read verification session: {error}")),
+    }
+    invocation.session = Some(session.clone());
+    let wait = matches!(invocation.command, Command::HealthRelaunch { .. } | Command::NavigateOpen { .. });
+    match &mut invocation.command {
+        Command::InspectScreenshot(Some(path)) if path.as_path() == std::path::Path::new("@artifact") => {
+            *path = root.join("chronos.png");
+        }
+        Command::HealthRelaunch { args } if args.is_empty() => {
+            *args = vec!["--target".into(), feature];
+        }
+        Command::HealthRelaunch { .. } | Command::InspectScreenshot(_) | Command::InspectPrototype { .. } => {
+            return Err("verification launch and screenshot paths are fixed by the run context".into());
+        }
+        _ => {}
+    }
+    let mut output = execute(invocation)?;
+    if wait {
+        output.push_str(&execute(Invocation {
+            session: Some(session),
+            exe: None,
+            command: Command::PerfWaitReady { timeout_secs: 30 },
+        })?);
+    }
+    Ok(output)
 }
 
 fn execute(invocation: Invocation) -> Result<String, String> {
@@ -58,6 +115,19 @@ mod driver {
     };
 
     pub fn run(invocation: Invocation) -> Result<String, String> {
+        if let Command::InspectPrototype { scope, label, artifact } = &invocation.command {
+            let scratch = invocation.session.as_deref().ok_or("prototype capture requires --session <active scratch>")?;
+            let switcher = invocation.exe.as_deref().ok_or("prototype capture requires --exe <switcher>")?;
+            let receipt = png_support::prototype::launch_variant(scratch, scope, label, artifact, switcher)
+                .map_err(|error| error.to_string())?;
+            return Ok(serde_json::json!({
+                "scratch": receipt.scratch,
+                "scope": receipt.scope,
+                "label": receipt.label,
+                "artifact": receipt.artifact,
+                "sha256": receipt.sha256,
+            }).to_string() + "\n");
+        }
         let dir = session_dir(invocation.session.as_deref());
         let explicit = invocation.exe;
         let built = || built_exe(explicit.as_deref());
@@ -84,7 +154,7 @@ mod driver {
             Command::ActWheel(delta) => act(&dir, &built()?, |hwnd| isolation::input::post_wheel(hwnd, delta), "wheel"),
             Command::ActKey(code) => act(&dir, &built()?, |hwnd| isolation::input::post_key(hwnd, code), "key"),
             Command::ActType(text) => act(&dir, &built()?, |hwnd| isolation::input::post_text(hwnd, &text), "type"),
-            Command::Groups | Command::Help => unreachable!("answered before the driver"),
+            Command::Groups | Command::Help | Command::InspectPrototype { .. } => unreachable!("answered before driving the app"),
         }
     }
 
@@ -135,7 +205,7 @@ mod driver {
     }
 
     fn relaunch(dir: &Path, built: &Path, app_args: &[&str]) -> Result<String, String> {
-        if let Ok(existing) = Session::load(dir) {
+        if let Some(existing) = Session::load_optional(dir)? {
             if isolation::instance_alive(existing.pid, existing.start) {
                 return Err(format!(
                     "pid {} is already the managed instance; run `desk-drive health cleanup` first",
@@ -145,6 +215,9 @@ mod driver {
             drive::cleanup_session(dir, &|_, _| Ok(()))?;
         }
         fs::create_dir_all(dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
+        for name in ["home", "perf.jsonl", "stderr.log"] {
+            drive::verify_run_path(dir, name)?;
+        }
         let home = dir.join("home");
         let perf_log = dir.join("perf.jsonl");
         let stderr_log = dir.join("stderr.log");
@@ -224,16 +297,24 @@ mod driver {
 
     fn wait_ready(dir: &Path, built: &Path, timeout_secs: u64) -> Result<String, String> {
         let session = guard(dir, built)?;
+        let mut watch = isolation::WindowWatch::start(session.pid, place_of(&session)?);
+        wait_until_ready(&session, &watch, timeout_secs)?;
+        watch.finish()?;
+        Ok("content_ready\n".into())
+    }
+
+    fn wait_until_ready(session: &Session, watch: &isolation::WindowWatch, timeout_secs: u64) -> Result<(), String> {
         let log = session.perf_log.to_str().ok_or("perf log path is not UTF-8")?.to_owned();
-        let deadline = Instant::now() + Duration::from_secs(timeout_secs);
+        let deadline = Instant::now().checked_add(Duration::from_secs(timeout_secs))
+            .ok_or("readiness deadline is outside the supported time range")?;
         png_support::wait_ready_checked(&log, deadline, || {
+            watch.check()?;
             if isolation::instance_alive(session.pid, session.start) {
                 Ok(())
             } else {
                 Err(format!("application pid {} exited before content_ready", session.pid))
             }
-        })?;
-        Ok("content_ready\n".into())
+        })
     }
 
     fn evidence_path(dir: &Path, out: Option<PathBuf>) -> Result<PathBuf, String> {
@@ -248,9 +329,12 @@ mod driver {
 
     fn screenshot(dir: &Path, built: &Path, out: Option<PathBuf>) -> Result<String, String> {
         let session = guard(dir, built)?;
+        let mut watch = isolation::WindowWatch::start(session.pid, place_of(&session)?);
+        wait_until_ready(&session, &watch, 30)?;
         let path = evidence_path(dir, out)?;
         let image = png_support::capture_pid(session.pid)?;
         let bytes = image.encode()?;
+        watch.finish()?;
         fs::write(&path, &bytes).map_err(|e| format!("write {}: {e}", path.display()))?;
         Ok(format!("{} {}x{} sha256 {}\n", path.display(), image.width, image.height, png_support::hash(&bytes)))
     }
@@ -264,7 +348,7 @@ mod driver {
                 return Err(format!("unknown state: {state}"));
             }
         }
-        if Session::load(dir).is_ok() {
+        if Session::load_optional(dir)?.is_some() {
             cleanup(dir)?;
         }
         let mut args = vec!["--target", target];

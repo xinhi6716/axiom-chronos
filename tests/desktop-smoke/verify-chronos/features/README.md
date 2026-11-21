@@ -24,6 +24,10 @@ Status: the recipes were written from the target inventory and the `desk-drive` 
 - A screenshot taken before `content_ready` is refused (blank or splash-only); that is a failed proof, not a skip.
 - Report an unreachable path with the attempted command and the unmet precondition. Never weaken a journey to make it pass.
 
+## Feature entry contract
+
+Each feature file has a title, one introductory paragraph, and four sections in order. List the sub-features, explain how a user gets to them, give the exact desk-drive commands, and document any setup or pitfalls under Gotchas.
+
 ## Features
 
 | Feature | Target ids | File |
