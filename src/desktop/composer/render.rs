@@ -470,10 +470,7 @@ impl Composer {
                                     .test_support()
                             }))
                             .when(self.research.is_on(), |row| {
-                                let link = match *cx.global::<Lang>() {
-                                    Lang::En => "Change budgets in Settings",
-                                    Lang::ZhTw => "到設定調整預算",
-                                };
+                                let link = tr(cx, &[("Change budgets in Settings", "到設定調整預算")], "Change budgets in Settings");
                                 let caps = "Fable $5.00 · Astra 200k · Argon 400k tokens";
                                 row.child(div().id("composer-budget-summary").child(caps.test_text(caps)).test_support())
                                     .child(div().id("composer-budget-settings").child(link.test_text(link)).test_support())
