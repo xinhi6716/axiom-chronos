@@ -1,6 +1,6 @@
 use axiom::{goal, hook};
 use serde_json::{json, Value};
-use std::{path::Path, fs};
+use std::{collections::BTreeSet, fs, path::Path};
 
 const ORCH: &str = "mcp__plugin_chronos_bridge__orch";
 
@@ -236,12 +236,154 @@ fn installed_registry(plugin: &Path) -> Value {
     serde_json::from_str(&fs::read_to_string(plugin.join("registry/gates.json")).unwrap()).unwrap()
 }
 
-fn check_prompt_caps(_plugin: &Path, _registry: &Value) -> Result<(), String> {
-    Err("not_implemented: registered caps".into())
+fn shipped_prompt(path: &str) -> bool {
+    path == "DISPATCH.md"
+        || (path.ends_with(".md") && (path.starts_with("agents/") || path.starts_with("roles/")))
+        || (path.starts_with("skills/") && path.ends_with("/SKILL.md"))
 }
 
-fn check_prompt_rules(_path: &str, _prompt: &str, _registry: &Value) -> Result<(), String> {
-    Err("not_implemented: registered rules".into())
+fn registry_entries(registry: &Value) -> &[Value] {
+    assert_eq!(registry["version"], 1, "unsupported gate registry version");
+    registry["entries"].as_array().expect("registry entries")
+}
+
+fn prompt_cap_rows(registry: &Value) -> impl Iterator<Item = &Value> {
+    registry_entries(registry)
+        .iter()
+        .filter(|row| row["kind"] == "prompt_cap" && row["asserts"]["quantity"] == "prompt_bytes")
+}
+
+fn check_prompt_caps(plugin: &Path, registry: &Value) -> Result<(), String> {
+    let expected: BTreeSet<_> = axiom::engine::FILES
+        .iter()
+        .map(|(path, _)| *path)
+        .filter(|path| shipped_prompt(path))
+        .collect();
+    let mut checked = BTreeSet::new();
+    for row in prompt_cap_rows(registry) {
+        let [scope] = row["scope"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+        else {
+            return Err(format!("invalid cap scope: {}", row["id"]));
+        };
+        let path = scope
+            .as_str()
+            .and_then(|s| s.strip_prefix("engine/"))
+            .filter(|path| expected.contains(path))
+            .ok_or_else(|| format!("cap names an uninstalled prompt: {scope}"))?;
+        let cap = row["value"]
+            .as_u64()
+            .and_then(|value| usize::try_from(value).ok())
+            .filter(|_| row["asserts"]["bound"] == "max")
+            .ok_or_else(|| format!("invalid cap: engine/{path}"))?;
+        if !checked.insert(path) {
+            return Err(format!("duplicate cap: engine/{path}"));
+        }
+        let bytes = fs::read_to_string(plugin.join(path))
+            .map_err(|e| format!("unreadable prompt: engine/{path}: {e}"))?
+            .replace("\r\n", "\n")
+            .len();
+        if bytes > cap {
+            return Err(format!(
+                "prompt exceeds cap: engine/{path}: {bytes} LF bytes, cap {cap}"
+            ));
+        }
+    }
+    if let Some(path) = expected.difference(&checked).next() {
+        return Err(format!("missing cap: engine/{path}"));
+    }
+    Ok(())
+}
+
+fn words(text: &str) -> String {
+    text.split(|ch: char| !ch.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+fn check_prompt_rules(path: &str, prompt: &str, registry: &Value) -> Result<(), String> {
+    let sentences: Vec<_> = prompt
+        .split(['.', '!', '?', ';'])
+        .map(|sentence| format!(" {} ", words(sentence)))
+        .collect();
+    for row in registry_entries(registry)
+        .iter()
+        .filter(|row| row["kind"] == "rule")
+    {
+        let error = |detail: &str| format!("{path}: {}: {detail}", row["id"]);
+        if row["level"] == "prose" {
+            if !row["failure_example"]
+                .as_str()
+                .is_some_and(|example| !example.trim().is_empty())
+            {
+                return Err(error("missing failure_example"));
+            }
+            continue;
+        }
+        let enforcer = &row["enforced_by"];
+        if !enforcer["file"]
+            .as_str()
+            .is_some_and(|file| !file.is_empty() && !file.ends_with(".md"))
+            || enforcer["test"]
+                .as_str()
+                .and_then(|test| test.rsplit_once("::"))
+                .is_none_or(|(file, test)| file.is_empty() || test.is_empty())
+        {
+            return Err(error("missing code enforcer and test"));
+        }
+        let assertion = &row["asserts"];
+        let phrases = if let Some(text) = assertion.as_str() {
+            vec![text.to_owned()]
+        } else if let (Some(before), Some(after)) =
+            (assertion["before"].as_str(), assertion["after"].as_str())
+        {
+            vec![
+                format!("{before} before {after}"),
+                format!("{after} after {before}"),
+            ]
+        } else if let (Some(fact), Some(required)) =
+            (assertion["fact"].as_str(), assertion["requires"].as_bool())
+        {
+            if required {
+                vec![fact.to_owned()]
+            } else {
+                vec![
+                    format!("no {fact}"),
+                    format!("never {fact}"),
+                    format!("do not {fact}"),
+                ]
+            }
+        } else if let (Some(quantity), Some(bound), Some(value)) = (
+            assertion["quantity"].as_str(),
+            assertion["bound"].as_str(),
+            row["value"].as_number(),
+        ) {
+            let term = match bound {
+                "min" => "at least",
+                "max" => "at most",
+                "exact" => "exactly",
+                _ => return Err(error("unknown quantity bound")),
+            };
+            vec![format!("{term} {value} {quantity}")]
+        } else {
+            return Err(error("unknown rule assertion"));
+        };
+        for phrase in phrases {
+            let phrase = words(&phrase);
+            if phrase.is_empty() {
+                return Err(error("empty rule assertion"));
+            }
+            let phrase = format!(" {phrase} ");
+            if sentences.iter().any(|sentence| sentence.contains(&phrase)) {
+                return Err(error("prompt duplicates a code-enforced rule"));
+            }
+        }
+    }
+    Ok(())
 }
 
 #[test]
@@ -249,14 +391,25 @@ fn registered_prompt_caps_fail_closed() {
     let home = tempfile::tempdir().unwrap();
     let plugin = axiom::engine::plugin_dir(home.path()).unwrap();
     let original = installed_registry(&plugin);
-    assert_eq!(check_prompt_caps(&plugin, &original), Ok(()), "installed prompts must satisfy their registered caps");
+    assert_eq!(
+        check_prompt_caps(&plugin, &original),
+        Ok(()),
+        "installed prompts must satisfy their registered caps"
+    );
 
     let mut registry = original.clone();
     let rows = registry["entries"].as_array_mut().unwrap();
-    let index = rows.iter().position(|row| row["id"] == "prompt.dispatch").unwrap();
+    let index = rows
+        .iter()
+        .position(|row| row["id"] == "prompt.dispatch")
+        .unwrap();
     let dispatch = rows[index].clone();
     rows[index]["value"] = json!(1);
-    assert!(check_prompt_caps(&plugin, &registry).is_err_and(|e| e.contains("exceeds cap: engine/DISPATCH.md")), "a registered one-byte cap must reject the installed prompt");
+    assert!(
+        check_prompt_caps(&plugin, &registry)
+            .is_err_and(|e| e.contains("exceeds cap: engine/DISPATCH.md")),
+        "a registered one-byte cap must reject the installed prompt"
+    );
 
     for (replacement, message) in [(None, "missing cap"), (Some(json!(-1)), "invalid cap")] {
         let mut registry = original.clone();
@@ -266,14 +419,26 @@ fn registered_prompt_caps_fail_closed() {
         } else {
             rows.remove(index);
         }
-        assert!(check_prompt_caps(&plugin, &registry).is_err_and(|e| e.contains(message) && e.contains("engine/DISPATCH.md")), "registry must reject {message}");
+        assert!(
+            check_prompt_caps(&plugin, &registry)
+                .is_err_and(|e| e.contains(message) && e.contains("engine/DISPATCH.md")),
+            "registry must reject {message}"
+        );
     }
     let mut duplicate = original.clone();
     duplicate["entries"].as_array_mut().unwrap().push(dispatch);
-    assert!(check_prompt_caps(&plugin, &duplicate).is_err_and(|e| e.contains("duplicate cap") && e.contains("engine/DISPATCH.md")), "two rows must not define the same cap");
+    assert!(
+        check_prompt_caps(&plugin, &duplicate)
+            .is_err_and(|e| e.contains("duplicate cap") && e.contains("engine/DISPATCH.md")),
+        "two rows must not define the same cap"
+    );
 
     fs::remove_file(plugin.join("DISPATCH.md")).unwrap();
-    assert!(check_prompt_caps(&plugin, &original).is_err_and(|e| e.contains("unreadable prompt: engine/DISPATCH.md")), "unreadable installed prompts must fail the gate");
+    assert!(
+        check_prompt_caps(&plugin, &original)
+            .is_err_and(|e| e.contains("unreadable prompt: engine/DISPATCH.md")),
+        "unreadable installed prompts must fail the gate"
+    );
 }
 
 #[test]
@@ -281,62 +446,364 @@ fn prompt_restating_code_enforced_rule_fails() {
     let home = tempfile::tempdir().unwrap();
     let plugin = axiom::engine::plugin_dir(home.path()).unwrap();
     let registry = installed_registry(&plugin);
+    for &(path, _) in axiom::engine::FILES {
+        if shipped_prompt(path) || (path.starts_with("skills/wish/") && path.ends_with(".md")) {
+            let prompt = fs::read_to_string(plugin.join(path)).unwrap();
+            assert_eq!(
+                check_prompt_rules(&format!("engine/{path}"), &prompt, &registry),
+                Ok(())
+            );
+        }
+    }
     let path = "engine/DISPATCH.md";
-    assert!(check_prompt_rules(path, "Lock the `store`\r\nbefore `claims`.", &registry)
-        .is_err_and(|e| e.contains(path) && e.contains("rule.lock-order")), "must detect a restatement of the installed lock-order rule");
-    assert_eq!(check_prompt_rules(path, "Summarize store updates. Before continuing, inspect claims.", &registry), Ok(()), "unrelated instructions must remain allowed");
+    assert!(
+        check_prompt_rules(path, "Lock the `store`\r\nbefore `claims`.", &registry)
+            .is_err_and(|e| e.contains(path) && e.contains("rule.lock-order")),
+        "must detect a restatement of the installed lock-order rule"
+    );
+    assert_eq!(
+        check_prompt_rules(
+            path,
+            "Summarize store updates. Before continuing, inspect claims.",
+            &registry
+        ),
+        Ok(()),
+        "unrelated instructions must remain allowed"
+    );
 
     let mut registry = registry;
-    let row = registry["entries"].as_array_mut().unwrap().iter_mut().find(|r| r["id"] == "rule.lock-order").unwrap();
+    let row = registry["entries"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|r| r["id"] == "rule.lock-order")
+        .unwrap();
     row["asserts"] = json!("Summarize an ambiguous change");
     row["level"] = json!("prose");
     row["failure_example"] = json!("Naming a conclusion before describing the uncertainty");
     let instruction = "Summarize an ambiguous change.";
-    assert_eq!(check_prompt_rules(path, instruction, &registry), Ok(()), "judgment rules with examples may appear in prompts");
-    let row = registry["entries"].as_array_mut().unwrap().iter_mut().find(|r| r["id"] == "rule.lock-order").unwrap();
+    assert_eq!(
+        check_prompt_rules(path, instruction, &registry),
+        Ok(()),
+        "judgment rules with examples may appear in prompts"
+    );
+    let row = registry["entries"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|r| r["id"] == "rule.lock-order")
+        .unwrap();
     row.as_object_mut().unwrap().remove("failure_example");
-    assert!(check_prompt_rules(path, instruction, &registry).is_err_and(|e| e.contains("failure_example")), "judgment rules must supply a failure example");
+    assert!(
+        check_prompt_rules(path, instruction, &registry)
+            .is_err_and(|e| e.contains("failure_example")),
+        "judgment rules must supply a failure example"
+    );
 }
 
 #[test]
 fn indirect_prompt_wording_assertions_are_refused() {
     let source = r#"
-        use axiom::engine::FILES;
-        fn prompt() -> &'static str { FILES.iter().find(|row| row.0 == "DISPATCH.md").unwrap().1 }
+        use axiom::engine::FILES as ASSETS;
+        fn prompt() -> &'static str { ASSETS.iter().find(|row| row.0 == "DISPATCH.md").unwrap().1 }
         const WISH: &str = include_str!("../engine/skills/wish/SKILL.md");
+        #[test]
+        fn direct_include() { assert!(include_str!("../engine/DISPATCH.md").contains("pinned words")); }
         #[test]
         fn embedded_alias() { let text = prompt(); assert!(text.contains("pinned words")); }
         #[test]
         fn included_const() { let pinned = WISH.starts_with("pinned words"); assert!(pinned); }
         #[test]
+        fn equality() { assert_eq!(WISH, "pinned prompt"); }
+        #[test]
         fn ordinary_contract() { assert!(invoke().contains("error reason")); }
         #[test]
         fn size_budget() { assert!(WISH.replace("\r\n", "\n").len() < 8072); }
+        #[test]
+        fn non_prompt_asset() { assert!(include_str!("../engine/registry/gates.json").contains("version")); }
     "#;
     let home = tempfile::tempdir().unwrap();
     let plugin = axiom::engine::plugin_dir(home.path()).unwrap();
     let pins = prompt_wording_tests(source, &installed_registry(&plugin));
-    assert_eq!(pins, ["embedded_alias", "included_const"], "must detect indirect wording pins without flagging behavior or size checks");
+    assert_eq!(
+        pins,
+        [
+            "direct_include",
+            "embedded_alias",
+            "included_const",
+            "equality"
+        ],
+        "must detect indirect wording pins without flagging behavior or size checks"
+    );
 }
 
-fn prompt_wording_tests(_source: &str, _registry: &Value) -> Vec<String> {
-    Vec::new()
+fn prompt_wording_tests(source: &str, registry: &Value) -> Vec<String> {
+    use syn::{visit::Visit, Item};
+
+    let registered: Vec<_> = prompt_cap_rows(registry)
+        .flat_map(|row| row["scope"].as_array().expect("prompt_cap scope"))
+        .map(|entry| entry.as_str().expect("prompt_cap path"))
+        .collect();
+    let source = syn::parse_file(source).expect("Rust test source");
+    let mut bindings = BTreeSet::new();
+    for item in &source.items {
+        if let Item::Use(item) = item {
+            collect_assets_imports(&item.tree, false, &mut bindings);
+        }
+    }
+    loop {
+        let before = bindings.len();
+        for item in &source.items {
+            let mut refs = PromptRefs::new(&registered, &bindings);
+            let name = match item {
+                Item::Const(item) => {
+                    refs.visit_expr(&item.expr);
+                    &item.ident
+                }
+                Item::Static(item) => {
+                    refs.visit_expr(&item.expr);
+                    &item.ident
+                }
+                Item::Fn(item)
+                    if !item.attrs.iter().any(|attr| attr.path().is_ident("test"))
+                        && returns_text(&item.sig.output) =>
+                {
+                    refs.visit_block(&item.block);
+                    &item.sig.ident
+                }
+                _ => continue,
+            };
+            if refs.found {
+                bindings.insert(name.to_string());
+            }
+        }
+        if bindings.len() == before {
+            break;
+        }
+    }
+
+    source
+        .items
+        .iter()
+        .filter_map(|item| {
+            let Item::Fn(test) = item else { return None };
+            if !test.attrs.iter().any(|attr| attr.path().is_ident("test")) {
+                return None;
+            }
+            let mut assertions = PromptAssertions {
+                paths: &registered,
+                bindings: bindings.clone(),
+                predicates: BTreeSet::new(),
+                prose: false,
+                other: false,
+            };
+            assertions.visit_block(&test.block);
+            (assertions.prose && !assertions.other).then(|| test.sig.ident.to_string())
+        })
+        .collect()
+}
+
+fn returns_text(output: &syn::ReturnType) -> bool {
+    let syn::ReturnType::Type(_, ty) = output else {
+        return false;
+    };
+    let ty = match ty.as_ref() {
+        syn::Type::Reference(reference) => reference.elem.as_ref(),
+        ty => ty,
+    };
+    matches!(ty, syn::Type::Path(path) if path.path.segments.last()
+        .is_some_and(|part| part.ident == "str" || part.ident == "String"))
+}
+
+fn collect_assets_imports(tree: &syn::UseTree, in_engine: bool, names: &mut BTreeSet<String>) {
+    use syn::UseTree::*;
+    match tree {
+        Path(path) => collect_assets_imports(&path.tree, path.ident == "engine", names),
+        Group(group) => {
+            for item in &group.items {
+                collect_assets_imports(item, in_engine, names);
+            }
+        }
+        Name(name) if in_engine && name.ident == "FILES" => {
+            names.insert(name.ident.to_string());
+        }
+        Rename(name) if in_engine && name.ident == "FILES" => {
+            names.insert(name.rename.to_string());
+        }
+        _ => {}
+    }
+}
+
+struct PromptRefs<'a> {
+    paths: &'a [&'a str],
+    bindings: &'a BTreeSet<String>,
+    found: bool,
+}
+
+impl<'a> PromptRefs<'a> {
+    fn new(paths: &'a [&'a str], bindings: &'a BTreeSet<String>) -> Self {
+        Self {
+            paths,
+            bindings,
+            found: false,
+        }
+    }
+
+    fn registered(&self, path: &str) -> bool {
+        let path = path.replace('\\', "/");
+        self.paths.iter().any(|registered| {
+            path == *registered
+                || path
+                    .strip_suffix(*registered)
+                    .is_some_and(|prefix| prefix.ends_with('/'))
+        })
+    }
+}
+
+impl<'ast> syn::visit::Visit<'ast> for PromptRefs<'_> {
+    fn visit_expr_path(&mut self, expr: &'ast syn::ExprPath) {
+        if let Some(last) = expr.path.segments.last() {
+            self.found |= self.bindings.contains(&last.ident.to_string())
+                || (last.ident == "FILES"
+                    && expr
+                        .path
+                        .segments
+                        .iter()
+                        .rev()
+                        .nth(1)
+                        .is_some_and(|part| part.ident == "engine"));
+        }
+    }
+
+    fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
+        self.visit_expr(&call.func);
+    }
+
+    fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
+        if !matches!(
+            call.method.to_string().as_str(),
+            "len" | "lines" | "split" | "splitn" | "split_once" | "split_whitespace" | "as_bytes"
+        ) {
+            self.visit_expr(&call.receiver);
+        }
+    }
+
+    fn visit_macro(&mut self, mac: &'ast syn::Macro) {
+        if mac.path.is_ident("include_str") {
+            self.found |= mac
+                .parse_body::<syn::LitStr>()
+                .is_ok_and(|path| self.registered(&path.value()));
+        }
+    }
+}
+
+struct PromptAssertions<'a> {
+    paths: &'a [&'a str],
+    bindings: BTreeSet<String>,
+    predicates: BTreeSet<String>,
+    prose: bool,
+    other: bool,
+}
+
+impl PromptAssertions<'_> {
+    fn prompt_ref(&self, expr: &syn::Expr) -> bool {
+        use syn::visit::Visit;
+        let mut refs = PromptRefs::new(self.paths, &self.bindings);
+        refs.visit_expr(expr);
+        refs.found
+    }
+
+    fn wording(&self, expr: &syn::Expr) -> bool {
+        use syn::{BinOp, Expr, UnOp};
+        match expr {
+            Expr::Path(path) => path
+                .path
+                .get_ident()
+                .is_some_and(|id| self.predicates.contains(&id.to_string())),
+            Expr::Paren(expr) => self.wording(&expr.expr),
+            Expr::Group(expr) => self.wording(&expr.expr),
+            Expr::Unary(expr) if matches!(expr.op, UnOp::Not(_)) => self.wording(&expr.expr),
+            Expr::Binary(expr) if matches!(expr.op, BinOp::Eq(_) | BinOp::Ne(_)) => {
+                self.wording_comparison(&expr.left, &expr.right)
+            }
+            Expr::Binary(expr) if matches!(expr.op, BinOp::And(_) | BinOp::Or(_)) => {
+                self.wording(&expr.left) && self.wording(&expr.right)
+            }
+            Expr::MethodCall(call)
+                if matches!(
+                    call.method.to_string().as_str(),
+                    "contains"
+                        | "starts_with"
+                        | "ends_with"
+                        | "find"
+                        | "rfind"
+                        | "matches"
+                        | "eq"
+                        | "eq_ignore_ascii_case"
+                ) =>
+            {
+                self.prompt_ref(&call.receiver)
+            }
+            Expr::MethodCall(call) => self.wording(&call.receiver),
+            _ => false,
+        }
+    }
+
+    fn wording_comparison(&self, left: &syn::Expr, right: &syn::Expr) -> bool {
+        let literal = |expr: &syn::Expr| matches!(expr, syn::Expr::Lit(lit) if matches!(lit.lit, syn::Lit::Str(_)));
+        (self.prompt_ref(left) && literal(right)) || (self.prompt_ref(right) && literal(left))
+    }
+}
+
+impl<'ast> syn::visit::Visit<'ast> for PromptAssertions<'_> {
+    fn visit_local(&mut self, local: &'ast syn::Local) {
+        syn::visit::visit_local(self, local);
+        if let (syn::Pat::Ident(binding), Some(init)) = (&local.pat, &local.init) {
+            let name = binding.ident.to_string();
+            if self.wording(&init.expr) {
+                self.predicates.insert(name.clone());
+            } else {
+                self.predicates.remove(&name);
+            }
+            if self.prompt_ref(&init.expr) {
+                self.bindings.insert(name);
+            } else {
+                self.bindings.remove(&name);
+            }
+        }
+    }
+
+    fn visit_macro(&mut self, mac: &'ast syn::Macro) {
+        use syn::parse::Parser;
+        let Some(name) = mac.path.segments.last().map(|part| part.ident.to_string()) else {
+            return;
+        };
+        if !matches!(name.as_str(), "assert" | "assert_eq" | "assert_ne") {
+            return;
+        }
+        let arguments = syn::punctuated::Punctuated::<syn::Expr, syn::Token![,]>::parse_terminated
+            .parse2(mac.tokens.clone())
+            .expect("Rust assertion arguments");
+        let mut arguments = arguments.iter();
+        let first = arguments.next().expect("assertion predicate");
+        let prose = if name == "assert" {
+            self.wording(first)
+        } else {
+            self.wording_comparison(first, arguments.next().expect("assertion comparison"))
+        };
+        self.prose |= prose;
+        self.other |= !prose;
+    }
 }
 
 #[test]
 fn every_prompt_under_cap() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let data = fs::read_to_string(root.join("tests/fixtures/pstack_prompt_caps.json"));
-    assert!(data.is_ok(), "per-prompt cap fixture missing");
-    let mut caps: std::collections::BTreeMap<String, usize> = serde_json::from_str(&data.unwrap()).unwrap();
-    for &(path, text) in axiom::engine::FILES {
-        if path == "DISPATCH.md" || (path.ends_with(".md") && (path.starts_with("agents/") || path.starts_with("roles/")))
-            || (path.starts_with("skills/") && path.ends_with("/SKILL.md")) {
-            let cap = caps.remove(path).unwrap_or_else(|| panic!("missing cap for {path}"));
-            assert!(text.replace("\r\n", "\n").len() <= cap, "prompt exceeds cap: {path}");
-        }
-    }
-    assert!(caps.is_empty(), "caps name uninstalled prompts: {caps:?}");
+    let home = tempfile::tempdir().unwrap();
+    let plugin = axiom::engine::plugin_dir(home.path()).unwrap();
+    assert_eq!(
+        check_prompt_caps(&plugin, &installed_registry(&plugin)),
+        Ok(())
+    );
 }
 
 #[test]
@@ -355,52 +822,22 @@ fn agent_without_contract_denied() {
     denied(call(h.path(), false, "Agent", json!({"subagent_type":"chronos:architect","prompt":" "})), "contract");
 }
 
-const PROMPT_SUITES: &[&str] = &[
-    include_str!("engine_text.rs"),
-    include_str!("phase11_prompts.rs"),
-    include_str!("phase7_prompts.rs"),
-    include_str!("prompt_size.rs"),
-];
-
-fn literal_prompt_pins(source: &str) -> usize {
-    use syn::visit::Visit;
-
-    #[derive(Default)]
-    struct Pins(usize);
-    impl<'ast> Visit<'ast> for Pins {
-        fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
-            if !item.attrs.iter().any(|attr| attr.path().is_ident("test")) {
-                return;
-            }
-            let mut includes = PromptIncludes(false);
-            includes.visit_block(&item.block);
-            self.0 += usize::from(includes.0);
-        }
-    }
-    struct PromptIncludes(bool);
-    impl<'ast> Visit<'ast> for PromptIncludes {
-        fn visit_macro(&mut self, mac: &'ast syn::Macro) {
-            if mac.path.is_ident("include_str") {
-                if let Ok(path) = mac.parse_body::<syn::LitStr>() {
-                    let path = path.value();
-                    self.0 |= path.contains("/engine/") && path.ends_with(".md");
-                }
-            }
-        }
-    }
-    let mut pins = Pins::default();
-    pins.visit_file(&syn::parse_file(source).unwrap());
-    pins.0
-}
-
 #[test]
 fn no_new_prompt_text_only_assertions() {
-    let pinned = r#"
-        #[test]
-        fn wording() { let prompt = include_str!("../engine/DISPATCH.md"); assert!(prompt.contains("wording")); }
-    "#;
-    assert_eq!(literal_prompt_pins(pinned), 1, "negative control must catch an inline prompt include");
-    for suite in PROMPT_SUITES {
-        assert_eq!(literal_prompt_pins(suite), 0, "prompt suites must not test literal included prompts");
+    let home = tempfile::tempdir().unwrap();
+    let plugin = axiom::engine::plugin_dir(home.path()).unwrap();
+    let registry = installed_registry(&plugin);
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    for suite in [
+        "engine_text.rs",
+        "phase11_prompts.rs",
+        "phase7_prompts.rs",
+        "prompt_size.rs",
+        "hook.rs",
+        "pstack_mechanisms.rs",
+    ] {
+        let source = fs::read_to_string(root.join(suite)).unwrap();
+        let pins = prompt_wording_tests(&source, &registry);
+        assert!(pins.is_empty(), "{suite} pins prompt wording in {pins:?}");
     }
 }

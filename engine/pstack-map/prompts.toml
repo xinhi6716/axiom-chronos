@@ -83,11 +83,13 @@ tests = [{ fn = "tests/hook.rs::dispatcher_agent_prompt_gets_selected_skill_text
 id = "PR-27"
 module = "prompts"
 today = "absent"
-# Prompts owns lint coverage of indirect prose-only assertions.
-state = "planned"
+state = "mechanism"
 adds_change = true
-code = ["tests/pstack_mechanisms.rs::literal_prompt_pins"]
-tests = [{ fn = "tests/pstack_mechanisms.rs::no_new_prompt_text_only_assertions", first = "pre-existing" }]
+code = ["tests/pstack_mechanisms.rs::prompt_wording_tests", "engine/registry/gates.json"]
+tests = [
+    { fn = "tests/pstack_mechanisms.rs::indirect_prompt_wording_assertions_are_refused", first = "beta1-red", platforms = ["windows"] },
+    { fn = "tests/pstack_mechanisms.rs::no_new_prompt_text_only_assertions", first = "pre-existing", platforms = ["windows"] },
+]
 
 [[entry]]
 id = "GD-07"
