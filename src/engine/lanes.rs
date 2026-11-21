@@ -340,6 +340,11 @@ pub fn rerun_proof(store: &Path, repo: &Path, f: &LaneFinding) -> Res<bool> {
     proof(repo, f).map(|signature| signature.is_some())
 }
 
+#[doc(hidden)]
+pub fn validate_comment_finding(_repo: &Path, _scope: &[String], _location: &str, _snippet: &str) -> Res<bool> {
+    Err(Failure::new("not_implemented", "comment validation is not implemented"))
+}
+
 fn proof(repo: &Path, f: &LaneFinding) -> Res<Option<String>> {
     let (Some(command), Some(observed), Some(expected)) = (&f.command, &f.output, &f.expected) else {
         return Ok(None);
