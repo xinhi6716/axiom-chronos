@@ -152,10 +152,7 @@ impl StorageService for LedgerStorage {
         let paths: Vec<String> = items.iter().map(|i| i.id.clone()).collect();
         let id = plan_id(&paths);
         let version = revision(&entries);
-        let bytes = CleanupBytes::Exact(items
-            .iter()
-            .filter(|i| i.measured)
-            .fold(0u64, |sum, i| sum.saturating_add(i.bytes)));
+        let bytes = CleanupBytes::from_items(&items);
         self.plans.lock().unwrap().insert(
             id.clone(),
             StoredPlan {

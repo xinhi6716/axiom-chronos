@@ -53,7 +53,10 @@ fn unmeasured_storage_is_excluded_and_displayed_as_unknown() {
     let items = vec![measured, unknown.clone(), negative_control];
     let storage = FakeStorage::new(items.clone(), None);
     let ids = items.iter().map(|i| i.id.clone()).collect::<Vec<_>>();
-    assert_eq!(storage.preview(&ids).unwrap().bytes, crate::desktop::ux::seams::CleanupBytes::Exact(12));
+    assert_eq!(
+        storage.preview(&ids).unwrap().bytes,
+        crate::desktop::ux::seams::CleanupBytes::Incomplete { measured: Some(12) },
+    );
     for by in [GroupBy::Category, GroupBy::Project, GroupBy::Wish] {
         let groups = group(&items, by);
         assert_eq!(groups.len(), 1);
