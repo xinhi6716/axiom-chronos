@@ -1,23 +1,68 @@
 use super::*;
 
-struct EventViewport {
+pub(super) struct EventViewport {
     list: ListState,
+    session: Option<SharedString>,
 }
 
 impl EventViewport {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self {
             list: ListState::new(0, ListAlignment::Top, components::tokens::LOG_OVERSCAN),
+            session: None,
         }
     }
 
-    fn sync(&mut self, _: &SharedString, _: usize, _: Pixels) {
-        // not_implemented
+    pub(super) fn sync(&mut self, session: &SharedString, event_count: usize, row_height: Pixels) {
+        let count = event_count + 1;
+        let previous = self.list.item_count();
+        if self.session.as_ref() != Some(session) || count < previous {
+            self.session = Some(session.clone());
+            self.list.reset_with_uniform_height(count, row_height);
+        } else if count > previous {
+            self.list.splice(1..1, count - previous);
+            if previous == 1 {
+                self.list.clone().with_uniform_item_height(row_height);
+            }
+        }
+    }
+
+    /// Reapply the scrollbar estimates after GPUI invalidates them on a width change.
+    pub(super) fn element(
+        &self,
+        row_height: Pixels,
+        padding: Pixels,
+        render_row: impl FnMut(usize, &mut Window, &mut App) -> AnyElement + 'static,
+    ) -> impl IntoElement {
+        let state = self.list.clone();
+        let previous_width = state.viewport_bounds().size.width;
+        let size_hints = canvas(
+            move |_, _, _| {
+                if state.viewport_bounds().size.width != previous_width {
+                    state.with_uniform_item_height(row_height);
+                }
+            },
+            |_, (), _, _| {},
+        )
+        .absolute()
+        .size(Pixels::ZERO);
+        div()
+            .id("detail-events-viewport")
+            .size_full()
+            .relative()
+            .child(
+                list(self.list.clone(), render_row)
+                    .with_sizing_behavior(ListSizingBehavior::Auto)
+                    .size_full()
+                    .p(padding),
+            )
+            .child(size_hints)
+            .vertical_scrollbar(&self.list)
     }
 }
 
-fn event_at(_: &[LogLine], _: usize) -> Option<&LogLine> {
-    None
+pub(super) fn event_at(lines: &[LogLine], list_index: usize) -> Option<&LogLine> {
+    lines.get(lines.len().checked_sub(list_index)?)
 }
 
 #[cfg(test)]

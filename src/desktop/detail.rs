@@ -26,7 +26,6 @@ mod actions;
 mod demo;
 #[path = "detail/parts/document_markdown.rs"]
 mod document_markdown;
-#[cfg(test)]
 #[path = "detail/parts/event_viewport.rs"]
 mod event_viewport;
 #[path = "wishes/detail/documents.rs"]
@@ -39,7 +38,6 @@ pub(crate) mod sessions;
 
 /// How much of a file is shown. Anything longer is cut and says so.
 const SHOWN_BYTES: usize = 200 * 1024;
-const RECENT_EVENTS: usize = 8;
 const DOT_SIZE: Pixels = theme::RADIUS;
 const NOTE_MIN_WIDTH: Pixels = components::NOTE_MIN_WIDTH;
 const NARROW_WIDTH: Pixels = components::LOG_HEIGHT;
@@ -350,6 +348,7 @@ fn quiet_panel(icon: IconName, text: impl Into<SharedString>, detail: Option<Sha
 
 pub struct Detail {
     state: Entity<AppState>,
+    event_viewport: event_viewport::EventViewport,
     expanded_events: std::collections::HashSet<String>,
     approval_cards: Vec<super::ux::seams::ApprovalCard>,
     approval_reasons: HashMap<(String, u64), Entity<gpui_kit::component::input::InputState>>,
@@ -393,6 +392,7 @@ impl Detail {
         let scene = state.read(cx).scene.clone();
         let mut this = Self {
             state,
+            event_viewport: event_viewport::EventViewport::new(),
             expanded_events: std::collections::HashSet::new(),
             approval_cards: Vec::new(),
             approval_reasons: HashMap::new(),
