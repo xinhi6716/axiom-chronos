@@ -1512,6 +1512,13 @@ fn successful_accept_schedules_review_for_returned_units() {
 fn supervised_selfcheck_and_review_use_confined_app_server() {
     let f = PoolFixture::new(1, 1, "review");
     let repo = f.writer("u0").path;
+    fs::write(repo.join("u0.txt"), "baseline\n").unwrap();
+    for args in [
+        vec!["add", "u0.txt"],
+        vec!["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "baseline"],
+    ] {
+        assert!(axiom::base::proc::cmd("git").current_dir(&repo).args(args).status().unwrap().success());
+    }
     let outside = f.temp.path().join("outside-review.txt");
     fs::write(&outside, "untouched").unwrap();
     let exe = std::env::current_exe().unwrap();
@@ -1524,16 +1531,19 @@ fn supervised_selfcheck_and_review_use_confined_app_server() {
         common::python(), outside.display(),
     )).unwrap();
     axiom::engine::policy::set(&f.store, "reviewer", "astra-max").unwrap();
-    assert!(repo.is_dir());
-    let (_, result) = f.run_until(|status| {
+    let (status, result) = f.run_until(|status| {
         status["steps"]["u0"]["stage"] == "failed" ||
             axiom::orch::events::read_events(&f.store, 0).unwrap().iter().any(|event|
                 event.kind == "supervisor_decision" && event.data["role"] == "reviewer"
                     && event.data["status"] != "STARTED")
     });
     result.unwrap();
-    let events = axiom::orch::events::read_events(&f.store, 0).unwrap();
+    let events: Vec<_> = axiom::orch::events::read_events(&f.store, 0).unwrap().into_iter()
+        .filter(|row| matches!(row.kind.as_str(), "step_not_run" | "supervisor_decision"))
+        .map(|row| row.data).collect();
     let evidence = axiom::orch::evidence(&f.store, "u0").unwrap();
+    assert!(evidence.iter().any(|row| row.kind == "matrix" && row.exit_code == 0),
+        "the fixture must reach the protected stage after a passing matrix: {status}");
     assert!(evidence.iter().any(|row| row.kind == "selfcheck" && row.exit_code == 0),
         "supervisor must record a real passing self-check: {events:?}");
     assert!(evidence.iter().any(|row| row.kind == "review" && row.exit_code == 0),
