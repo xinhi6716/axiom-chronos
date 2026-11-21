@@ -455,7 +455,10 @@ pub(crate) fn confined_seat(store: &Path, scope: &proc::ReadScope, model: &str, 
     }
     let argv = base::resolve_command("AXIOM_CODEX_CMD", "codex")?;
     let server = AppServer::in_home(argv, scope.home.clone()).confined(Box::new(move |argv, args| {
-        sandbox::provider::launch(sandbox::provider::Provider::Codex, argv, args, &packet, None)
+        sandbox::provider::launch(
+            sandbox::provider::Provider::Codex, argv, args, &packet,
+            sandbox::Confinement::Required, None,
+        )
             .map(sandbox::provider::Child::app)
     }));
     let choices = server.list_models()?;

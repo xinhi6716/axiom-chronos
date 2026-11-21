@@ -616,7 +616,10 @@ pub(super) fn claude_seat(store: &Path, scope: &ReadScope, model: &str, effort: 
         "--tools", "Read,Glob,Grep", "--allowedTools", "Read,Glob,Grep",
         "--disallowedTools", "mcp__*", "--no-session-persistence",
     ].map(str::to_owned);
-    let launch = sandbox::provider::launch(sandbox::provider::Provider::Claude, &argv, &args, scope, None)
+    let launch = sandbox::provider::launch(
+        sandbox::provider::Provider::Claude, &argv, &args, scope,
+        sandbox::Confinement::Required, None,
+    )
         .map_err(|error| {
             if error.kind == "provider_command" { Failure::new("no_confined_launcher", error.message) } else { error }
         })?;
