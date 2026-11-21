@@ -602,66 +602,7 @@ pub fn run(store: &Path, args: &[String], json: bool, force: bool) -> Output {
                 amend_map(store, repo, module, &amendment, force, &mut note)?;
                 Ok(emit(serde_json::json!({"module":module,"amended":true}), format!("amended {module}"), json))
             }
-            ("map", _) => {
-                let map_path = store.join("modules.md");
-                #[cfg(test)]
-                crate::orch::evidence::read_count::map();
-                let text = std::fs::read_to_string(&map_path).map_err(|e| {
-                    Failure::new("io", format!("cannot read {}: {e}", map_path.display()))
-                })?;
-                let plan_path = store.join("astra").join("plan-final.md");
-                let plan = match std::fs::read_to_string(&plan_path) {
-                    Ok(text) => Some(text),
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-                    Err(e) => {
-                        return Err(Failure::new(
-                            "io",
-                            format!("cannot read {}: {e}", plan_path.display()),
-                        ))
-                    }
-                };
-                let repo = option(args, "--repo")?.map(Path::new);
-                if repo.is_some_and(|p| !p.is_dir()) {
-                    return Err(fail("--repo must be an existing directory"));
-                }
-                let problems = crate::orch::lint_map(&text, plan.as_deref(), repo);
-                if !problems.is_empty() {
-                    let mut message = format!(
-                        "modules.md has {} problems; fix them all, then run orch map again:",
-                        problems.len()
-                    );
-                    for p in problems {
-                        message.push_str(&format!(
-                            "\n- {}{}: {}",
-                            p.module.map(|m| format!("{m}: ")).unwrap_or_default(),
-                            p.kind,
-                            p.message
-                        ));
-                    }
-                    return Err(fail(message));
-                }
-                if repo.is_none() {
-                    note.push_str("paths not checked: pass --repo <dir>\n");
-                }
-                let map = crate::orch::parse_map(&text).map_err(fail)?;
-                let mut map_json = serde_json::to_value(&map).unwrap();
-                for module in map_json["modules"].as_array_mut().unwrap() {
-                    let module = module.as_object_mut().unwrap();
-                    module.remove("new_paths");
-                    module.remove("shared_owner");
-                }
-                Ok(emit(
-                    map_json,
-                    map.modules
-                        .iter()
-                        .map(|m| {
-                            format!("{}\t{}\t{}", m.id, m.depends.join(","), m.paths.join(","))
-                        })
-                        .collect::<Vec<_>>()
-                        .join("\n"),
-                    json,
-                ))
-            }
+            ("map", _) => super::map_command::map(store, args, json, &mut note),
             ("module-context", _) => {
                 let module = arg(args, 1)?;
                 let repo = option(args, "--repo")?.ok_or_else(|| fail("--repo is required"))?;

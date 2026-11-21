@@ -70,6 +70,14 @@ pub fn decide(store: &Path, row: &Value) -> Res<()> {
     if row.get("answer").is_some() {
         return super::with_lock(store, false, || record_supervised(store, row));
     }
+    decide_row(store, row, Dedupe::None).map(|_| ())
+}
+
+pub fn decide_once(store: &Path, row: &Value) -> Res<bool> {
+    decide_row(store, row, Dedupe::Key)
+}
+
+fn decide_row(store: &Path, row: &Value, dedupe: Dedupe) -> Res<bool> {
     let row: Row<'_> = Row::deserialize(row)
         .map_err(|e| Failure::new("invalid_argument", format!("invalid decision row: {e}")))?;
     for (name, value) in [("phase", row.phase), ("decision", row.decision), ("why", row.why), ("evidence", row.evidence), ("result", row.result)] {
@@ -84,7 +92,7 @@ pub fn decide(store: &Path, row: &Value) -> Res<()> {
     }
     super::with_lock(store, false, || {
         let ts = base::iso_ms(base::clock::now_ms(Some(store))?);
-        write_row(store, &ts, [row.phase, row.decision, &why, row.evidence, row.result], false)
+        write_row(store, &ts, [row.phase, row.decision, &why, row.evidence, row.result], dedupe)
     })
 }
 
@@ -120,7 +128,7 @@ fn record_supervised(store: &Path, row: &Value) -> Res<()> {
         return Err(invalid("ticket was resolved by a different decision"));
     }
     let evidence = format!("events.jsonl#{}", result.seq);
-    write_row(store, &result.ts, ["core", decision, why, &evidence, "recorded"], true)?;
+    write_row(store, &result.ts, ["core", decision, why, &evidence, "recorded"], Dedupe::Exact)?;
     if resolved.is_none() {
         super::events::append_event(store, "decision_resolved", None, None,
             json!({"id":ticket,"role":"core","result_seq":result.seq}))?;
@@ -128,12 +136,19 @@ fn record_supervised(store: &Path, row: &Value) -> Res<()> {
     Ok(())
 }
 
+#[derive(Clone, Copy)]
+enum Dedupe {
+    None,
+    Exact,
+    Key,
+}
+
 fn write_row(
     store: &Path,
     ts: &str,
     fields: [&str; 5],
-    idempotent: bool,
-) -> Res<()> {
+    dedupe: Dedupe,
+) -> Res<bool> {
     let path = store.join("decisions.tsv");
     let mut log = match fs::read_to_string(&path) {
         Ok(text) => text,
@@ -150,10 +165,24 @@ fn write_row(
         line.push('\t');
         line.push_str(&super::store::clean(value));
     }
-    if idempotent && log.lines().any(|existing| existing == line) {
-        return Ok(());
+    let duplicate = match dedupe {
+        Dedupe::None => false,
+        Dedupe::Exact => log.lines().any(|existing| existing == line),
+        Dedupe::Key => {
+            let key = [fields[0], fields[1], fields[3]].map(super::store::clean);
+            log.lines().skip(1).any(|existing| {
+                let mut row = existing.split('\t');
+                row.nth(1) == Some(key[0].as_str())
+                    && row.next() == Some(key[1].as_str())
+                    && row.nth(1) == Some(key[2].as_str())
+            })
+        }
+    };
+    if duplicate {
+        return Ok(false);
     }
     log.push_str(&line);
     log.push('\n');
-    base::atomic_write(&path, log.as_bytes()).map_err(io)
+    base::atomic_write(&path, log.as_bytes()).map_err(io)?;
+    Ok(true)
 }

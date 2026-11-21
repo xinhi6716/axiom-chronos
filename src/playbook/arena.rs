@@ -13,7 +13,15 @@ pub(super) fn unit_arms(store: &Path, unit: &str, prototype: bool) -> Res<()> {
     if prototype {
         return arena::gate_unit(None, unit, true, ArenaStage::Build);
     }
-    let reader = READER.get()
-        .ok_or_else(|| Failure::new("seam_not_installed", "install the playbook arena reader"))?;
-    arena::gate_unit(reader(store, unit)?.as_ref(), unit, false, ArenaStage::Build)
+    arena::gate_unit(reader()?(store, unit)?.as_ref(), unit, false, ArenaStage::Build)
+}
+
+pub(super) fn map_arena(store: &Path) -> Res<()> {
+    let active = reader()?(store, arena::MAP_SUBJECT)?;
+    arena::require_map(active.as_ref()).map(|_| ())
+}
+
+fn reader() -> Res<ArenaReader> {
+    READER.get().copied()
+        .ok_or_else(|| Failure::new("seam_not_installed", "install the playbook arena reader"))
 }

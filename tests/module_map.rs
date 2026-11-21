@@ -140,6 +140,8 @@ fn valid_new_shared_and_environment() {
     );
     write(p, "modules.md", &map);
     write(p, "astra/plan-final.md", "");
+    axiom::cli::compose::compose();
+    close_map(p, "map", "claude-fable-5-2", "opus");
     let json = call(p, &["map"], true);
     let json: serde_json::Value = serde_json::from_str(&json.stdout).unwrap();
     for m in json["modules"].as_array().unwrap() {
@@ -472,7 +474,9 @@ fn context_selection_bounds_and_missing() {
     );
     assert_eq!(o.exit_code, 2);
     assert!(o.stderr.contains("modules.md"));
-    assert_eq!(call(p, &["map"], false).exit_code, 0);
+    axiom::cli::compose::compose();
+    let map_result = call(p, &["map"], false);
+    assert!(map_result.stderr.contains("arena_required"), "{map_result:?}");
     std::fs::write(p.join("astra/plan-final.md"), [0xff]).unwrap();
     let o = call(p, &["map"], false);
     assert_eq!(o.exit_code, 1);
@@ -665,6 +669,9 @@ fn windows_refuses_posix_env_prefix_on_accept_and_full_test() {
     assert_eq!(o.exit_code, 1, "{}", o.stdout);
     assert!(o.stderr.contains("accept_shell:") && o.stderr.contains("wish environment"), "{}", o.stderr);
     write(p, "modules.md", &map(plain, plain));
+    axiom::cli::compose::compose();
+    write(p, "astra/plan-final.md", "# Environment plan\n");
+    close_map(p, "map", "claude-fable-5-2", "opus");
     assert_eq!(call(p, &["map"], false).exit_code, 0);
 }
 

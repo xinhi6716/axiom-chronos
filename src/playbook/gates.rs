@@ -297,7 +297,7 @@ impl<'a> Context<'a> {
                     .len()
                     > 1
                 {
-                    arms(s)
+                    super::arena::map_arena(s)
                 } else {
                     Ok(())
                 }
@@ -599,42 +599,6 @@ pub(super) fn reader_load(s: &Path) -> Res<ReaderLoad> {
         "refactor must lower reader load; added indirection needs a reason",
     )?;
     Ok(delta)
-}
-
-#[derive(Deserialize)]
-struct Arms {
-    candidates: Vec<Arm>,
-    synthesis: String,
-}
-
-#[derive(Deserialize)]
-struct Arm {
-    model: String,
-    artifact: String,
-}
-
-fn arms(s: &Path) -> Res<()> {
-    use crate::base::{family_of, Family};
-    let arms: Arms = required(s, "arms.json", "arms_required")?;
-    let candidates: Vec<_> = arms
-        .candidates
-        .iter()
-        .filter_map(|a| {
-            let family = family_of(&a.model);
-            let artifact = under(s, &a.artifact)?;
-            (family != Family::Unknown && present(&artifact)).then_some((family, artifact))
-        })
-        .collect();
-    let independent = candidates.iter().enumerate().any(|(i, (family, path))| {
-        candidates[i + 1..]
-            .iter()
-            .any(|(other_family, other_path)| family != other_family && path != other_path)
-    });
-    ensure(
-        independent && under(s, &arms.synthesis).is_some_and(|p| present(&p)),
-        "arms_required",
-        "design needs two different-family candidates and a synthesis artifact",
-    )
 }
 
 #[derive(Deserialize)]

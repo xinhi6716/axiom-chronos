@@ -1,3 +1,6 @@
+#[path = "common/arena.rs"]
+mod arena_fixture;
+
 use axiom::base::Res;
 use axiom::playbook::{self, Playbook};
 use serde_json::{json, Value};
@@ -372,23 +375,19 @@ fn feature_goal_requires_grounding_before_map() {
     )
     .unwrap();
     assert!(playbook::check_step(s.path(), "architect").is_ok());
+    axiom::install_arena_records().unwrap();
     denies(
         playbook::check_step(s.path(), "map"),
-        "arms_required",
+        "arena_required",
         "accepting a multi-module map requires an arena",
     );
-    for path in ["a.md", "b.md", "synthesis.md"] {
-        fs::write(s.path().join(path), path).unwrap();
-    }
-    let mut arms = json!({"candidates":[{"model":"claude-a","artifact":"a.md"},{"model":"claude-b","artifact":"b.md"}],"synthesis":"synthesis.md"});
-    put(s.path(), "arms.json", arms.clone());
-    denies(
-        playbook::check_step(s.path(), "map"),
-        "arms_required",
-        "candidate families must differ",
-    );
-    arms["candidates"][1]["model"] = json!("gpt-b");
-    put(s.path(), "arms.json", arms);
+    fs::create_dir_all(s.path().join("astra")).unwrap();
+    fs::write(s.path().join("astra/plan-final.md"), "# Candidate plan\n").unwrap();
+    let merged = "## a\nPURPOSE A\nPATHS src/a.rs\nDEPENDS none\nCONTRACT A\nACCEPT tests/a.rs `cargo test --test a`\n";
+    let split = format!("{merged}## b\nPURPOSE B\nPATHS src/b.rs\nDEPENDS a\nCONTRACT B\nACCEPT tests/b.rs `cargo test --test b`\n");
+    let closed = arena_fixture::closed_arena(s.path(), "map", "map", "map",
+        &[("claude-fable-5-2", merged), ("opus", &split)], &[]);
+    assert!(closed.status.success(), "{}", String::from_utf8_lossy(&closed.stderr));
     assert!(playbook::check_step(s.path(), "map").is_ok());
     denies(
         playbook::check_step(s.path(), "ship"),
@@ -400,6 +399,7 @@ fn feature_goal_requires_grounding_before_map() {
         "unit.json",
         json!({"id":"counter","head":"built-head"}),
     );
+    fs::write(s.path().join("synthesis.md"), "adversary examined the selected design").unwrap();
     put(
         s.path(),
         "adversary.json",
