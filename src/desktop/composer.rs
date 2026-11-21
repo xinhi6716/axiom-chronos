@@ -31,6 +31,12 @@ use std::time::Duration;
 mod inputs;
 mod render;
 use inputs::*;
+#[allow(unused_imports)]
+pub(super) use inputs::{
+    asks_before_discarding, glob, listing_from_files, mention_at, mention_insert,
+    mention_span_for, parse_status, parse_turns, rank_paths, recent_projects, request,
+    validate, walk, Blocked, FolderCheck, Head, IgnoreRules, Listing, PathHit, Ready,
+};
 
 const T: Table = &[
     ("Fix the Codex parallel limit in Settings.", "請到設定修正 Codex 並行上限。"),
@@ -544,7 +550,7 @@ impl Composer {
         });
         self.state.update(cx, |s, _| s.composing = true);
         self.sync(window, cx);
-        let wish = "把 RRAM 讀取流程改成背景批次，保留每一頁的引用。";
+        let wish = "把文件匯整改成背景批次，保留每一頁的引用。";
         let fill = |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
             this.wish.update(cx, |s, cx| s.set_value(wish, window, cx));
         };
@@ -554,7 +560,7 @@ impl Composer {
             "-dirty" => {
                 fill(self, window, cx);
                 self.probe = None;
-                self.check = FolderCheck::Repo { head: Head::Branch("r6/ui-control".into()), changes: 3 };
+                self.check = FolderCheck::Repo { head: Head::Branch("sample-edits".into()), changes: 3 };
             }
             "-clean" => {
                 fill(self, window, cx);
@@ -615,9 +621,17 @@ impl Composer {
                 }
             }
             "-at" => {
-                // Points the dialog at this source tree and types the start of a file name.
                 let text = "讓指令面板先列出名稱完全相同的結果，參考 @desk";
-                self.set_folder(Some(demo_mention_folder()), cx);
+                let folder = demo_mention_folder();
+                let entries = ["desktop/", "desktop/layout.md", "desktop/notes.md"];
+                self.folder = Some(folder.clone());
+                self.probe = None;
+                self.files_task = None;
+                self.check = FolderCheck::Repo { head: Head::Branch("main".into()), changes: 0 };
+                self.files = Files::Ready(folder, Arc::new(Listing {
+                    entries: entries.into_iter().map(str::to_owned).collect(),
+                    truncated: false,
+                }));
                 self.wish.update(cx, |s, cx| {
                     s.set_value(text, window, cx);
                     s.set_selected_range(text.len()..text.len(), cx);
@@ -638,7 +652,7 @@ impl Composer {
 }
 
 fn demo_mention_folder() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+    PathBuf::from("/demo/sample-lab")
 }
 
 impl Render for Composer {
