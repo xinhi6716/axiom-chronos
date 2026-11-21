@@ -104,6 +104,31 @@ fn old_policy_unchanged() {
     );
 }
 mod common;
+#[test]
+fn default_worker_refuses_legacy_only_catalog() {
+    use axiom::codex::routing::{for_attempt, snapshot_path};
+    let d = common::temp();
+    let brief = axiom::orch::parse::parse_brief(
+        "GOAL test\nSCOPE src/a\nVERIFY test\nRISK trivial\n",
+    ).unwrap();
+    let result = for_attempt(&server(d.path()), None, d.path(), "u", "a", "terra", &brief, None);
+    assert_eq!(
+        result.as_ref().err().map(|e| e.kind.as_str()),
+        Some("model_not_found"),
+        "a legacy-only catalog must not supply the default worker model: {result:?}"
+    );
+    assert!(!snapshot_path(d.path(), "u").exists());
+}
+
+#[test]
+fn paper_default_uses_current_astra() {
+    assert_eq!(
+        axiom::paper::models::PassModels::default().astra_draft,
+        "gpt-6.2-astra",
+        "paper Astra default ID"
+    );
+}
+
 fn server(d: &std::path::Path) -> axiom::codex::rpc::AppServer {
     let w = d.join("wrapper.py");
     std::fs::write(&w,"import os,runpy,sys\nos.environ['FAKE_CODEX_MODELS']='gpt-6.1-sol'\nsys.argv=sys.argv[1:]\nrunpy.run_path(sys.argv[0],run_name='__main__')\n").unwrap();

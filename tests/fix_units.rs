@@ -347,10 +347,10 @@ fn ladder_every_step() {
         (Tier::Sol, Some(Effort::Low), "sol", "high"),
         (Tier::Sol, Some(Effort::Medium), "sol", "high"),
         (Tier::Sol, Some(Effort::High), "sol", "xhigh"),
-        (Tier::Sol, Some(Effort::Xhigh), "astra", "xhigh"),
-        (Tier::Sol, Some(Effort::Max), "astra", "max"),
-        (Tier::Astra, Some(Effort::High), "astra", "xhigh"),
-        (Tier::Astra, Some(Effort::Xhigh), "astra", "max"),
+        (Tier::Sol, Some(Effort::Xhigh), "sol", "max"),
+        (Tier::Sol, Some(Effort::Max), "sol", "max"),
+        (Tier::Astra, Some(Effort::High), "sol", "max"),
+        (Tier::Astra, Some(Effort::Xhigh), "sol", "max"),
     ];
     for (tier, effort, expected_tier, expected_effort) in cases {
         let (dir, brief) = setup();
@@ -665,8 +665,7 @@ fn third_round_unchanged() {
 }
 
 mod common;
-#[test]
-fn fix_dispatch_applies_model_and_effort() {
+fn dispatch_fixture() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf, axiom::bridge::Bridge) {
     use std::process::Command;
     let d = tempfile::tempdir().unwrap();
     let repo = d.path().join("repo");
@@ -695,21 +694,14 @@ fn fix_dispatch_applies_model_and_effort() {
     let p = axiom::orch::store_for(d.path(), "demo").unwrap();
     fs::create_dir_all(&p).unwrap();
     ok(&p, &["init"], false);
-    let b = p.join("brief.md");
-    fs::write(&b, "GOAL g\nRISK standard\nSCOPE src/mod.py\nVERIFY echo ok\n").unwrap();
-    let b = b.to_str().unwrap();
     fs::write(
         p.join("modules.md"),
         "## core\nPURPOSE x\nPATHS src/mod.py\nDEPENDS none\nCONTRACT x\nACCEPT test `echo ok`\n",
     )
     .unwrap();
-    assert_eq!(add(&p, "origin", b, None, false).exit_code, 0);
-    parent(&p, Tier::Sol, Effort::High, Risk::Standard);
-    let o = add(&p, "fix", b, Some("origin"), false);
-    assert_eq!(o.exit_code, 0, "{}", o.stderr);
     let log = d.path().join("codex.log");
     let wrapper = d.path().join("fake.py");
-    fs::write(&wrapper,"import os,runpy,sys\nos.environ['FAKE_CODEX_LOG']=sys.argv[1]\nos.environ['FAKE_CODEX_MODELS']='gpt-6.1-sol,gpt-6-astra'\nsys.argv=sys.argv[2:]\nrunpy.run_path(sys.argv[0],run_name='__main__')\n").unwrap();
+    fs::write(&wrapper,"import os,runpy,sys\nos.environ['FAKE_CODEX_LOG']=sys.argv[1]\nos.environ['FAKE_CODEX_MODELS']='gpt-6.2-sol,gpt-6.2-astra'\nsys.argv=sys.argv[2:]\nrunpy.run_path(sys.argv[0],run_name='__main__')\n").unwrap();
     let mut cfg = axiom::bridge::Config::from_home(Some(d.path().into()));
     cfg.codex = Ok(vec![
         common::python(),
@@ -722,31 +714,80 @@ fn fix_dispatch_applies_model_and_effort() {
     ]);
     cfg.wsl = None;
     cfg.on_windows = false;
-    let bridge = axiom::bridge::Bridge::new(cfg);
-    let result = axiom::bridge::call(
-        &bridge,
+    (d, repo, p, axiom::bridge::Bridge::new(cfg))
+}
+
+fn dispatch_brief(store: &Path, unit: &str, verify: &str) -> String {
+    let path = store.join(format!("{unit}.brief"));
+    fs::write(&path, format!("GOAL g\nRISK novel\nSCOPE src/mod.py\nVERIFY {verify}\n")).unwrap();
+    path.to_string_lossy().into_owned()
+}
+
+fn dispatch(bridge: &axiom::bridge::Bridge, repo: &Path, unit: &str) -> serde_json::Value {
+    axiom::bridge::call(
+        bridge,
         "codex_run",
-        &serde_json::json!({"project":"demo","unit":"fix","role":"terra","cwd":repo}),
+        &serde_json::json!({"project":"demo","unit":unit,"role":"terra","cwd":repo}),
     )["structuredContent"]
-        .clone();
-    assert_eq!(result["status"], "completed", "{result}");
-    let entries: Vec<serde_json::Value> = fs::read_to_string(log)
-        .unwrap()
-        .lines()
-        .map(|s| serde_json::from_str(s).unwrap())
-        .collect();
-    assert_eq!(
-        entries
-            .iter()
-            .find(|v| v["method"] == "thread/start")
-            .unwrap()["params"]["model"],
-        "gpt-6.1-sol"
-    );
-    assert_eq!(
-        entries
-            .iter()
-            .find(|v| v["method"] == "turn/start")
-            .unwrap()["params"]["effort"],
-        "xhigh"
-    );
+        .clone()
+}
+
+fn assert_dispatch(log: &Path, model: &str, effort: &str) {
+    let raw = fs::read_to_string(log).unwrap();
+    let last = |method: &str, field: &str| {
+        raw.lines().rev()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .find(|entry| entry["method"] == method)
+            .unwrap()["params"][field].clone()
+    };
+    assert_eq!(last("thread/start", "model"), model, "launched model");
+    assert_eq!(last("turn/start", "effort"), effort, "launched effort");
+}
+
+#[test]
+fn astra_escalation_requires_recorded_judgement_or_two_failed_sol_rounds() {
+    let (d, repo, store, bridge) = dispatch_fixture();
+    let log = d.path().join("codex.log");
+    let origin = dispatch_brief(&store, "origin", "exit 1");
+    assert_eq!(add(&store, "origin", &origin, None, false).exit_code, 0);
+    let first = dispatch(&bridge, &repo, "origin");
+    assert_eq!(first["state"], "failed", "origin must fail VERIFY: {first}");
+    assert_dispatch(&log, "gpt-6.2-sol", "xhigh");
+
+    let fix = dispatch_brief(&store, "fix1", "exit 1");
+    let out = add(&store, "fix1", &fix, Some("origin"), false);
+    assert_eq!(out.exit_code, 0, "{}", out.stderr);
+    let record = routing::read_fix(&store, "fix1").unwrap().unwrap();
+    assert_eq!((record.tier, record.effort), (Tier::Sol, Effort::Max),
+        "one failed Sol round must stay on Sol");
+    let second = dispatch(&bridge, &repo, "fix1");
+    assert_eq!(second["state"], "failed", "first fix must fail VERIFY: {second}");
+    assert_dispatch(&log, "gpt-6.2-sol", "max");
+
+    let fix = dispatch_brief(&store, "fix2", "echo ok");
+    let out = add(&store, "fix2", &fix, Some("fix1"), false);
+    assert_eq!(out.exit_code, 0, "{}", out.stderr);
+    let record = routing::read_fix(&store, "fix2").unwrap().unwrap();
+    assert_eq!((record.tier, record.effort, record.rule), (Tier::Astra, Effort::Max, Rule::FixEscalation),
+        "two failed Sol rounds on the fix chain permit Astra");
+    let last = dispatch(&bridge, &repo, "fix2");
+    assert_eq!(last["state"], "built", "{last}");
+    assert_dispatch(&log, "gpt-6.2-astra", "max");
+}
+
+#[test]
+fn successful_round_does_not_count_as_a_sol_failure() {
+    let (d, repo, store, bridge) = dispatch_fixture();
+    let origin = dispatch_brief(&store, "origin", "echo ok");
+    assert_eq!(add(&store, "origin", &origin, None, false).exit_code, 0);
+    let result = dispatch(&bridge, &repo, "origin");
+    assert_eq!(result["state"], "built", "{result}");
+    let fix = dispatch_brief(&store, "fix", "echo ok");
+    let out = add(&store, "fix", &fix, Some("origin"), false);
+    assert_eq!(out.exit_code, 0, "{}", out.stderr);
+    let record = routing::read_fix(&store, "fix").unwrap().unwrap();
+    assert_eq!(record.tier, Tier::Sol, "a successful Sol round must stay on Sol");
+    let result = dispatch(&bridge, &repo, "fix");
+    assert_eq!(result["state"], "built", "{result}");
+    assert_dispatch(&d.path().join("codex.log"), "gpt-6.2-sol", "max");
 }

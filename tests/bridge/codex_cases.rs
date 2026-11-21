@@ -728,10 +728,10 @@ fn brief_risk_selects_model_and_effort() {
         json!({"project":"demo","unit":"plain","cwd":repo,"role":"terra"}),
     );
     assert_eq!(r["state"], "built", "{r}");
-    assert_eq!(r["model"], "gpt-6.10-terra", "{r}");
-    assert_eq!(logged(&log, "thread/start")[0]["model"], "gpt-6.10-terra");
+    assert_eq!(r["model"], "gpt-6.2-sol", "{r}");
+    assert_eq!(logged(&log, "thread/start")[0]["model"], "gpt-6.2-sol");
     let turn = &logged(&log, "turn/start")[0];
-    assert_eq!(turn["effort"], "medium", "{turn}");
+    assert_eq!(turn["effort"], "high", "{turn}");
     assert_eq!(turn["input"][0]["text"], PLAIN);
 }
 
