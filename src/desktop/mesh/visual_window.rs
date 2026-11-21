@@ -207,7 +207,8 @@ fn virtual_list_renders_variable_height_rows_from_its_entity() {
         let row0 = window.try_find(("entity-row", 0usize)).map(|row| row.bounds().size.height);
         let row1 = window.try_find(("entity-row", 1usize)).map(|row| row.bounds().size.height);
         assert_eq!((row0, row1), (Some(px(20.)), Some(px(42.))),
-            "the entity callback paints rows with their declared variable heights");
+            "the entity callback paints rows with their declared variable heights, rendered indices: {:?}",
+            rendered.borrow());
         assert!(rendered.borrow().iter().all(|&index| index < 12),
             "only rows near the viewport reach the entity renderer");
 
