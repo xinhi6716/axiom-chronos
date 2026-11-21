@@ -27,13 +27,20 @@ fn dual(
     if !policy::load(store)?.dual_core {
         return Ok(None);
     }
-    if kind == dual_core::Kind::FixRounds {
-        let unit = fix_unit.ok_or_else(|| Failure::new("invalid_argument", "missing FixRounds unit"))?;
+    let premise = if kind == dual_core::Kind::FixRounds {
+        let unit = fix_unit
+            .ok_or_else(|| Failure::new("invalid_argument", "missing FixRounds unit"))?;
         let receipt = orch::premise::require_standing_receipt(store, unit, Some(cwd))?;
         if receipt.unit != unit {
-            return Err(Failure::new("premise_check", format!("FixRounds must target standing unit {}", receipt.unit)));
+            return Err(Failure::new(
+                "premise_check",
+                format!("FixRounds must target standing unit {}", receipt.unit),
+            ));
         }
-    }
+        Some(receipt)
+    } else {
+        None
+    };
     let decision = dual_core::Decision {
         kind,
         id: format!("{}-{}", kind.name(), crate::base::now_iso()),
@@ -45,6 +52,14 @@ fn dual(
         reserved: adjudicator::is_reserved(reason),
     };
     let verdict = dual_core::judge(b.codex()?.as_ref(), store, cwd, &decision)?;
+    if let Some(receipt) = premise {
+        if orch::premise::require_standing_receipt(store, &receipt.unit, Some(cwd))? != receipt {
+            return Err(Failure::new(
+                "premise_check",
+                "the FixRounds premise changed during dual-core judgment",
+            ));
+        }
+    }
     Ok(Some(json!(format!("{verdict:?}"))))
 }
 
@@ -362,7 +377,15 @@ pub fn dispatch(b: &Bridge, n: &str, a: &Value) -> Res<Value> {
             }
             let dual_result = if let (Some(kind), Some(cwd)) = (dual_kind, cwd) {
                 let request = args.join(" ");
-                dual(b, &path, cwd, kind, args.get(1).map(String::as_str), &request, &request)?
+                dual(
+                    b,
+                    &path,
+                    cwd,
+                    kind,
+                    args.get(1).map(String::as_str),
+                    &request,
+                    &request,
+                )?
             } else {
                 None
             };
@@ -406,10 +429,14 @@ pub fn dispatch(b: &Bridge, n: &str, a: &Value) -> Res<Value> {
             if let Some(v) = dual_result {
                 result["dual_core"] = v;
             }
-            if r.exit_code != 0 && r.stderr.lines().any(|line| line.starts_with("error: fix_rounds:")) {
+            if r.exit_code != 0
+                && r.stderr.lines().any(|line| line.starts_with("error: fix_rounds:"))
+            {
                 if let (Some(cwd), Some(unit)) = (
                     cwd,
-                    args.iter().position(|x| x == "--fixes").and_then(|i| args.get(i + 1)),
+                    args.iter()
+                        .position(|x| x == "--fixes")
+                        .and_then(|i| args.get(i + 1)),
                 ) {
                     if let Some(v) = dual(
                         b,

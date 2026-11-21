@@ -28,8 +28,14 @@ module = "briefs"
 today = "partial"
 state = "planned"
 adds_change = true
-code = ["src/orch/premise.rs::record", "src/orch/premise.rs::route", "src/engine/adjudicator.rs::adjudicate", "src/engine/adjudicator.rs::apply"]
-tests = [{ fn = "tests/fix_units.rs::third_fix_requires_engine_run_premise_check", first = "beta1-red" }, { fn = "tests/fix_units.rs::fix_rounds_adjudication_requires_current_standing_premise", first = "915b7ef0" }]
+code = ["src/orch/premise.rs::record", "src/orch/premise.rs::route", "src/engine/adjudicator.rs::adjudicate", "src/engine/adjudicator.rs::apply", "src/bridge/tools.rs::dual"]
+tests = [
+    { fn = "tests/fix_units.rs::third_fix_requires_engine_run_premise_check", first = "beta1-red" },
+    { fn = "tests/fix_units.rs::fix_rounds_adjudication_requires_current_standing_premise", first = "915b7ef0" },
+    { fn = "tests/fix_units.rs::fix_rounds_bridge::bridge_fix_rounds_requires_current_premise_before_dual_dispatch", first = "37f4423a" },
+    { fn = "tests/fix_units.rs::fix_rounds_bridge::bridge_fix_rounds_waiver_requires_current_premise_before_dual_dispatch", first = "37f4423a" },
+    { fn = "tests/fix_units.rs::fix_rounds_bridge::bridge_fix_rounds_waiver_rejects_candidate_changed_during_dispatch", first = "104e9df4" },
+]
 
 [[entry]]
 id = "PM-36"
