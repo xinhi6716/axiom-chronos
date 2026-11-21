@@ -966,6 +966,9 @@ fn active_arena_is_bound_to_subject_and_input_revision() {
     assert!(arena::active(&case.store(), "other").unwrap().is_none(), "another subject has no active record");
     let out = case.close(synthesis("candidate-0", &["candidate-0", "candidate-1"]));
     assert!(out.status.success(), "close fixture: {}", detail(&out));
+    let closed = snapshot(&case, "case");
+    assert!(closed.packet().is_some_and(|packet| packet.contains("First design")),
+        "current closed summary sends the selected artifact in the build packet");
     fs::write(case.path().join("brief.md"), "Changed brief\n").unwrap();
     let after = snapshot(&case, "case");
     assert_ne!(after.input_revision, after.current_revision, "an edited brief invalidates the closed arena");
@@ -994,8 +997,14 @@ fn reframe_moves_active_pointer_without_fallback() {
     let pointer = case.store().join("arena/.active/case.json");
     fs::remove_file(&pointer).unwrap();
     assert!(arena::active(&case.store(), "case").unwrap().is_none(), "missing active pointer never scans for a fallback");
+    fs::create_dir(&pointer).unwrap();
+    let calls = case.calls("claude").len();
+    let out = start_scoped(&case, "case-reframe", "design", Some("case"));
+    assert!(!out.status.success() && detail(&out).contains("io:"), "pointer publication errors fail closed");
+    fs::remove_dir(&pointer).unwrap();
     let out = start_scoped(&case, "case-reframe", "design", Some("case"));
     assert!(out.status.success() && pointer.is_file(), "restart repairs the pointer before returning ready");
+    assert_eq!(case.calls("claude").len(), calls, "recovering a pointer never repeats persisted calls");
     for (id, kind, subject) in [("other", "design", "case"), ("map", "design", "map"), ("case", "map", "case")] {
         let out = start_scoped(&case, id, kind, Some(subject));
         assert!(!out.status.success(), "scope/id/kind mismatch is refused: {}", detail(&out));
@@ -1010,11 +1019,17 @@ fn forged_closed_record_refused_by_active() {
     assert!(out.status.success(), "start fixture: {}", detail(&out));
     let out = case.close(synthesis("candidate-0", &["candidate-0", "candidate-1"]));
     assert!(out.status.success(), "close fixture: {}", detail(&out));
+    let ready = case.run_dir().join("ready.json");
+    let saved = fs::read(&ready).unwrap();
+    fs::remove_file(&ready).unwrap();
+    assert_eq!(arena::active(&case.store(), "case").err().as_ref().map(|error| error.kind.as_str()), Some("arena_inconsistent"),
+        "a closed record cannot stand without its ready run");
+    fs::write(ready, saved).unwrap();
     let path = case.run_dir().join("closed.json");
     let mut record: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     record["candidates"][0]["artifact"] = json!("forged");
     fs::write(&path, record.to_string()).unwrap();
-    assert_eq!(arena::active(&case.store(), "case").unwrap_err().kind, "arena_inconsistent",
+    assert_eq!(arena::active(&case.store(), "case").err().as_ref().map(|error| error.kind.as_str()), Some("arena_inconsistent"),
         "closed run must match the published ready run");
 }
 
@@ -1071,8 +1086,25 @@ fn novel_close_requires_passing_verify_for_each_arm() {
     }
     let out = case.close(passing);
     assert!(out.status.success(), "passing per-arm VERIFY closes: {}", detail(&out));
-    assert!(snapshot(&case, "case").arms.iter().all(|arm| arm.verify.as_ref().is_some_and(|verify| verify.passed)),
+    let summary = snapshot(&case, "case");
+    assert!(summary.arms.iter().all(|arm| arm.verify.as_ref().is_some_and(|verify| verify.passed)),
         "summary projects passing VERIFY for each arm");
+    use axiom::base::arena::{gate_unit, require_unit, ArenaStage};
+    assert!(gate_unit(Some(&summary), "case", false, ArenaStage::Done).is_ok(),
+        "a current novel arena with passing per-arm evidence can complete");
+    let mut no_verify = summary.clone();
+    no_verify.arms[1].verify = None;
+    assert_eq!(require_unit(Some(&no_verify), "case", false).err().as_ref().map(|error| error.kind.as_str()), Some("arm_unverified"),
+        "a closed summary with missing arm evidence fails the shared gate");
+    no_verify.arms[1].family = Some("claude".into());
+    assert_eq!(require_unit(Some(&no_verify), "case", false).unwrap_err().kind, "arena_inconsistent",
+        "a claimed runner family is checked before per-arm evidence");
+    no_verify.current_revision = None;
+    assert_eq!(require_unit(Some(&no_verify), "case", false).unwrap_err().kind, "arena_stale",
+        "unknown input is checked before candidate claims");
+    assert!(gate_unit(None, "case", true, ArenaStage::Build).is_ok(), "prototype starts before observations exist");
+    assert_eq!(gate_unit(None, "case", true, ArenaStage::Done).unwrap_err().kind, "arena_required",
+        "prototype cannot complete without its decision arena");
 }
 
 #[test]
@@ -1137,4 +1169,27 @@ fn named_gemini_call_does_not_set_a_finite_timeout() {
     let args = calls[0]["argv"].as_array().unwrap();
     assert!(args.iter().all(|arg| arg != "--print-timeout"),
         "the named Gemini provider must not receive a print timeout: {args:?}");
+}
+
+
+#[test]
+fn uninstalled_arena_record_seam_refuses_active_read() {
+    let store = tempfile::tempdir().unwrap();
+    assert_eq!(axiom::seams::arena_record::active(store.path(), "case").err().as_ref().map(|error| error.kind.as_str()),
+        Some("seam_not_installed"), "arena record seam fails closed before joint installation");
+}
+
+#[test]
+fn typed_start_refuses_unresolved_rosters() {
+    let case = Case::new(json!("Choose"), two(), "opus", json!([]));
+    let spec = arena::ArenaSpec {
+        id:"case".into(), kind:"design".into(), task:case.path().join("task.json"),
+        rubric:case.path().join("rubric.json"), runners:vec!["opus".into()],
+        incumbent:None, references:None,
+    };
+    let models = arena::ArenaModels { picker:"opus".into(), ..Default::default() };
+    let result = arena::start_with_models(&case.store(), &spec, models);
+    assert!(result.as_ref().is_err_and(|error| error.message.contains("resolved arena_runners")),
+        "typed calls require explicit resolved rosters: {result:?}");
+    assert!(!case.run_dir().exists(), "unresolved policy is refused before the frame or any seat exists");
 }
