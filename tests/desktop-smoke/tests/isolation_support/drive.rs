@@ -1,4 +1,5 @@
 use super::keys::key_code;
+use axiom::desktop::targets::place::WindowRole;
 use serde_json::{json, Value};
 use std::{
     fs,
@@ -41,6 +42,7 @@ pub struct Session {
     pub perf_log: PathBuf,
     pub stderr_log: PathBuf,
     pub place: String,
+    pub window_role: WindowRole,
 }
 
 pub fn fresh_launch_dir(dir: &Path) -> Result<tempfile::TempDir, String> {
@@ -272,6 +274,7 @@ impl Session {
         let record = json!({
             "pid": self.pid, "start": self.start, "exe": self.exe, "home": self.home,
             "perf_log": self.perf_log, "stderr_log": self.stderr_log, "place": self.place,
+            "window_role": self.window_role.key(),
         });
         let text = serde_json::to_string_pretty(&record).map_err(|e| e.to_string())?;
         axiom::base::atomic_write(&session_file(dir), (text + "\n").as_bytes())
@@ -305,6 +308,11 @@ impl Session {
         } else {
             (owned("perf_log", "perf.jsonl")?, owned("stderr_log", "stderr.log")?)
         };
+        let window_role = match record.get("window_role") {
+            None => WindowRole::Main,
+            Some(value) => value.as_str().and_then(WindowRole::from_key)
+                .ok_or("session.json has an invalid window_role")?,
+        };
         Ok(Session {
             pid: record["pid"].as_u64().and_then(|n| u32::try_from(n).ok()).ok_or("session.json has no pid")?,
             start: record["start"].as_u64().ok_or("session.json has no start")?,
@@ -313,6 +321,7 @@ impl Session {
             perf_log,
             stderr_log,
             place: record["place"].as_str().ok_or("session.json has no place")?.to_owned(),
+            window_role,
         })
     }
 

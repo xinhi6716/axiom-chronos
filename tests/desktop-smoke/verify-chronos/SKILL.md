@@ -55,7 +55,7 @@ Every command re-checks the instance (alive, not stale, isolated) before it touc
 | logs | `tail [lines]` |
 | health | `doctor`, `cleanup`, `relaunch [-- app args]` |
 
-`inspect targets` lists the registered capture targets (run, memory, usage, palette, composer, wishes, mini, settings, session, research.*, paper.*, storage, chat, quick, plaza, routine and more). `navigate open` restarts the instance into that target, because the app opens a target at launch; the previous instance's logs go to `evidence/`. Click coordinates are client-area pixels of the main window. Key names: enter, escape, tab, backspace, space, delete, home, end, pageup, pagedown, arrows, a-z, 0-9, f1-f12.
+`inspect targets` lists the registered capture targets (run, memory, usage, palette, composer, wishes, mini, settings, session, research.*, paper.*, storage, chat, quick, plaza, routine and more). `navigate open` restarts the instance into that target, because the app opens a target at launch. The previous instance's logs go to `evidence/`. Posted input and screenshots use the window for the session's launch target. For `mini`, both require the Mini window even when the main window is visible. Click coordinates are client-area pixels of the selected window. Key names include enter, escape, tab, backspace, space, delete, home, end, pageup, pagedown, arrows, a-z, 0-9 and f1-f12.
 
 There is no eval and no internal setter. State changes only through the input a user could give, so a proof exercises the real path.
 

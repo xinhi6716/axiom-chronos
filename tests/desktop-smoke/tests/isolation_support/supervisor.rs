@@ -1,4 +1,5 @@
 use super::{drive::{self, Session}, isolation_support as isolation, session_watch};
+use axiom::desktop::targets::place::WindowRole;
 use std::{
     fs, io, os::windows::{io::OwnedHandle, process::CommandExt},
     path::Path, process::Stdio, thread, time::{Duration, Instant},
@@ -118,11 +119,13 @@ fn watch_instance(
     stderr: fs::File, perf_log: std::path::PathBuf, stderr_log: std::path::PathBuf,
     monitor_pid: u32, monitor_start: u64,
 ) -> Result<(), String> {
+    let options = axiom::desktop::parse_options(&args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>())?;
     let (mut launched, start, mut watch) = isolation::launch_watched(built, home, args, Stdio::from(stderr), pids)?;
     let monitor = serde_json::json!({ "pid": monitor_pid, "start": monitor_start });
     let session = Session {
         pid: launched.child.id(), start, exe: built.to_owned(), home: home.to_owned(),
         perf_log, stderr_log, place: launched.place.name().into(),
+        window_role: WindowRole::for_target(options.target.as_deref()),
     };
     if let Err(error) = axiom::base::atomic_write(&root.join(STARTED), monitor.to_string().as_bytes())
         .map_err(|e| e.to_string()).and_then(|_| session.save(dir))

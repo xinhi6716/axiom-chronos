@@ -265,11 +265,18 @@ fn spawn_isolated<T>(
     record(path, pid, start);
     Ok((launched, start, observer))
 }
-pub fn main_window(pid: u32) -> Result<HWND, String> {
-    use axiom::desktop::targets::place::WindowRole;
+pub fn target_window(pid: u32, role: axiom::desktop::targets::place::WindowRole) -> Result<HWND, String> {
+    use axiom::desktop::targets::place::window_role;
     let mut snapshot = WindowSnapshot { pid, windows: Vec::new(), errors: Vec::new() };
-    unsafe { EnumWindows(Some(visit_watched_window), &mut snapshot as *mut _ as LPARAM); }
-    select_window(&snapshot.windows, pid, WindowRole::Main, |_| None).map(|hwnd| hwnd as HWND)
+    if unsafe { EnumWindows(Some(visit_watched_window), &mut snapshot as *mut _ as LPARAM) } == 0 {
+        return Err(format!("cannot enumerate application windows: {}", std::io::Error::last_os_error()));
+    }
+    if !snapshot.errors.is_empty() {
+        return Err(snapshot.errors.join("\n"));
+    }
+    select_window(&snapshot.windows, pid, role, |hwnd| {
+        if unsafe { IsIconic(hwnd as HWND) } != 0 { None } else { window_role(hwnd as isize) }
+    }).map(|hwnd| hwnd as HWND)
 }
 pub fn launch_watched(
     exe: &Path,

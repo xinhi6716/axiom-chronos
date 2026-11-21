@@ -325,6 +325,7 @@ fn session_in(dir: &std::path::Path) -> drive::Session {
         perf_log: dir.join("perf.jsonl"),
         stderr_log: dir.join("stderr.log"),
         place: "secondary".into(),
+        window_role: axiom::desktop::targets::place::WindowRole::Main,
     }
 }
 

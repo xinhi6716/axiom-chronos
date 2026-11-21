@@ -342,7 +342,7 @@ mod driver {
     fn observe(dir: &Path, built: &Path) -> Result<(u32, u32, Vec<u8>), String> {
         let session = guard(dir, built)?;
         wait_until_ready(dir, &session, 30)?;
-        let image = png_support::capture_pid(session.pid)?;
+        let image = png_support::capture_pid(session.pid, session.window_role)?;
         let bytes = image.encode()?;
         supervisor::check(dir, &session)?;
         Ok((image.width, image.height, bytes))
@@ -374,7 +374,7 @@ mod driver {
         what: &str,
     ) -> Result<String, String> {
         let session = guard(dir, built)?;
-        let hwnd = isolation::main_window(session.pid)?;
+        let hwnd = isolation::target_window(session.pid, session.window_role)?;
         post(hwnd)?;
         Ok(format!("posted {what} to pid {}\n", session.pid))
     }

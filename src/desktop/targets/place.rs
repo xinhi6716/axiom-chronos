@@ -3,7 +3,33 @@ use gpui_kit::*;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Place { Secondary, Offscreen }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum WindowRole { Main, Mini }
+#[repr(usize)]
+pub enum WindowRole { Main = 1, Mini = 2 }
+impl WindowRole {
+ pub fn for_target(target: Option<&str>) -> Self {
+  if target == Some("mini") { Self::Mini } else { Self::Main }
+ }
+ pub fn key(self) -> &'static str {
+  match self { Self::Main => "main", Self::Mini => "mini" }
+ }
+ pub fn from_key(value: &str) -> Option<Self> {
+  match value { "main" => Some(Self::Main), "mini" => Some(Self::Mini), _ => None }
+ }
+}
+
+#[cfg(windows)]
+const WINDOW_ROLE_PROPERTY: windows_sys::core::PCWSTR = windows_sys::w!("Chronos.IsolatedWindowRole");
+
+#[cfg(windows)]
+pub fn window_role(hwnd: isize) -> Option<WindowRole> {
+ use windows_sys::Win32::UI::WindowsAndMessaging::GetPropW;
+ match unsafe { GetPropW(hwnd as _, WINDOW_ROLE_PROPERTY) } as usize {
+  1 => Some(WindowRole::Main),
+  2 => Some(WindowRole::Mini),
+  _ => None,
+ }
+}
+
 impl Place {
  pub fn key(self) -> &'static str { match self { Self::Secondary => "secondary", Self::Offscreen => "offscreen" } }
  pub fn from_key(value: &str) -> Option<Self> { match value { "secondary" => Some(Self::Secondary), "offscreen" => Some(Self::Offscreen), _ => None } }
@@ -92,7 +118,7 @@ pub(crate) fn process_windows() -> Result<Vec<isize>, String> {
 
 #[cfg(windows)]
 pub(crate) fn verify_and_show(chosen: &Chosen, selected_id: Option<DisplayId>, size: Size<Pixels>, displays: &[DisplayInfo], scale: f32, previous: &[isize]) -> Result<(), String> {
- use windows_sys::Win32::{Foundation::{HWND, POINT, RECT}, Graphics::Gdi::{GetMonitorInfoW, HMONITOR, MONITORINFO, MonitorFromPoint, MonitorFromWindow, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY}, UI::WindowsAndMessaging::{GetWindowRect, SetWindowPos, ShowWindow, SWP_NOACTIVATE, SWP_NOZORDER, SW_SHOWNOACTIVATE}};
+ use windows_sys::Win32::{Foundation::{HWND, POINT, RECT}, Graphics::Gdi::{GetMonitorInfoW, HMONITOR, MONITORINFO, MonitorFromPoint, MonitorFromWindow, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY}, UI::WindowsAndMessaging::{GetWindowRect, SetPropW, SetWindowPos, ShowWindow, SWP_NOACTIVATE, SWP_NOZORDER, SW_SHOWNOACTIVATE}};
  let new: Vec<_> = process_windows()?.into_iter().filter(|hwnd| !previous.contains(hwnd)).collect();
  let hwnd = match new.as_slice() {
   [hwnd] => *hwnd as HWND,
@@ -141,6 +167,14 @@ pub(crate) fn verify_and_show(chosen: &Chosen, selected_id: Option<DisplayId>, s
   verify_offscreen_bounds(window, Ok(vec![[rect.left, rect.top, rect.right, rect.bottom]]))?;
  } else {
   verify_offscreen_bounds(window, physical_display_bounds())?;
+ }
+ let role = if previous.iter().any(|&window| window_role(window) == Some(WindowRole::Main)) {
+  WindowRole::Mini
+ } else {
+  WindowRole::Main
+ };
+ if unsafe { SetPropW(hwnd, WINDOW_ROLE_PROPERTY, role as usize as _) } == 0 {
+  return Err(format!("cannot mark isolated window role: {}", std::io::Error::last_os_error()));
  }
  unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE); }
  Ok(())
