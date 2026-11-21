@@ -45,6 +45,26 @@ fn rows(store: &Path, kind: &str) -> Vec<Value> {
         .map(|e| e.data)
         .collect()
 }
+
+#[test]
+fn module_map_uses_co_core_by_default() {
+    let home = common::temp();
+    let store = home.path();
+    let script = store.join("script.json");
+    let log = store.join("codex.jsonl");
+    fs::write(store.join("evidence.txt"), "input").unwrap();
+    fs::write(&script, json!([{
+        "match":"AXIOM-ENGINE co_core module_map",
+        "reply":{"choice":"Accept", "reason":"evidence"}
+    }]).to_string()).unwrap();
+    let server = AppServer::new(fake("fake_codex", &script, &log)).with_slots_home(store.join("slots"));
+    let mut d = decision();
+    d.kind = Kind::ModuleMap;
+    assert_eq!(judge(&server, store, store, &d).unwrap(), Verdict::Agree,
+        "module maps must reach co-core by default");
+    policy::set(store, "dual_core", "off").unwrap();
+    assert_eq!(judge(&server, store, store, &d).unwrap(), Verdict::Off);
+}
 fn write_script(path: &Path, choice: &str, uphold: &str) {
     fs::write(path, json!([
         {"match":"AXIOM-ENGINE co_core plan_acceptance", "reply":{"choice":choice,"reason":"co-core evidence"}},

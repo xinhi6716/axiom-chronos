@@ -136,6 +136,36 @@ fn confirmed_and_non_failing_findings() {
 }
 
 #[test]
+fn confirmed_finding_without_failing_rerun_is_dropped() {
+    let _lock = CLAUDE_ENV.lock().unwrap_or_else(|e| e.into_inner());
+    let f = Fixture::new(reply("confirmed"));
+    f.review("tree:a", "chronos:reviewer", findings("blocker"));
+    let checks = f.check();
+    assert_eq!(
+        checks[0].status, Status::Rejected,
+        "a model confirmation cannot replace a failing rerun",
+    );
+    assert_eq!(checks[0].reason, "no_command");
+}
+
+#[test]
+fn security_finding_is_never_auto_rejected() {
+    let _lock = CLAUDE_ENV.lock().unwrap_or_else(|e| e.into_inner());
+    let f = Fixture::new(reply("rejected"));
+    f.add("verify", "tests", 0, "tree:a");
+    f.review("tree:a", "chronos:reviewer", json!([{
+        "severity":"major", "location":"src/a:1", "check":"access boundary",
+        "check_class":"security", "evidence":"evidence", "fix":"fix"
+    }]));
+    let checks = f.check();
+    assert_ne!(checks[0].status, Status::Rejected, "security findings must stay open for adjudication");
+    assert!(orch::events::read_events(&f.store, 0).unwrap().iter().any(|e| {
+        e.kind == "person_request" || e.kind == "adjudication"
+    }));
+    assert_ne!(orch::derive_state(&orch::evidence(&f.store, "u1").unwrap(), false), "verified");
+}
+
+#[test]
 fn reuses_same_review_and_rechecks_new_tree() {
     let _lock = CLAUDE_ENV.lock().unwrap_or_else(|e| e.into_inner());
     let f = Fixture::new(reply("rejected"));
