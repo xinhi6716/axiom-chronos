@@ -68,22 +68,22 @@ fn mode_prior(mode: &str) -> Undoable {
         .unwrap()
         .mode
         .unwrap();
-    let mut settings = Store::open(true).settings;
+    let mut settings = Store::open(true).unwrap().settings;
     settings.mode = mode;
     Undoable::Setting(settings.set_mode(mode))
 }
 fn density_prior(density: Density) -> Undoable {
-    let mut settings = Store::open(true).settings;
+    let mut settings = Store::open(true).unwrap().settings;
     settings.density = density;
     Undoable::Setting(settings.set_density(density))
 }
 fn on_top_prior(on: bool) -> Undoable {
-    let mut settings = Store::open(true).settings;
+    let mut settings = Store::open(true).unwrap().settings;
     settings.mini_on_top = on;
     Undoable::Setting(settings.set_mini_on_top(on))
 }
 fn motion_none_prior() -> Undoable {
-    Undoable::Setting(Store::open(true).settings.set_reduce_motion(Some(true)))
+    Undoable::Setting(Store::open(true).unwrap().settings.set_reduce_motion(Some(true)))
 }
 
 const PALETTE: &str = if cfg!(target_os = "macos") { "cmd-k" } else { "ctrl-k" };
@@ -117,8 +117,8 @@ impl TestHome {
     }
 
     fn reopen(&self) -> Store {
-        assert_eq!(axiom::base::axiom_home(), self.path, "never open the user's ~/.axiom");
-        Store::open(false)
+        assert_eq!(axiom::base::axiom_home().unwrap(), self.path, "never open the user's ~/.axiom");
+        Store::open(false).unwrap()
     }
 
     fn saved(&self) -> Preferences {
@@ -169,7 +169,7 @@ fn under_root_detects_repo_paths() {
 }
 
 fn open(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<AppState>) {
-    open_with(cx, Store::open(true), |_| {})
+    open_with(cx, Store::open(true).unwrap(), |_| {})
 }
 
 fn open_with(cx: &mut TestAppContext, store: Store, change: impl FnOnce(&mut AppState)) -> (AnyWindowHandle, Entity<AppState>) {
@@ -248,21 +248,17 @@ fn shown(cx: &mut TestAppContext, window: AnyWindowHandle, id: &'static str) -> 
     .expect("find rendered element ID")
 }
 
-fn wish_card_bounds(window: &gpui_kit::Window, cx: &gpui_kit::App) -> gpui_kit::Bounds<gpui_kit::ScaledPixels> {
-    let scale = window.scale_factor();
-    let anchor = window.find(("wish-progress-ring", 0_usize)).bounds().center().scale(scale);
-    window.painted_quads().into_iter().filter(|quad| {
-        quad.background.as_solid() == Some(cx.global::<theme::Tokens>().raised)
-            && quad.bounds.size.width.0 > 700. * scale
-            && quad.bounds.contains(&anchor)
-    }).min_by(|a, b| a.bounds.size.height.0.total_cmp(&b.bounds.size.height.0))
-        .expect("painted raised wish card").bounds
-}
-
 fn wish_row_height(cx: &mut TestAppContext, window: AnyWindowHandle) -> gpui_kit::Pixels {
-    cx.update_window(window, |_, window, cx| {
-        let padding = theme::space(theme::density(cx), Step::Xs);
-        px(wish_card_bounds(window, cx).size.height.0 / window.scale_factor()) + padding * 2.0
+    cx.update_window(window, |_, window, _| {
+        let descendant = window.find(("wish-progress-ring", 0_usize));
+        window
+            .elements()
+            .into_iter()
+            .find(|e| e.role() == Some(gpui_kit::Role::ListItem) && descendant.path().starts_with(e.path()))
+            .expect("registered ListItem enclosing wish 0")
+            .bounds()
+            .size
+            .height
     })
     .expect("measure the real Wishes row")
 }
@@ -425,7 +421,7 @@ fn assert_focus(cx: &mut TestAppContext, window: AnyWindowHandle, state: &Entity
 #[gpui_kit::test]
 fn density_global_falls_back_sets_and_returns(cx: &mut TestAppContext) {
     let _home = TestHome::new("density-global");
-    let (window, _) = open_with(cx, Store::open(true), |s| s.view = Screen::Wishes);
+    let (window, _) = open_with(cx, Store::open(true).unwrap(), |s| s.view = Screen::Wishes);
     cx.update(|cx| {
         assert!(
             cx.try_global::<Density>().is_none(),
@@ -959,7 +955,7 @@ const MEMORY_MENU: &[(&str, bool)] = &[("Copy", false), ("Correct…", false), (
 #[gpui_kit::test]
 fn shift_f10_menu_on_a_wish(cx: &mut TestAppContext) {
     let _home = TestHome::audit2("wish-menu");
-    let (window, state) = open_with(cx, Store::open(true), |s| { seed_pair(s); s.view = Screen::Wishes; });
+    let (window, state) = open_with(cx, Store::open(true).unwrap(), |s| { seed_pair(s); s.view = Screen::Wishes; });
     focus_list_by_keys(cx, window);
     assert_eq!(selected_in_store(cx, "wishes").as_deref(), Some("walk-X"));
     let row = focused(cx, window);
@@ -1015,7 +1011,7 @@ fn unit_menu_by_keys(cx: &mut TestAppContext, window: AnyWindowHandle, panel: &'
 #[gpui_kit::test]
 fn shift_f10_menu_on_a_unit(cx: &mut TestAppContext) {
     let _home = TestHome::audit2("unit-menu");
-    let (window, state) = open_with(cx, Store::open(true), seed_pair);
+    let (window, state) = open_with(cx, Store::open(true).unwrap(), seed_pair);
     for panel in ["todo-list", "mesh-graph"] {
         let invoker = unit_menu_by_keys(cx, window, panel);
         press(cx, window, "down");
@@ -1036,7 +1032,7 @@ fn shift_f10_menu_on_a_unit(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn shift_f10_menu_on_a_memory_entry(cx: &mut TestAppContext) {
     let _home = TestHome::audit2("memory-menu");
-    let (window, _) = open_with(cx, Store::open(true), |s| { seed_pair(s); s.view = Screen::Memory; });
+    let (window, _) = open_with(cx, Store::open(true).unwrap(), |s| { seed_pair(s); s.view = Screen::Memory; });
     focus_list_by_keys(cx, window);
     assert_eq!(selected_in_store(cx, "memory").as_deref(), Some("200"));
     let row = focused(cx, window);
@@ -1092,7 +1088,7 @@ fn assert_delete_dialog(cx: &mut TestAppContext, window: AnyWindowHandle) {
 fn pointer_menu_focus_walk(cx: &mut TestAppContext, screen: Screen) {
     let _home = TestHome::audit2("pointer-menu-focus");
     let mut app = cx.new_app();
-    let (window, _) = open_with(&mut app, Store::open(true), |s| { seed_pair(s); s.view = screen; });
+    let (window, _) = open_with(&mut app, Store::open(true).unwrap(), |s| { seed_pair(s); s.view = screen; });
     focus_list_by_keys(&mut app, window);
     let (row, entries, action, copied): (ElementId, _, _, _) = match screen {
         Screen::Wishes => {
@@ -1124,7 +1120,7 @@ fn memory_context_menu_escape_returns_focus(cx: &mut TestAppContext) { pointer_m
 #[gpui_kit::test]
 fn wish_context_menu_up_moves_the_selection(cx: &mut TestAppContext) {
     let _home = TestHome::audit2("wish-menu-up");
-    let (window, _) = open_with(cx, Store::open(true), |s| { seed_pair(s); s.view = Screen::Wishes; });
+    let (window, _) = open_with(cx, Store::open(true).unwrap(), |s| { seed_pair(s); s.view = Screen::Wishes; });
     focus_list_by_keys(cx, window);
     press(cx, window, "down");
     pointer_menu(cx, window, ("wish-row", 0_usize));
@@ -1157,7 +1153,7 @@ fn menu_target_is_resolved_by_id_after_a_reorder_wish(cx: &mut TestAppContext) {
         fn follow(&self, _: &str) -> Res<()> { Ok(()) }
     }
     let _home = TestHome::audit2("wish-reorder");
-    let (window, state) = open_with(cx, Store::open(true), |s| { seed_pair(s); s.view = Screen::Wishes; });
+    let (window, state) = open_with(cx, Store::open(true).unwrap(), |s| { seed_pair(s); s.view = Screen::Wishes; });
     state.update(cx, |s, _| s.backend = Some(Box::new(RejectResume)));
     focus_list_by_keys(cx, window);
     press(cx, window, "down");
@@ -1180,7 +1176,7 @@ fn menu_target_is_resolved_by_id_after_a_reorder_wish(cx: &mut TestAppContext) {
 fn wish_resume_rechecks_allowed_at_enter(cx: &mut TestAppContext) {
     use axiom::desktop::model::RunStatus;
     let _home = TestHome::audit2("wish-allowed");
-    let (window, state) = open_with(cx, Store::open(true), |s| { seed_pair(s); s.view = Screen::Wishes; });
+    let (window, state) = open_with(cx, Store::open(true).unwrap(), |s| { seed_pair(s); s.view = Screen::Wishes; });
     focus_list_by_keys(cx, window);
     press(cx, window, "down");
     pointer_menu(cx, window, ("wish-row", 0_usize));
@@ -1198,7 +1194,7 @@ fn wish_resume_rechecks_allowed_at_enter(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn wish_menu_removed_target_is_a_noop(cx: &mut TestAppContext) {
     let _home = TestHome::audit2("wish-removed");
-    let (window, state) = open_with(cx, Store::open(true), |s| { seed_pair(s); s.view = Screen::Wishes; });
+    let (window, state) = open_with(cx, Store::open(true).unwrap(), |s| { seed_pair(s); s.view = Screen::Wishes; });
     focus_list_by_keys(cx, window);
     press(cx, window, "down");
     pointer_menu(cx, window, ("wish-row", 0_usize));
@@ -1215,7 +1211,7 @@ fn wish_menu_removed_target_is_a_noop(cx: &mut TestAppContext) {
 fn menu_target_is_resolved_by_id_after_a_reorder_unit(cx: &mut TestAppContext) {
     use axiom::desktop::model::Selection;
     let _home = TestHome::audit2("unit-reorder");
-    let (window, state) = open_with(cx, Store::open(true), seed_pair);
+    let (window, state) = open_with(cx, Store::open(true).unwrap(), seed_pair);
     unit_menu_by_keys(cx, window, "todo-list");
     select_menu(cx, window, "Open details");
     state.update(cx, |s, cx| { s.runs[0].units.swap(0, 1); s.selection = Selection::None; cx.notify(); });
@@ -1242,7 +1238,7 @@ fn menu_target_is_resolved_by_id_after_a_reorder_unit(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn menu_target_is_resolved_by_id_after_a_reorder_memory(cx: &mut TestAppContext) {
     let _home = TestHome::audit2("memory-reorder");
-    let (window, state) = open_with(cx, Store::open(true), |s| { seed_pair(s); s.view = Screen::Memory; });
+    let (window, state) = open_with(cx, Store::open(true).unwrap(), |s| { seed_pair(s); s.view = Screen::Memory; });
     focus_list_by_keys(cx, window);
     pointer_menu(cx, window, ("memory-row", 200_u64));
     select_menu(cx, window, "Copy");
@@ -1264,7 +1260,7 @@ fn menu_target_is_resolved_by_id_after_a_reorder_memory(cx: &mut TestAppContext)
 #[gpui_kit::test]
 fn delete_reaches_the_confirmation(cx: &mut TestAppContext) {
     let _home = TestHome::audit2("delete-key");
-    let (window, state) = open_with(cx, Store::open(true), |s| { seed_pair(s); s.view = Screen::Memory; });
+    let (window, state) = open_with(cx, Store::open(true).unwrap(), |s| { seed_pair(s); s.view = Screen::Memory; });
     focus_list_by_keys(cx, window);
     let before = state.read_with(cx, |s, _| s.memory.clone());
     press(cx, window, "delete");
@@ -1283,7 +1279,7 @@ fn delete_reaches_the_confirmation(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn menu_delete_reaches_the_same_confirmation(cx: &mut TestAppContext) {
     let _home = TestHome::audit2("delete-menu");
-    let (window, state) = open_with(cx, Store::open(true), |s| { seed_pair(s); s.view = Screen::Memory; });
+    let (window, state) = open_with(cx, Store::open(true).unwrap(), |s| { seed_pair(s); s.view = Screen::Memory; });
     focus_list_by_keys(cx, window);
     let before = state.read_with(cx, |s, _| s.memory.clone());
     pointer_menu(cx, window, ("memory-row", 200_u64));
@@ -1321,7 +1317,7 @@ fn correct_by_keys(cx: &mut TestAppContext, window: AnyWindowHandle) {
 #[gpui_kit::test]
 fn ctrl_z_undoes_a_correction(cx: &mut TestAppContext) {
     let _home = TestHome::audit2("correction-undo");
-    let (window, state) = open_with(cx, Store::open(true), |s| { seed_pair(s); s.view = Screen::Memory; });
+    let (window, state) = open_with(cx, Store::open(true).unwrap(), |s| { seed_pair(s); s.view = Screen::Memory; });
     let before = state.read_with(cx, |s, _| s.memory.clone());
     assert_eq!(state.read_with(cx, |s, _| s.undo.len()), 0);
     correct_by_keys(cx, window);
@@ -1353,7 +1349,7 @@ fn ctrl_z_undoes_a_correction(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn ctrl_z_inside_a_text_box_is_not_intercepted(cx: &mut TestAppContext) {
     let _home = TestHome::audit2("text-undo");
-    let (window, state) = open_with(cx, Store::open(true), |s| { seed_pair(s); s.view = Screen::Memory; });
+    let (window, state) = open_with(cx, Store::open(true).unwrap(), |s| { seed_pair(s); s.view = Screen::Memory; });
     // Produce a genuine memory undo before focusing the text box.
     state.update(cx, |s, cx| s.correct_memory(200, "pending correction", cx));
     frame(cx, window);
@@ -1378,7 +1374,7 @@ fn ctrl_z_inside_a_text_box_is_not_intercepted(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn tab_enter_space_escape_return_focus(cx: &mut TestAppContext) {
     let _home = TestHome::audit2("focus-return");
-    let mut store = Store::open(true);
+    let mut store = Store::open(true).unwrap();
     store.settings.reduce_motion = Some(true); // no outgoing screen's temporary tab stops
     let (window, state) = open_with(cx, store, seed_pair);
     tab_to(cx, window, "nav-run");
@@ -1542,7 +1538,7 @@ fn mini_back_and_close_return_to_full(cx: &mut TestAppContext) {
     // independent apps for Back and Close; never catch a product panic.
     let mut close_app = cx.new_app();
     for (app, close) in [(cx, false), (&mut close_app, true)] {
-        let (main, state) = open_with(app, Store::open(true), seed_pair);
+        let (main, state) = open_with(app, Store::open(true).unwrap(), seed_pair);
         let before = state.read_with(app, |s, _| (s.view, s.current, s.selection.clone(), s.runs.clone(), s.memory.clone()));
         let native = mini_platform_step(|| press(app, main, MINI));
         assert_eq!(prefs(app).mode, "Mini");
@@ -1577,11 +1573,18 @@ fn mini_back_and_close_return_to_full(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn wishes_hover_lift_changes_the_painted_card(cx: &mut TestAppContext) {
     let _home = TestHome::audit2("wish-hover");
-    let mut store = Store::open(true);
+    let mut store = Store::open(true).unwrap();
     store.settings.reduce_motion = Some(true); // deterministic immediate hover level
     let (window, _) = open_with(cx, store, |s| { seed_pair(s); s.view = Screen::Wishes; });
     let card_y = |cx: &mut TestAppContext| cx.update_window(window, |_, window, cx| {
-        wish_card_bounds(window, cx).origin.y.0 / window.scale_factor()
+        let card = window.find(("wish-row", 0_usize)).bounds();
+        let scale = window.scale_factor();
+        window.painted_quads().into_iter().find(|q| q.background.as_solid() == Some(cx.global::<theme::Tokens>().raised)
+            && q.bounds.size.width.0 > 700. * scale
+            && (q.bounds.origin.x.0 - f32::from(card.origin.x) * scale).abs() <= 1.
+            && (q.bounds.origin.y.0 - f32::from(card.origin.y) * scale).abs() <= 1.
+            && (q.bounds.size.height.0 - f32::from(card.size.height) * scale).abs() <= 1.)
+            .expect("painted raised wish card").bounds.origin.y.0 / scale
     }).unwrap();
     let before = card_y(cx);
     cx.update_window(window, |_, window, cx| {
@@ -1589,7 +1592,8 @@ fn wishes_hover_lift_changes_the_painted_card(cx: &mut TestAppContext) {
         window.pointer_move(position, None, cx);
     }).unwrap();
     frame(cx, window);
-    assert!(card_y(cx) < before, "hover must lift the real painted card");
+    let hovered = card_y(cx);
+    assert!(hovered < before, "hover must lift the real painted card from {before}px, got {hovered}px");
     cx.update_window(window, |_, window, cx| window.pointer_move(gpui_kit::point(px(1400.), px(880.)), None, cx)).unwrap();
     frame(cx, window);
     assert_eq!(card_y(cx), before, "leaving removes the lift");

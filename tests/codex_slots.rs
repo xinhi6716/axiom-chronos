@@ -69,6 +69,7 @@ fn child(home: &Path, id: &str, cap: &str, action: &str) -> ChildGuard {
     child_with_stdout(home, id, cap, action, Stdio::null())
 }
 fn child_with_stdout(home: &Path, id: &str, cap: &str, action: &str, stdout: Stdio) -> ChildGuard {
+    let ambient = home.join("ambient");
     ChildGuard(
         axiom::base::proc::spawn_group(
             Command::new(std::env::current_exe().unwrap())
@@ -76,8 +77,8 @@ fn child_with_stdout(home: &Path, id: &str, cap: &str, action: &str, stdout: Std
                 .env("SLOT_TEST_HOME", home)
                 .env("SLOT_TEST_ID", id)
                 .env("SLOT_TEST_ACTION", action)
-                .env("AXIOM_DATA_HOME", home)
-                .env("AXIOM_HOME", home)
+                .env_remove("AXIOM_DATA_HOME")
+                .env("AXIOM_HOME", if action == "explicit" { &ambient } else { home })
                 .env("AXIOM_CODEX_MAX_PARALLEL", cap)
                 .env("FAKE_CODEX_LOG", home.join(format!("{id}.log")))
                 .stdout(stdout)
@@ -147,7 +148,8 @@ fn slot_child() {
     } else {
         common::fake_codex(&[])
     };
-    let server = Arc::new(AppServer::new(command));
+    let server = AppServer::new(command);
+    let server = Arc::new(if action == "explicit" { server.with_slots_home(home.into()) } else { server });
     // Only the timeout test intentionally has a short call deadline; other calls must
     // survive both the 15-second full-pool progress interval and busy-machine startup.
     let timeout_s = if action == "timeout" { 1 } else { 120 };
@@ -193,6 +195,21 @@ fn slot_child() {
         Err(e) => json!({"error":e.to_json()}),
     };
     fs::write(home.join(format!("{id}.json")), r.to_string()).unwrap();
+}
+
+#[test]
+fn explicit_slot_home_supplies_runtime_settings() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = common::temp();
+    let home = dir.path();
+    axiom::codex::slots::save_runtime(home, &axiom::codex::slots::Runtime {
+        codex_max_parallel: 1,
+        codex_command: Vec::new(),
+    }).unwrap();
+    let mut probe = child(home, "explicit", "invalid", "explicit");
+    let report = result(home, "explicit", &mut probe);
+    assert_eq!(report["status"], "completed", "the explicit home supplies runtime settings: {report}");
+    assert!(!home.join("ambient/codex-slots").exists());
 }
 
 // If tree termination itself regresses, don't leave this test's descendant behind.

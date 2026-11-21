@@ -1,3 +1,7 @@
+#[allow(dead_code)]
+#[path = "../src/orch/lifecycle/core/completion_fixture.rs"]
+mod proof_fixture;
+
 use axiom::orch::*;
 use serde_json::{json, Value};
 use std::{
@@ -225,18 +229,14 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
+        proof_fixture::compose();
         let temp = tempfile::tempdir().unwrap();
         let repo = temp.path().join("repo");
         let store = temp.path().join("store");
-        fs::create_dir_all(&repo).unwrap();
         fs::create_dir_all(store.join("inbox")).unwrap();
-        assert!(Command::new("git")
-            .args(["init", "-q"])
-            .current_dir(&repo)
-            .status()
-            .unwrap()
-            .success());
+        proof_fixture::init_repo(&repo);
         fs::write(repo.join("a.txt"), "before\n").unwrap();
+        let revision = proof_fixture::baseline(&repo);
         fs::write(
             store.join("modules.md"),
             "## m\nPURPOSE x\nPATHS a.txt\nDEPENDS none\nCONTRACT x\nACCEPT test `echo ok`\n",
@@ -275,7 +275,9 @@ impl Fixture {
             &json!({"status":"completed","file_changes":[{"path":"a.txt"}]}),
         )
         .unwrap();
+        proof_fixture::proof_for_verify(&store, "a", &revision);
         record_accept(&store, "m", &repo).unwrap();
+        review_pack(&store, "a", &repo).unwrap();
         Self {
             _temp: temp,
             repo,

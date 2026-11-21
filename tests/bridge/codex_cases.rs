@@ -1,5 +1,8 @@
 #[path = "../common/mod.rs"]
 mod common;
+#[allow(dead_code)]
+#[path = "../../src/orch/lifecycle/core/completion_fixture.rs"]
+mod proof_fixture;
 use axiom::{
     bridge::{call, Bridge, Config},
     orch,
@@ -8,6 +11,7 @@ use serde_json::{json, Value};
 use std::{fs, path::Path, process::Command, sync::Arc};
 
 fn bridge(home: &Path) -> Bridge {
+    proof_fixture::compose();
     Bridge::new(Config {
         data_home: Some(home.into()),
         codex: Ok(common::fake("fake_codex")),

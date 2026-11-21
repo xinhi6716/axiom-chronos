@@ -115,7 +115,7 @@ fn drive_idle(limit: Option<&str>, progress: bool, refusal: bool) -> (String, Va
     .unwrap();
     // Keep the shared fake's turn sequence, but write progress to this wish's store.
     let source = include_str!("fakes/fake_claude.py");
-    let legacy_store = "Path(os.environ['AXIOM_DATA_HOME']) / 'orchestrate' / 'demo'";
+    let legacy_store = "data_home() / 'orchestrate' / 'demo'";
     assert!(source.contains(legacy_store));
     let fake = dir.path().join("fake_claude.py");
     fs::write(

@@ -7,8 +7,8 @@ use axiom::desktop::{
     ux::{seams::*, Page},
     Store,
 };
-use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
-use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, TestAppContext};
+use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
+use gpui_kit::{AnyWindowHandle, AppContext as _, ElementId, Entity, MouseButton, TestAppContext};
 use std::{
     cell::Cell,
     ffi::OsString,
@@ -54,6 +54,21 @@ fn input(cx: &mut TestAppContext, window: AnyWindowHandle, text: &str) {
         .unwrap();
     ux_support::capture(cx, window);
 }
+fn click_text_area(cx: &mut TestAppContext, window: AnyWindowHandle, id: &'static str) {
+    cx.update_window(window, |_, window, cx| {
+        let id = ElementId::from(id);
+        let field = window
+            .elements()
+            .into_iter()
+            .find(|element| element.path().contains(&id) && element.value().is_some())
+            .expect("text area exposes its editable field");
+        let position = field.bounds().center();
+        window.pointer_down(position, MouseButton::Left, cx);
+        window.pointer_up(position, MouseButton::Left, cx);
+    })
+    .unwrap();
+    ux_support::capture(cx, window);
+}
 fn shown(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) -> bool {
     let id: gpui_kit::ElementId = id.to_owned().into();
     cx.update_window(window, |_, window, _| {
@@ -70,18 +85,17 @@ fn shows(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str, text: &str)
 }
 fn wait_for_mode(
     cx: &mut TestAppContext,
-    window: AnyWindowHandle,
     expected: &str,
-    mut ready: impl FnMut(&mut TestAppContext, &[ux_support::CaptureLine]) -> bool,
+    mut ready: impl FnMut(&mut TestAppContext) -> bool,
 ) {
     let deadline = Instant::now() + Duration::from_secs(3);
     loop {
         cx.executor().advance_clock(Duration::from_millis(60));
-        let lines = ux_support::capture(cx, window);
-        if ready(cx, &lines) {
+        cx.run_until_parked();
+        if ready(cx) {
             return;
         }
-        assert!(Instant::now() < deadline, "{expected}");
+        assert!(Instant::now() < deadline, "mode must settle with {expected}");
         std::thread::yield_now();
     }
 }
@@ -144,11 +158,11 @@ fn chat_quick_and_handoff(cx: &mut TestAppContext) {
         let (window, state) = ux_support::open(cx, lang, state_with(fake.clone()), Screen::Run);
         let count = state.read_with(cx, |s, _| s.runs.len());
         palette(cx, window, if lang == Lang::En { "Chat" } else { "對話" });
-        click_input(cx, window, "chat-input");
+        click_text_area(cx, window, "chat-input");
         input(cx, window, "investigate carry");
         click(cx, window, "action:chat.send");
-        wait_for_mode(cx, window, "Chat renders the reply from the local fake", |_, lines| {
-            ux_support::shows(lines, "chat-page", "identify the next step")
+        wait_for_mode(cx, "the chat reply", |cx| {
+            shows(cx, window, "chat-page", "identify the next step")
         });
         assert_eq!(state.read_with(cx, |s, _| s.runs.len()), count);
         assert_eq!(
@@ -160,15 +174,24 @@ fn chat_quick_and_handoff(cx: &mut TestAppContext) {
             })
         );
         click(cx, window, "action:chat.promote");
-        wait_for_mode(cx, window, "Chat promotes to the Quick Task page", |cx, _| {
+        wait_for_mode(cx, "the Quick Task page", |cx| {
             state.read_with(cx, |s, _| s.ux.page == Some(Page::QuickTask))
         });
-        click_input(cx, window, "quick-input");
+        assert_eq!(
+            state.read_with(cx, |s, _| s.ux.page.clone()),
+            Some(Page::QuickTask)
+        );
+        click_text_area(cx, window, "quick-input");
         input(cx, window, "carry this quick task");
         click(cx, window, "action:quick.review");
         click(cx, window, "action:quick.start");
-        wait_for_mode(cx, window, "Quick Task renders its enabled review", |_, lines| {
-            ux_support::shows(lines, "quick-review", if lang == Lang::En { "Review" } else { "審查" })
+        wait_for_mode(cx, "the Quick Task review step", |cx| {
+            shows(
+                cx,
+                window,
+                "quick-review",
+                if lang == Lang::En { "Review" } else { "審查" },
+            )
         });
         let task = fake
             .quick("quick-2")
@@ -180,8 +203,13 @@ fn chat_quick_and_handoff(cx: &mut TestAppContext) {
         for _ in 0..4 {
             fake.step_quick(&task.id);
         }
-        wait_for_mode(cx, window, "Quick Task renders the completed step", |_, lines| {
-            ux_support::shows(lines, "quick-step", if lang == Lang::En { "Done" } else { "完成" })
+        wait_for_mode(cx, "the completed Quick Task", |cx| {
+            shows(
+                cx,
+                window,
+                "quick-step",
+                if lang == Lang::En { "Done" } else { "完成" },
+            )
         });
         assert!(shows(cx, window, "quick-result", "Changes verified."));
         assert_eq!(
@@ -193,9 +221,10 @@ fn chat_quick_and_handoff(cx: &mut TestAppContext) {
             })
         );
         click(cx, window, "action:quick.promote");
-        wait_for_mode(cx, window, "Quick Task opens the wish composer", |cx, _| {
+        wait_for_mode(cx, "the wish composer", |cx| {
             state.read_with(cx, |s, _| s.composing)
         });
+        assert!(state.read_with(cx, |s, _| s.composing));
         assert_eq!(state.read_with(cx, |s, _| s.ux.page.clone()), None);
         // The composer consumes composer_prefill during rendering; read its actual input.
         press(cx, window, SELECT_ALL);
@@ -310,14 +339,16 @@ fn plaza_routing_and_pins(cx: &mut TestAppContext) {
             ("action:plaza.debate", "debate", "Selected debate participants"),
             ("action:plaza.vote", "vote", "Selected council members for vote"),
         ] {
-            click_input(cx, window, "plaza-input");
+            click_text_area(cx, window, "plaza-input");
             input(cx, window, text);
             click(cx, window, button);
-            assert!(shows(cx, window, "plaza-route-reason", reason), "{button}");
+            wait_for_mode(cx, reason, |cx| shows(cx, window, "plaza-route-reason", reason));
         }
         let first = fake.plaza("plaza").messages[0].id;
         click(cx, window, ("pin", first as usize));
-        assert!(shows(cx, window, "plaza-pins", "@Astra hello"));
+        wait_for_mode(cx, "the pinned message", |cx| {
+            shows(cx, window, "plaza-pins", "@Astra hello")
+        });
     }
 }
 
@@ -361,7 +392,7 @@ fn extreme_strip_settings_and_persistence(cx: &mut TestAppContext) {
         let mut initial = demo::state();
         initial.reduce_motion = true;
         let (window, state) = ux_support::open(cx, lang, initial, Screen::Doctor);
-        cx.update(|cx| cx.set_global(Store::open(false)));
+        cx.update(|cx| cx.set_global(Store::open(false).unwrap()));
         assert!(!cx.update(|cx| Store::current(cx).ux.extreme));
         click(cx, window, "extreme-toggle");
         assert!(cx.update(|cx| Store::current(cx).ux.extreme));
@@ -375,7 +406,7 @@ fn extreme_strip_settings_and_persistence(cx: &mut TestAppContext) {
         assert!(shown(cx, window, "extreme-current"));
         cx.executor().advance_clock(Duration::from_secs(1));
         cx.run_until_parked();
-        cx.update(|cx| cx.set_global(Store::open(false)));
+        cx.update(|cx| cx.set_global(Store::open(false).unwrap()));
         assert!(cx.update(|cx| Store::current(cx).ux.extreme));
     }
 }
@@ -483,7 +514,7 @@ fn navigation_methods_persist_mode(cx: &mut TestAppContext) {
         cx.update(|cx| {
             gpui_kit::init(cx);
             axiom::desktop::i18n::set(lang, cx);
-            cx.set_global(Store::open(true));
+            cx.set_global(Store::open(true).unwrap());
         });
         let state: Entity<AppState> = cx.new(|_| demo::state());
         assert_ne!(

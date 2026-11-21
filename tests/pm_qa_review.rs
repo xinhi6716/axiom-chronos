@@ -1,6 +1,10 @@
+#[allow(dead_code)]
+#[path = "../src/orch/lifecycle/core/completion_fixture.rs"]
+mod proof_fixture;
+
 use axiom::{engine::policy, goal, hook, orch, review::roles};
 use serde_json::{json, Value};
-use std::{fs, path::PathBuf, process::Command};
+use std::{fs, path::PathBuf};
 
 struct Fx {
     _temp: tempfile::TempDir,
@@ -11,17 +15,13 @@ struct Fx {
 
 impl Fx {
     fn new(pm_qa: bool, worker: &str) -> Self {
+        proof_fixture::compose();
         let temp = tempfile::tempdir().unwrap();
         let home = temp.path().join("home");
         let repo = temp.path().join("repo");
-        fs::create_dir_all(&repo).unwrap();
-        assert!(Command::new("git")
-            .args(["init", "-q"])
-            .current_dir(&repo)
-            .status()
-            .unwrap()
-            .success());
+        proof_fixture::init_repo(&repo);
         fs::write(repo.join("a.txt"), "one").unwrap();
+        let revision = proof_fixture::baseline(&repo);
         let goal = goal::open(&home, "s", "wish", Some(repo.to_str().unwrap())).unwrap();
         let store = orch::store_for(&home, goal.project.as_deref().unwrap()).unwrap();
         fs::create_dir_all(store.join("agents")).unwrap();
@@ -52,6 +52,7 @@ impl Fx {
             orch::record_verify(&store, "a", &repo).unwrap().exit_code,
             0
         );
+        proof_fixture::proof_for_verify(&store, "a", &revision);
         orch::review_pack(&store, "a", &repo).unwrap();
         Self {
             _temp: temp,

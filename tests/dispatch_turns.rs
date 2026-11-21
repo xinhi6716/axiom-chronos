@@ -1,26 +1,47 @@
 mod common;
+#[allow(dead_code)]
+#[path = "../src/orch/lifecycle/core/completion_fixture.rs"]
+mod completion_fixture;
 
-use axiom::{bridge::{call, Bridge, Config}, goal, hook, orch};
+use axiom::{base::{Failure, Res}, bridge::{call, Bridge, Config}, goal, hook, orch, seams::domain::{self, DomainProgram}};
 use serde_json::{json, Value};
-use std::{collections::{BTreeMap, HashMap}, fs, io::Write, path::{Path, PathBuf}, process::{Command, Stdio}, time::Duration};
+use std::{collections::{BTreeMap, HashMap}, fs, io::Write, path::{Path, PathBuf}, process::{Command, Stdio}, sync::Arc};
 
 const ORCH: &str = "mcp__plugin_chronos_bridge__orch";
 const CODEX: &str = "mcp__plugin_chronos_bridge__codex_run";
 const MEMORY: &str = "mcp__plugin_chronos_bridge__memory_search";
 const UNITS: [&str; 6] = ["a1", "a2", "b1", "b2", "c1", "c2"];
 
-struct Fixture { temp: tempfile::TempDir, repo: PathBuf, store: PathBuf, project: String, bridge: Bridge }
+struct FixtureDomain;
+
+impl DomainProgram for FixtureDomain {
+    fn id(&self) -> &'static str { "dispatch_fixture" }
+    fn gate(&self, _: &Path) -> Res<()> { Ok(()) }
+    fn tools(&self) -> Vec<String> { Vec::new() }
+    fn call(&self, _: &str, _: &Value, _: &Path) -> Res<Value> {
+        Err(Failure::new("unsupported", "dispatch fixture has no domain tools"))
+    }
+}
+
+struct Fixture { temp: tempfile::TempDir, repo: PathBuf, store: PathBuf, project: String, bridge: Bridge, revision: String }
 impl Fixture {
     fn new() -> Self {
         let temp = common::temp();
         let home = temp.path();
         let repo = home.join("repo");
-        fs::create_dir_all(&repo).unwrap();
+        fs::create_dir_all(repo.join("engine/registry")).unwrap();
+        fs::write(
+            repo.join("engine/registry/gates.json"),
+            r#"{"version":1,"entries":[],"ci_suites":["git diff --check"]}"#,
+        ).unwrap();
         for m in ["a", "b", "c"] { fs::create_dir_all(repo.join(m)).unwrap(); fs::write(repo.join(m).join(".gitkeep"), "").unwrap(); }
         fs::write(repo.join("check.py"), "import pathlib, sys\nfiles = sys.argv[1:]\nif files == ['all']:\n    files = [f'{m}/{n}.txt' for m in 'abc' for n in ('one', 'two')]\nsys.exit(0 if files and all(pathlib.Path(f).is_file() and 'fake-written' in pathlib.Path(f).read_text(encoding='utf-8') for f in files) else 1)\n").unwrap();
         for args in [vec!["init", "-q"], vec!["add", "."], vec!["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "fixture"]] {
             assert!(Command::new("git").args(args).current_dir(&repo).status().unwrap().success());
         }
+        let head = Command::new("git").args(["rev-parse", "HEAD"]).current_dir(&repo).output().unwrap();
+        assert!(head.status.success(), "{head:?}");
+        let revision = String::from_utf8(head.stdout).unwrap().trim().to_owned();
         let g = goal::open(home, "session", "Build six files", Some(repo.to_str().unwrap())).unwrap();
         goal::set_mode(home, "session", "change").unwrap();
         let project = g.project.unwrap();
@@ -37,8 +58,8 @@ impl Fixture {
             modules.push_str(&format!("## {m}\nPURPOSE build {m}\nPATHS {m}/\nDEPENDS {dep}\nCONTRACT write the files\nACCEPT files `{py} -I check.py {m}/one.txt {m}/two.txt`\nSERVES {serves}\n"));
         }
         fs::write(store.join("modules.md"), modules).unwrap();
-        let mut config = Config::from_env(); config.data_home = Some(home.into()); config.codex = Ok(common::fake("fake_codex")); config.wsl = None; config.on_windows = false;
-        let f = Self { temp, repo, store, project, bridge: Bridge::new(config) };
+        let mut config = Config::from_home(Some(home.into())); config.codex = Ok(common::fake("fake_codex")); config.wsl = None; config.on_windows = false;
+        let f = Self { temp, repo, store, project, bridge: Bridge::new(config), revision };
         let init = f.orch(json!(["init"]));
         assert_eq!(init["exit_code"], 0, "init: {init}");
         let result = f.orch(json!(["map", "--repo", f.repo]));
@@ -49,8 +70,7 @@ impl Fixture {
     fn receipt(&self, unit: &str) {
         let tree = orch::evidence(&self.store, unit).unwrap().into_iter().rev().find(|e| e.kind == "verify").unwrap().commit;
         let attempt = orch::current_attempt(&self.store, unit).unwrap().unwrap_or_else(|| "1".into());
-        let receipt = json!({"v":1,"unit":unit,"attempt_id":attempt,"tree":tree,"e01_revision":{"status":"PASS","commit":tree},"e02_repro":{"status":"NOT_RUN"},"e03_run":[{"kind":"types","status":"PASS","command":"cargo check","exit":0},{"kind":"lint","status":"PASS","command":"axiom lint --code","exit":0},{"kind":"matrix","status":"PASS","command":"echo ok","exit":0}],"e04_proof":{"kind":"log","status":"PASS","artifact":format!("reports/{unit}.evidence.tsv")},"e05_limits":{"status":"PASS","not_run":[]}});
-        orch::proof::record(&self.store, unit, &receipt).unwrap();
+        completion_fixture::quality_receipt(&self.store, unit, &attempt, &self.revision, &tree);
     }
     fn brief(&self, unit: &str) -> (PathBuf, String) {
         let module = &unit[..1];
@@ -171,7 +191,12 @@ fn run(after: bool) -> f64 {
             // Module acceptance is a shared fixture barrier, not part of the
             // dispatcher-turn comparison. Parallel workers can both skip auto-accept.
             let module = calls[0].1["input"]["track"].as_str().unwrap();
-            for suffix in ["1", "2"] { f.receipt(&format!("{module}{suffix}")); }
+            for suffix in ["1", "2"] {
+                let unit = format!("{module}{suffix}");
+                f.receipt(&unit);
+                orch::hooks::reviewer_start(&f.store, &orch::hooks::UnitId::new(unit.as_str()), &f.repo)
+                    .unwrap_or_else(|error| panic!("review pack for {unit}: {error:?}"));
+            }
             let result = f.orch(json!(["accept",module,"--repo",f.repo]));
             assert_ne!(result["error"]["kind"], "not_ready", "accept {module}: {result}");
             assert_eq!(result["exit_code"], 0, "accept {module}: {result}");
@@ -194,9 +219,9 @@ fn run(after: bool) -> f64 {
             ORCH | CODEX | MEMORY => {
                 input["project"]=json!(f.project);
                 if name == CODEX { input["cwd"]=json!(f.repo); }
-                if name == ORCH && input["args"][0] == "fulltest" {
+                let fulltest = name == ORCH && input["args"][0] == "fulltest";
+                if fulltest {
                     let error=goal::set_status(f.temp.path(),"session","done",None).unwrap_err(); assert_eq!(error.kind,"not_done", "{error:?}");
-                    std::thread::sleep(Duration::from_millis(1100));
                 }
                 let short = if name == ORCH {"orch"} else if name == CODEX {"codex_run"} else {"memory_search"};
                 let result=call(&f.bridge, short, &input)["structuredContent"].clone();
@@ -204,6 +229,13 @@ fn run(after: bool) -> f64 {
                 if name != MEMORY { assert_eq!(result["status"],"completed", "{name} {input}: {result}"); }
                 if name == CODEX && after { assert_ne!(result["next"], "fix", "cycle {input}: {result}"); }
                 if name == ORCH { assert_eq!(result["exit_code"],0, "{input}: {result}"); }
+                if fulltest {
+                    let error = goal::set_status(f.temp.path(), "session", "done", None).unwrap_err();
+                    assert_eq!(error.kind, "not_done");
+                    assert!(error.message.contains("missing passing windows full test"), "{error:?}");
+                    completion_fixture::full_passes(&f.store, &f.repo, axiom::base::now_iso);
+                    completion_fixture::assert_current_evidence(&f.store, &f.repo);
+                }
             }
             "Read" => { fs::read(input["file_path"].as_str().unwrap()).unwrap(); }
             "Write" => {
@@ -222,7 +254,13 @@ fn run(after: bool) -> f64 {
     let (n, per, rv, full, names)=counts(&events,6); println!("synthetic {}: module-dispatcher calls={n} ({}) per unit={per:.2} / reviewer-internal={rv} / full-test dispatcher={full}", if after {"after"} else {"before"}, names.iter().map(|(k,v)|format!("{k}={v}")).collect::<Vec<_>>().join(" ")); per
 }
 #[test]
-fn synthetic_dispatch_turns() { let before=run(false); let after=run(true); assert!(within_limit(after), "after={after}"); assert!(after < before, "after={after}, before={before}"); }
+fn synthetic_dispatch_turns() {
+    domain::install(Arc::new(FixtureDomain));
+    let before = run(false);
+    let after = run(true);
+    assert!(within_limit(after), "after={after}");
+    assert!(after < before, "after={after}, before={before}");
+}
 #[test]
 fn dependent_dispatch_requires_accept() {
     let f = Fixture::new();

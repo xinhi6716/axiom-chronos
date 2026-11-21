@@ -1,4 +1,7 @@
 mod common;
+#[path = "../src/orch/lifecycle/core/completion_fixture.rs"]
+mod proof_fixture;
+
 
 use axiom::{
     bridge::{call, Bridge, Config},
@@ -16,36 +19,21 @@ struct Fixture {
 
 impl Fixture {
     fn new(units: &[(&str, &str)], accept: &str) -> Self {
+        common::enable_sandbox_fixtures();
+        proof_fixture::compose();
         let temp = common::temp();
         let repo = temp.path().join("repo");
         let store = orch::store_for(temp.path(), "demo").unwrap();
         fs::create_dir_all(repo.join("src")).unwrap();
         fs::create_dir_all(store.join("inbox")).unwrap();
         fs::write(repo.join("src/mod.py"), "fixture").unwrap();
-        for args in [
-            vec!["init", "-q"],
-            vec!["add", "src/mod.py"],
-            vec![
-                "-c",
-                "user.name=Test",
-                "-c",
-                "user.email=test@example.com",
-                "commit",
-                "-qm",
-                "fixture",
-            ],
-        ] {
-            assert!(Command::new("git")
-                .args(args)
-                .current_dir(&repo)
-                .status()
-                .unwrap()
-                .success());
-        }
+        proof_fixture::init_repo(&repo);
+        proof_fixture::baseline(&repo);
         fs::write(store.join("modules.md"), format!("## m\nPURPOSE x\nPATHS src/mod.py\nDEPENDS none\nCONTRACT x\nACCEPT test `{accept}`\n")).unwrap();
         let mut rows = String::from("id\ttrack\tstate\tbranch\tpr\tsha\tbrief\n");
         for (id, verify) in units {
             let brief = store.join(format!("{id}.brief"));
+            let verify = proof_fixture::verify_with_quality(&store, id, verify);
             fs::write(
                 &brief,
                 format!("GOAL build\nRISK trivial\nSCOPE src/mod.py\nVERIFY {verify}\n"),
@@ -54,8 +42,7 @@ impl Fixture {
             rows.push_str(&format!("{id}\tm\tpending\t\t\t\t{}\n", brief.display()));
         }
         fs::write(store.join("units.tsv"), rows).unwrap();
-        let mut config = Config::from_env();
-        config.data_home = Some(temp.path().into());
+        let mut config = Config::from_home(Some(temp.path().into()));
         let mut fake = common::fake("fake_codex");
         fake.push(format!("--fake-log={}", temp.path().join("codex.log").display()));
         config.codex = Ok(fake);
@@ -215,7 +202,7 @@ fn crash_points_abort() {
         let f = Fixture::new(&[("one", "echo ok")], "echo ok");
         f.inline();
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_axiom"));
-        cmd.arg("bridge").env("AXIOM_DATA_HOME", f.temp.path()).env("AXIOM_HOME", f.temp.path())
+        common::set_home(&mut cmd, f.temp.path()).arg("bridge")
             .env("AXIOM_CODEX_CMD", serde_json::to_string(&common::fake("fake_codex")).unwrap())
             .env_remove("ORCH_STORE").env_remove("AXIOM_TEST_CRASH_AT")
             .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());

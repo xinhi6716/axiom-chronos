@@ -109,7 +109,7 @@ fn astra_summary_keeps_ordinary_store_errors_off_stderr() {
         .args(["--exact", name, "--nocapture"])
         .env("AXIOM_SUMMARY_STDERR_TEST", name)
         .env("AXIOM_HOME", home.path())
-        .env("AXIOM_DATA_HOME", home.path())
+        .env_remove("AXIOM_DATA_HOME").env_remove("CLAUDE_PLUGIN_DATA")
         .output()
         .unwrap();
     let stderr = String::from_utf8_lossy(&child.stderr);

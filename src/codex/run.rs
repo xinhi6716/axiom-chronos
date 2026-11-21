@@ -92,7 +92,8 @@ impl AppServer {
                 "invalid sandbox, empty brief, or empty model",
             ));
         }
-        let limit = slots::from_env()?;
+        let slots_home = self.slot_home()?;
+        let limit = slots::cap(slots_home)?;
         let cancellation = self.cancellation.load(Ordering::Acquire);
         let cancelled = || {
             self.cancellation.load(Ordering::Acquire) != cancellation
@@ -115,7 +116,7 @@ impl AppServer {
                 Ok(())
             }
         };
-        let slot = slots::acquire(&self.slots_home, limit, &mut wait, || stopped());
+        let slot = slots::acquire(slots_home, limit, &mut wait, || stopped());
         let _slot = match slot {
             Ok(slot) => slot,
             Err(e) if matches!(e.kind.as_str(), "interrupted" | "timeout") => {
@@ -134,8 +135,11 @@ impl AppServer {
             }
             e
         };
-        let mut thread = json!({"model":req.model,"ephemeral":true,"sandbox":req.sandbox,"approvalPolicy":"never","cwd":req.cwd});
-        if read_access.is_some() { thread["sandbox"] = json!("read-only"); }
+        let confined = self.confined_cwd()?;
+        let cwd = confined.as_deref().map_or_else(|| Path::new(&req.cwd), |path| path);
+        let mut thread = json!({"model":req.model,"ephemeral":true,"sandbox":req.sandbox,"approvalPolicy":"never","cwd":cwd});
+        let restrict_reads = read_access.is_some() || confined.is_some();
+        if restrict_reads { thread["sandbox"] = json!("read-only"); }
         if let Some(s) = req
             .developer_instructions
             .as_ref()
@@ -143,10 +147,10 @@ impl AppServer {
         {
             thread["developerInstructions"] = json!(s);
         }
-        let graph = codegraph::enabled(Path::new(&req.cwd));
+        let graph = confined.is_none() && codegraph::enabled(cwd);
         let disabled = if req.lean {
             let installed = self
-                .request("plugin/installed", json!({"cwds":[req.cwd]}))
+                .request("plugin/installed", json!({"cwds":[cwd]}))
                 .map_err(&with_wait)?;
             let mut plugins: Vec<String> = installed["marketplaces"]
                 .as_array()
@@ -160,7 +164,7 @@ impl AppServer {
                 .collect();
             plugins.sort();
             let config = self
-                .request("config/read", json!({"cwd":req.cwd}))
+                .request("config/read", json!({"cwd":cwd}))
                 .map_err(&with_wait)?;
             let mut servers: Vec<String> = config["config"]["mcp_servers"]
                 .as_object()
@@ -198,7 +202,7 @@ impl AppServer {
                 .collect();
             thread["config"]["shell_environment_policy"]["set"] = Value::Object(set);
         }
-        if read_access.is_none() && req.sandbox == "workspace-write" && !writable_roots.is_empty() {
+        if !restrict_reads && req.sandbox == "workspace-write" && !writable_roots.is_empty() {
             let roots: Vec<PathBuf> = writable_roots
                 .iter()
                 .map(std::path::absolute)
@@ -206,11 +210,15 @@ impl AppServer {
                 .map_err(|e| Failure::new("io", e.to_string()))?;
             thread["config"]["sandbox_workspace_write"]["writable_roots"] = json!(roots);
         }
-        if let Some((readable, denied)) = read_access {
+        if restrict_reads {
             let mut filesystem = Map::new();
             filesystem.insert(":minimal".into(), json!("read"));
-            for dir in readable { filesystem.insert(dir.to_string_lossy().into_owned(), json!("read")); }
-            for dir in denied { filesystem.insert(dir.to_string_lossy().into_owned(), json!("deny")); }
+            if confined.is_some() {
+                filesystem.insert(cwd.to_string_lossy().into_owned(), json!("read"));
+            } else if let Some((readable, denied)) = read_access {
+                for dir in readable { filesystem.insert(dir.to_string_lossy().into_owned(), json!("read")); }
+                for dir in denied { filesystem.insert(dir.to_string_lossy().into_owned(), json!("deny")); }
+            }
             thread["config"]["permissions"]["axiom-evidence"] = json!({"filesystem":filesystem});
         }
         if let Err(e) = stopped() {
@@ -227,7 +235,7 @@ impl AppServer {
             .to_owned();
         let events = self.subscribe(&thread_id);
         let mut turn = json!({"threadId":thread_id,"input":[{"type":"text","text":req.brief}]});
-        if read_access.is_some() { turn["permissions"] = json!("axiom-evidence"); }
+        if restrict_reads { turn["permissions"] = json!("axiom-evidence"); }
         if let Some(s) = req.effort.as_ref().filter(|s| !s.is_empty()) {
             turn["effort"] = json!(s);
         }
@@ -246,7 +254,7 @@ impl AppServer {
             return Ok(report);
         }
         // extreme-mode begin
-        let extreme = super::extreme::load(&self.slots_home).on;
+        let extreme = super::extreme::load(slots_home).on;
         let mark = if extreme {
             turn["serviceTier"] = json!(super::extreme::TIER);
             self.stderr_mark()
@@ -270,7 +278,7 @@ impl AppServer {
                     .and_then(Value::as_str)
                     .map(str::to_owned),
             };
-            if let Err(e) = super::extreme::record_check(&self.slots_home, &check) {
+            if let Err(e) = super::extreme::record_check(slots_home, &check) {
                 self.unsubscribe(&thread_id);
                 self.close();
                 return Err(e);
@@ -496,7 +504,7 @@ impl AppServer {
         if extreme && turn_completed {
             let usage = &report["usage"];
             crate::usage::extensions::append(
-                &self.slots_home,
+                slots_home,
                 &crate::usage::extensions::ExtRecord {
                     ts_ms: base::clock::system_ms(),
                     provider: "codex".into(),
