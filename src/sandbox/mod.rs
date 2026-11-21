@@ -220,6 +220,28 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn strict_launch_refuses_unavailable_even_if_opt_out_changes() {
+        let home = tempfile::tempdir().unwrap();
+        fs::write(home.path().join("config.toml"), "[sandbox]\nallow_unsandboxed=true\n").unwrap();
+        let exe = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32/cmd.exe");
+        let mut command = crate::base::proc::cmd(exe);
+        command.args(["/D", "/C", "echo ran>fake-cli-ran"]).current_dir(home.path());
+        let policy = Policy { read: vec![], write: vec![], network: false };
+        let result = spawn_with_probe(command.into(), &policy, Err("strict fixture".into()), home.path());
+        let failure = match result {
+            Ok((mut child, _guard)) => {
+                let _ = child.wait();
+                None
+            }
+            Err(err) => Some(err.kind),
+        };
+        assert_eq!(failure.as_deref(), Some("sandbox_unavailable"), "strict launch must refuse despite owner opt-out");
+        assert!(!home.path().join("sandbox/events.jsonl").exists());
+        assert!(!home.path().join("fake-cli-ran").exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn unavailable_probe_refuses_over_limit_even_with_owner_opt_out() {
         let home = tempfile::tempdir().unwrap();
         fs::write(
