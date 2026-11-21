@@ -313,17 +313,18 @@ fn gate_ignores_limits_in_change_tree() {
     let change_tree = root.join("change");
     let mut full_limits: Value =
         serde_json::from_str(include_str!("../tools/bench/limits.json")).unwrap();
-    full_limits["metrics"]["orch_status_ms"]["max_ratio"] = json!(1.05);
+    let metric_name = "codex_tokens_per_verified_unit";
+    full_limits["metrics"][metric_name]["max_ratio"] = json!(1.05);
     let frozen = write_limits(&base_tree, &full_limits);
-    full_limits["metrics"]["orch_status_ms"]["max_ratio"] = json!(99.0);
+    full_limits["metrics"][metric_name]["max_ratio"] = json!(99.0);
     write_limits(&change_tree, &full_limits);
 
-    let make_fake_cli = |dir: &Path, delay_ms: u64| {
+    let make_fake_cli = |dir: &Path, output_tokens: u64| {
         let script = dir.join("fake_axiom.py");
         fs::write(
             &script,
             format!(
-                r#"import csv, json, os, sys, time
+                r#"import csv, json, os, sys
 from pathlib import Path
 store = Path(os.environ["ORCH_STORE"])
 args = sys.argv[1:]
@@ -335,8 +336,7 @@ else:
     cmd = args[args.index("--json") + 1:]
     if cmd[0] == "init":
         store.mkdir(parents=True, exist_ok=True)
-    elif cmd[0] == "status" and {delay_ms} > 0:
-        time.sleep({delay_ms} / 1000.0)
+        (store / "fake-codex-output.txt").write_text("{output_tokens}", encoding="utf-8")
     elif cmd[0] == "review-pack":
         print(json.dumps({{"tree":"tree:fake"}}))
         sys.exit(0)
@@ -356,9 +356,29 @@ else:
         script
     };
 
-    let base_exe = make_fake_cli(&base_tree, 0);
-    let change_exe = make_fake_cli(&change_tree, 120);
+    let base_exe = make_fake_cli(&base_tree, 1000);
+    let change_exe = make_fake_cli(&change_tree, 4000);
     let (_, fake_score, _, tariff) = write_fake_bench_scripts(root);
+    let scorer = fs::read_to_string(&fake_score).unwrap();
+    fs::write(
+        &fake_score,
+        scorer
+            + r#"
+fixture_load_run = load_run
+fixture_score = score
+
+def load_run(store_dir, logs_dir=None):
+    run = fixture_load_run(store_dir, logs_dir)
+    run.output_tokens = int((store_dir / "fake-codex-output.txt").read_text(encoding="utf-8"))
+    return run
+
+def score(run, tariff):
+    result = fixture_score(run, tariff)
+    result["codex_tokens"]["output"] = run.output_tokens
+    return result
+"#,
+    )
+    .unwrap();
     let mut method = vetted()["method"].clone();
     method["checklist"] = vetted()["checklist"].clone();
     method["claim"] = json!("compare base vs change");
@@ -391,6 +411,10 @@ else:
     assert_eq!(
         got["verdict"], "slower",
         "change-tree limits must not excuse a regression: {got} stderr={stderr}"
+    );
+    assert_eq!(
+        got["metrics"][metric_name]["ratio"], json!(2.0),
+        "the fake scorer must provide a stable twofold token regression"
     );
     assert_eq!(code, 1, "slower verdict must exit 1");
     assert_eq!(
