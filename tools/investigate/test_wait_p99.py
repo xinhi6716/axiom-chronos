@@ -240,7 +240,7 @@ class WaitP99Tests(unittest.TestCase):
             {"ts": "", "ts_ms": 132, "kind": "heartbeat", "wish": "",
              "unit": None, "module": None, "data": [False, {}, None], "extra": "placeholder"},
         ])
-        prefix, suffix = b'{"x": [' * 600, b"]}" * 600
+        prefix, suffix = b'{"x": [' * 5_000, b"]}" * 5_000
         for token, diagnostic in [
             (br'["\uDC00",1e400]', None),
             (b'{"x":null,"x":true}', "duplicate JSON key 'x'"),
