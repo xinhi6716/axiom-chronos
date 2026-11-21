@@ -490,21 +490,29 @@ impl PoolFixture {
     }
 
     fn respond_to_first_implementation_rpc(&self, response: Value) {
+        self.respond_to_first_rpc("turn/start", response);
+    }
+
+    fn respond_to_first_rpc(&self, method: &str, response: Value) {
         let wrapper = self.temp.path().join("fake_request_failure.py");
-        fs::write(wrapper.with_extension("json"), response.to_string()).unwrap();
+        fs::write(wrapper.with_extension("json"), json!([method, response]).to_string()).unwrap();
         fs::write(&wrapper, r#"import json, runpy, sys
 from pathlib import Path
 
 rejected = Path(__file__).with_suffix('.rejected')
-response = json.loads(Path(__file__).with_suffix('.json').read_text(encoding='utf-8'))
+method, response = json.loads(Path(__file__).with_suffix('.json').read_text(encoding='utf-8'))
 class Requests:
     def reconfigure(self, **args):
         sys.__stdin__.reconfigure(**args)
     def __iter__(self):
         for line in sys.__stdin__:
             row = json.loads(line)
-            if row.get('method') == 'turn/start' and not row['params']['input'][0]['text'].startswith('TESTS-FIRST') and not rejected.exists():
+            if row.get('method') == method and not rejected.exists() and (
+                method != 'turn/start' or not row['params']['input'][0]['text'].startswith('TESTS-FIRST')
+            ):
                 rejected.touch()
+                if response is None:
+                    raise SystemExit(1)
                 print(json.dumps({'id': row['id'], **response}), flush=True)
             else:
                 yield line
@@ -550,6 +558,9 @@ impl Neighbours for PoolFixture {
         Ok(fs::read_to_string(self.store.join(format!("{unit}.brief"))).unwrap())
     }
     fn check_brief(&self, _: &Path, _: &str, _: &str) -> Res<()> {
+        if self.fault == "reject_brief" {
+            return Err(axiom::base::Failure::new("invalid_brief", "fixture rejected brief"));
+        }
         Ok(())
     }
     fn writer_for(&self, _: &Path, _: &Path, unit: &str) -> Res<Writer> {
@@ -558,6 +569,9 @@ impl Neighbours for PoolFixture {
             .unwrap()
             .writers
             .push((unit.into(), Instant::now()));
+        if self.fault == "reject_writer" {
+            return Err(axiom::base::Failure::new("writer_held", "fixture rejected writer"));
+        }
         if self.fault == "merge_cut" {
             return Err(axiom::base::Failure::new(
                 "interrupted",
@@ -687,6 +701,125 @@ fn failed_implementation_rpc_is_dispatched_with_a_new_lease() {
     let evidence = axiom::orch::evidence(&f.store, "u0").unwrap();
     assert_eq!(evidence.iter().filter(|row| row.kind == "run").count(), 1);
     assert_eq!(evidence.iter().filter(|row| row.kind == "verify").count(), 1);
+    assert!(pending_adjudications(&f).is_empty(), "an explicit RPC failure must retry without a ruling");
+}
+
+#[test]
+fn pre_turn_codex_exit_is_dispatched_with_a_new_lease() {
+    let f = PoolFixture::new(1, 1, "real_ready");
+    f.respond_to_first_rpc("thread/start", Value::Null);
+    let (last, result) = f.run_until(|s| {
+        s["steps"]["u0"]["stage"] == "done" || !pending_adjudications(&f).is_empty()
+    });
+    result.unwrap();
+    assert_eq!(
+        last["steps"]["u0"]["stage"], "done",
+        "a Codex exit before any turn is submitted must retry without adjudication: {last}"
+    );
+    assert_eq!(last["steps"]["u0"]["lease"]["fence"], 2);
+    assert!(pending_adjudications(&f).is_empty());
+}
+
+fn pending_adjudications(f: &PoolFixture) -> Vec<axiom::orch::events::Event> {
+    axiom::orch::events::read_events(&f.store, 0)
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.kind == "adjudication_pending" && e.unit.as_deref() == Some("u0"))
+        .collect()
+}
+
+fn assert_deterministic_failure(f: &PoolFixture, reason: &str, turns: usize, writers: usize) -> Value {
+    fn repeated_lint(store: &Path, _: &str, _: &Path) -> Res<Vec<Value>> {
+        if store.join("lint-corrected").is_file() {
+            Ok(vec![])
+        } else {
+            Ok(vec![json!({"for_worker":"fixture repeated lint"})])
+        }
+    }
+    let (last, result) = f.run_until_with(
+        |s| {
+            s["steps"]["u0"]["lease"]["fence"].as_u64().is_some_and(|fence| fence > 1)
+                || (s["steps"]["u0"]["stage"] == "failed" && !pending_adjudications(f).is_empty())
+        },
+        || {
+            if reason == "pre_review_lint" {
+                supervise::run_with_lint(&f.store, f.temp.path(), f, repeated_lint)
+            } else {
+                supervise::run_with(&f.store, f.temp.path(), f)
+            }
+        },
+    );
+    result.unwrap();
+    let lease = &last["steps"]["u0"]["lease"];
+    let pending = pending_adjudications(f);
+    assert_eq!(pending.len(), 1, "{reason} must publish one fenced adjudication before any retry: {last}");
+    assert_eq!(lease["fence"], 1, "{reason} must keep its original lease until the ruling");
+    assert_eq!(pending[0].data["fence"], lease["fence"]);
+    assert_eq!(pending[0].data["attempt"], lease["attempt_id"]);
+    assert!(pending[0].data["reason"].as_str().is_some_and(|text| text.contains(reason)));
+    let calls = f.calls.lock().unwrap();
+    assert_eq!(calls.writers.len(), writers);
+    assert_eq!(calls.starts.len(), usize::from(turns > 0));
+    assert_eq!(f.rpc().iter().filter(|row| row["method"] == "turn/start").count(), turns);
+    assert!(calls.accepts.is_empty(), "{reason} cannot reach ACCEPT before adjudication");
+    lease.clone()
+}
+
+#[test]
+fn oversized_supervised_brief_requires_adjudication_before_any_rpc() {
+    let f = PoolFixture::new(1, 1, "real_ready");
+    fs::write(f.store.join("u0.brief"), "a".repeat(axiom::seams::contracts::CODEX_INPUT_LIMIT + 1)).unwrap();
+    assert_deterministic_failure(&f, "input_too_large", 0, 0);
+}
+
+#[test]
+fn rejected_writer_requires_adjudication_before_any_rpc() {
+    let f = PoolFixture::new(1, 1, "reject_writer");
+    assert_deterministic_failure(&f, "writer_held", 0, 1);
+}
+
+#[test]
+fn rejected_brief_requires_adjudication_before_any_rpc() {
+    let f = PoolFixture::new(1, 1, "reject_brief");
+    assert_deterministic_failure(&f, "invalid_brief", 0, 1);
+    assert_eq!(f.calls.lock().unwrap().releases, ["u0"]);
+}
+
+#[test]
+fn repeated_lint_waits_for_matching_adjudication() {
+    let f = PoolFixture::new(1, 1, "real_ready");
+    let lease = assert_deterministic_failure(&f, "pre_review_lint", 2, 1);
+    {
+        let calls = f.calls.lock().unwrap();
+        assert_eq!(calls.settlements, [(lease["attempt_id"].as_str().unwrap().into(), AttemptEnd::Failed)]);
+    }
+    fs::write(f.store.join("lint-corrected"), "").unwrap();
+    let path = f.store.join("supervise-steps.json");
+    let mut journal: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    journal["stopped"] = json!(false);
+    fs::write(&path, journal.to_string()).unwrap();
+    let id = format!("interrupted/{}", lease["attempt_id"].as_str().unwrap());
+    let resolve = |fence: Value| {
+        axiom::orch::events::append_event(&f.store, "adjudication_resolved", None, Some("u0"),
+            json!({"id":id,"attempt":lease["attempt_id"],"fence":fence})).unwrap();
+    };
+    resolve(json!(0));
+    let mut stage_before_ruling = None;
+    let start = Instant::now();
+    let (last, result) = f.run_until(|s| {
+        if stage_before_ruling.is_none() && start.elapsed() > Duration::from_millis(650) {
+            stage_before_ruling = Some(s["steps"]["u0"]["stage"].clone());
+            resolve(lease["fence"].clone());
+        }
+        stage_before_ruling.is_some() && s["steps"]["u0"]["stage"] == "done"
+    });
+    result.unwrap();
+    assert_eq!(stage_before_ruling, Some(json!("failed")), "a stale ruling after restart must leave the original failure fenced");
+    assert_eq!(last["steps"]["u0"]["stage"], "done", "the matching ruling must allow the ready unit to finish: {last}");
+    assert_eq!(last["steps"]["u0"]["lease"]["fence"], 2);
+    assert_ne!(last["steps"]["u0"]["lease"]["attempt_id"], lease["attempt_id"]);
+    assert_eq!(pending_adjudications(&f).len(), 1, "replaying the journal must not duplicate the decision ticket");
+    assert_eq!(f.calls.lock().unwrap().starts.len(), 2);
 }
 
 #[test]
