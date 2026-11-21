@@ -7,6 +7,21 @@ mod test_ref;
 use test_ref::rust_test;
 
 type Row = Map<String, Value>;
+const INDEX: &str = "engine/pstack-map/potato.toml";
+pub(super) const ROW_COUNT: u16 = 146;
+
+pub(super) fn read_rows(repo: &Path) -> Result<Vec<Row>, String> {
+    let source = fs::read_to_string(repo.join(INDEX)).map_err(|error| format!("{INDEX}: {error}"))?;
+    let index = parse_map(&source).map_err(|error| format!("{INDEX}: {error}"))?;
+    if !index.metadata.is_empty()
+        || !index.units.is_empty()
+        || !index.external.is_empty()
+        || !index.ports.is_empty()
+    {
+        return Err(format!("{INDEX}: Potato map contains only row entries"));
+    }
+    Ok(index.entries)
+}
 
 fn text<'a>(row: &'a Row, key: &str) -> &'a str {
     row.get(key).and_then(Value::as_str).unwrap_or("")
@@ -91,7 +106,7 @@ pub(super) fn check_rows(rows: &[Row], row_count: u16) -> Vec<String> {
             findings.push(format!("{id}: invalid state"));
         }
         for key in row.keys() {
-            if !["id", "disposition", "owner", "tests", "reason", "mechanism", "state"]
+            if !["id", "disposition", "owner", "tests", "reason", "mechanism", "state", "release", "ruling"]
                 .contains(&key.as_str())
             {
                 findings.push(format!("{id}: unknown field {key}"));

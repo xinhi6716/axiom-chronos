@@ -291,8 +291,9 @@ impl Fixture {
     }
 
     fn save_map(&self) {
-        let mut text =
-            format!("pstack_version = \"{VERSION}\"\nrulings = [\"R13\", \"R14\"]\n\n[units]\n");
+        let mut text = format!(
+            "pstack_version = \"{VERSION}\"\nrulings = [\"R13\", \"R14\", \"PB-51\", \"PB-52\"]\n\n[units]\n"
+        );
         for (id, (rows, hash)) in &self.crosswalk {
             text.push_str(&format!(
                 "{} = {{ rows = {}, sha256 = {} }}\n",
@@ -1081,27 +1082,27 @@ fn fixture_mechanism_needs_beta1_red_test() {
 }
 
 #[test]
-fn fixture_windows_only_test_not_required_on_linux() {
+fn fixture_windows_platform_scope_requires_matching_evidence() {
     let mut fixture = Fixture::new();
     fixture.clean();
     fixture.entry.tests[0].platforms = Some(vec!["windows".into()]);
     fixture.save_map();
     let evidence = fixture.evidence(&["windows"]);
     let _env = EvidenceEnv::set(&evidence);
-    assert_clean(&fixture.release(), "windows-only test needs no linux run");
-    fixture.entry.tests[0].platforms = None;
-    fixture.save_map();
-    finding(&fixture.release(), &["enforces_demo", "linux"]);
-    fixture.evidence(&["windows", "linux"]);
-    assert_clean(&fixture.release(), "default platforms both green");
-    fs::write(&evidence, format!(
-        "{{\"platform\":\"windows\",\"test\":\"{NAMED_TEST}\",\"status\":\"green\"}}\n{{\"platform\":\"linux\",\"test\":\"{NAMED_TEST}\",\"status\":\"failed\"}}\n"
-    )).unwrap();
-    finding(&fixture.release(), &["enforces_demo", "linux"]);
-    fs::write(&evidence, format!(
-        "{{\"platform\":\"windows\",\"test\":\"{NAMED_TEST}\",\"status\":\"green\"}}\n{{\"platform\":\"linux\",\"test\":\"tests/fixture_gate.rs::unrelated_test\",\"status\":\"green\"}}\n"
-    )).unwrap();
-    finding(&fixture.release(), &["enforces_demo", "linux"]);
+    assert_clean(&fixture.release(), "explicit Windows scope");
+    let valid = fs::read_to_string(&evidence).unwrap();
+    fs::write(
+        &evidence,
+        format!(
+            "{}{}",
+            valid.replace("windows", "linux"),
+            valid.replace(NAMED_TEST, "tests/fixture_gate.rs::unrelated_test")
+        ),
+    )
+    .unwrap();
+    finding(&fixture.release(), &["enforces_demo", "windows"]);
+    fs::write(&evidence, &valid).unwrap();
+    assert_clean(&fixture.release(), "exact Windows record restored");
 }
 
 #[test]
@@ -1505,7 +1506,7 @@ fn fixture_release_rejects_wrong_commit_and_dirty_tree() {
 #[test]
 fn fixture_release_latest_result_and_no_skips() {
     let fixture = Fixture::new();
-    let evidence = fixture.evidence(&["windows", "linux"]);
+    let evidence = fixture.evidence(&["windows"]);
     let _env = EvidenceEnv::set(&evidence);
     assert_clean(&fixture.release(), "current green evidence");
     let valid = fs::read_to_string(&evidence).unwrap();
@@ -1514,12 +1515,12 @@ fn fixture_release_latest_result_and_no_skips() {
     failed["status"] = serde_json::json!("failed");
     failed["exit_code"] = serde_json::json!(1);
     fs::write(&evidence, format!("{valid}{}\n", failed)).unwrap();
-    finding(&fixture.release(), &["enforces_demo", "linux"]);
+    finding(&fixture.release(), &["enforces_demo", "windows"]);
     failed["status"] = serde_json::json!("green");
     failed["exit_code"] = serde_json::json!(0);
     failed["skipped"] = serde_json::json!(1);
     fs::write(&evidence, format!("{valid}{}\n", failed)).unwrap();
-    finding(&fixture.release(), &["enforces_demo", "linux"]);
+    finding(&fixture.release(), &["enforces_demo", "windows"]);
 }
 
 #[test]

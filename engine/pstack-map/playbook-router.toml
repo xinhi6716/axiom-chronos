@@ -288,15 +288,6 @@ code = ["engine/playbooks.toml", "src/playbook/reply.rs"]
 tests = [{ fn = "tests/playbook_reply.rs::each_reply_contract_refuses_a_missing_field", first = "beta1-red", platforms = ["windows", "linux"] }]
 
 [[entry]]
-id = "PL-139"
-module = "playbook-router"
-today = "absent"
-state = "mechanism"
-adds_change = true
-code = ["engine/playbooks.toml", "src/playbook/reply.rs"]
-tests = [{ fn = "tests/playbook_reply.rs::each_reply_contract_refuses_a_missing_field", first = "beta1-red", platforms = ["windows", "linux"] }]
-
-[[entry]]
 id = "PL-140"
 module = "playbook-router"
 today = "absent"

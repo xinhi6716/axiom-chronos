@@ -1,5 +1,5 @@
 pstack_version = "0.15.42"
-rulings = ["R13"]
+rulings = ["R13", "PB-51", "PB-52"]
 co_module_notes = [{ id = "PL-032", module = "ab-freeze", ruling = "R7", note = "Candidate-visible blinding is implemented by ab-freeze; evolve-loop owns the row entry. This note does not duplicate that entry." }]
 
 # Shared Pstack IDs have one canonical entry in the primary owner's fragment.

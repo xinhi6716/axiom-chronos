@@ -1,0 +1,56 @@
+[[entry]]
+id = "AU-01"
+module = "modes-live"
+state = "planned"
+release = "3.1"
+ruling = "PB-51"
+code = ["src/routines/mod.rs"]
+tests = [
+  { fn = "tests/routines.rs::triage_and_repro_templates_disabled_by_default", first = "beta1-red" },
+  { fn = "tests/routines.rs::routine_fails_closed_without_verify_harness", first = "beta1-red" },
+  { fn = "tests/routines.rs::routine_fails_closed_without_feature_map", first = "beta1-red" },
+  { fn = "tests/routines.rs::benny_config_inside_engine_plugin_refused", first = "beta1-red" },
+  { fn = "tests/routines.rs::benny_enable_refused_when_shared_skill_missing", first = "beta1-red" },
+]
+
+[[entry]]
+id = "AU-02"
+module = "modes-live"
+state = "planned"
+release = "3.1"
+ruling = "PB-51"
+code = ["src/routines/mod.rs"]
+tests = [
+  { fn = "tests/routines.rs::triage_posts_one_verdict_and_refuses_second", first = "beta1-red" },
+  { fn = "tests/routines.rs::triage_wish_runs_in_answer_mode", first = "beta1-red" },
+]
+
+[[entry]]
+id = "AU-04"
+module = "modes-live"
+state = "planned"
+release = "3.1"
+ruling = "PB-51"
+code = ["src/routines/mod.rs"]
+tests = [
+  { fn = "tests/routines.rs::triage_post_to_other_issue_refused", first = "beta1-red" },
+  { fn = "tests/routines.rs::already_triaged_issue_skipped_without_post", first = "beta1-red" },
+  { fn = "tests/routines.rs::tracker_issue_created_only_for_confirmed_new_bug", first = "beta1-red" },
+  { fn = "tests/routines.rs::performance_tracker_issue_carries_measurements_and_profiles", first = "beta1-red" },
+  { fn = "tests/routines.rs::owner_ping_only_for_routed_feature_owner_or_confirmed_regression_author", first = "beta1-red" },
+  { fn = "tests/routines.rs::follow_up_window_ends_at_deadline", first = "beta1-red" },
+  { fn = "tests/routines.rs::benny_enable_dry_run_checks_all_seven", first = "beta1-red" },
+]
+
+[[entry]]
+id = "AU-07"
+module = "modes-live"
+state = "planned"
+release = "3.1"
+ruling = "PB-51"
+code = ["src/routines/benny_config.rs"]
+tests = [
+  { fn = "tests/routines.rs::every_vendored_benny_config_key_mapped", first = "beta1-red" },
+  { fn = "tests/routines.rs::template_with_unfilled_placeholder_refused", first = "beta1-red" },
+  { fn = "tests/pstack_skills.rs::benny_templates_installed_and_loadable", first = "beta1-red" },
+]

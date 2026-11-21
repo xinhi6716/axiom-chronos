@@ -3,22 +3,17 @@ const READINESS: &str = "docs/release-readiness-3.0.0.md";
 
 impl Fixture {
     fn save_potato_index(&self, replacements: &str) {
-        let replacements = guard::parse_map(replacements).unwrap();
+        let rows = guard::parse_map(replacements).unwrap().entries;
         let mut source = String::new();
         for n in 1..=146 {
             let id = format!("PO-{n:02}");
-            if !replacements.entries.iter().any(|row| row["id"] == id) {
+            if !rows.iter().any(|row| row["id"] == id) {
                 source.push_str(&format!(
                     "\n[[entry]]\nid = \"{id}\"\nowner = \"demo\"\ndisposition = \"reference\"\nreason = \"Fixture index\"\n"
                 ));
             }
         }
-        for row in &replacements.entries {
-            source.push_str("\n[[entry]]\n");
-            for (key, value) in row {
-                source.push_str(&format!("{key} = {value}\n"));
-            }
-        }
+        source.push_str(replacements);
         put(&self.repo, POTATO_MAP, &source);
     }
 
@@ -59,13 +54,6 @@ fn fixture_release_accepts_only_authorized_pstack_deferrals() {
         .0
         .push("PL-034".into());
     fixture.save_map();
-    let main_path = fixture.maps.join("pstack-drift-guard.toml");
-    let main = fs::read_to_string(&main_path).unwrap();
-    fs::write(
-        &main_path,
-        main.replace("\"R14\"", "\"R14\", \"PB-51\", \"PB-52\""),
-    )
-    .unwrap();
     let planned = planned_pstack_row("PL-034", "ab-run");
     put(&fixture.maps, "ab-run.toml", &planned);
     fixture.save_deferrals("| `PL-034` | `ab-run` | 3.1 | PB-51 |");
@@ -100,7 +88,9 @@ fn fixture_release_accepts_only_authorized_pstack_deferrals() {
         finding(&fixture.release(), &["PL-034", "readiness"]);
     }
 
-    fixture.save_deferrals("| PL-034 | ab-run | 3.1 | PB-51 |\n| PM-22 | ab-run | 3.1 | PB-51 |");
+    fixture.save_deferrals(
+        "| PL-034 | ab-run | 3.1 | PB-51 |\n| PM-22 | ab-run | 3.1 | PB-51 |",
+    );
     put(
         &fixture.maps,
         "ab-run.toml",
@@ -126,7 +116,10 @@ ruling = "PB-51"
     let evidence = fixture.evidence(&["windows", "linux"]);
     let _env = EvidenceEnv::set(&evidence);
     assert!(
-        fixture.release().iter().any(|message| message.contains("PO-55") && message.contains("readiness")),
+        fixture
+            .release()
+            .iter()
+            .any(|message| message.contains("PO-55") && message.contains("readiness")),
         "F6 must reject a Potato deferral missing its release-readiness row",
     );
     fixture.save_deferrals("| PO-55 | workspace-split | 3.1 | PB-51 |");
@@ -166,43 +159,105 @@ fn release_split_map(name: &str) -> guard::Mapping {
 #[test]
 fn fixture_release_split_maps_record_approved_rows() {
     let expected: &[(&str, &[&str])] = &[
-        ("evolve-loop", &["SK-25", "SK-40", "SK-51", "GD-74", "GD-75", "GD-76", "GD-79", "PL-032", "PL-033", "PL-139", "PM-19"]),
+        (
+            "evolve-loop",
+            &[
+                "SK-25", "SK-40", "SK-51", "GD-74", "GD-75", "GD-76", "GD-79", "PL-032",
+                "PL-033", "PL-139", "PM-19",
+            ],
+        ),
         ("modes-live", &["AU-01", "AU-02", "AU-04", "AU-07"]),
-        ("worktrees-fu", &["PL-037", "PL-062", "PL-069", "PL-154", "PL-159", "PL-164", "PR-24", "GD-55"]),
+        (
+            "worktrees-fu",
+            &["PL-037", "PL-062", "PL-069", "PL-154", "PL-159", "PL-164", "PR-24", "GD-55"],
+        ),
         ("race-dispatch", &["SK-09", "GD-26"]),
         ("why-sources", &["SK-56"]),
         ("ab-run", &["PL-034"]),
         ("formal-template", &["SK-46"]),
     ];
     let maps = repo().join("engine/pstack-map");
+    let fixture = Fixture::new();
+    let mut readiness = String::new();
     let missing: Vec<_> = expected
         .iter()
         .filter(|(owner, _)| !maps.join(format!("{owner}.toml")).is_file())
         .map(|(owner, _)| *owner)
         .collect();
-    assert!(missing.is_empty(), "approved Pstack deferrals need owner fragments: {missing:?}");
+    assert!(
+        missing.is_empty(),
+        "approved Pstack deferrals need owner fragments: {missing:?}"
+    );
     for (owner, ids) in expected {
         let map = release_split_map(owner);
-        let actual: BTreeSet<_> = map.entries.iter().map(|row| row["id"].as_str().unwrap()).collect();
+        let actual: BTreeSet<_> = map
+            .entries
+            .iter()
+            .map(|row| row["id"].as_str().unwrap())
+            .collect();
         assert_eq!(actual, ids.iter().copied().collect(), "{owner} approved rows");
         for row in &map.entries {
             assert_eq!(row["module"], *owner);
             assert_eq!(row["state"], "planned");
             assert_eq!(row["release"], "3.1");
-            assert!(matches!(row["ruling"].as_str(), Some("PB-51" | "PB-52")));
+            let ruling = row["ruling"].as_str().unwrap();
+            assert!(matches!(ruling, "PB-51" | "PB-52"));
+            let id = row["id"].as_str().unwrap();
+            readiness.push_str(&format!("| {id} | {owner} | 3.1 | {ruling} |\n"));
         }
+        let path = format!("{owner}.toml");
+        fs::copy(maps.join(&path), fixture.maps.join(path)).unwrap();
     }
+    assert_clean(&fixture.check(), "all 3.1 fragments pass normal map validation");
     let potato = release_split_map("potato");
-    for (id, owner, disposition) in [
-        ("PO-55", "workspace-split", "adopt"),
-        ("PO-80", "why-sources", "adapt"),
-    ] {
+    let expected_potato = [
+        ("PO-09", "evolve-loop"),
+        ("PO-12", "ab-run"),
+        ("PO-46", "evolve-loop"),
+        ("PO-47", "evolve-loop"),
+        ("PO-55", "workspace-split"),
+        ("PO-59", "comment-purge"),
+        ("PO-80", "why-sources"),
+        ("PO-102", "evolve-loop"),
+        ("PO-103", "evolve-loop"),
+        ("PO-111", "ab-run"),
+        ("PO-139", "evolve-loop"),
+        ("PO-146", "evolve-loop"),
+    ];
+    let mut potato_deferrals = String::new();
+    for (id, owner) in expected_potato {
         let row = potato.entries.iter().find(|row| row["id"] == id).unwrap();
-        assert_eq!(row["disposition"], disposition);
         assert_eq!(row["owner"], owner);
         assert_eq!(row["state"], "planned");
         assert_eq!(row["release"], "3.1");
+        let ruling = row["ruling"].as_str().unwrap();
+        assert!(matches!(ruling, "PB-51" | "PB-52"));
+        if id == "PO-55" {
+            assert_eq!(row["disposition"], "adopt");
+        }
+        if id == "PO-80" {
+            assert_eq!(row["disposition"], "adapt");
+        }
+        readiness.push_str(&format!("| {id} | {owner} | 3.1 | {ruling} |\n"));
+        potato_deferrals.push_str("\n[[entry]]\n");
+        for (key, value) in row {
+            potato_deferrals.push_str(&format!("{key} = {value}\n"));
+        }
     }
+    assert_eq!(
+        potato
+            .entries
+            .iter()
+            .filter(|row| row.get("release").and_then(serde_json::Value::as_str) == Some("3.1"))
+            .count(),
+        expected_potato.len(),
+        "only approved Potato rows target 3.1"
+    );
+    fixture.save_potato_index(&potato_deferrals);
+    fixture.save_deferrals(&readiness);
+    let evidence = fixture.evidence(&["windows"]);
+    let _env = EvidenceEnv::set(&evidence);
+    assert_clean(&fixture.release(), "F6 recognizes every approved deferral");
 }
 
 #[test]
@@ -218,7 +273,10 @@ fn fixture_release_split_maps_have_one_pm22_and_pm42_owner() {
         let map = release_split_map(owner);
         for row in map.entries {
             if matches!(row["id"].as_str(), Some("PM-22" | "PM-42")) {
-                owners.entry(row["id"].as_str().unwrap().into()).or_default().push(owner.into());
+                owners
+                    .entry(row["id"].as_str().unwrap().into())
+                    .or_default()
+                    .push(owner.into());
             }
         }
         for port in map.ports {

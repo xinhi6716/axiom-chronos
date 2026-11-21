@@ -179,14 +179,6 @@ adds_change = true
 code = ["src/orch/worktrees/queue.rs::merge_next_with", "src/hook/mod.rs"]
 
 [[entry]]
-id = "PL-037"
-module = "worktrees"
-today = "partial"
-state = "planned"
-adds_change = true
-code = ["src/orch/worktrees/queue.rs::enqueue"]
-
-[[entry]]
 id = "PL-042"
 module = "worktrees"
 today = "partial"
@@ -194,22 +186,6 @@ state = "mechanism"
 adds_change = true
 code = ["src/orch/worktrees.rs::settle_writer"]
 tests = [{ fn = "tests/writer_worktrees.rs::failed_and_superseded_writers_preserve_and_journal_unmerged_work", first = "beta1-red" }]
-
-[[entry]]
-id = "PL-062"
-module = "worktrees"
-today = "absent"
-state = "planned"
-adds_change = true
-code = ["src/orch/worktrees.rs::writer_for", "src/orch/worktrees/queue.rs::merge_next_with"]
-
-[[entry]]
-id = "PL-069"
-module = "worktrees"
-today = "absent"
-state = "planned"
-adds_change = true
-code = ["src/orch/worktrees/queue.rs::enqueue"]
 
 [[entry]]
 id = "PL-092"
@@ -246,47 +222,6 @@ adds_change = true
 code = ["src/storage/worktree.rs::writer_target", "src/storage/ledger.rs::kept", "src/storage/worktree.rs::remove"]
 tests = [{ fn = "tests/storage_worktree.rs::finished_worktree_target_reclaimed_unless_kept", first = "beta1-red" }]
 deviation = { reason = "Chronos has no iOS simulator surface", evidence = ["src/storage/worktree.rs"], ruling = "R13" }
-
-[[entry]]
-id = "PL-154"
-module = "worktrees"
-today = "absent"
-state = "planned"
-adds_change = true
-code = ["src/storage/worktree.rs::cleanup"]
-tests = [{ fn = "tests/storage_worktree.rs::cleanup_report_shows_space_reclaimed_and_held_back_reasons", first = "beta1-red" }]
-
-[[entry]]
-id = "PL-159"
-module = "worktrees"
-today = "absent"
-state = "planned"
-adds_change = true
-code = ["src/orch/worktrees/queue.rs::enqueue"]
-
-[[entry]]
-id = "PL-164"
-module = "worktrees"
-today = "absent"
-state = "planned"
-adds_change = true
-code = ["src/orch/worktrees/queue.rs::next_row"]
-
-[[entry]]
-id = "PR-24"
-module = "worktrees"
-today = "absent"
-state = "planned"
-adds_change = true
-code = ["src/orch/worktrees/queue.rs::enqueue"]
-
-[[entry]]
-id = "GD-55"
-module = "worktrees"
-today = "absent"
-state = "planned"
-adds_change = true
-code = ["src/orch/worktrees/queue.rs::enqueue"]
 
 [[entry]]
 id = "GD-57"

@@ -53,23 +53,35 @@ No payload, malformed versions, or a newer version fail. No network operation
 runs during Cargo tests. Scheduling and fetching belong to release's CI workflow.
 
 Release requires a clean Git tree and `AXIOM_PSTACK_EVIDENCE` pointing to a JSONL
-export of accept-gate's full evidence. Each named test/platform needs a record:
+export of accept-gate's full evidence. PB-53 requires Windows evidence for each
+applicable named test in the 3.0 release.
 
 ```json
 {"test":"tests/example.rs::enforces_rule","platform":"windows","commit":"<40-character HEAD>","status":"green","exit_code":0,"skipped":0}
 ```
 
-Both Windows and Linux are required unless a test declares its platforms. The
-latest record for that test/platform/commit wins; failures and skipped results
-cannot reuse an earlier green. Missing commit, exit code or skip counts fail.
+The latest record for that test and commit wins. A failure or skip supersedes
+an earlier green. Missing commit, exit code or skip counts fail.
 The evidence file should live outside the repository. Release readiness must
 also list named-assertion RED evidence under `## Fail-first evidence`. Each row
 has the exact test reference, stub tree, `FAIL` result and assertion, in that
 order. List each deviation's id, reason and ruling under `## Pstack adoption`.
+
+PB-51 and PB-52 allow specific planned Pstack and Potato rows to defer to 3.1.
+Each needs its approved owner, `release = "3.1"`, and `ruling = "PB-51"` or
+`"PB-52"` in the map. Record each deferral once in the release-readiness section
+`## Planned (3.1)` using these columns.
+
+| Row | Owner | Release | Ruling |
+| --- | --- | --- | --- |
+| PL-034 | ab-run | 3.1 | PB-51 |
+
+Release still fails for any planned row outside the approved 3.1 scope.
 
 The source matrix and independent 944-unit Appendix A fixture are frozen inputs.
 PB-11's separate Potato check runs with `cargo test --locked --offline --test
 potato_map`. It expects the core-generated `engine/pstack-map/potato.toml` with
 146 `[[entry]]` records. Adopted or adapted rows link an existing test under
 `src/` or `tests/`. An ignored test counts only with a manual runner entry in
-`engine/arch/ignored.toml`.
+`engine/arch/ignored.toml`. F6 checks the same index and applies the release
+deferral rule to every planned Potato row.

@@ -1,7 +1,7 @@
 use super::{
     enumerate, files,
     map::{parse_map, Mapping},
-    sha,
+    potato, release_scope, sha,
     test_ref::{path_in, relative_path, rust_test},
 };
 use regex::Regex;
@@ -448,8 +448,16 @@ fn validate_port(root: &Path, repo: &Path, port: &Map<String, Value>, findings: 
 }
 
 fn section<'a>(text: &'a str, title: &str) -> &'a str {
-    text.split_once(&format!("## {title}\n"))
-        .map(|(_, s)| s.split("\n## ").next().unwrap_or(s))
+    let heading = format!("## {title}\n");
+    text.strip_prefix(&heading)
+        .or_else(|| text.split_once(&format!("\n{heading}")).map(|(_, body)| body))
+        .map(|body| {
+            if body.starts_with("## ") {
+                ""
+            } else {
+                body.split("\n## ").next().unwrap_or(body)
+            }
+        })
         .unwrap_or("")
 }
 
@@ -529,19 +537,47 @@ pub fn check_release(root: &Path, maps: &Path, repo: &Path) -> Vec<String> {
         .replace("\r\n", "\n");
     let reds = section(&readiness, "Fail-first evidence");
     let adoption = section(&readiness, "Pstack adoption");
+    let deferrals = section(&readiness, "Planned (3.1)");
+    let rulings = list(main.metadata.get("rulings"));
+    match potato::read_rows(repo) {
+        Ok(rows) => {
+            findings.extend(potato::check_rows(&rows, potato::ROW_COUNT));
+            findings.extend(potato::check_adopted(repo, &rows));
+            findings.extend(
+                rows.iter()
+                    .filter(|row| string(row, "state") == "planned")
+                    .filter_map(|row| {
+                        release_scope::check_deferral(
+                            string(row, "id"),
+                            string(row, "owner"),
+                            row,
+                            &rulings,
+                            deferrals,
+                        )
+                    }),
+            );
+        }
+        Err(error) => findings.push(error),
+    }
     for (id, entry) in &entries {
         if string(entry, "state") == "planned" {
-            findings.push(format!("{id}: planned at release"));
+            findings.extend(release_scope::check_deferral(
+                id,
+                string(entry, "module"),
+                entry,
+                &rulings,
+                deferrals,
+            ));
+            continue;
         }
         if let Some(tests) = entry.get("tests").and_then(Value::as_array) {
             for test in tests {
                 let name = test.get("fn").and_then(Value::as_str).unwrap_or("");
-                let platforms = if test.get("platforms").is_some() {
-                    list(test.get("platforms"))
-                } else {
-                    vec!["windows", "linux"]
-                };
-                for platform in platforms {
+                let platform = "windows";
+                if test
+                    .get("platforms")
+                    .is_none_or(|platforms| list(Some(platforms)).contains(&platform))
+                {
                     let row = evidence.iter().rev().find(|e| {
                         e.get("test").and_then(Value::as_str) == Some(name)
                             && e.get("platform").and_then(Value::as_str) == Some(platform)

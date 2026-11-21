@@ -6,9 +6,6 @@ mod potato;
 use serde_json::{Map, Value};
 use std::{fs, path::Path};
 
-const INDEX: &str = "engine/pstack-map/potato.toml";
-const ROW_COUNT: u16 = 146;
-
 fn rows(text: &str) -> Vec<Map<String, Value>> {
     let index = map::parse_map(text).expect("parse Potato machine index");
     assert!(
@@ -19,16 +16,6 @@ fn rows(text: &str) -> Vec<Map<String, Value>> {
         "Potato map contains only row entries"
     );
     index.entries
-}
-
-fn release_rows(repo: &Path) -> Vec<Map<String, Value>> {
-    let source = fs::read_to_string(repo.join(INDEX));
-    assert!(
-        source.is_ok(),
-        "required core-generated {INDEX}: {:?}",
-        source.as_ref().err()
-    );
-    rows(&source.unwrap())
 }
 
 fn clean(findings: &[String], premise: &str) {
@@ -56,9 +43,13 @@ fn adopted_rows_name_existing_tests() {
 fn differ_and_reference_rows_have_reason() {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR"));
     clean(
-        &potato::check_rows(&release_rows(repo), ROW_COUNT),
+        &potato::check_rows(&release_rows(repo), potato::ROW_COUNT),
         "Potato rows must be complete and differences must have reasons",
     );
+}
+
+fn release_rows(repo: &Path) -> Vec<Map<String, Value>> {
+    potato::read_rows(repo).unwrap_or_else(|error| panic!("{error}"))
 }
 
 #[test]

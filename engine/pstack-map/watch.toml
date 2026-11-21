@@ -133,12 +133,3 @@ state = "mechanism"
 adds_change = true
 code = ["tools/forensics/ci.rs"]
 tests = [{ fn = "tests/no_silent_waits.rs::fake_gh_classifies_before_one_fresh_retrigger_and_records_logs", first = "beta1-red" }]
-
-[[entry]]
-id = "PM-42"
-module = "watch"
-state = "mechanism"
-adds_change = true
-code = ["tools/forensics/watch_pr/mod.rs"]
-tests = [{ fn = "tests/no_silent_waits.rs::watch_pr_port_tests::watch_pr_cli_parse_args_defaults_and_queued_stack", first = "beta1-red" }]
-deviation = "PB-8 Rust adaptation. Tests use fake GitHub commands and clocks."
