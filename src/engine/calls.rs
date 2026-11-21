@@ -181,8 +181,9 @@ mod tests {
             json!([{"match":"AXIOM-ENGINE verifier test","reply":{"answer":"ok"}}]).to_string(),
         )
         .unwrap();
-        let server =
-            AppServer::new(fake("fake_codex", &script, &log)).with_slots_home(p.join("slots"));
+        let mut command = fake("fake_codex", &script, &log);
+        command.push("--fake-models=gpt-6-astra,gpt-6.2-sol".into());
+        let server = AppServer::new(command).with_slots_home(p.join("slots"));
         let c = EngineCall {
             role: Role::Verifier,
             case: "test",
@@ -193,7 +194,7 @@ mod tests {
         };
         policy::set(p, "budget.verifier", "0").unwrap();
         assert_eq!(astra_max(&server, p, &c).unwrap(), json!({"answer":"ok"}));
-        assert_eq!(codex_low(&server, p, &c).unwrap(), json!({"answer":"ok"}));
+        assert_eq!(codex_call(&server, p, &c, "sol", "low").unwrap(), json!({"answer":"ok"}));
         let log = lines(&log);
         let starts: Vec<_> = log
             .iter()
@@ -221,8 +222,50 @@ mod tests {
             .collect();
         assert_eq!(spends.len(), 2);
         assert_eq!(spends[0].data["model"], "gpt-6-astra");
-        assert_eq!(spends[1].data["model"], "gpt-6.10-terra");
-        assert!(spends[1].data["usd"].is_null());
+        assert_eq!(spends[1].data["model"], "gpt-6.2-sol");
+        assert!(spends[1].data["usd"].as_f64().is_some_and(|usd| {
+            (usd - (400.0 * 2.0 + 800.0 * 0.10 + 40.0 * 10.0) / 1_000_000.0).abs() < 1e-12
+        }), "a measured Sol call must have its exact USD charge");
+    }
+    #[test]
+    fn astra_spend_distinguishes_independent_requests_from_aggregate_usage() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let script = root.join("usage.json");
+        let half = json!({"inputTokens":150000,"cachedInputTokens":25000,"outputTokens":400});
+        let total = json!({"inputTokens":300000,"cachedInputTokens":50000,"outputTokens":800});
+        let cases = [
+            ("split", vec![json!({"total":half,"last":half}), json!({"total":total,"last":half})], Some(2.052)),
+            ("single", vec![json!({"total":total,"last":total})], Some(4.088)),
+            ("aggregate", vec![json!({"total":total})], None),
+        ];
+        std::fs::write(&script, json!(cases.iter().map(|(name, updates, _)| json!({
+            "match": format!("verifier {name}\n"), "reply": {"answer":"ok"}, "usage_updates": updates,
+        })).collect::<Vec<_>>()).to_string()).unwrap();
+        let mut command = fake("fake_codex", &script, &root.join("requests.jsonl"));
+        command.push("--fake-models=gpt-6.2-astra".into());
+        let server = AppServer::new(command).with_slots_home(root.join("slots"));
+        for (name, _, _) in &cases {
+            let call = EngineCall {
+                role: Role::Verifier, case: name, pack: "evidence".into(), cwd: root,
+                schema: json!({"type":"object","required":["answer"],"properties":{"answer":{"type":"string"}}}),
+                timeout_s: 10,
+            };
+            assert_eq!(astra_max(&server, root, &call).unwrap(), json!({"answer":"ok"}));
+        }
+        let rows = events::read_events(root, 0).unwrap().into_iter()
+            .filter(|event| event.kind == kinds::ROLE_SPEND).collect::<Vec<_>>();
+        assert_eq!(rows.len(), cases.len());
+        for (row, (name, _, expected)) in rows.iter().zip(cases) {
+            assert_eq!(row.data["input_tokens"], 300000);
+            assert_eq!(row.data["output_tokens"], 800);
+            let observed = row.data["usd"].as_f64();
+            assert!(match (observed, expected) {
+                (Some(actual), Some(expected)) => (actual - expected).abs() < 1e-12,
+                (None, None) => true,
+                _ => false,
+            }, "{name} must use the independently observed request tier: {observed:?}");
+        }
     }
     #[test]
     fn claude_checks_budget_and_records_unpriced_usage() {
