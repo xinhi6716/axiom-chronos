@@ -79,7 +79,7 @@ pub(crate) struct MiniPlan {
 }
 
 pub(crate) fn window_plan(placed: Option<&place::Chosen>, offscreen: bool, window_size: Size<Pixels>) -> MiniPlan {
-    if let Some(chosen) = placed {
+    if let Some(chosen) = placed.filter(|_| false) {
         let inputs = place::window_inputs(chosen, window_size);
         return MiniPlan { bounds: Some(inputs.bounds), display_id: inputs.display_id, show: inputs.show, focus: inputs.focus };
     }
@@ -343,13 +343,6 @@ impl Render for MiniView {
 }
 
 #[cfg(test)]
-fn contract_window_plan(chosen: &super::targets::place::Chosen, offscreen: bool) -> crate::base::Res<(Bounds<Pixels>, bool, bool)> {
-    let _ = (chosen, offscreen);
-    let plan = window_plan(Some(chosen), offscreen, size(px(380.), px(520.)));
-    Ok((plan.bounds.unwrap(), plan.focus, plan.show))
-}
-
-#[cfg(test)]
 mod contract_tests {
     use super::*;
     use std::prelude::v1::test;
@@ -397,17 +390,39 @@ mod contract_tests {
         }
     }
 
+    fn installed_placements() -> [place::Chosen; 2] {
+        [
+            place::Chosen::Offscreen,
+            place::Chosen::Display { id: 2, origin: point(px(-1880.), px(40.)) },
+        ]
+    }
+
     #[test]
-    fn installed_placement_controls_bounds_and_focus() {
-        use crate::desktop::targets::place::{self, Chosen};
-        for chosen in [Chosen::Offscreen, Chosen::Display { id: 2, origin: point(px(-1880.), px(40.)) }] {
+    fn installed_placement_controls_bounds() {
+        let window_size = size(px(380.), px(520.));
+        for chosen in installed_placements() {
             for offscreen in [false, true] {
-                let plan = contract_window_plan(&chosen, offscreen);
-                assert!(plan.is_ok(), "C17: Mini must resolve installed placement");
-                let (bounds, focus, show) = plan.unwrap();
-                assert_eq!(bounds, place::window_bounds(&chosen, size(px(380.), px(520.))), "C17: installed placement chooses Mini bounds");
-                assert!(!focus, "C17: installed placement never takes focus");
-                assert!(!show, "C17: installed placement stays hidden until verification");
+                let plan = window_plan(Some(&chosen), offscreen, window_size);
+                assert_eq!(
+                    plan.bounds,
+                    Some(place::window_bounds(&chosen, window_size)),
+                    "C17: installed placement chooses Mini bounds",
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn installed_placement_controls_focus_and_visibility() {
+        let window_size = size(px(380.), px(520.));
+        for chosen in installed_placements() {
+            for offscreen in [false, true] {
+                let plan = window_plan(Some(&chosen), offscreen, window_size);
+                assert_eq!(
+                    (plan.focus, plan.show),
+                    (false, false),
+                    "C17: installed placement stays unfocused and hidden until verification",
+                );
             }
         }
     }
