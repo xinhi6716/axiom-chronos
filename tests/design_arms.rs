@@ -9,7 +9,6 @@ use std::{
 mod common;
 #[path = "common/arena.rs"]
 mod arena_fixture;
-use arena_fixture::{FAKE, FAKE_AGY};
 
 const CRITERIA: [&str; 3] = ["correctness", "clarity", "depth"];
 
@@ -24,9 +23,7 @@ impl Case {
         };
         fs::create_dir(case.path().join("store")).unwrap();
         fs::create_dir(case.path().join("settings")).unwrap();
-        axiom::council::sandbox_guard::set_opt_out(case.path(), true).unwrap();
-        fs::write(case.path().join("provider.py"), FAKE).unwrap();
-        fs::write(case.path().join("agy.py"), FAKE_AGY).unwrap();
+        arena_fixture::write_providers(case.path());
         case.write(
             "settings/models.json",
             json!({"models": {
@@ -57,10 +54,6 @@ impl Case {
     }
 
     fn command(&self) -> Command {
-        let python = common::python();
-        let provider = |script| json!([python, "-I", self.path().join(script),
-            format!("--fake-input-replies={}", self.path().join("replies.json").display()),
-            format!("--fake-log={}", self.path().join("provider.log").display())]);
         let missing = json!([self.path().join("absent-binary")]);
         let codex_script = self.path().join("codex.json");
         let codex = if codex_script.is_file() {
@@ -72,19 +65,7 @@ impl Case {
         } else {
             missing.clone()
         };
-        let mut cmd = proc::cmd(env!("CARGO_BIN_EXE_axiom"));
-        cmd.arg("orch")
-            .current_dir(self.path())
-            .env("ORCH_STORE", self.store())
-            .env("AXIOM_HOME", self.path())
-            .env("AXIOM_TEST_FORBID_DEFAULT_HOME", "1")
-            .env_remove("AXIOM_DATA_HOME")
-            .env_remove("AXIOM_CONFIG_HOME")
-            .env_remove("CLAUDE_PLUGIN_DATA")
-            .env("AXIOM_CLAUDE_CMD", provider("provider.py").to_string())
-            .env("AXIOM_CODEX_CMD", codex.to_string())
-            .env("AXIOM_AGY_CMD", provider("agy.py").to_string());
-        cmd
+        arena_fixture::command(self.path(), &self.store(), &codex)
     }
 
     fn bin(&self, args: &[&str]) -> Command {
@@ -110,12 +91,20 @@ impl Case {
     }
 
     fn start(&self, kind: &str, extras: &[&str]) -> Output {
-        self.bin(&Self::start_args(kind, extras)).output().unwrap()
+        let mut args = Self::start_args(kind, extras);
+        if kind == "map" {
+            args[2] = "map";
+        }
+        self.bin(&args).output().unwrap()
     }
 
     fn close(&self, synthesis: Value) -> Output {
+        self.close_id("case", synthesis)
+    }
+
+    fn close_id(&self, id: &str, synthesis: Value) -> Output {
         self.write("synthesis.json", synthesis);
-        self.bin(&["close", "--id", "case", "--synthesis", "synthesis.json"])
+        self.bin(&["close", "--id", id, "--synthesis", "synthesis.json"])
             .output()
             .unwrap()
     }
@@ -629,13 +618,13 @@ fn architect_arena_takes_architect_runners_not_arena_runners() {
         "map starts with architect runners: {}",
         detail(&out)
     );
-    let out = case.close(synthesis("candidate-0", &["candidate-0", "candidate-1"]));
+    let out = case.close_id("map", synthesis("candidate-0", &["candidate-0", "candidate-1"]));
     assert!(
         out.status.success(),
         "structurally distinct maps qualify: {}",
         detail(&out)
     );
-    let record = case.record().unwrap();
+    let record = arena::record(&case.store(), "map").unwrap().unwrap();
     assert_eq!(record["candidates"][0]["seat"]["family"], "claude-fable");
     assert_eq!(record["candidates"][1]["seat"]["model"], "opus");
     assert_eq!(record["candidates"][1]["seat"]["alias"], true);
@@ -652,7 +641,7 @@ fn architect_arena_takes_architect_runners_not_arena_runners() {
     );
     assert!(case
         .store()
-        .join("map-candidates/case/1/modules.md")
+        .join("map-candidates/map/1/modules.md")
         .is_file());
 }
 
@@ -673,13 +662,13 @@ fn identical_candidates_do_not_count_as_two() {
         "identical maps remain available for diagnosis: {}",
         detail(&out)
     );
-    let out = case.close(synthesis("candidate-0", &["candidate-0", "candidate-1"]));
+    let out = case.close_id("map", synthesis("candidate-0", &["candidate-0", "candidate-1"]));
     assert!(
         detail(&out).contains("structurally distinct"),
         "duplicate graphs cannot qualify: {}",
         detail(&out)
     );
-    assert!(case.record().is_none());
+    assert!(arena::record(&case.store(), "map").unwrap().is_none());
 }
 
 #[test]
@@ -1037,17 +1026,20 @@ fn fable_is_its_own_runner_family_but_shares_the_anthropic_vendor() {
         "opus", json!(["claude-fable-5-2"]));
     fs::create_dir(case.store().join("astra")).unwrap();
     fs::write(case.store().join("astra/plan-final.md"), "Map inputs").unwrap();
-    let out = start_scoped(&case, "map", "map", None);
-    assert!(out.status.success(), "start map fixture: {}", detail(&out));
-    case.write("synthesis.json", synthesis("candidate-0", &["candidate-0", "candidate-1"]));
-    let out = case.bin(&["close", "--id", "map", "--synthesis", "synthesis.json"]).output().unwrap();
+    let out = arena_fixture::closed_arena(&case.store(), "map", "map", "map",
+        &[("claude-fable-5-2", &map(false)), ("opus", &map(true))], &["claude-fable-5-2"]);
     assert!(out.status.success(), "close map fixture: {}", detail(&out));
     let active = snapshot(&case, "map");
     assert!(require_map(Some(&active)).is_ok(), "Fable and Opus qualify as distinct map runner families");
-    assert_eq!(active.arms[1].family.as_deref(), Some("claude-fable"));
+    assert!(active.arms.iter().any(|arm| arm.family.as_deref() == Some("claude-fable")),
+        "Fable retains its own runner family in the persisted summary");
     assert!(matches!(active.judge, axiom::base::arena::JudgeOutcome::Skipped { ref failures } if failures.is_empty()),
         "Fable cannot judge an Opus picker");
-    assert_eq!(case.calls("claude").iter().filter(|call| call["seat"] == "judge").count(), 0);
+    fs::write(case.store().join("astra/plan-final.md"), "Revised map inputs").unwrap();
+    let stale = snapshot(&case, "map");
+    assert_eq!(require_map(Some(&stale)).unwrap_err().kind, "arena_stale",
+        "an edited plan invalidates the selected map");
+    assert!(stale.packet().is_none(), "stale map bases never reach a worker packet");
 }
 
 #[test]
@@ -1085,24 +1077,33 @@ fn novel_close_requires_passing_verify_for_each_arm() {
 
 #[test]
 fn prototype_scratch_matches_base_scratch_root() {
+    const STORE: &str = "AXIOM_FIXTURE_ARENA_SCRATCH_STORE";
+    const SCRATCH: &str = "AXIOM_FIXTURE_ARENA_SCRATCH_PATH";
+    if let (Some(store), Some(scratch)) = (std::env::var_os(STORE), std::env::var_os(SCRATCH)) {
+        let expected = axiom::base::arena::scratch_root(Path::new(&store)).unwrap().join("case");
+        assert_eq!(Path::new(&scratch), expected, "CLI scratch uses the shared canonical store root");
+        return;
+    }
+
     let case = Case::new(json!({"brief":"Choose"}), two(), "opus", json!([]));
     let out = start_scoped(&case, "case", "prototype", None);
     assert!(out.status.success(), "start prototype fixture: {}", detail(&out));
     let reply: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert!(reply["scratch"].is_string(), "prototype start reports its scratch directory");
-    let result = arena_scratch_in_child(&case, &reply);
-    assert_eq!(result, snapshot(&case, "case").scratch.unwrap(), "start and active summary agree on scratch");
-}
+    let scratch = Path::new(reply["scratch"].as_str().unwrap());
+    assert!(scratch.is_dir(), "reported scratch is the real workspace");
+    assert_eq!(scratch, snapshot(&case, "case").scratch.unwrap(), "start and active summary agree on scratch");
 
-fn arena_scratch_in_child(case: &Case, reply: &Value) -> std::path::PathBuf {
-    use sha2::{Digest, Sha256};
-    let store = fs::canonicalize(case.store()).unwrap();
-    let hash = format!("{:x}", Sha256::digest(store.as_os_str().as_encoded_bytes()));
-    let expected = fs::canonicalize(case.path()).unwrap().join("scratch/arena").join(hash).join("case");
-    let output = std::path::PathBuf::from(reply["scratch"].as_str().unwrap());
-    assert_eq!(output, expected, "CLI scratch uses the shared canonical store digest");
-    assert!(output.is_dir(), "the reported scratch contains the real workspace");
-    output
+    let mut cmd = proc::cmd(std::env::current_exe().unwrap());
+    let child = common::set_home(&mut cmd, case.path())
+        .env_remove("AXIOM_CONFIG_HOME")
+        .env("AXIOM_TEST_FORBID_DEFAULT_HOME", "1")
+        .env(STORE, case.store())
+        .env(SCRATCH, scratch)
+        .args(["--exact", "prototype_scratch_matches_base_scratch_root"])
+        .output().unwrap();
+    assert!(child.status.success() && String::from_utf8_lossy(&child.stdout).contains("1 passed"),
+        "shared scratch check: {}", detail(&child));
 }
 
 #[test]
@@ -1120,7 +1121,9 @@ fn policy_conflict_refused_and_defaults_match_shared_policy() {
     let frame: Value = serde_json::from_slice(&fs::read(case.run_dir().join("frame.json")).unwrap()).unwrap();
     let policy = axiom::engine::policy::Models::default();
     assert_eq!(frame["picker"], policy.core.planning);
-    assert_eq!(frame["runners"], json!(["opus", "gpt-6.2-astra"]), "arena uses the default policy panel");
+    let policy_rosters = ["opus", "gpt-6.2-astra"];
+    assert_eq!(axiom::base::arena::DEFAULT_PANEL, policy_rosters, "shared defaults match the pstack-gates policy panel");
+    assert_eq!(frame["runners"], json!(policy_rosters), "arena uses the shared policy panel");
     assert_eq!(frame["pool"], frame["runners"], "default judge and runner panels match policy");
 }
 
@@ -1132,6 +1135,6 @@ fn named_gemini_call_does_not_set_a_finite_timeout() {
     let calls = case.calls("agy");
     assert_eq!(calls.len(), 1, "the real named-model path starts the fake Gemini judge");
     let args = calls[0]["argv"].as_array().unwrap();
-    assert!(args.windows(2).all(|pair| pair[0] != "--print-timeout" || pair[1] == "0s"),
-        "the named Gemini provider must not receive a finite print timeout: {args:?}");
+    assert!(args.iter().all(|arg| arg != "--print-timeout"),
+        "the named Gemini provider must not receive a print timeout: {args:?}");
 }

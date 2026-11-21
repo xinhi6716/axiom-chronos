@@ -1,10 +1,14 @@
+mod cli;
+mod models;
 mod summary;
-pub use summary::active;
-use crate::base::{self, Failure, Family, Res};
+use cli::run_command;
+use models::configured_models;
+pub use models::ArenaModels;
+pub use summary::{active, Records};
+use crate::base::{self, arena::{default_runner, revision_of, runner_family, scratch_home, scratch_root, vendor}, Failure, Family, Res};
 use crate::seams::model_call;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, File, OpenOptions},
@@ -24,6 +28,10 @@ pub struct ArenaSpec {
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 struct Frame {
     id: String,
+    #[serde(default)]
+    subject: String,
+    #[serde(default)]
+    input_revision: Option<String>,
     kind: String,
     task: Task,
     rubric: Vec<String>,
@@ -44,26 +52,14 @@ struct Task {
     race: bool,
     variants: Vec<String>,
 }
-#[derive(Default, Deserialize)]
-#[serde(default)]
-struct Models {
-    core: Core,
-    #[serde(flatten)]
-    rosters: ArenaModels,
-}
-#[derive(Default, Deserialize)]
-#[serde(default)]
-struct Core {
-    planning: Option<String>,
-}
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, PartialEq)]
 pub struct Seat {
     pub requested: String,
     pub model: String,
     pub family: String,
     pub alias: bool,
 }
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize, PartialEq)]
 pub struct Candidate {
     pub label: String,
     pub status: String,
@@ -73,13 +69,13 @@ pub struct Candidate {
     pub red_flags: Option<String>,
     pub error: Option<Value>,
 }
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, PartialEq)]
 pub struct Run {
     pub candidates: Vec<Candidate>,
     pub judge: Judge,
     pub reframe: bool,
 }
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, PartialEq)]
 pub struct Judge {
     pub status: String,
     pub model: Option<String>,
@@ -109,7 +105,7 @@ pub struct Graft {
     #[serde(flatten)]
     pub evidence: BTreeMap<String, Value>,
 }
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize, Serialize, PartialEq)]
 pub struct Assessment {
     pub base: String,
     pub reason: String,
@@ -117,7 +113,7 @@ pub struct Assessment {
     #[serde(default)]
     pub reframe: bool,
 }
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize, Serialize, PartialEq)]
 pub struct Score {
     pub candidate: String,
     pub criterion: String,
@@ -186,10 +182,9 @@ fn existing_dir(path: &Path) -> Res<bool> {
         Err(e) => Err(io_error(path, e)),
     }
 }
-fn lock(root: &Path) -> Res<File> {
-    let path = root.join("run.lock");
-    let file = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&path).map_err(|e| io_error(&path, e))?;
-    file.lock().map_err(|e| io_error(&path, e))?;
+fn lock_path(path: &Path) -> Res<File> {
+    let file = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(path).map_err(|e| io_error(path, e))?;
+    file.lock().map_err(|e| io_error(path, e))?;
     Ok(file)
 }
 
@@ -225,20 +220,6 @@ fn alias(model: &str) -> bool {
 fn normalized(model: &str) -> &str {
     model.strip_prefix("cursor-").unwrap_or(model)
 }
-fn vendor(model: &str) -> Family {
-    base::family_of(normalized(model))
-}
-pub fn runner_family(model: &str) -> &str {
-    let model = normalized(model);
-    if model == "claude-fable" || model.starts_with("claude-fable-") {
-        "claude-fable"
-    } else if vendor(model) == Family::Anthropic {
-        "claude"
-    } else {
-        model.split('-').next().unwrap_or(model)
-    }
-}
-
 fn model_token(model: &str) -> Res<()> {
     if model.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
         && model.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.:".contains(&b))
@@ -261,34 +242,7 @@ fn references(path: &Path) -> Res<String> {
     Ok(text)
 }
 
-const DEFAULT_GEMINI: &str = "gemini-4-neon-high";
-
-#[derive(Default, Deserialize)]
-#[serde(default)]
-pub struct ArenaModels {
-    #[serde(skip)]
-    pub picker: String,
-    pub arena_runners: Option<Vec<String>>,
-    pub architect_runners: Option<Vec<String>>,
-    pub cross_judge_pool: Option<Vec<String>>,
-}
-
-fn configured_models(store: &Path) -> Res<ArenaModels> {
-    let local = load::<BTreeMap<String, Value>>(&store.join("policy.json"))?;
-    let home = base::axiom_home()?;
-    let document = match local.as_ref().and_then(|p| p.get("models")).filter(|v| !v.is_null()) {
-        Some(models) => models.clone(),
-        None => load::<Value>(&home.join("settings/models.json"))?
-            .map(|v| v.get("models").cloned().ok_or_else(|| invalid("settings/models.json requires models")))
-            .transpose()?.unwrap_or_else(|| json!({})),
-    };
-    let mut models: Models = serde_json::from_value(document).map_err(|e| invalid(format!("models.json: {e}")))?;
-    models.rosters.picker = models.core.planning.unwrap_or_else(|| "opus".into());
-    Ok(models.rosters)
-}
-
-fn read_frame(store: &Path, home: &Path, spec: &ArenaSpec, models: ArenaModels) -> Res<Frame> {
-    base::require_slug("arena id", &spec.id)?;
+fn read_frame(store: &Path, subject: &str, spec: &ArenaSpec, models: ArenaModels) -> Res<Frame> {
     if !matches!(spec.kind.as_str(), "design" | "map" | "prototype") {
         return Err(invalid("kind must be design, map or prototype"));
     }
@@ -309,33 +263,21 @@ fn read_frame(store: &Path, home: &Path, spec: &ArenaSpec, models: ArenaModels) 
     if vendor(&picker) == Family::Unknown {
         return Err(invalid("arena requires a known picker vendor for alias and cross-judge routing"));
     }
-    let defaults = || {
-        let mut runners = vec!["opus".to_owned(), "gpt-6-astra".to_owned()];
-        if task.one_way_door {
-            runners.push(DEFAULT_GEMINI.into());
-        }
-        runners
-    };
-    let runners = if spec.kind == "map" {
-        models.architect_runners.unwrap_or_else(defaults)
-    } else if spec.runners.is_empty() {
-        models.arena_runners.unwrap_or_else(defaults)
-    } else {
-        spec.runners.clone()
-    };
+    let (arena, architect, pool) = models::resolved_rosters(models.arena_runners, models.architect_runners, models.cross_judge_pool)?;
+    let runners = if spec.kind == "map" { architect } else if spec.runners.is_empty() { arena } else { spec.runners.clone() };
     if runners.is_empty() {
         return Err(invalid("arena requires at least one runner"));
     }
-    let pool = models.cross_judge_pool.unwrap_or_else(|| vec![base::FABLE_MODEL.into(), DEFAULT_GEMINI.into(), "gpt-6-astra".into()]);
     for model in runners.iter().chain(&pool) {
         model_token(model)?;
     }
     let incumbent = spec.incumbent.as_ref().map(|p| read_text(p, "incumbent")).transpose()?;
-    let scratch = (spec.kind == "prototype").then(|| {
-        let hash = format!("{:x}", Sha256::digest(store.as_os_str().as_encoded_bytes()));
-        home.join("scratch/arena").join(hash).join(&spec.id)
-    });
-    Ok(Frame { id: spec.id.clone(), kind: spec.kind.clone(), task, rubric, runners, incumbent, references, picker, pool, scratch })
+    let scratch = (spec.kind == "prototype").then(|| scratch_root(store).map(|root| root.join(&spec.id))).transpose()?;
+    let input_revision = summary::input_revision(store, subject)?;
+    Ok(Frame {
+        id: spec.id.clone(), subject: subject.into(), input_revision, kind: spec.kind.clone(), task,
+        rubric, runners, incumbent, references, picker, pool, scratch,
+    })
 }
 
 fn schema(kind: &str) -> Value {
@@ -421,21 +363,15 @@ fn advertised_replacement<'a>(model: &str, error: &'a Value) -> Option<&'a str> 
         normalized(replacement) != normalized(model) && runner_family(replacement) == runner_family(model)
             && vendor(replacement) == vendor(model) && model_token(replacement).is_ok())
 }
-fn fallback<'a>(model: &str, error: &'a Value) -> Option<&'a str> {
+fn fallback(model: &str, error: &Value) -> Option<String> {
     let message = error["message"].as_str()?.to_ascii_lowercase();
     if !["model_not_found", "model not found", "invalid model", "unsupported model", "unknown model"].iter().any(|pattern| message.contains(pattern))
         && error["kind"] != "model_unavailable"
     {
         return None;
     }
-    advertised_replacement(model, error).or_else(|| match runner_family(model) {
-        "claude" => Some("opus"),
-        "claude-fable" => Some(base::FABLE_MODEL),
-        "gemini" => Some(DEFAULT_GEMINI),
-        "gpt" => Some("gpt-6-astra"),
-        _ => None,
-    }
-    .filter(|alt| *alt != normalized(model)))
+    advertised_replacement(model, error).map(str::to_owned)
+        .or_else(|| default_runner(runner_family(model)).filter(|alt| *alt != normalized(model)).map(str::to_owned))
 }
 
 fn nonempty(value: &Value) -> Option<&str> {
@@ -450,7 +386,7 @@ fn candidate(store: &Path, work: &Path, frame: &Frame, index: usize, requested: 
     let schema = schema("runner");
     let mut result = attempt(&model, &cwd, prompt, &schema, 0)?;
     if let Some(alt) = (!alias).then(|| fallback(&model, &result["error"])).flatten() {
-        model = alt.to_owned();
+        model = alt;
         result = attempt(&model, &cwd, prompt, &schema, 1)?;
     }
     let mut row = Candidate {
@@ -544,22 +480,35 @@ pub fn start(store: &Path, spec: &ArenaSpec) -> Res<String> {
     start_with_models(store, spec, configured_models(store)?)
 }
 pub fn start_with_models(store: &Path, spec: &ArenaSpec, models: ArenaModels) -> Res<String> {
+    start_subject(store, &spec.id, spec, models)
+}
+
+pub fn start_subject(store: &Path, subject: &str, spec: &ArenaSpec, models: ArenaModels) -> Res<String> {
+    base::require_slug("arena subject", subject)?;
+    base::require_slug("arena id", &spec.id)?;
+    if !summary::valid_scope(subject, &spec.id, &spec.kind) {
+        return Err(invalid("arena id must match its subject or be a reframe of it; map is reserved for map arenas"));
+    }
     let store = canonical(store)?;
-    let home = base::data_home()?;
-    let home = canonical(&home).or_else(|e| if home.try_exists().map_err(|err| io_error(&home, err))? { Err(e) } else { Ok(home) })?;
-    let frame = read_frame(&store, &home, spec, models)?;
+    let frame = read_frame(&store, subject, spec, models)?;
     let root = dir_under(&store, &Path::new("arena").join(&frame.id))?;
-    let _lock = lock(&root)?;
+    let _lock = lock_path(&root.join("run.lock"))?;
     let frame_path = root.join("frame.json");
     match load::<Frame>(&frame_path)? {
         Some(prior) if prior != frame => return Err(invalid("arena id already has a different frame")),
         Some(_) => {}
         None => save(&frame_path, &frame)?,
     }
+    summary::publish(&store, &frame)?;
     if load::<Run>(&root.join("ready.json"))?.is_some() {
         return Ok(frame.id);
     }
-    let work = if let Some(scratch) = &frame.scratch { dir_under(&home, scratch.strip_prefix(&home).map_err(|_| invalid("scratch outside data home"))?)? } else { root.clone() };
+    let work = if let Some(scratch) = &frame.scratch {
+        let home = scratch_home()?;
+        dir_under(&home, scratch.strip_prefix(&home).map_err(|_| invalid("scratch outside data home"))?)?
+    } else {
+        root.clone()
+    };
     let mut candidates = Vec::with_capacity(frame.runners.len());
     if let Some(artifact) = &frame.incumbent {
         let path = dir_under(&work, Path::new("candidate-0"))?;
@@ -606,7 +555,7 @@ fn scratch_artifact(root: &Path, name: &str) -> Res<(PathBuf, String)> {
     if bytes.is_empty() {
         return Err(invalid("prototype artifact is empty"));
     }
-    Ok((path, format!("{:x}", Sha256::digest(&bytes))))
+    Ok((path, revision_of(&bytes)))
 }
 fn prototype(frame: &Frame, note: &mut Value) -> Res<()> {
     let Some(scratch) = &frame.scratch else {
@@ -650,6 +599,7 @@ fn check_close(frame: &Frame, run: &Run, note: &mut Value) -> Res<()> {
     }
     let labels = submitted(&run.candidates);
     let (families, artifacts): (BTreeSet<_>, BTreeSet<_>) = run.candidates.iter()
+        .filter(|row| row.status == "submitted")
         .filter_map(|row| Some((row.seat.as_ref()?.family.as_str(), row.artifact.as_deref()?)))
         .unzip();
     if frame.kind == "map" && run.reframe {
@@ -661,8 +611,15 @@ fn check_close(frame: &Frame, run: &Run, note: &mut Value) -> Res<()> {
     if frame.task.one_way_door && artifacts.len() < 3 {
         return Err(invalid("one-way-door decisions require at least three submitted arms"));
     }
-    if (frame.task.novel || frame.task.one_way_door || frame.kind == "prototype") && (families.len() < 2 || artifacts.len() < 2) {
-        return Err(invalid("at least two distinct submitted arms from different families are required"));
+    if frame.task.novel || frame.task.one_way_door || frame.kind == "prototype" {
+        if families.len() < 2 || artifacts.len() < 2 {
+            return Err(invalid("at least two distinct submitted arms from different families are required"));
+        }
+        for row in run.candidates.iter().filter(|row| row.status == "submitted") {
+            if !summary::arm_verify(&note["arm_verify"][&row.label]).is_some_and(|verify| verify.passed) {
+                return Err(Failure::new("arm_unverified", format!("{} needs passing arm VERIFY evidence", row.label)));
+            }
+        }
     }
     let base = note["base"].as_str().filter(|label| labels.contains(label)).ok_or_else(|| invalid("synthesis base must name a submitted candidate"))?;
     if nonempty(&note["reason"]).is_none()
@@ -699,7 +656,7 @@ pub fn close(store: &Path, id: &str, synthesis: &Path) -> Res<()> {
     if canonical(&root)? != root {
         return Err(invalid("arena directory redirects"));
     }
-    let _lock = lock(&root)?;
+    let _lock = lock_path(&root.join("run.lock"))?;
     let frame: Frame = load(&root.join("frame.json"))?.ok_or_else(|| invalid("arena has no frame"))?;
     let run: Run = load(&root.join("ready.json"))?.ok_or_else(|| invalid("arena has not finished running"))?;
     if frame.id != id {
@@ -707,6 +664,11 @@ pub fn close(store: &Path, id: &str, synthesis: &Path) -> Res<()> {
     }
     let path = root.join("closed.json");
     if let Some(mut closed) = load::<ArenaRecord>(&path)? {
+        if closed.id != id || closed.kind != frame.kind || closed.run != run
+            || closed.merge_eligible != frame.scratch.is_none()
+        {
+            return Err(Failure::new("arena_inconsistent", "closed record does not match the frame and ready run"));
+        }
         if frame.scratch.is_some() {
             closed.synthesis.evidence.get_mut("prototype").and_then(Value::as_object_mut)
                 .ok_or_else(|| invalid("missing recorded prototype"))?.remove("artifact_hashes");
@@ -736,63 +698,6 @@ pub fn read_record(store: &Path, scope: &str) -> Res<Option<ArenaRecord>> {
     Ok(closed)
 }
 
-fn command_store() -> Res<PathBuf> {
-    let mut store = std::env::var_os("ORCH_STORE").filter(|s| !s.is_empty()).map(PathBuf::from);
-    let mut argv = std::env::args_os().skip(1);
-    if argv.next().as_deref() == Some(std::ffi::OsStr::new("orch")) {
-        while let Some(arg) = argv.next() {
-            match arg.to_str() {
-                Some("--store") => store = argv.next().map(PathBuf::from),
-                Some("--json" | "--force") => {}
-                _ => break,
-            }
-        }
-    }
-    store.ok_or_else(|| invalid("orch arena requires --store or ORCH_STORE"))
-}
-fn run_command(args: &[String]) -> Res<()> {
-    let Some((action, tail)) = args.split_first() else {
-        return Err(invalid("expected arena start or close"));
-    };
-    let allowed: &[&str] = match action.as_str() {
-        "start" => &["--id", "--kind", "--task", "--rubric", "--runners", "--incumbent", "--references"],
-        "close" => &["--id", "--synthesis"],
-        _ => return Err(invalid("expected arena start or close")),
-    };
-    let mut options = BTreeMap::new();
-    for pair in tail.chunks(2) {
-        let flag = pair[0].as_str();
-        if !allowed.contains(&flag) {
-            return Err(invalid(format!("unknown arena option {flag}")));
-        }
-        let value = pair.get(1).filter(|v| !v.starts_with("--")).ok_or_else(|| invalid(format!("{flag} requires a value")))?;
-        if options.insert(flag, value.as_str()).is_some() {
-            return Err(invalid(format!("duplicate {flag}")));
-        }
-    }
-    let required = |flag: &str| options.get(flag).copied().ok_or_else(|| invalid(format!("missing {flag}")));
-    let store = command_store()?;
-    if action == "start" {
-        let spec = ArenaSpec {
-            id: options.get("--id").map_or_else(base::unique, |id| (*id).into()),
-            kind: options.get("--kind").copied().unwrap_or("design").into(),
-            task: required("--task")?.into(),
-            rubric: required("--rubric")?.into(),
-            runners: options.get("--runners").map_or_else(Vec::new, |v| v.split(',').map(str::trim).map(str::to_owned).collect()),
-            incumbent: options.get("--incumbent").map(PathBuf::from),
-            references: options.get("--references").map(PathBuf::from),
-        };
-        let id = start(&store, &spec)?;
-        let run: Run = load(&store.join("arena").join(&id).join("ready.json"))?.ok_or_else(|| invalid("missing arena result"))?;
-        println!("{}", json!({"id":id,"judge":run.judge.status,"reframe":run.reframe}));
-    } else {
-        let id = required("--id")?;
-        close(&store, id, Path::new(required("--synthesis")?))?;
-        let value = record(&store, id)?.ok_or_else(|| invalid("missing closed arena record"))?;
-        println!("{value}");
-    }
-    Ok(())
-}
 pub fn command(args: &[String]) -> i32 {
     if let Err(e) = run_command(args) {
         eprintln!("axiom: {e}");

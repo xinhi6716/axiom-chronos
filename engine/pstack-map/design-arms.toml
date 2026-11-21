@@ -20,9 +20,10 @@ state = "planned"
 adds_change = true
 owner = "briefs + scheduler + design-arms"
 remaining = "Enforce prototype scope in briefs and keep prototype units out of the scheduler merge path."
-code = ["src/engine/arena.rs"]
+code = ["src/engine/arena.rs", "src/engine/arena/summary.rs", "src/base/arena.rs"]
 tests = [
   { fn = "tests/design_arms.rs::prototype_question_decision_must_cite_artifact", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/design_arms.rs::prototype_scratch_matches_base_scratch_root", first = "beta1-red", platforms = ["windows", "linux"] },
 ]
 
 [[entry]]
@@ -33,9 +34,10 @@ state = "planned"
 adds_change = true
 owner = "briefs + design-arms"
 remaining = "Consume the recorded prototype decision and artifact digest in the actual ruling or parked gate."
-code = ["src/engine/arena.rs"]
+code = ["src/engine/arena.rs", "src/engine/arena/summary.rs", "src/base/arena.rs"]
 tests = [
   { fn = "tests/design_arms.rs::prototype_result_recorded_as_ruling_input", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/design_arms.rs::prototype_scratch_matches_base_scratch_root", first = "beta1-red", platforms = ["windows", "linux"] },
 ]
 
 [[entry]]
@@ -46,9 +48,11 @@ state = "planned"
 adds_change = true
 owner = "playbook-router + briefs + design-arms"
 remaining = "Require the scoped map record in the multi-module feature route."
-code = ["src/engine/arena.rs"]
+code = ["src/engine/arena.rs", "src/engine/arena/summary.rs", "src/base/arena.rs"]
 tests = [
   { fn = "tests/design_arms.rs::architect_arena_takes_architect_runners_not_arena_runners", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/design_arms.rs::active_arena_is_bound_to_subject_and_input_revision", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/design_arms.rs::reframe_moves_active_pointer_without_fallback", first = "beta1-red", platforms = ["windows", "linux"] },
 ]
 
 [[entry]]
@@ -84,9 +88,10 @@ state = "planned"
 adds_change = true
 owner = "scheduler + accept-gate + design-arms"
 remaining = "Require the arena record before building and verifying the novel unit. Verify the structural diversity of non-map prototype sketches."
-code = ["src/engine/arena.rs"]
+code = ["src/engine/arena.rs", "src/engine/arena/summary.rs", "src/base/arena.rs"]
 tests = [
   { fn = "tests/design_arms.rs::novel_module_needs_two_arm_records_before_verified", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/design_arms.rs::novel_close_requires_passing_verify_for_each_arm", first = "beta1-red", platforms = ["windows", "linux"] },
 ]
 
 [[entry]]
@@ -97,10 +102,13 @@ state = "planned"
 adds_change = true
 owner = "briefs + pstack-gates + design-arms"
 remaining = "Wire production map lint and model-policy persistence. Arena already screens and compares maps using architect_runners."
-code = ["src/engine/arena.rs"]
+code = ["src/engine/arena.rs", "src/engine/arena/summary.rs", "src/base/arena.rs"]
 tests = [
   { fn = "tests/design_arms.rs::architect_arena_takes_architect_runners_not_arena_runners", first = "beta1-red", platforms = ["windows", "linux"] },
   { fn = "tests/design_arms.rs::identical_candidates_do_not_count_as_two", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/design_arms.rs::active_arena_is_bound_to_subject_and_input_revision", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/design_arms.rs::fable_is_its_own_runner_family_but_shares_the_anthropic_vendor", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/design_arms.rs::forged_closed_record_refused_by_active", first = "beta1-red", platforms = ["windows", "linux"] },
 ]
 
 [[entry]]
@@ -111,7 +119,7 @@ state = "planned"
 adds_change = true
 owner = "briefs + scheduler"
 remaining = "Use the arena from the architect and novel or one-way-door production routes."
-code = ["src/engine/arena.rs", "src/seams/model_call.rs", "src/council/member/agy.rs"]
+code = ["src/engine/arena.rs", "src/engine/arena/summary.rs", "src/base/arena.rs", "src/seams/model_call.rs", "src/council/member/agy.rs"]
 tests = [
   { fn = "tests/design_arms.rs::runners_get_separate_outputs", first = "beta1-red", platforms = ["windows", "linux"] },
   { fn = "tests/design_arms.rs::dropout_recorded_and_n_minus_1_proceeds", first = "beta1-red", platforms = ["windows", "linux"] },
@@ -121,6 +129,7 @@ tests = [
   { fn = "tests/design_arms.rs::divergent_candidates_force_reframe_flag", first = "beta1-red", platforms = ["windows", "linux"] },
   { fn = "tests/design_arms.rs::runner_seats_typed_by_longest_prefix_family", first = "beta1-red", platforms = ["windows", "linux"] },
   { fn = "tests/arena.rs::close_without_synthesis_refused", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/design_arms.rs::reframe_moves_active_pointer_without_fallback", first = "beta1-red", platforms = ["windows", "linux"] },
 ]
 
 [[entry]]
@@ -131,11 +140,13 @@ state = "planned"
 adds_change = true
 owner = "accept-gate"
 remaining = "Display the scoped skipped judge status and its reasons in orch report."
-code = ["src/engine/arena.rs"]
+code = ["src/engine/arena.rs", "src/engine/arena/summary.rs", "src/base/arena.rs"]
 tests = [
   { fn = "tests/design_arms.rs::alias_seat_never_judges", first = "beta1-red", platforms = ["windows", "linux"] },
   { fn = "tests/design_arms.rs::same_vendor_judge_refused", first = "beta1-red", platforms = ["windows", "linux"] },
   { fn = "tests/design_arms.rs::skipped_judge_reported", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/design_arms.rs::summary_reports_skipped_judge_reasons", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/design_arms.rs::named_gemini_call_does_not_set_a_finite_timeout", first = "beta1-red", platforms = ["windows", "linux"] },
 ]
 
 [[entry]]

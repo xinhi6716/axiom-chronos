@@ -1,3 +1,13 @@
+#![allow(dead_code)]
+use axiom::base::proc;
+use serde_json::{json, Value};
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::Path,
+    process::{Command, Output},
+};
+
 pub const FAKE: &str = r#"
 import json, sys, time
 from pathlib import Path
@@ -50,3 +60,184 @@ result = {'error':reply['error']} if 'error' in reply else {
 print(json.dumps({'event':'result','result':result} if '--input-format' in sys.argv else result))
 "#;
 
+const CRITERIA: [&str; 3] = ["correctness", "clarity", "depth"];
+
+pub fn write_providers(home: &Path) {
+    axiom::council::sandbox_guard::set_opt_out(home, true).unwrap();
+    fs::write(home.join("provider.py"), FAKE).unwrap();
+    fs::write(home.join("agy.py"), FAKE_AGY).unwrap();
+}
+
+pub fn command(home: &Path, store: &Path, codex: &Value) -> Command {
+    let python = std::env::var("AXIOM_TEST_PYTHON")
+        .unwrap_or_else(|_| if cfg!(windows) { "python" } else { "python3" }.into());
+    let provider = |script| {
+        json!([
+            python,
+            "-I",
+            home.join(script),
+            format!(
+                "--fake-input-replies={}",
+                home.join("replies.json").display()
+            ),
+            format!("--fake-log={}", home.join("provider.log").display())
+        ])
+    };
+    let mut cmd = proc::cmd(env!("CARGO_BIN_EXE_axiom"));
+    cmd.arg("orch")
+        .current_dir(home)
+        .env("ORCH_STORE", store)
+        .env("AXIOM_HOME", home)
+        .env("AXIOM_TEST_FORBID_DEFAULT_HOME", "1")
+        .env_remove("AXIOM_DATA_HOME")
+        .env_remove("AXIOM_CONFIG_HOME")
+        .env_remove("CLAUDE_PLUGIN_DATA")
+        .env("AXIOM_CLAUDE_CMD", provider("provider.py").to_string())
+        .env("AXIOM_AGY_CMD", provider("agy.py").to_string())
+        .env("AXIOM_CODEX_CMD", codex.to_string());
+    cmd
+}
+
+pub fn open_arena(
+    store: &Path,
+    subject: &str,
+    id: &str,
+    kind: &str,
+    seats: &[(&str, &str)],
+    pool: &[&str],
+) -> Output {
+    run_arena(store, subject, id, kind, seats, pool, false)
+}
+
+pub fn closed_arena(
+    store: &Path,
+    subject: &str,
+    id: &str,
+    kind: &str,
+    seats: &[(&str, &str)],
+    pool: &[&str],
+) -> Output {
+    run_arena(store, subject, id, kind, seats, pool, true)
+}
+
+fn run_arena(
+    store: &Path,
+    subject: &str,
+    id: &str,
+    kind: &str,
+    seats: &[(&str, &str)],
+    pool: &[&str],
+    close: bool,
+) -> Output {
+    let store = fs::canonicalize(store).unwrap();
+    let home = tempfile::Builder::new()
+        .prefix(".arena-fixture-")
+        .tempdir_in(&store)
+        .unwrap();
+    let home_path = home.path();
+    fs::create_dir(home_path.join("settings")).unwrap();
+    write_providers(home_path);
+    let runners: Vec<_> = seats.iter().map(|&(model, _)| model).collect();
+    let entries = seats
+        .iter()
+        .enumerate()
+        .map(|(index, &(_, artifact))| {
+            (
+                format!("candidate-{index}"),
+                json!({
+                    "artifact": artifact, "rationale": "fixture rationale", "red_flags": "screened"
+                }),
+            )
+        })
+        .collect::<BTreeMap<_, _>>();
+    let write = |name: &str, value: &Value| {
+        fs::write(home_path.join(name), value.to_string()).unwrap();
+    };
+    write(
+        "settings/models.json",
+        &json!({"version":1,"models":{
+            "core":{"planning":"opus"},"arena_runners":runners, "architect_runners":runners,
+            "cross_judge_pool":pool
+        }}),
+    );
+    write("replies.json", &json!(entries));
+    write(
+        "task.json",
+        &json!({"brief":"Compare the supplied alternatives."}),
+    );
+    write("rubric.json", &json!(CRITERIA));
+    let cli = || {
+        let mut cmd = command(home_path, &store, &json!([home_path.join("absent-codex")]));
+        cmd.arg("--store").arg(&store).arg("arena");
+        cmd
+    };
+    let start = cli()
+        .args([
+            "start",
+            "--id",
+            id,
+            "--scope",
+            subject,
+            "--kind",
+            kind,
+            "--task",
+            "task.json",
+            "--rubric",
+            "rubric.json",
+        ])
+        .output()
+        .unwrap();
+    if !start.status.success() {
+        return start;
+    }
+
+    let reply: Value = serde_json::from_slice(&start.stdout).unwrap();
+    if !close {
+        if kind == "prototype" {
+            let _ = home.keep();
+        }
+        return start;
+    }
+    let ready: Value =
+        serde_json::from_slice(&fs::read(store.join("arena").join(id).join("ready.json")).unwrap())
+            .unwrap();
+    let labels: Vec<_> = ready["candidates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|arm| arm["status"] == "submitted")
+        .filter_map(|arm| arm["label"].as_str())
+        .collect();
+    let scores: Vec<_> = labels
+        .iter()
+        .flat_map(|label| {
+            CRITERIA.map(|criterion| json!({
+        "candidate":label, "criterion":criterion, "score":2, "reason":"checked this alternative"
+    }))
+        })
+        .collect();
+    let verify = json!({"passed":true,"result":"fixture checked the artifact"});
+    let arm_verify = labels
+        .iter()
+        .map(|&label| (label, verify.clone()))
+        .collect::<BTreeMap<_, _>>();
+    let mut note = json!({"base":labels.first(), "scores":scores, "grafts":[], "rejections":[],
+        "reason":"fits the brief", "convergence":"compared the alternatives", "verify":verify, "arm_verify":arm_verify});
+    if kind == "prototype" {
+        let scratch = Path::new(reply["scratch"].as_str().unwrap());
+        fs::write(scratch.join("observation.txt"), "fixture observation").unwrap();
+        note["prototype"] = json!({
+            "variants":[{"label":"observed","kind":"observation","artifact":"observation.txt"}],
+            "decision":{"text":"keep the observed interaction","artifact":"observation.txt"}
+        });
+    }
+    write("synthesis.json", &note);
+    let output = cli()
+        .args(["close", "--id", id, "--synthesis", "synthesis.json"])
+        .output()
+        .unwrap();
+    if kind == "prototype" {
+        let _ = home.keep();
+    }
+    output
+}

@@ -24,7 +24,7 @@ pub(super) fn named_call(request: &Request<'_>) -> Result<Reply, Error> {
         cwd: request.cwd,
         readable: &[],
         schema: request.schema,
-        timeout: Duration::from_secs(1800),
+        timeout: Duration::MAX,
         stop: &AtomicBool::new(false),
         raw_path: None,
         scope: &scope,
@@ -220,6 +220,12 @@ fn ask_with_leaves(command: &Res<Vec<String>>, mut ask: Ask, schema_path: &Path,
     ask.prompt.push_str(leaves);
     ask_agy_direct(command, ask, schema_path, model)
 }
+fn append_print_timeout(argv: &mut Vec<String>, timeout: Duration) {
+    if timeout != Duration::MAX {
+        argv.extend(["--print-timeout".into(), format!("{}s", timeout.as_secs().max(1))]);
+    }
+}
+
 fn ask_agy_direct(command: &Res<Vec<String>>, ask: Ask, schema_path: &Path, model: &str) -> Answer {
     let mut argv = match command {
         Ok(argv) => argv.clone(),
@@ -236,12 +242,11 @@ fn ask_agy_direct(command: &Res<Vec<String>>, ask: Ask, schema_path: &Path, mode
         "json".to_string(),
         "--json-schema".to_string(),
         plain_path(schema_path).to_string_lossy().into_owned(),
-        "--print-timeout".to_string(),
-        format!("{}s", ask.timeout.as_secs().max(1)),
         "--sandbox".to_string(),
         "--mode".to_string(),
         "plan".to_string(),
     ]);
+    append_print_timeout(&mut argv, ask.timeout);
     if argv
         .iter()
         .map(|a| a.encode_utf16().count() + 3)
@@ -256,7 +261,7 @@ fn ask_agy_direct(command: &Res<Vec<String>>, ask: Ask, schema_path: &Path, mode
         Ok(child) => child,
         Err(e) => return Answer::bad(if e.kind == "not_installed" { Status::Missing } else { Status::Failed }, 0, e.to_string()),
     };
-    let limit = ask.timeout + Duration::from_secs(30);
+    let limit = ask.timeout.saturating_add(Duration::from_secs(30));
     let finished = match run_process(
         child,
         None,
@@ -325,12 +330,11 @@ pub(in crate::council) fn ask_agy_stdin(
         "stream-json".to_owned(),
         "--json-schema".to_owned(),
         plain_path(schema_path).to_string_lossy().into_owned(),
-        "--print-timeout".to_owned(),
-        format!("{}s", ask.timeout.as_secs().max(1)),
         "--sandbox".to_owned(),
         "--mode".to_owned(),
         "plan".to_owned(),
     ]);
+    append_print_timeout(&mut argv, ask.timeout);
     let input = format!(
         "{}\n",
         json!({"event":"user","message":{"role":"user","content":[{"type":"text","text":ask.prompt}]}})
@@ -339,7 +343,7 @@ pub(in crate::council) fn ask_agy_stdin(
         Ok(child) => child,
         Err(e) => return Answer::bad(if e.kind == "not_installed" { Status::Missing } else { Status::Failed }, 0, e.to_string()),
     };
-    let limit = ask.timeout + Duration::from_secs(30);
+    let limit = ask.timeout.saturating_add(Duration::from_secs(30));
     let finished = match run_process(
         child,
         Some(input),
