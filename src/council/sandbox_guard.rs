@@ -127,6 +127,10 @@ pub(crate) fn launch(
     launch_with(provider, argv, args, scope, sandbox::Confinement::OwnerOptOut)
 }
 
+pub(super) fn claude_review_required() -> bool {
+    CLAUDE_REVIEW_SCOPE.with_borrow(Option::is_some)
+}
+
 pub(crate) fn with_required_claude_review<T>(
     scope: &base::proc::ReadScope,
     call: impl FnOnce() -> Res<T>,
