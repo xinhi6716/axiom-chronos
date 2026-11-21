@@ -79,7 +79,7 @@ pub(crate) struct MiniPlan {
 }
 
 pub(crate) fn window_plan(placed: Option<&place::Chosen>, offscreen: bool, window_size: Size<Pixels>) -> MiniPlan {
-    if let Some(chosen) = placed.filter(|_| false) {
+    if let Some(chosen) = placed {
         let inputs = place::window_inputs(chosen, window_size);
         return MiniPlan { bounds: Some(inputs.bounds), display_id: inputs.display_id, show: inputs.show, focus: inputs.focus };
     }
