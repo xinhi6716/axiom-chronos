@@ -94,3 +94,75 @@ fn connect_service_uses_the_installed_background() {
         assert!(desktop::shell::service_backed(state));
     });
 }
+
+fn projected_usage(logs: &[Vec<serde_json::Value>]) -> Option<Usage> {
+    let home = tempfile::tempdir().unwrap();
+    let write = |path: &str, contents: String| {
+        let path = home.path().join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, contents).unwrap();
+    };
+    write(
+        "goals/session.json",
+        serde_json::json!({
+            "wish": "Inspect usage",
+            "status": "done",
+            "project": "fixture",
+            "cwd": home.path(),
+        }).to_string(),
+    );
+    for (i, rows) in logs.iter().enumerate() {
+        let events = std::iter::once(
+            serde_json::json!({"type":"system","subtype":"init","session_id":"session"}),
+        ).chain(rows.iter().cloned());
+        write(
+            &format!("logs/20261109-1{i}0000-wish.jsonl"),
+            events.map(|row| format!("{row}\n")).collect(),
+        );
+    }
+    let mut state = desktop::demo::state();
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        smoke_read(home.path(), &mut state).unwrap();
+        state.runs.iter().find(|run| run.session.as_ref() == "session").unwrap().usage.clone()
+    })).ok()
+}
+
+#[test]
+fn claude_model_total_overflow_stays_unknown() {
+    let report = serde_json::json!({"type":"result","modelUsage":{
+        "claude-sonnet-5-5":{"inputTokens":u64::MAX,"cacheReadInputTokens":0,"cacheCreationInputTokens":0,"outputTokens":1}
+    }});
+    let fields = projected_usage(&[vec![report]]).and_then(|usage| {
+        usage.models.first().map(|row| (row.input, row.output, row.total))
+    });
+    assert_eq!(
+        fields,
+        Some((Some(u64::MAX), Some(1), None)),
+        "an overflowing Claude total leaves the individually reported counts intact"
+    );
+}
+
+#[test]
+fn codex_model_rollup_overflow_stays_unknown() {
+    let run = |input: u64, output: u64| {
+        vec![
+            serde_json::json!({"type":"assistant","message":{"id":"a","model":"claude-sonnet-5-5",
+                "content":[{"type":"tool_use","id":"c","name":"mcp__plugin_chronos_bridge__codex_run","input":{}}]}}),
+            serde_json::json!({"type":"user","message":{"content":[
+                {"type":"tool_result","tool_use_id":"c","content":serde_json::json!({
+                    "status":"completed","model":"gpt-6.1-terra",
+                    "usage":{"inputTokens":input,"cachedInputTokens":0,"outputTokens":output}
+                }).to_string()}
+            ]}}),
+        ]
+    };
+    let fields = projected_usage(&[run(u64::MAX, 0), run(1, 1)]).and_then(|usage| {
+        usage.models.iter().find(|row| row.model.as_ref() == "gpt-6.1-terra")
+            .map(|row| (row.input, row.cached, row.output, row.total, row.usd))
+    });
+    assert_eq!(
+        fields,
+        Some((None, Some(0), Some(1), None, None)),
+        "Codex rollups leave overflowing counts and derived cost unknown"
+    );
+}
