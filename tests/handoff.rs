@@ -132,6 +132,8 @@ fn handoff(r: &Run, module: &str, next: &str) {
 #[test]
 fn a_dispatcher_past_the_threshold_is_refused_with_the_handoff_instruction() {
     let r = run();
+    fs::create_dir_all(r.store.join("agents")).unwrap();
+    fs::write(r.store.join("agents/d1"), "m1").unwrap();
     transcript(&r.own, &[30_000, 120_000, 210_000]);
     let reason = refusal(&r, &codex(&r)).expect("codex_run past 150k is refused");
     assert!(
