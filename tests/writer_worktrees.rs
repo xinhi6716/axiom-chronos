@@ -1094,8 +1094,8 @@ fn merge_sweep_preserves_foreign_worktree_and_files() {
 fn candidate_changed_during_validation_cannot_land() {
     let f = Fixture::new();
     map(&f);
-    f.queue("main-line", "input", "already landed");
-    let current = f.step(&pass, &green)["land_commit"].as_str().unwrap().to_owned();
+    let current = f.queue("main-line", "input", "already landed");
+    assert_eq!(f.step(&pass, &green)["state"], "merged");
     let tip = f.queue("candidate", "new", "candidate");
     dependant(&f);
     let newer = Fixture::commit(&f.repo, "other", "new branch tip");
@@ -1109,36 +1109,65 @@ fn candidate_changed_during_validation_cannot_land() {
         "integration must stay put when the validated branch tip changes"
     );
     assert!(matches!(&result, Err(e) if e.kind == "candidate_moved"), "expected candidate_moved: {result:?}");
-    assert_queue_continues(&f, "n", "second", "moved candidate must not block its dependant");
+    assert_queue_continues(
+        &f,
+        "n",
+        "second",
+        "moved candidate must not block its dependant",
+    );
     assert_moved_row(&f, &tip);
 
     let enqueue = || wt::enqueue(&f.store, &f.repo, "m", "candidate", std::slice::from_ref(&newer));
     assert!(matches!(enqueue(), Err(e) if e.kind == "candidate_unverified"));
     f.units(&[&format!("a\tm\tverified\tcandidate\t\t{newer}\t")]);
     assert!(matches!(enqueue(), Ok(row) if row["state"] == "queued" && row["tip"] == newer));
-    assert_queue_continues(&f, "m", "candidate", "new verified tip must land after re-queue");
+    assert_queue_continues(
+        &f,
+        "m",
+        "candidate",
+        "new verified tip must land after re-queue",
+    );
     assert_eq!(git(&f.repo, &["merge-base", INTEGRATION, &newer]), newer);
 }
 
 #[test]
 fn candidate_deleted_during_validation_does_not_stall_queue() {
     let f = Fixture::new();
+    map(&f);
+    let current = f.queue("main-line", "input", "already landed");
+    assert_eq!(f.step(&pass, &green)["state"], "merged");
     let tip = f.queue("candidate", "new", "candidate");
-    f.queue("later", "next", "later candidate");
+    dependant(&f);
     let result = wt::merge_next_with(&f.store, &f.repo, &pass, &|_, _, _| {
         git(&f.repo, &["update-ref", "-d", "refs/heads/candidate", &tip]);
         Ok(())
     });
-    assert_eq!(git(&f.repo, &["rev-parse", INTEGRATION]), f.initial);
-    assert_queue_continues(&f, "m", "later", "deleted candidate must not stall the next merge");
-    assert!(matches!(&result, Err(e) if e.kind == "candidate_moved"), "{result:?}");
+    assert_eq!(git(&f.repo, &["rev-parse", INTEGRATION]), current);
+    assert_queue_continues(
+        &f,
+        "n",
+        "second",
+        "deleted candidate must not stall the next module",
+    );
+    assert!(
+        matches!(&result, Err(e) if e.kind == "candidate_moved"),
+        "deleted branch must return candidate_moved: {result:?}"
+    );
     assert_moved_row(&f, &tip);
 
     git(&f.repo, &["update-ref", "refs/heads/candidate", &tip]);
     f.units(&[&format!("a\tm\tverified\tcandidate\t\t{tip}\t")]);
     let result = wt::enqueue(&f.store, &f.repo, "m", "candidate", std::slice::from_ref(&tip));
-    assert!(matches!(&result, Ok(row) if row["state"] == "queued"), "recreated verified branch must re-queue even at the same tip: {result:?}");
-    assert_queue_continues(&f, "m", "candidate", "recreated branch must land after re-queue");
+    assert!(
+        matches!(&result, Ok(row) if row["state"] == "queued"),
+        "recreated verified branch must re-queue even at the same tip: {result:?}"
+    );
+    assert_queue_continues(
+        &f,
+        "m",
+        "candidate",
+        "recreated branch must land after re-queue",
+    );
 }
 
 #[test]
@@ -1149,9 +1178,17 @@ fn candidate_deleted_before_validation_is_retired_without_building() {
     git(&f.repo, &["update-ref", "-d", "refs/heads/candidate", &tip]);
     let n = builds();
     let result = wt::merge_next_with(&f.store, &f.repo, &counted(&n), &green);
-    assert_eq!(n.load(Ordering::Relaxed), 0);
-    assert_queue_continues(&f, "m", "later", "missing candidate must be retired before validation");
-    assert!(matches!(&result, Err(e) if e.kind == "candidate_moved"), "{result:?}");
+    assert_eq!(n.load(Ordering::Relaxed), 0, "missing branch must not build");
+    assert_queue_continues(
+        &f,
+        "m",
+        "later",
+        "missing candidate must be retired before validation",
+    );
+    assert!(
+        matches!(&result, Err(e) if e.kind == "candidate_moved"),
+        "missing branch must return candidate_moved: {result:?}"
+    );
     assert_moved_row(&f, &tip);
 }
 
@@ -1163,10 +1200,16 @@ fn candidate_changed_to_symbolic_ref_cannot_remain_gated() {
     git(&f.repo, &["update-ref", "refs/heads/alias-target", &tip]);
     fs::write(f.store.join("merge-policy.json"), r#"{"land":false}"#).unwrap();
     let result = wt::merge_next_with(&f.store, &f.repo, &pass, &|_, _, _| {
-        git(&f.repo, &["symbolic-ref", "refs/heads/candidate", "refs/heads/alias-target"]);
+        git(
+            &f.repo,
+            &["symbolic-ref", "refs/heads/candidate", "refs/heads/alias-target"],
+        );
         Ok(())
     });
-    assert!(matches!(&result, Err(e) if e.kind == "candidate_moved"), "a symbolic replacement must be retired even when its resolved tip matches: {result:?}");
+    assert!(
+        matches!(&result, Err(e) if e.kind == "candidate_moved"),
+        "a symbolic replacement must be retired even when its resolved tip matches: {result:?}"
+    );
     assert_eq!(git(&f.repo, &["rev-parse", INTEGRATION]), f.initial);
     let row = f.step(&pass, &green);
     assert_eq!(row["branch"], "later");
@@ -1184,7 +1227,10 @@ fn assert_queue_continues(f: &Fixture, module: &str, branch: &str, message: &str
 
 fn assert_moved_row(f: &Fixture, tip: &str) {
     let history = fs::read_to_string(f.store.join("merge-queue.jsonl")).unwrap();
-    let row = history.lines().rev().map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+    let row = history
+        .lines()
+        .rev()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
         .find(|row| row["branch"] == "candidate" && row["tip"] == tip)
         .unwrap();
     assert_eq!(row["state"], "red");
