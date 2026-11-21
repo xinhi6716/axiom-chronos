@@ -1897,3 +1897,102 @@ fn map_fails_when_the_plan_cannot_be_read() {
     }
     fs::remove_dir_all(store.parent().unwrap()).unwrap();
 }
+
+#[test]
+fn surface_verify_writes_bound_harness_receipt() {
+    for (surface, doctor, wanted, gap) in [
+        (None, None, "NOT_RUN", Some("desktop surface driver")),
+        (Some("cli"), Some(true), "NOT_RUN", Some("desktop surface driver")),
+        (Some("desktop"), None, "NOT_RUN", Some("doctor")),
+        (Some("desktop"), Some(false), "FAIL", None),
+        (Some("desktop"), Some(true), "PASS", None),
+    ] {
+        let (store, repo) = setup();
+        fs::create_dir_all(repo.join("src/desktop")).unwrap();
+        fs::write(repo.join("src/desktop/a.txt"), "fixture").unwrap();
+        fs::write(store.join("a.brief"),
+            "GOAL test\nSCOPE src/desktop/a.txt\nVERIFY echo fallback\nSURFACE desktop\nVERIFY_FEATURE open\n").unwrap();
+        if let Some(surface) = surface {
+            let python = std::env::var("AXIOM_TEST_PYTHON").unwrap_or_else(|_| "python".into());
+            let script = "import json, os, pathlib, sys\nif sys.argv[1] == 'evidence':\n pathlib.Path(os.environ['AXIOM_VERIFY_OUT'], 'proof').write_text('observed')\n print(json.dumps({'end_state':'open','writes':False}))\n";
+            let stage = |id| json!([python, "-I", "-c", script, id]);
+            let mut commands = json!({
+                "launch":stage("launch"), "drive":stage("drive"), "evidence":stage("evidence"),
+                "cleanup":stage("cleanup")
+            });
+            if let Some(pass) = doctor {
+                commands["doctor"] = if pass { stage("doctor") } else {
+                    json!([python, "-I", "-c", "raise SystemExit(1)"])
+                };
+            }
+            fs::create_dir_all(repo.join(".axiom")).unwrap();
+            fs::write(repo.join(".axiom/verify-project.json"), json!({
+                "mode":"change", "surface":surface, "artifact":"proof",
+                "features":{"open":{"name":"Open","purpose":"Open","entry":"Run open"}},
+                "commands":commands
+            }).to_string()).unwrap();
+        }
+        let git = |args: &[&str]| {
+            let output = axiom::base::proc::cmd("git").current_dir(&repo).args(args).output().unwrap();
+            assert!(output.status.success(), "{args:?}: {}", String::from_utf8_lossy(&output.stderr));
+        };
+        git(&["add", "."]);
+        git(&["-c","user.name=Fixture","-c","user.email=fixture@example.invalid",
+            "commit","-qm","fixture"]);
+        assert!(matches!(begin(&store, &repo), Begin::Run { .. }));
+        let owned = attempt(&store, "a");
+        let finished = finish_unit(&store, "a", &owned, &repo, "worker", "gpt-6.2-sol",
+            &json!({"status":"completed","file_changes":[]})).unwrap();
+        let receipt: serde_json::Value = fs::read_to_string(store.join("evidence/proof.jsonl"))
+            .unwrap().lines().map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .find(|row| row["unit"] == "a" && row["attempt_id"] == owned)
+            .expect("retain the owned VERIFY receipt");
+        assert_eq!(receipt["e04_proof"]["kind"], "journey", "{receipt}");
+        assert_eq!(receipt["e04_proof"]["status"], wanted, "{receipt}");
+        assert_eq!(receipt["tree"], snapshot(&repo, &["src/desktop/a.txt".into()]));
+        assert_eq!(finished.verify_exit == Some(0), wanted == "PASS");
+        if let Some(gap) = gap {
+            assert_eq!(finished.state, "blocked_missing_check");
+            assert!(receipt["e05_limits"]["not_run"].as_array().unwrap().iter().any(|row|
+                row["check"] == "journey" && row["missing_tool"] == gap), "{receipt}");
+            assert!(events::read_events(&store, 0).unwrap().iter().any(|event|
+                event.kind == "tool_gap" && event.data["missing_tool"] == gap));
+        }
+        if surface == Some("cli") {
+            assert!(!store.join("verify/runs").exists(), "mismatched CLI driver cannot run");
+        }
+        if wanted == "PASS" {
+            proof::gate(&store, "a").unwrap();
+            use axiom::codex::routing::{self, Effort, RoutingSnapshot, Rule, Tier};
+            routing::write_snapshot(&store, &RoutingSnapshot {
+                unit: "a".into(), attempt_id: owned.clone(), role: "sol".into(),
+                tier: Some(Tier::Sol), model: "gpt-6.2-sol".into(), effort: Some(Effort::High),
+                risk: None, rule: Rule::Brief, reason: "fixture".into(), settings_version: None,
+            }).unwrap();
+            let tree = receipt["tree"].as_str().unwrap();
+            append_evidence(&store, "a", &Evidence {
+                kind: "review".into(), command: "claude-review".into(), exit_code: 0,
+                commit: tree.into(), ts: "fixture".into(),
+            }).unwrap();
+            fs::write(store.join("reports/a.verdict.json"), json!({
+                "unit":"a", "tree":tree, "verdict":"pass",
+                "findings":[{"check":"untested","severity":"minor","needs":"smoke"}]
+            }).to_string()).unwrap();
+            assert!(lifecycle::scheduler::module_verified(&store, "m").unwrap(),
+                "the current completed attempt and passing journey satisfy the smoke finding");
+            let path = store.join("verify/unit-a.json");
+            let fresh: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            for (key, value) in [("attempt_id", "previous"), ("tree", "tree:old")] {
+                let mut stale = fresh.clone();
+                stale[key] = json!(value);
+                fs::write(&path, stale.to_string()).unwrap();
+                assert!(!lifecycle::scheduler::module_verified(&store, "m").unwrap(),
+                    "stale {key} must keep an open smoke finding blocked");
+            }
+            fs::remove_file(&path).unwrap();
+            assert!(!lifecycle::scheduler::module_verified(&store, "m").unwrap(),
+                "a missing journey proof must keep an open smoke finding blocked");
+        }
+        fs::remove_dir_all(store.parent().unwrap()).unwrap();
+    }
+}

@@ -27,3 +27,9 @@ impl std::str::FromStr for Surface {
         }
     }
 }
+
+#[derive(PartialEq, Eq)]
+pub struct ProofBinding {
+    pub tree: String,
+    pub attempt: String,
+}

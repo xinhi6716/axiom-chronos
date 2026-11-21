@@ -6,7 +6,7 @@ use crate::{
 use serde_json::json;
 use std::path::Path;
 
-fn optional_map(store: &Path) -> Res<Option<orch::Map>> {
+pub(in crate::orch) fn optional_map(store: &Path) -> Res<Option<orch::Map>> {
     let path = store.join("modules.md");
     match std::fs::read_to_string(&path) {
         Ok(text) => orch::parse_map(&text).map(Some).map_err(|error| Failure::new("invalid_map", error)),

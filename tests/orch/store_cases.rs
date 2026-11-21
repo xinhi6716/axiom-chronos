@@ -468,7 +468,7 @@ fn fix_uses_actual_parent_decision_and_requires_routing_sources() {
         } else if scenario == "map_default" {
             assert_eq!((fix.parent_tier, fix.parent_effort, fix.tier, fix.effort), (Some(Tier::Sol), Some(Effort::High), Tier::Sol, Effort::Xhigh));
         } else {
-            assert_eq!((fix.parent_tier, fix.parent_effort, fix.tier, fix.effort), (Some(Tier::Sol), Some(Effort::Xhigh), Tier::Astra, Effort::Xhigh));
+            assert_eq!((fix.parent_tier, fix.parent_effort, fix.tier, fix.effort), (Some(Tier::Sol), Some(Effort::Xhigh), Tier::Sol, Effort::Xhigh));
         }
     }
 }

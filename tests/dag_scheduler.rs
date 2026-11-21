@@ -667,6 +667,7 @@ fn scheduled_workers_respect_codex_slot_cap() {
         );
         return;
     }
+    axiom::cli::compose::compose();
     let temp = common::temp();
     let home = temp.path();
     let repo = home.join("repo");

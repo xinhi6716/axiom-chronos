@@ -1,4 +1,4 @@
-use crate::base::verify::Surface;
+use crate::base::verify::{ProofBinding, Surface};
 use super::{
     artifact, error, git, git_oid, hash, io, portable, project, project_and_store, proof_for_reuse,
     read_json, run_dir, store_lock, write_json, DriverExit, Execution, Harness, PROOF,
@@ -29,12 +29,6 @@ pub(crate) fn setup_available(project: &Path) -> Res<bool> {
     let declaration = project::declaration(&root)?;
     Ok(project::locate(&root)?.is_some()
         || declaration.is_some_and(|spec| spec.offers_generation()))
-}
-
-#[derive(PartialEq, Eq)]
-pub struct ProofBinding {
-    pub tree: String,
-    pub attempt: String,
 }
 
 pub struct UnitProof<'a> {
@@ -722,6 +716,19 @@ pub(crate) fn setup_with_policy(
         execution,
     )
     .map(Some)
+}
+
+pub(crate) fn unit_proof(store: &Path, unit: &str, binding: &ProofBinding) -> Res<Option<Value>> {
+    base::require_slug("unit", unit)?;
+    validate_binding(binding)?;
+    let Some(record) = read_json(&unit_record(store, unit))? else {
+        return Ok(None);
+    };
+    if record["unit"] != unit || record["tree"] != binding.tree || record["attempt_id"] != binding.attempt {
+        return Ok(None);
+    }
+    retained(&record, store)?;
+    Ok(Some(record))
 }
 
 pub fn smoke_ok_for(

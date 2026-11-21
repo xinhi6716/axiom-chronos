@@ -18,7 +18,9 @@ pub use driver::{poll_child, DriverControl, DriverExit, Execution};
 pub use maintain::{maintenance, maintenance_policy};
 pub use repro::{repro_enabled, repro_gate, verify_existing_fix};
 pub use crate::base::verify::Surface;
-pub use run::{run, setup, smoke_ok_for, ProofBinding, UnitProof};
+pub use run::{run, setup, smoke_ok_for, UnitProof};
+pub(crate) use run::unit_proof;
+pub use crate::base::verify::ProofBinding;
 
 pub(crate) use project::recovery_cleanup;
 pub(crate) use run::{cleanup_interrupted, setup_available, setup_with_policy};

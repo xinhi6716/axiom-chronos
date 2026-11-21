@@ -117,7 +117,7 @@ struct RawStep {
 fn default_cwd() -> String {
     ".".into()
 }
-fn default_timeout() -> u64 {
+pub(crate) fn default_timeout() -> u64 {
     600
 }
 fn relative(path: &str) -> bool {
