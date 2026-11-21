@@ -492,6 +492,59 @@ fn dispatcher_briefs_require_a_readable_valid_module_map_when_present() {
 }
 
 #[test]
+fn dispatcher_briefs_refuse_unreadable_ownership_inputs() {
+    let home = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    let h = home.path();
+    let goal = goal::open(h, "s", "wish", repo.path().to_str()).unwrap();
+    goal::set_mode(h, "s", "change").unwrap();
+    let store = axiom::orch::store_for_goal(h, &goal).unwrap();
+    let brief = store.join("briefs/unit.md");
+    let marker = store.join("agents/a");
+    let units = store.join("units.tsv");
+    let body = "GOAL test\nSCOPE src/alpha/file.rs\nVERIFY echo ok\n";
+    std::fs::create_dir_all(brief.parent().unwrap()).unwrap();
+    std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
+    std::fs::write(store.join("modules.md"), "## alpha\nPURPOSE test\nPATHS src/alpha/\nDEPENDS none\nCONTRACT x\nACCEPT test `echo ok`\n").unwrap();
+    let header = "id\ttrack\tstate\tbranch\tpr\tsha\tbrief\n";
+    let write = tool("Write", json!({"file_path":brief,"content":body}));
+    let edit = tool("Edit", json!({"file_path":brief,"old_string":"GOAL test","new_string":"GOAL revised"}));
+    let dispatch_write = |mut event: Value| {
+        event["agent_type"] = json!("chronos:dispatcher");
+        call(h, &sub(event))
+    };
+
+    std::fs::write(&units, "broken header").unwrap();
+    let bad_units = dispatch_write(write.clone());
+    let bound_during_error = marker.exists();
+    if bound_during_error {
+        std::fs::remove_file(&marker).unwrap();
+    }
+    std::fs::write(&units, header).unwrap();
+    std::fs::create_dir(&marker).unwrap();
+    let bad_binding = dispatch_write(write.clone());
+    std::fs::remove_dir(&marker).unwrap();
+    std::fs::create_dir(&brief).unwrap();
+    let bad_brief = dispatch_write(edit.clone());
+    std::fs::remove_dir(&brief).unwrap();
+    std::fs::write(&brief, body).unwrap();
+
+    let cases = [(bad_units, "invalid header"), (bad_binding, "module binding"), (bad_brief, "current brief")];
+    assert_eq!(
+        cases.each_ref().map(|(reply, _)| reply.as_ref().and_then(|out| out["hookSpecificOutput"]["permissionDecision"].as_str())),
+        [Some("deny"); 3],
+        "dispatcher brief ownership must fail closed on units, binding and current-brief errors"
+    );
+    for (reply, reason) in cases {
+        assert!(denial(reply).contains(reason));
+    }
+    assert!(!bound_during_error, "a unit-read failure must precede the module binding write");
+    assert!(!marker.exists(), "failed checks must not bind the dispatcher");
+    assert!(dispatch_write(edit).is_none(), "repair must restore edits");
+    assert_eq!(std::fs::read_to_string(marker).unwrap(), "alpha");
+}
+
+#[test]
 fn background_dispatch_reports_unreadable_schedule_claims() {
     let home = tempfile::tempdir().unwrap();
     let repo = tempfile::tempdir().unwrap();
