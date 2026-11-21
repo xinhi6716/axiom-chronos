@@ -455,7 +455,7 @@ struct WeightTraining {
 struct CalibrationReport {
     seed: u64,
     assignment_sha256: String,
-    model_version: Option<String>,
+    model_version_sha256: Option<String>,
     pairs_total: usize,
     calibration_pairs: usize,
     heldout_pairs: usize,
@@ -625,7 +625,7 @@ pub(super) fn run(home: &Path, stores: &[PathBuf], out: &Path, apply: bool) -> R
     let report = CalibrationReport {
         seed: SEED,
         assignment_sha256: format!("{:x}", assignment.finalize()),
-        model_version: comparable.map(str::to_owned),
+        model_version_sha256: comparable.map(super::model_version_sha256),
         pairs_total,
         calibration_pairs: pairs_total - heldout_pairs,
         heldout_pairs,

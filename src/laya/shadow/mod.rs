@@ -188,6 +188,9 @@ pub(super) fn save_report_with_comparison(
     r: &EvalReport,
     comparison: Option<RoutingComparison>,
 ) -> Res<PathBuf> {
+    if !matches!(r.split.as_str(), "dev" | "acceptance") {
+        return Err(Failure::new("invalid_report", "evaluation split must be dev or acceptance"));
+    }
     #[derive(Serialize)]
     struct Report<'a> {
         #[serde(flatten)]

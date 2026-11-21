@@ -668,7 +668,7 @@ fn active_mode_refused_without_evidence() {
         ("ece_after", good["ece_before"].clone()),
         ("ece_before", json!(1.1)),
         ("heldout_scored", json!(0)),
-        ("model_version", json!("stale")),
+        ("model_version_sha256", json!("stale")),
     ] {
         let mut bad = good.clone();
         bad[field] = value;
