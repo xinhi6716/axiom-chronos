@@ -10,8 +10,11 @@ fn frame(cx: &mut TestAppContext, window: AnyWindowHandle) {
     cx.run_until_parked();
     cx.update_window(window, |_, window, cx| { window.refresh(); window.render_frame(cx); }).unwrap();
 }
-fn press(cx: &mut TestAppContext, window: AnyWindowHandle, key: &str) {
+fn send_key(cx: &mut TestAppContext, window: AnyWindowHandle, key: &str) {
     cx.update_window(window, |_, window, cx| window.press(key, cx)).unwrap();
+}
+fn press(cx: &mut TestAppContext, window: AnyWindowHandle, key: &str) {
+    send_key(cx, window, key);
     frame(cx, window);
 }
 fn open(cx: &mut TestAppContext, chinese: bool) -> (AnyWindowHandle, Entity<AppState>) {
@@ -86,7 +89,8 @@ fn tab_focus_and_enter_controls(cx: &mut TestAppContext) {
     let count = state.read_with(cx, |s, _| model::board_runs(s).len());
     press(cx, mini, "tab");
     result.push(focus_border(cx, mini, "mini-pin".into()));
-    press(cx, mini, "enter");
+    send_key(cx, mini, "enter");
+    cx.run_until_parked();
     let pin_prior = Undoable::Setting(Store::open(true).unwrap().settings.set_mini_on_top(true));
     result.push(cx.update(|cx| Store::current(cx).mini_on_top) && state.read_with(cx, |s, _| s.undo.clone().pop() == Some(pin_prior)));
     let (mini, state) = open(&mut back_app, false);
@@ -95,7 +99,8 @@ fn tab_focus_and_enter_controls(cx: &mut TestAppContext) {
     press(&mut back_app, mini, "tab");
     result.push(focus_border(&mut back_app, mini, "mini-back".into()));
     let undo = state.read_with(&back_app, |s, _| s.undo.len());
-    press(&mut back_app, mini, "enter");
+    send_key(&mut back_app, mini, "enter");
+    back_app.run_until_parked();
     let mini_mode = axiom::desktop::parse_options(&["--mode".into(), "mini".into()]).unwrap().mode.unwrap();
     let mut preferences = Store::open(true).unwrap().settings;
     preferences.mode = mini_mode;
@@ -105,7 +110,8 @@ fn tab_focus_and_enter_controls(cx: &mut TestAppContext) {
     let expected = state.read_with(&card_app, |s, _| model::board_runs(s)[0]);
     press(&mut card_app, mini, "tab");
     press(&mut card_app, mini, "tab");
-    press(&mut card_app, mini, "enter");
+    send_key(&mut card_app, mini, "enter");
+    card_app.run_until_parked();
     result.push(card_app.update(|cx| format!("{:?}", Store::current(cx).mode)) == "Full" && state.read_with(&card_app, |s, _| s.current) == Some(expected));
     let (mini, state) = open(&mut click_app, false);
     let expected = state.read_with(&click_app, |s, _| model::board_runs(s)[1]);

@@ -77,8 +77,8 @@ fn window_options(
   display_id,
   window_min_size: Some(size(px(MINI_MIN_WIDTH), px(MINI_MIN_HEIGHT))),
   titlebar: Some(TitleBar::title_bar_options()),
-  show: true,
-  focus: true,
+  show: plan.show,
+  focus: plan.focus,
   kind: kind_for(on_top),
   ..Default::default()
  })

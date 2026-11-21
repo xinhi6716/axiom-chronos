@@ -103,8 +103,8 @@ impl Members {
     /// Looks for the commands the way the council does, including the override variables.
     pub fn detect() -> Self {
         Self {
-            fable: crate::desktop::model::facade::settings::command_exists("AXIOM_AGY_CMD", "agy"),
-            argon: crate::desktop::model::facade::settings::command_exists("AXIOM_CLAUDE_CMD", "claude"),
+            fable: crate::desktop::model::facade::settings::command_exists("AXIOM_CLAUDE_CMD", "claude"),
+            argon: crate::desktop::model::facade::settings::command_exists("AXIOM_AGY_CMD", "agy"),
         }
     }
 
