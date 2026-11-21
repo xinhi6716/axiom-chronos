@@ -24,15 +24,15 @@ struct ProgramMember<'a> {
     evidence: &'a [PathBuf],
 }
 impl ProgramMember<'_> {
-    /// The call's own directories, then the program's evidence, each once.
+    /// The call's declared paths, then the program's evidence, each once.
     fn readable(&self, call: &MemberCall) -> Vec<PathBuf> {
-        let mut dirs: Vec<PathBuf> = Vec::new();
-        for dir in call.readable.iter().chain(self.evidence) {
-            if dir.is_dir() && !dirs.contains(dir) {
-                dirs.push(dir.clone());
+        let mut paths = Vec::new();
+        for path in call.readable.iter().chain(self.evidence) {
+            if (path.is_file() || path.is_dir()) && !paths.contains(path) {
+                paths.push(path.clone());
             }
         }
-        dirs
+        paths
     }
 }
 
@@ -71,6 +71,7 @@ impl ResearchMember for ProgramMember<'_> {
                 detail: Some(e.to_string()),
             }
         } else {
+            let readable = self.readable(call);
             match self.name {
                 "astra" => (self.cross)(
                     &CrossRequest {
@@ -82,13 +83,13 @@ impl ResearchMember for ProgramMember<'_> {
                         timeout_s: call.timeout_s,
                         token_cap: u64::MAX,
                     },
-                    self.evidence,
+                    &readable,
                 ),
                 "fable" => council::ask_fable_once(
                     self.setup,
                     &call.prompt,
                     self.cwd,
-                    &self.readable(call),
+                    &readable,
                     &call.schema,
                     std::time::Duration::from_secs(call.timeout_s),
                     stop,
@@ -97,7 +98,7 @@ impl ResearchMember for ProgramMember<'_> {
                     self.setup,
                     &call.prompt,
                     self.cwd,
-                    &self.readable(call),
+                    &readable,
                     &call.schema,
                     &schema_path,
                     std::time::Duration::from_secs(call.timeout_s),
