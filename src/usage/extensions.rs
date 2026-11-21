@@ -1,8 +1,8 @@
 use super::tally::{add_count, add_measurement, known_total};
 use crate::base::{Failure, Res};
 use crate::usage::price::{self, CodexUsage};
-use serde::{ser::SerializeMap, Deserialize, Serialize};
-use serde_json::Value;
+use serde::{de::IgnoredAny, ser::SerializeMap, Deserialize, Serialize};
+use serde_json::{Deserializer, Map, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, File, OpenOptions},
@@ -131,25 +131,72 @@ pub fn append(home: &Path, record: &ExtRecord) -> Res<()> {
     write_result.and(unlock_result)
 }
 
-fn decode_record(line: &[u8]) -> serde_json::Result<ExtRecord> {
-    let mut row: Value = serde_json::from_slice(line)?;
-    let mut unknown_counters = BTreeSet::new();
-    if let Some(fields) = row.as_object_mut() {
-        let has_turn = fields.get("turn").is_some_and(Value::is_string);
-        for counter in Counter::ALL {
-            let field = counter.field();
-            let unknown = match fields.get(field) {
-                Some(value) if counter.is_token_count() => !value.is_u64(),
-                Some(value) => !value.is_number(),
-                None => has_turn && counter.is_token_count(),
-            };
-            if unknown {
-                fields.remove(field);
-                unknown_counters.insert(counter);
+fn trim_json_start(input: &[u8]) -> &[u8] {
+    let first = input
+        .iter()
+        .position(|byte| !matches!(byte, b' ' | b'\t' | b'\r' | b'\n'));
+    first.map_or(&[], |index| &input[index..])
+}
+
+fn record_fields(line: &[u8]) -> serde_json::Result<Map<String, Value>> {
+    let invalid = || serde::de::Error::custom("invalid extension receipt object");
+    let mut input = trim_json_start(line)
+        .strip_prefix(b"{")
+        .ok_or_else(invalid)?;
+    let mut fields = Map::new();
+    loop {
+        let mut keys = Deserializer::from_slice(input).into_iter::<String>();
+        let key = keys.next().ok_or_else(invalid)??;
+        input = trim_json_start(&input[keys.byte_offset()..]);
+        input = trim_json_start(input.strip_prefix(b":").ok_or_else(invalid)?);
+
+        let meter = key == "usd" || Counter::ALL.iter().any(|counter| counter.field() == key);
+        let mut values = Deserializer::from_slice(input).into_iter::<Value>();
+        let (value, consumed) = match values.next().ok_or_else(invalid)? {
+            Ok(value) => (value, values.byte_offset()),
+            Err(_) if meter && matches!(input.first(), Some(b'-' | b'0'..=b'9')) => {
+                // IgnoredAny validates JSON number syntax without converting it to f64.
+                let mut number = Deserializer::from_slice(input).into_iter::<IgnoredAny>();
+                number.next().ok_or_else(invalid)??;
+                (Value::Null, number.byte_offset())
             }
+            Err(error) => return Err(error),
+        };
+        let value = if meter && fields.contains_key(&key) {
+            Value::Null
+        } else {
+            value
+        };
+        fields.insert(key, value);
+
+        match trim_json_start(&input[consumed..]) {
+            [b'}', rest @ ..] if trim_json_start(rest).is_empty() => return Ok(fields),
+            [b',', rest @ ..] => input = rest,
+            _ => return Err(invalid()),
         }
     }
-    let mut record: ExtRecord = serde_json::from_value(row)?;
+}
+
+fn decode_record(line: &[u8]) -> serde_json::Result<ExtRecord> {
+    let mut fields = record_fields(line)?;
+    let mut unknown_counters = BTreeSet::new();
+    let has_turn = fields.get("turn").is_some_and(Value::is_string);
+    for counter in Counter::ALL {
+        let field = counter.field();
+        let unknown = match fields.get(field) {
+            Some(value) if counter.is_token_count() => !value.is_u64(),
+            Some(value) => !value.is_number(),
+            None => has_turn && counter.is_token_count(),
+        };
+        if unknown {
+            fields.remove(field);
+            unknown_counters.insert(counter);
+        }
+    }
+    if fields.get("usd").is_some_and(|value| !value.is_number()) {
+        fields.remove("usd");
+    }
+    let mut record: ExtRecord = serde_json::from_value(Value::Object(fields))?;
     record.unknown_counters = unknown_counters;
     Ok(record)
 }
