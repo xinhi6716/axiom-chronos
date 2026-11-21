@@ -105,6 +105,22 @@ fn print_after() {
 }
 
 #[test]
+fn print_after_is_enabled_in_the_test_harness() {
+    let executable = std::env::current_exe().unwrap();
+    let listed = |extra: &[&str]| {
+        let output = axiom::base::proc::cmd(&executable)
+            .args(["--list", "--exact", "print_after"])
+            .args(extra)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "test listing failed: {}", String::from_utf8_lossy(&output.stderr));
+        String::from_utf8(output.stdout).unwrap().lines().any(|line| line == "print_after: test")
+    };
+    assert!(listed(&[]), "compiled graph_seed_words harness must contain print_after");
+    assert!(!listed(&["--ignored"]), "compiled graph_seed_words harness must run print_after by default");
+}
+
+#[test]
 fn ranking_snippets_scope_and_budget() {
     use axiom::graph::{
         query::{explore, ExploreRequest, View},

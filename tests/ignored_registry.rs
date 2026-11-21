@@ -580,6 +580,24 @@ fn embedded_engine_includes_ignored_registry() {
 }
 
 #[test]
+fn heldout_registry_does_not_embed_default_home_paths() {
+    let registry = axiom::engine::asset("arch/ignored.toml").expect("embedded registry");
+    assert!(!registry.contains("~/.axiom"), "embedded ignore registry exposes a private default-home path");
+}
+
+#[test]
+fn p3_registry_names_the_complete_evidence_command() {
+    let entries = parse_registry(axiom::engine::asset("arch/ignored.toml").expect("embedded registry")).unwrap();
+    for test in ["p3_manual", "p3_events_holder"] {
+        let entry = entries.iter().find(|row| row.file == "tests/p3_repro.rs" && row.test == test).unwrap();
+        let Resolution::ManualRunner { runner } = &entry.resolution else { panic!("{test} needs a runner") };
+        for arg in ["tools/investigate/p3.py", "--binary", "--source-store", "--output", "results.json"] {
+            assert!(runner.contains(arg), "{test} E3 runner must specify {arg}: {runner}");
+        }
+    }
+}
+
+#[test]
 fn slop_lint_parses_real_ignored_registry() {
     let repo = common::repo_root();
     let registry_path = repo.join(REGISTRY_PATH);
@@ -616,6 +634,15 @@ fn slop_lint_parses_real_ignored_registry() {
     let after = axiom::slop::lint_diff(temp.path(), &base, &registered, None)
         .expect("slop::lint_diff must accept extended real engine/arch/ignored.toml");
     assert!(after.is_empty(), "registered ignore must pass S04 cleanly: {after:?}");
+
+    let invalid = extended.replacen("version = 1", "version=1", 1);
+    write_file(temp.path(), REGISTRY_PATH, &invalid);
+    git(&["add", "."]);
+    git(&["commit", "-q", "-m", "invalid version spelling"]);
+    let invalid_head = git(&["rev-parse", "HEAD"]);
+    let slop = axiom::slop::lint_diff(temp.path(), &base, &invalid_head, None);
+    assert!(matches!(slop, Err(ref e) if e.kind == "slop_ignore_registry"), "S04 must reject noncanonical version: {slop:?}");
+    assert!(parse_registry(&invalid).is_err(), "registry gate must reject the same noncanonical version as S04");
 }
 
 #[test]
@@ -723,6 +750,23 @@ fn macro_generated_skips_reconciled_and_unhandled_macro_fails_closed() {
     write_file(dir.path(), "tests/sneaky.rs", "macro_rules! sneaky { ($n:ident) => { #[test] #[ignore] fn $n() {} }; }\nsneaky!(hidden);\n");
     let unhandled = reconcile(dir.path()).unwrap_err();
     assert!(unhandled.iter().any(|e| e.contains("unhandled macro_rules! `sneaky`")), "got {unhandled:?}");
+}
+
+#[test]
+fn ignore_passed_to_generic_macro_fails_closed() {
+    let dir = base_fixture();
+    write_file(dir.path(), REGISTRY_PATH, "version = 1\n");
+    write_file(dir.path(), "tests/generated.rs", r#"
+        macro_rules! generate { ($item:item) => { $item }; }
+        generate! {
+            #[test]
+            #[cfg_attr(all(), cfg_attr(all(), ignore = "fixture"))]
+            fn generated() {}
+        }
+    "#);
+    let result = reconcile(dir.path());
+    assert!(matches!(&result, Err(errors) if errors.iter().any(|e| e.contains("unhandled macro `generate!`"))),
+        "ignore passed to an unhandled macro must fail the registry gate: {result:?}");
 }
 
 #[test]

@@ -630,6 +630,23 @@ fn heldout_rram_copy() {
 }
 
 #[test]
+fn heldout_runner_requires_an_explicit_source_home() {
+    let temp = common::temp();
+    let output = axiom::base::proc::cmd(std::env::current_exe().unwrap())
+        .args(["--ignored", "--exact", "heldout_rram_copy"])
+        .env_remove("AXIOM_RESUME_HELDOUT_HOME")
+        .env("USERPROFILE", temp.path())
+        .env("HOME", temp.path())
+        .env("AXIOM_HOME", temp.path())
+        .output()
+        .unwrap();
+    assert!(!output.status.success(), "held-out runner must reject an unset source home");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("set AXIOM_RESUME_HELDOUT_HOME to the staged held-out home"),
+        "held-out runner must request an explicit source before any store lookup: {stdout}");
+}
+
+#[test]
 fn legacy_verified_unit_is_not_reexecuted() {
     let (temp, store) = fixture("synthetic");
     // Before the fix this assertion fails: a verified legacy unit with old evidence
