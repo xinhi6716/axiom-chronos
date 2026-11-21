@@ -2329,6 +2329,76 @@ fn am125_accept_publishes_with_unchanged_clean_filter() {
 }
 
 #[test]
+fn am131_accept_waits_for_events_during_clean_filter_publication() {
+    use axiom::base::locks::{self, Rank};
+    use std::time::Instant;
+
+    let root = tempfile::tempdir().unwrap();
+    let work = root.path().join("repo");
+    fs::create_dir(&work).unwrap();
+    repo(&work);
+    install_accept_clean_filter(&work, "candidate.txt", IDENTITY_CLEAN_FILTER);
+    let scoped_tree = || orch::snapshot(&work, &["candidate.txt".into()]);
+    let old_tree = scoped_tree();
+    let store = report_store(root.path());
+    unit_with_run(&store, "candidate.txt", "echo ok", &old_tree);
+    let units = store.join("units.tsv");
+    let mut text = fs::read_to_string(&units).unwrap();
+    text.push_str(&format!("peer\tm\tbuilt\t\t\t\t{}\n", store.join("u.brief").display()));
+    fs::write(units, text).unwrap();
+    let append = |unit, kind: &str, command: &str, tree: &str, ts: &str| {
+        orch::append_evidence(&store, unit, &orch::Evidence {
+            kind: kind.into(), command: command.into(), exit_code: 0,
+            commit: tree.into(), ts: ts.into(),
+        }).unwrap();
+    };
+    append("u", "verify", "echo ok", &old_tree, "1001");
+    append("u", "review", "claude-review", &old_tree, "1002");
+    append("peer", "run", "gpt-worker", &old_tree, "1003");
+    fs::write(work.join("candidate.txt"), "updated by peer").unwrap();
+    let tree = scoped_tree();
+    assert!(!tree.is_empty() && tree != old_tree);
+    append("peer", "verify", "echo ok", &tree, "1004");
+    fs::write(
+        store.join("modules.md"),
+        "## m\nPURPOSE p\nPATHS candidate.txt\nDEPENDS none\nCONTRACT c\nACCEPT t `echo ok`\n",
+    ).unwrap();
+
+    let carried = || orch::evidence(&store, "u").unwrap().iter().any(|row| {
+        row.commit == tree && orch::carried_by(row) == Some(vec!["peer".into()])
+    });
+    let (result, published_under_contention) = std::thread::scope(|scope| {
+        let events = locks::file(&store.join("events.lock"), Rank::Events, "ACCEPT fixture", Rank::Events.deadline()).unwrap();
+        let publisher = scope.spawn(|| orch::record_accept(&store, "m", &work));
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while !carried() && !publisher.is_finished() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let published_under_contention = carried();
+        if published_under_contention {
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        drop(events);
+        (publisher.join().unwrap(), published_under_contention)
+    });
+    let events = orch::events::read_events(&store, 0).unwrap();
+    let units = orch::read_units(&store).unwrap();
+    let unit = units.iter().find(|unit| unit.id == "u").unwrap();
+    let outcome = result.as_ref().map(|run| (run.exit_code, &run.output));
+    assert!(published_under_contention, "fixture must hold Events while ACCEPT writes the carried review: {outcome:?}");
+    assert!(
+        result.as_ref().is_ok_and(|run| run.exit_code == 0)
+            && store.join("reports/m.accept.txt").is_file()
+            && orch::evidence(&store, "u").unwrap().iter().any(|row| row.kind == "accept" && row.commit == tree)
+            && events.iter().any(|event| event.kind == "review_recorded"
+                && event.unit.as_deref() == Some("u") && event.data["tree"] == tree)
+            && unit.state == "verified",
+        "ACCEPT must finish publishing a carried review and verified state after brief Events contention: {outcome:?}, state={}",
+        unit.state,
+    );
+}
+
+#[test]
 fn am122_accept_refuses_verify_during_its_command() {
     let root = tempfile::tempdir().unwrap();
     let work = root.path().join("repo");
