@@ -643,6 +643,24 @@ fn supervisor_starts_eight_distinct_writers_within_targets() {
     });
     fs::write(gate, "release fake turns").unwrap();
     orch::supervise::stop(&f.store).unwrap();
+    let skill = axiom::engine::pstack::skill("show-me-your-work").unwrap();
+    let starts = rows(&f.home.join("codex.jsonl"))
+        .into_iter()
+        .filter(|row| row["method"] == "thread/start")
+        .collect::<Vec<_>>();
+    assert_eq!(
+        starts.len(),
+        8,
+        "each active writer must have its own model thread"
+    );
+    assert!(
+        starts
+            .iter()
+            .all(|row| row["params"]["developerInstructions"]
+                .as_str()
+                .is_some_and(|value| value.contains(skill.trim()))),
+        "the production runner must pass the selected skill through developer instructions"
+    );
     assert!(
         turns.is_some_and(|turns| turns.len() == 8),
         "all eight fake Codex turns must start within 60 seconds before any is released: {}",
@@ -707,7 +725,7 @@ fn deferred_race_has_a_named_refusal_and_cannot_register() {
     let f = Fixture::new();
     f.map(&block("m", "src/", "none", "echo accepted"));
     let path = f.store.join("race.md");
-    fs::write(&path, "GOAL race\nSCOPE src/lib.rs\nVERIFY echo verified\nCONTRACT preserve data\nRACE fixture\nRACE_ARM sol\n").unwrap();
+    fs::write(&path, "GOAL race\nSCOPE src/lib.rs\nVERIFY echo verified\nRACE first_pass 2\nRACE_ARM gpt-6.2-sol high\nRACE_ARM gpt-6.2-astra high\n").unwrap();
     let output = f
         .orch()
         .args(["unit", "add", "race", "--track", "m", "--brief"])
@@ -1363,7 +1381,15 @@ print(json.dumps({"type":"result","subtype":"success","is_error":False,
         open,
         Some(true),
         "a pending decision must reach the fake CLI through the real supervisor: {}",
-        f.supervisor_diagnostics()
+        format!(
+            "{}; events={:?}",
+            f.supervisor_diagnostics(),
+            base::events::read_events(&f.store, 0)
+                .unwrap()
+                .into_iter()
+                .filter(|row| row.data["id"] == "restart-decision")
+                .collect::<Vec<_>>()
+        )
     );
     first.0.kill().unwrap();
     first.0.wait().unwrap();
@@ -1519,5 +1545,43 @@ fn real_slop_finding_reaches_the_worker_before_verify() {
         exit.is_some_and(|status| status.success()),
         "the supervisor must stop after the lint check: {}",
         f.supervisor_diagnostics()
+    );
+}
+
+#[test]
+fn substantial_feature_map_refuses_legacy_arms_without_an_active_record() {
+    let f = Fixture::new();
+    fs::write(f.store.join("goal.json"), r#"{"playbook":"feature","wish":"Build the independent feature modules","status":"active","mode":"change"}"#).unwrap();
+    fs::write(
+        f.store.join("plan.json"),
+        r#"{"modules":["a","b"],"locations":["src/lib.rs"]}"#,
+    )
+    .unwrap();
+    fs::create_dir(f.store.join("grounding")).unwrap();
+    fs::write(
+        f.store.join("grounding/how.md"),
+        "The existing boundary is in src/lib.rs",
+    )
+    .unwrap();
+    assert!(
+        axiom::playbook::check_step(&f.store, "architect").is_ok(),
+        "valid grounding must reach the feature map gate"
+    );
+    let missing = axiom::playbook::check_step(&f.store, "map");
+    assert!(
+        matches!(&missing, Err(error) if error.kind.contains("arms") || error.kind.contains("arena")),
+        "a multi-module feature must refuse an absent engine arena record: {missing:?}"
+    );
+    for name in ["a.md", "b.md", "synthesis.md"] {
+        fs::write(f.store.join(name), "independent design artifact").unwrap();
+    }
+    fs::write(f.store.join("arms.json"), json!({
+        "candidates":[{"model":"claude-a","artifact":"a.md"},{"model":"gpt-b","artifact":"b.md"}],
+        "synthesis":"synthesis.md"
+    }).to_string()).unwrap();
+    let forged = axiom::playbook::check_step(&f.store, "map");
+    assert!(
+        matches!(&forged, Err(error) if error.kind.contains("arms") || error.kind.contains("arena")),
+        "a standalone arms.json cannot substitute for the active engine arena record: {forged:?}"
     );
 }
