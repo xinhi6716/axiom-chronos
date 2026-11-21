@@ -1,4 +1,7 @@
-use super::{git, io, own_cache, required, same, scan_inner, State, Worktree};
+use super::{
+    git, io, marked_writer, own_cache, required, same, scan_inner, validation_identity, State,
+    Worktree,
+};
 use crate::base::{self, Failure, Res};
 use crate::storage::{
     preflight,
@@ -199,6 +202,22 @@ fn remove_inner(
             "not_engine_worktree",
             "discovered worktrees are audit-only",
         ));
+    }
+    if worktree.state != State::Gone {
+        let matches = if let Some(identity) = entry.meta["validation_checkout_id"].as_str() {
+            validation_identity(path)?.as_deref() == Some(identity)
+        } else if entry.meta["writer_lock"].is_string() {
+            let (direct, reference, _) = git(path, ["symbolic-ref", "--quiet", "HEAD"])?;
+            direct && marked_writer(path, &reference)?
+        } else {
+            true
+        };
+        if !matches {
+            return Err(Failure::new(
+                "not_engine_worktree",
+                "the checkout no longer matches its engine registration",
+            ));
+        }
     }
     let caches = worktree.build_caches.clone();
     if !confirmed {

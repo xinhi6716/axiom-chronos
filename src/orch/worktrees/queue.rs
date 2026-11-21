@@ -580,7 +580,7 @@ fn remove_checkout(
     let (registered, mut owned) = worktree_lock(repo, path, identity)?;
     if exists && owned {
         owned = worktree::common_dir(path)?.as_ref() == Some(&ctx.common)
-            && checkout_marker(path)?.as_deref() == identity;
+            && worktree::validation_identity(path)?.as_deref() == identity;
     }
     if !owned && (exists || registered) {
         storage.set_meta(

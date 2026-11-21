@@ -132,6 +132,38 @@ pub fn is_linked_worktree(path: &Path) -> Res<bool> {
     let dir = resolve(path, &required(path, ["rev-parse", "--git-dir"])?);
     Ok(!same(&dir, &common))
 }
+
+fn admin_file(path: &Path, name: &str) -> Res<PathBuf> {
+    let admin = required(path, ["rev-parse", "--absolute-git-dir"])?;
+    Ok(resolve(path, &admin).join(name))
+}
+
+pub(crate) fn mark_writer(path: &Path, branch_ref: &str) -> Res<()> {
+    let mut marker = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(admin_file(path, "axiom-writer")?)
+        .map_err(io)?;
+    marker.write_all(branch_ref.as_bytes()).map_err(io)?;
+    marker.sync_data().map_err(io)
+}
+
+pub(crate) fn marked_writer(path: &Path, branch_ref: &str) -> Res<bool> {
+    match fs::read(admin_file(path, "axiom-writer")?) {
+        Ok(marker) => Ok(marker == branch_ref.as_bytes()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(io(err)),
+    }
+}
+
+pub(crate) fn validation_identity(path: &Path) -> Res<Option<String>> {
+    match fs::read_to_string(admin_file(path, "locked")?) {
+        Ok(marker) => Ok(Some(marker.trim_end().to_owned())),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(io(err)),
+    }
+}
+
 fn root(path: &Path) -> Res<PathBuf> {
     Ok(resolve(
         path,

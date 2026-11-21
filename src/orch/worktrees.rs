@@ -79,15 +79,6 @@ fn worktree_lock(repo: &Path, path: &Path, identity: Option<&str>) -> Res<(bool,
     Ok((true, matches && entries.next().is_none()))
 }
 
-fn checkout_marker(path: &Path) -> Res<Option<String>> {
-    let dir = git(path, &["rev-parse", "--absolute-git-dir"])?;
-    match fs::read_to_string(Path::new(&dir).join("locked")) {
-        Ok(marker) => Ok(Some(marker.trim_end().to_owned())),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(io(error)),
-    }
-}
-
 fn commit(repo: &Path, reference: &str) -> Res<String> {
     git(
         repo,
@@ -532,11 +523,8 @@ fn writer_impl(
                 &[&integration],
             )?;
         }
-    } else if !existing
-        .is_some_and(|e| e.state == EntryState::Present && e.meta["engine_created"] == true)
-        || worktree::common_dir(&path)?.as_ref() != Some(&ctx.common)
-        || git(&path, &["symbolic-ref", "HEAD"])? != branch_ref
-    {
+        worktree::mark_writer(&path, &branch_ref)?;
+    } else if !owned(&ctx, &storage, &path, unit)? {
         return Err(Failure::new(
             "ownership_conflict",
             "writer path is not the engine's checkout",
@@ -642,11 +630,12 @@ fn current_attempt(store: &Path, unit: &str) -> Res<Option<String>> {
 }
 
 fn owned(ctx: &Context, storage: &Ledger, path: &Path, unit: &str) -> Res<bool> {
-    Ok(storage
-        .get(path)?
-        .is_some_and(|e| e.owner == ctx.owner && e.meta["engine_created"] == true)
-        && worktree::common_dir(path)?.as_ref() == Some(&ctx.common)
-        && git(path, &["symbolic-ref", "HEAD"])? == format!("refs/heads/{}", ctx.branch(unit)))
+    let branch_ref = format!("refs/heads/{}", ctx.branch(unit));
+    Ok(storage.get(path)?.is_some_and(|e| {
+        e.state == EntryState::Present && e.owner == ctx.owner && e.meta["engine_created"] == true
+    }) && worktree::common_dir(path)?.as_ref() == Some(&ctx.common)
+        && git(path, &["symbolic-ref", "HEAD"])? == branch_ref
+        && worktree::marked_writer(path, &branch_ref)?)
 }
 
 pub fn settle_writer(
