@@ -217,6 +217,11 @@ pub(super) fn dispatch(
             let attempt = orch::current_attempt(store, unit)?.ok_or_else(|| {
                 Failure::new("missing_attempt", format!("no review attempt for {unit}"))
             })?;
+            let expected = t.detail["review_attempt"].as_str()
+                .or_else(|| t.detail["attempt"].as_str());
+            if expected != Some(attempt.as_str()) {
+                return Err(Failure::new("stale_review", format!("review ticket no longer matches attempt {attempt} for {unit}")));
+            }
             let journal = state::load(store)?;
             let brief = orch::unit_brief(store, unit)?;
             let rows = orch::evidence(store, unit)?;

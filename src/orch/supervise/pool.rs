@@ -482,12 +482,13 @@ fn accept_verified(
                     }
                     base::require_slug("review unit", &review_unit)?;
                     let id = format!("review/{}/{review_unit}", lease.attempt_id);
+                    let review_attempt = orch::current_attempt(store, &review_unit)?;
                     orch::events::append_event(
                         store,
                         "review_pending",
                         Some(&writer.module),
                         Some(&review_unit),
-                        json!({"id":id,"role":"reviewer","attempt":lease.attempt_id}),
+                        json!({"id":id,"role":"reviewer","attempt":lease.attempt_id,"review_attempt":review_attempt}),
                     )?;
                 }
                 Ok(())
