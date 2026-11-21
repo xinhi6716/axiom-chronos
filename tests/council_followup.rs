@@ -363,6 +363,10 @@ print(json.dumps(reply) + "\nAXIOM_CURL_STATUS:200", end="")
         let saved = fs::read_to_string(cwd.join("council.json")).unwrap();
         assert!(!saved.contains("fixture-only-gemini-key"));
         let saved: serde_json::Value = serde_json::from_str(&saved).unwrap();
+        let stored_schema = fs::read(common::repo_root().join("engine/research/council.schema.json")).unwrap();
+        let stored_schema = serde_json::from_slice(&stored_schema).unwrap();
+        let validated = axiom::base::schema::validate(&stored_schema, &saved);
+        assert!(validated.is_ok(), "the published council schema must accept its measured and unknown receipts: {validated:?}");
         let argon = saved["rounds"].as_array().unwrap().iter()
             .flat_map(|round| round["turns"].as_array().unwrap())
             .find(|turn| turn["member"] == "argon").unwrap();
@@ -474,6 +478,35 @@ print("AXIOM_CURL_STATUS:200", end="")
     let state = axiom::research_program::state::load(&store).unwrap().unwrap();
     assert!(state.stages[0].detail.as_deref().is_some_and(|detail| detail.contains("missing.txt")),
         "the failed evidence path must be recorded: {:?}", state.stages[0]);
+}
+
+#[test]
+fn program_imports_and_reopens_nullable_council_receipts() {
+    use axiom::research_program::{self, budget};
+    use serde_json::Value;
+    let temp = common::temp();
+    let store = temp.path();
+    let result = store.join("council.json");
+    let unknown = |member: &str| json!({"member":member,"model":"gemini-4-neon-xhigh","input_tokens":null,
+        "cached_input_tokens":null,"uncached_input_tokens":null,"output_tokens":null,"usd":null,
+        "unpriced_tokens":null,"usage_unknown":true});
+    let data = json!({"key":"request","rounds":[{"phase":"B","n":1,
+        "turns":[unknown("argon"),unknown("astra")]}]});
+    fs::write(&result, data.to_string()).unwrap();
+    for _ in 0..2 {
+        let imported = budget::record_council(store, &result, "program");
+        assert!(imported.is_ok(), "the research program must import unknown council usage: {imported:?}");
+    }
+    let saved = fs::read(research_program::program_dir(store).join("budget.json")).unwrap();
+    let saved: Value = serde_json::from_slice(&saved).unwrap();
+    assert_eq!(saved["receipts"].as_array().unwrap().len(), 2, "reopen and replay must not duplicate turns");
+    for receipt in saved["receipts"].as_array().unwrap() {
+        assert_eq!(receipt["unpriced_tokens"], Value::Null, "reopening must preserve each unknown receipt");
+        assert_eq!(saved["spent"][receipt["member"].as_str().unwrap()]["unpriced_tokens"], Value::Null);
+    }
+    let events = axiom::orch::events::read_events(store, 0).unwrap();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].data["unpriced_tokens"], Value::Null, "the role ledger must keep unknown usage");
 }
 
 mod research_regressions {
