@@ -95,7 +95,7 @@ impl Members {
         };
         let pass = |i: usize, model| reply(serde_json::from_str(PASSES[i]).unwrap(), model);
         Self {
-            astra: fake("astra", vec![pass(0, "gpt-6-astra")]),
+            astra: fake("astra", vec![pass(0, "gpt-6.2-astra")]),
             fable: fake("fable", vec![pass(1, FABLE_MODEL), pass(3, FABLE_MODEL)]),
             gemini: fake("gemini", vec![pass(2, HYDROGEN_XHIGH)]),
             reviewer: fake(

@@ -74,7 +74,7 @@ fn reply(pass: usize) -> MemberReply {
             match pass {
                 2 | 4 => FABLE_MODEL,
                 3 => HYDROGEN_XHIGH,
-                _ => "gpt-6-astra",
+                _ => "gpt-6.2-astra",
             }
             .into(),
         ),

@@ -5,7 +5,7 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use std::{fs, path::Path};
 
-pub const DEFAULT_ASTRA_MODEL: &str = "gpt-6-astra";
+pub use crate::base::models::ASTRA as DEFAULT_ASTRA_MODEL;
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct PassModels {

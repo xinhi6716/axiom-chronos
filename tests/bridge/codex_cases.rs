@@ -731,10 +731,10 @@ fn brief_risk_selects_model_and_effort() {
         json!({"project":"demo","unit":"plain","cwd":repo,"role":"terra"}),
     );
     assert_eq!(r["state"], "built", "{r}");
-    assert_eq!(r["model"], "gpt-6.10-terra", "{r}");
-    assert_eq!(logged(&log, "thread/start")[0]["model"], "gpt-6.10-terra");
+    assert_eq!(r["model"], "gpt-6.2-sol", "{r}");
+    assert_eq!(logged(&log, "thread/start")[0]["model"], "gpt-6.2-sol");
     let turn = &logged(&log, "turn/start")[0];
-    assert_eq!(turn["effort"], "medium", "{turn}");
+    assert_eq!(turn["effort"], "high", "{turn}");
     assert_eq!(turn["input"][0]["text"], PLAIN);
 }
 
@@ -822,8 +822,8 @@ fn bad_brief_settings_are_refused_before_any_turn() {
     for (index, (unit, model, effort)) in [
         ("xhigh", "gpt-6.10-terra", Some("xhigh")),
         ("max", "gpt-6.10-terra", Some("max")),
-        ("sol", "gpt-6-sol", Some("high")),
-        ("astra", "gpt-6-astra", Some("xhigh")),
+        ("sol", "gpt-6.2-sol", Some("high")),
+        ("astra", "gpt-6.2-astra", Some("xhigh")),
     ]
     .into_iter()
     .enumerate()
@@ -888,7 +888,7 @@ fn tier_the_account_does_not_list_fails_without_fallback() {
     );
     let log = temp.path().join("codex.log");
     let wrapper = temp.path().join("no_sol.py");
-    fs::write(&wrapper, "import os,sys\nos.environ['FAKE_CODEX_LOG']=sys.argv[1]\np=sys.argv[2]\ns=open(p,encoding='utf8').read()\ntarget=\"{'id': 'gpt-6-sol'}, \"\nassert target in s\ns=s.replace(target, '')\nexec(compile(s,p,'exec'))\n").unwrap();
+    fs::write(&wrapper, "import os,runpy,sys\nos.environ['FAKE_CODEX_LOG']=sys.argv[1]\nos.environ['FAKE_CODEX_MODELS']='gpt-6.2-astra,gpt-6.10-terra'\nsys.argv=sys.argv[2:]\nrunpy.run_path(sys.argv[0],run_name='__main__')\n").unwrap();
     let b = Bridge::new(Config {
         data_home: Some(temp.path().into()),
         codex: Ok(vec![

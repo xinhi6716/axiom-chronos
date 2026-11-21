@@ -57,10 +57,15 @@ pub fn for_attempt(
             .into_iter()
             .find(|u| u.id == unit)
             .map(|u| u.track);
-        let map = std::fs::read_to_string(store.join("modules.md")).unwrap_or_default();
-        parse_map(&map)
-            .ok()
-            .and_then(|m| {
+        let path = store.join("modules.md");
+        let map = match std::fs::read_to_string(&path) {
+            Ok(text) => Some(parse_map(&text).map_err(|e| Failure::new("invalid_argument", e))?),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => {
+                return Err(Failure::new("io", format!("read {}: {error}", path.display())));
+            }
+        };
+        map.and_then(|m| {
                 m.modules
                     .into_iter()
                     .find(|m| Some(&m.id) == track.as_ref())

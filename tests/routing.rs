@@ -64,7 +64,7 @@ impl RunFixture {
         .unwrap();
         let log = temp.path().join("codex.log");
         let wrapper = temp.path().join("fake.py");
-        fs::write(&wrapper, "import os,runpy,sys\nos.environ['FAKE_CODEX_LOG']=sys.argv[1]\nos.environ['FAKE_CODEX_MODELS']='gpt-6.1-sol,gpt-6-astra,gpt-6-terra,gpt-6-luna'\nsys.argv=sys.argv[2:]\nrunpy.run_path(sys.argv[0],run_name='__main__')\n").unwrap();
+        fs::write(&wrapper, "import os,runpy,sys\nos.environ['FAKE_CODEX_LOG']=sys.argv[1]\nos.environ['FAKE_CODEX_MODELS']='gpt-6.2-sol,gpt-6.2-astra,gpt-6-terra,gpt-6-luna'\nsys.argv=sys.argv[2:]\nrunpy.run_path(sys.argv[0],run_name='__main__')\n").unwrap();
         if !route.is_empty() {
             let hook = format!(
                 r#"
@@ -138,21 +138,24 @@ fn check_run(route: &str, settings: &str, model: &str, effort: Option<&str>, rul
     let f = RunFixture::new(route, settings);
     let result = f.run("terra");
     assert_eq!(result["status"], "completed", "{result}");
-    assert_eq!(f.params("thread/start")["model"], model);
+    assert_eq!(f.params("thread/start")["model"], model, "worker launch model");
     assert_eq!(
         f.params("turn/start")
             .get("effort")
             .and_then(|v| v.as_str()),
-        effort
+        effort,
+        "worker launch effort"
     );
-    assert_eq!(read_snapshot(&f.store, "u1").unwrap().unwrap().rule, rule);
+    let snapshot = read_snapshot(&f.store, "u1").unwrap().unwrap();
+    assert_eq!(snapshot.rule, rule);
+    assert_eq!(snapshot.model, model, "recorded worker model");
 }
 #[test]
 fn map_unit_line_applied() {
     check_run(
         "ROUTING\n  default sol/high standard reason\n  u1 sol/xhigh parser reason",
         "",
-        "gpt-6.1-sol",
+        "gpt-6.2-sol",
         Some("xhigh"),
         Rule::MapUnit,
     );
@@ -162,7 +165,7 @@ fn map_default_line_applied() {
     check_run(
         "ROUTING\n  default sol/high standard reason",
         "",
-        "gpt-6.1-sol",
+        "gpt-6.2-sol",
         Some("high"),
         Rule::MapDefault,
     );
@@ -172,19 +175,39 @@ fn brief_tier_effort_applied() {
     check_run(
         "",
         "TIER sol\nEFFORT xhigh",
-        "gpt-6.1-sol",
+        "gpt-6.2-sol",
         Some("xhigh"),
         Rule::Brief,
     );
 }
 #[test]
-fn brief_risk_routes_by_rubric() {
+fn worker_route_comes_from_engineer_role_for_trivial_risk() {
     check_run(
         "",
         "RISK trivial",
+        "gpt-6.2-sol",
+        Some("high"),
+        Rule::RiskRubric,
+    );
+}
+#[test]
+fn worker_route_comes_from_engineer_role_for_novel_risk() {
+    check_run(
+        "",
+        "RISK novel",
+        "gpt-6.2-sol",
+        Some("xhigh"),
+        Rule::RiskRubric,
+    );
+}
+#[test]
+fn explicit_terra_route_is_honoured() {
+    check_run(
+        "",
+        "TIER terra\nEFFORT medium\nRISK trivial",
         "gpt-6-terra",
         Some("medium"),
-        Rule::RiskRubric,
+        Rule::Brief,
     );
 }
 #[test]
@@ -192,7 +215,7 @@ fn astra_tier_applied() {
     check_run(
         "ROUTING\n  default sol/high standard reason\n  u1 astra/xhigh novel reason",
         "",
-        "gpt-6-astra",
+        "gpt-6.2-astra",
         Some("xhigh"),
         Rule::MapUnit,
     );
@@ -246,8 +269,8 @@ fn routing_receipt_written() {
     assert_eq!(r.tier.as_deref(), Some("sol"));
     assert_eq!(r.effort.as_deref(), Some("xhigh"));
     assert_eq!(r.risk.as_deref(), Some("parser"));
-    assert_eq!(r.model_assigned, "gpt-6.1-sol");
-    assert_eq!(r.model_used.as_deref(), Some("gpt-6.1-sol"));
+    assert_eq!(r.model_assigned, "gpt-6.2-sol");
+    assert_eq!(r.model_used.as_deref(), Some("gpt-6.2-sol"));
     assert_eq!(r.rule, "map_default");
     resume();
     let next = f.run("terra");
@@ -261,7 +284,7 @@ fn sol_role_needs_no_failed_fulltest() {
     let f = RunFixture::new("", "RISK standard");
     let result = f.run("sol");
     assert_eq!(result["status"], "completed", "{result}");
-    assert_eq!(f.params("thread/start")["model"], "gpt-6.1-sol");
+    assert_eq!(f.params("thread/start")["model"], "gpt-6.2-sol");
 }
 #[test]
 fn luna_brief_rejected() {
@@ -343,11 +366,63 @@ fn no_model_no_fallback() {
     assert!(!snapshot_path(d.path(), "u1").exists());
 }
 #[test]
-fn snapshot_reused_for_same_attempt() {
+fn unreadable_module_map_refuses_routing() {
     let d = attempt_store("default sol/high standard reason");
-    let models = d.path().join("models");
-    let wrapper = d.path().join("server.py");
-    std::fs::write(&models, "gpt-6.1-sol").unwrap();
+    let path = d.path().join("modules.md");
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    assert_unusable_module_map(d.path(), "io");
+}
+#[test]
+fn malformed_module_map_refuses_routing() {
+    let d = attempt_store("default sol/high standard reason");
+    std::fs::write(d.path().join("modules.md"), "## m\nPURPOSE broken\n").unwrap();
+    assert_unusable_module_map(d.path(), "invalid_argument");
+}
+fn assert_unusable_module_map(store: &std::path::Path, kind: &str) {
+    let server = axiom::codex::rpc::AppServer::new(vec![]);
+    let b = parse_brief(&brief("RISK trivial")).unwrap();
+    let result = for_attempt(&server, None, store, "u1", "a", "sol", &b, Some("owner-model"));
+    assert_eq!(
+        result.as_ref().err().map(|error| error.kind.as_str()),
+        Some(kind),
+        "unusable module map must refuse worker routing: {result:?}"
+    );
+    assert!(!snapshot_path(store, "u1").exists());
+}
+#[test]
+fn tier_only_map_and_brief_routes_require_current_default_model() {
+    for (tier, legacy, current, newer) in [
+        ("sol", "gpt-6.1-sol", "gpt-6.2-sol", "gpt-6.3-sol"),
+        ("astra", "gpt-6-astra", "gpt-6.2-astra", "gpt-6.3-astra"),
+    ] {
+        for from_map in [true, false] {
+            let d = if from_map {
+                attempt_store(&format!("default {tier}/high standard reason"))
+            } else {
+                let d = attempt_store("default sol/high standard reason");
+                std::fs::write(d.path().join("modules.md"), module("m", "")).unwrap();
+                d
+            };
+            let (server, catalog) = route_catalog(d.path(), legacy);
+            let settings = if from_map { String::new() } else { format!("TIER {tier}\nEFFORT high") };
+            let b = parse_brief(&brief(&settings)).unwrap();
+            let route = for_attempt(&server, None, d.path(), "u1", "a", "sol", &b, None);
+            assert_eq!(route.as_ref().err().map(|err| err.kind.as_str()), Some("model_not_found"),
+                "{tier}, map={from_map}: a tier without an ID must refuse a legacy-only catalog: {route:?}");
+            assert!(!snapshot_path(d.path(), "u1").exists());
+            server.close();
+            std::fs::write(catalog, format!("{legacy},{current},{newer}")).unwrap();
+            let route = for_attempt(&server, None, d.path(), "u1", "a", "sol", &b, None).unwrap();
+            assert_eq!(route.model, current, "{tier}, map={from_map}: use the shared default");
+        }
+    }
+}
+
+fn route_catalog(store: &std::path::Path, catalog: &str) -> (axiom::codex::AppServer, std::path::PathBuf) {
+    let models = store.join("models");
+    let wrapper = store.join("server.py");
+    std::fs::write(&models, catalog).unwrap();
     std::fs::write(&wrapper, "import os,runpy,sys\nos.environ['FAKE_CODEX_MODELS']=open(sys.argv[1]).read()\nsys.argv=sys.argv[2:]\nrunpy.run_path(sys.argv[0],run_name='__main__')\n").unwrap();
     let server = axiom::codex::rpc::AppServer::new(vec![
         common::python(),
@@ -358,12 +433,20 @@ fn snapshot_reused_for_same_attempt() {
             .to_string_lossy()
             .into_owned(),
     ]);
-    let b = parse_brief(&brief("")).unwrap();
-    let s = for_attempt(&server, None, d.path(), "u1", "a", "terra", &b, None).unwrap();
-    assert_eq!(s.model, "gpt-6.1-sol");
+    (server, models)
+}
+
+#[test]
+fn snapshot_reused_for_same_attempt() {
+    let d = attempt_store("default sol/high standard reason");
+    std::fs::write(d.path().join("modules.md"), module("m", "")).unwrap();
+    let (server, _) = route_catalog(d.path(), "gpt-6.2-sol");
+    let explicit = parse_brief(&brief("EFFORT high")).unwrap();
+    let s = for_attempt(&server, None, d.path(), "u1", "a", "terra", &explicit, Some("gpt-6.1-sol")).unwrap();
+    assert_eq!(s.model, "gpt-6.1-sol", "preserve an explicitly selected legacy ID");
     let before = std::fs::read(snapshot_path(d.path(), "u1")).unwrap();
-    server.close();
-    std::fs::write(&models, "gpt-6.2-sol").unwrap();
+    std::fs::write(d.path().join("modules.md"), module("m", &routed("default sol/high standard reason"))).unwrap();
+    let b = parse_brief(&brief("")).unwrap();
     assert_eq!(
         for_attempt(&server, None, d.path(), "u1", "a", "terra", &b, None).unwrap(),
         s
@@ -898,7 +981,7 @@ fn brief_luna_is_below_worker_floor() {
 #[test]
 fn rubric_table_and_floor() {
     for (risk, tier, effort, name) in [
-        (Risk::Trivial, Tier::Terra, Effort::Medium, "trivial"),
+        (Risk::Trivial, Tier::Sol, Effort::High, "trivial"),
         (Risk::Standard, Tier::Sol, Effort::High, "standard"),
         (
             Risk::StateMachine,
@@ -918,12 +1001,13 @@ fn rubric_table_and_floor() {
             Effort::Xhigh,
             "prior_failure",
         ),
-        (Risk::Novel, Tier::Astra, Effort::Xhigh, "novel"),
+        (Risk::Novel, Tier::Sol, Effort::Xhigh, "novel"),
     ] {
         let r = rubric(risk);
         assert_eq!(
             (r.tier, r.effort, r.risk, r.reason.as_str()),
-            (tier, effort, Some(risk), format!("rubric {name}").as_str())
+            (tier, effort, Some(risk), format!("rubric {name}").as_str()),
+            "default route for {name}"
         );
         check_rubric(&r).unwrap();
     }
@@ -1028,14 +1112,14 @@ fn brief_and_risk_take_precedence_over_explicit_model() {
         (
             "b",
             "RISK trivial",
-            Tier::Terra,
-            Effort::Medium,
+            Tier::Sol,
+            Effort::High,
             Rule::RiskRubric,
         ),
         (
             "c",
             "RISK novel\nTIER sol",
-            Tier::Astra,
+            Tier::Sol,
             Effort::Xhigh,
             Rule::RiskRubric,
         ),
@@ -1084,7 +1168,7 @@ fn fix_snapshot_preserves_plan_exception_rule() {
         "invalid_argument"
     );
     let wrapper = d.path().join("server.py");
-    std::fs::write(&wrapper, "import os,runpy,sys\nos.environ['FAKE_CODEX_MODELS']='gpt-6.1-sol'\nsys.argv=sys.argv[1:]\nrunpy.run_path(sys.argv[0],run_name='__main__')\n").unwrap();
+    std::fs::write(&wrapper, "import os,runpy,sys\nos.environ['FAKE_CODEX_MODELS']='gpt-6.2-sol'\nsys.argv=sys.argv[1:]\nrunpy.run_path(sys.argv[0],run_name='__main__')\n").unwrap();
     let server = axiom::codex::rpc::AppServer::new(vec![
         common::python(),
         wrapper.to_string_lossy().into_owned(),

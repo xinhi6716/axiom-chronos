@@ -103,7 +103,7 @@ def item(thread_id, turn_id, payload):
 def complete(thread_id, turn_id, status='completed', error=None):
     log_record('fake/complete', {'threadId': thread_id, 'turnId': turn_id, 'status': status})
     turn = {'id': turn_id, 'status': status, 'error': error, 'items': []}
-    if not os.getenv('FAKE_NO_USAGE') and (thread_id, turn_id) in turn_texts:
+    if not os.getenv('FAKE_NO_USAGE') and not option('usage') and (thread_id, turn_id) in turn_texts:
         length = len(turn_texts[(thread_id, turn_id)])
         turn['usage'] = {'inputTokens': max(1, length), 'outputTokens': max(1, (length + 1) // 2)}
     send({'method': 'turn/completed', 'params': {'threadId': thread_id, 'turn': turn}})
@@ -155,7 +155,7 @@ for line in sys.stdin:
             ids = [model.strip() for model in os.environ['FAKE_CODEX_MODELS'].split(',') if model.strip()]
             send({'id': message['id'], 'result': {'data': [{'id': model} for model in ids]}})
         elif params.get('cursor'):
-            send({'id': message['id'], 'result': {'data': [{'id': 'gpt-6.10-terra'}, {'id': 'gpt-6-astra'}, {'id': 'gpt-6-sol'}, {'id': 'gpt-6-terra-lite'}]}})
+            send({'id': message['id'], 'result': {'data': [{'id': 'gpt-6.10-terra'}, {'id': 'gpt-6.2-astra'}, {'id': 'gpt-6.2-sol'}, {'id': 'gpt-6-terra-lite'}]}})
         else:
             send({'id': message['id'], 'result': {'data': [{'id': 'gpt-6-luna', 'isDefault': True}, {'id': 'gpt-5.6-terra'}, {'model': 'gpt-6.9-terra'}], 'nextCursor': 'page-2'}})
     elif method == 'plugin/installed':
@@ -383,7 +383,10 @@ for line in sys.stdin:
             item(thread_id, turn_id, {'type': 'fileChange', 'id': 'f', 'status': 'completed',
                                       'changes': [{'path': path, 'kind': {'type': 'add'}, 'diff': ''} for path in paths]})
             usage = {'inputTokens': 1200, 'cachedInputTokens': 800, 'outputTokens': 40, 'reasoningOutputTokens': 10, 'totalTokens': 1240, 'cacheWriteInputTokens': 0}
-            send({'method': 'thread/tokenUsage/updated', 'params': {'threadId': thread_id, 'turnId': turn_id, 'tokenUsage': {'total': usage, 'last': usage}}})
+            if option('usage') != 'none':
+                if option('usage') == 'input-only':
+                    usage = {'inputTokens': 0}
+                send({'method': 'thread/tokenUsage/updated', 'params': {'threadId': thread_id, 'turnId': turn_id, 'tokenUsage': {'total': usage, 'last': usage}}})
             echo = {'model': models[thread_id], 'effort': params.get('effort'), 'brief': text, 'config': configs[thread_id],
                     'disabled_plugin_ids': params.get('disabledPluginIds'), 'thread_params': thread_params[thread_id]}
             final = json.dumps({'answer': 'ok'}) if params.get('outputSchema') else json.dumps(echo, ensure_ascii=False)

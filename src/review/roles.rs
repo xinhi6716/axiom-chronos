@@ -132,7 +132,7 @@ pub fn engine_review_with_home(
     let judge = codex.confined(Box::new(move |argv, args| {
         crate::council::sandbox_guard::launch_codex(argv, args, &scope)
     }));
-    let model = judge.resolve_model(&stage.tier)?;
+    let model = judge.resolve_default_model(&stage.tier)?;
     let report = judge.run(&RunRequest {
         model: model.clone(),
         effort: Some(stage.effort),

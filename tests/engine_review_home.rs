@@ -63,7 +63,7 @@ impl Fixture {
             .env("AXIOM_HOME", self.home.path())
             .env("AXIOM_CODEX_CMD", serde_json::to_string(&codex).unwrap())
             .env("AXIOM_CLAUDE_CMD", serde_json::to_string(&common::fake("fake_claude")).unwrap())
-            .env("FAKE_CODEX_MODELS", "gpt-6.1-sol,gpt-6-astra,gpt-6-terra")
+            .env("FAKE_CODEX_MODELS", "gpt-6.2-sol,gpt-6.2-astra,gpt-6-terra")
             .env_remove("ORCH_STORE")
             .env_remove("AXIOM_TEST_CRASH_AT")
             .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
@@ -117,7 +117,7 @@ impl Fixture {
 fn global_reviewer_setting_reaches_new_review() {
     let f = Fixture::new();
     f.global();
-    f.assert_review("gpt-6.1-sol", "high");
+    f.assert_review("gpt-6.2-sol", "high");
 }
 
 #[test]
@@ -133,7 +133,7 @@ fn absent_settings_keep_default_reviewer() {
     let f = Fixture::new();
     assert!(!f.home.path().join("settings/models.json").exists());
     assert!(policy::load(&f.store).unwrap().models.is_none());
-    f.assert_review("gpt-6-astra", "max");
+    f.assert_review("gpt-6.2-astra", "max");
 }
 
 #[test]

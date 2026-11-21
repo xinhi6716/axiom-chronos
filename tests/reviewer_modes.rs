@@ -354,9 +354,9 @@ fn requirements_and_events() {
     assert_eq!(events.len(), 3);
     assert_eq!(events[1].data["review_id"], "u#2");
     assert_eq!(events[1].data["role"], "astra-max");
-    assert_eq!(events[1].data["reviewer"], "engine-astra:gpt-6-astra");
+    assert_eq!(events[1].data["reviewer"], "engine-astra:gpt-6.2-astra");
     assert_eq!(events[1].data["family"], "openai");
-    assert_eq!(events[1].data["model"], "gpt-6-astra");
+    assert_eq!(events[1].data["model"], "gpt-6.2-astra");
     assert_eq!(events[1].data["tree"], f.tree());
     assert_eq!(events[1].data["unit"], "u");
     assert_eq!(events[1].data["pass"], true);
