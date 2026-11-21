@@ -71,7 +71,7 @@ impl Fixture {
         orch::record_stage(&self.store, "astra", "gpt-6-astra", true).unwrap();
         fs::create_dir_all(self.store.join("astra")).unwrap();
         for file in ["plan.json", "review.json", "ruling.md", "plan-final.md"] {
-            fs::write(self.store.join("astra").join(file), "ok").unwrap();
+            fs::write(self.store.join("astra").join(file), if file == "plan.json" { "{}" } else { "ok" }).unwrap();
         }
         let mut g = goal::open(
             self.temp.path(),

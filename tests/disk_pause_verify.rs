@@ -79,7 +79,7 @@ impl Fixture {
             orch::record_stage(&store, "astra", "gpt-6-astra", true).unwrap();
             fs::create_dir_all(store.join("astra")).unwrap();
             for name in ["plan.json", "review.json", "ruling.md", "plan-final.md"] {
-                fs::write(store.join("astra").join(name), "ok").unwrap();
+                fs::write(store.join("astra").join(name), if name == "plan.json" { "{}" } else { "ok" }).unwrap();
             }
         }
         let wrapper = home.join("logged_codex.py");
