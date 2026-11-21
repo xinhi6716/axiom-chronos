@@ -206,8 +206,10 @@ impl ModelProvider {
                 )
             }
             Member::Astra => {
+                let scope = base::proc::ReadScope::new(&self.context.slots_root, &self.context.cwd);
                 let server = AppServer::new(command.clone())
-                    .with_slots_home(self.context.slots_root.clone());
+                    .with_slots_home(self.context.slots_root.clone())
+                    .confined(Box::new(move |argv, args| council::sandbox_guard::launch_codex(argv, args, &scope)));
                 let report = server
                     .run(&RunRequest {
                         brief: prompt,

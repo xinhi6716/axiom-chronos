@@ -320,7 +320,7 @@ pub fn ask_agy(
     )
 }
 
-/// `ask_agy` that may also read `readable` (see `evidence_dirs`); still sandboxed in plan mode.
+/// `ask_agy` in plan mode with explicitly declared packet files.
 #[allow(clippy::too_many_arguments)]
 pub fn ask_agy_reading(
     command: &Res<Vec<String>>,
@@ -332,7 +332,7 @@ pub fn ask_agy_reading(
     timeout: Duration,
     stop: &AtomicBool,
 ) -> CrossReply {
-    let answer = ask_argon(
+    argon_reply(
         command,
         Ask {
             prompt: prompt.to_owned(),
@@ -342,9 +342,35 @@ pub fn ask_agy_reading(
             timeout,
             stop,
             raw_path: None,
+            scope: None,
         },
         schema_path,
-    );
+    )
+}
+
+pub(crate) fn ask_agy_scoped(
+    command: &Res<Vec<String>>,
+    prompt: &str,
+    scope: &base::proc::ReadScope,
+    schema: &Value,
+    schema_path: &Path,
+    timeout: Duration,
+    stop: &AtomicBool,
+) -> CrossReply {
+    argon_reply(command, Ask {
+        prompt: prompt.to_owned(),
+        cwd: &scope.cwd,
+        readable: &[],
+        schema,
+        timeout,
+        stop,
+        raw_path: None,
+        scope: Some(scope),
+    }, schema_path)
+}
+
+fn argon_reply(command: &Res<Vec<String>>, ask: Ask<'_>, schema_path: &Path) -> CrossReply {
+    let answer = ask_argon(command, ask, schema_path);
     CrossReply {
         status: answer.status,
         output: answer.output,
@@ -355,8 +381,7 @@ pub fn ask_agy_reading(
     }
 }
 // BEGIN research-program single Fable call
-/// One Fable call for a research-program stage, with read-only tools confined to `cwd` and
-/// `readable` (see `evidence_dirs`).
+/// One Fable call for a research-program stage with read-only tools and declared packet files.
 pub fn ask_fable_once(
     setup: &Setup,
     prompt: &str,
@@ -377,6 +402,7 @@ pub fn ask_fable_once(
             timeout,
             stop,
             raw_path: None,
+            scope: None,
         },
         Tools::ReadOnly,
         &mut meter,

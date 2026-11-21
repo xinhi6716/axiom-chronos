@@ -259,10 +259,14 @@ log = option('log')
     }
 
     fn program(&self, brief: &str) -> Value {
+        self.program_with_sources(brief, &[])
+    }
+
+    fn program_with_sources(&self, brief: &str, sources: &[&str]) -> Value {
         call(
             &self.bridge,
             "council",
-            &json!({"project":"demo", "action":"program", "cwd":self.repo, "brief":brief}),
+            &json!({"project":"demo", "action":"program", "cwd":self.repo, "brief":brief, "sources":sources}),
         )["structuredContent"]
             .clone()
     }
@@ -1043,9 +1047,9 @@ fn member_cannot_read_sibling_work_dir() {
     );
 
     let allowed = Fixture::new(false, false);
-    let evidence = allowed.home.join("refs/allowed.txt");
+    let evidence = allowed.repo.join("allowed.txt");
     fs::write(&evidence, "AUTHORIZED-EVIDENCE-MUST-BECOME-A-FINDING").unwrap();
-    allowed.program(&format!("READ-EVIDENCE {}\n", evidence.display()));
+    allowed.program_with_sources("READ-EVIDENCE allowed.txt\n", &["allowed.txt"]);
     for role in ["fable", "argon"] {
         let findings = read_json(
             &research_program::program_dir(&allowed.store)
@@ -1251,12 +1255,6 @@ fn astra_cross_turn_gets_read_only_evidence() {
         .filter(|e| e["method"] == "thread/start")
         .collect();
     assert!(!threads.is_empty(), "Astra cross must actually be invoked");
-    let expected = council::evidence_dirs(
-        &f.repo,
-        &f.home,
-        Some(&f.store),
-        &evidence.to_string_lossy(),
-    );
     for thread in threads {
         let params = &thread["params"];
         assert_eq!(
@@ -1275,16 +1273,20 @@ fn astra_cross_turn_gets_read_only_evidence() {
             params["sandboxPolicy"],
             params["permissions"]
         ]);
-        for dir in expected.iter().filter(|dir| **dir != f.repo) {
+        let staged = Path::new(params["cwd"].as_str().unwrap());
+        assert_ne!(staged, f.repo);
+        assert_eq!(staged.file_name(), f.repo.file_name());
+        assert!(grants_read(&access, staged, staged));
+        for dir in [f.repo.as_path(), f.home.as_path(), f.store.as_path(), evidence.parent().unwrap()] {
             assert!(
-                contains_path(&access, dir),
-                "Astra missing read-only evidence dir {}: {params}",
+                !contains_path(&access, dir),
+                "Astra received an ambient evidence root {}: {params}",
                 dir.display()
             );
         }
         assert!(
-            grants_read(&access, &evidence, &f.repo),
-            "authorized evidence must actually be readable: {params}"
+            !grants_read(&access, &evidence, staged),
+            "unlisted evidence must not be readable: {params}"
         );
         for sibling in ["fable", "argon"] {
             let program = research_program::program_dir(&f.store);
@@ -1301,7 +1303,7 @@ fn astra_cross_turn_gets_read_only_evidence() {
                     "cross cannot run in another member's work dir"
                 );
                 assert!(
-                    !grants_read(&access, &sibling, &f.repo),
+                    !grants_read(&access, &sibling, staged),
                     "sibling work dir was granted directly or through a parent: {params}"
                 );
             }

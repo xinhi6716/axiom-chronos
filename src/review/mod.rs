@@ -316,6 +316,26 @@ fn review_of(
     }
 }
 
+fn review_scope(config: &Config, repo: &Path, range: &str, files: &Files) -> Res<base::proc::ReadScope> {
+    let home = config.schema_dir.parent().unwrap_or(&config.schema_dir);
+    let mut scope = base::proc::ReadScope::new(home, repo);
+    if diff_only() {
+        return Ok(scope);
+    }
+    let tree = if let Some((_, tip)) = range.split_once("..") {
+        let tip = tip.strip_prefix('.').unwrap_or(tip);
+        let tip = if tip.is_empty() { "HEAD" } else { tip };
+        let raw = git(repo, &["rev-parse", "--verify", "--end-of-options", &format!("{tip}^{{tree}}")])?;
+        format!("tree:{}", String::from_utf8_lossy(&raw).trim())
+    } else {
+        crate::orch::snapshot(repo, &files.iter().map(|f| f.0.clone()).collect::<Vec<_>>())
+    };
+    let mut tree = crate::orch::report::verified_files(repo, &tree)?;
+    scope.tree = files.iter().filter_map(|(path, _, _)| tree.remove(path)
+        .map(|blob| (path.clone(), blob))).collect();
+    Ok(scope)
+}
+
 fn try_codex(config: &Config, repo: &Path, range: &str, files: &Files, shape: &Value, stop: &AtomicBool) -> Attempt {
     let command = match &config.codex {
         Ok(command) => command.clone(),
@@ -329,9 +349,15 @@ fn try_codex(config: &Config, repo: &Path, range: &str, files: &Files, shape: &V
         Ok(p) => p,
         Err(e) => return Attempt::Failed(e),
     };
-    let server = AppServer::new(command);
+    let scope = match review_scope(config, repo, range, files) {
+        Ok(scope) => scope,
+        Err(err) => return Attempt::Failed(err),
+    };
+    let server = AppServer::new(command).with_slots_home(scope.home.clone())
+        .confined(Box::new(move |argv, args| council::sandbox_guard::launch_codex(argv, args, &scope)));
     let model = match server.resolve_model("astra") {
         Ok(model) => model,
+        Err(e) if e.kind == "not_installed" => return Attempt::Unavailable("codex is not installed".into()),
         Err(e) => return Attempt::Failed(e),
     };
     let run = RunRequest {
@@ -344,7 +370,7 @@ fn try_codex(config: &Config, repo: &Path, range: &str, files: &Files, shape: &V
         developer_instructions: Some(if diff_only() {
             "Review only the diff you are given; it holds every changed file with its surrounding code. Do not run commands or open other files. Where a judgement needs code you cannot see, say so in a finding instead of looking.".into()
         } else {
-            "Review the diff you are given; it already holds every changed file with its surrounding code. Read other files in this repository only to confirm or rule out a specific suspected defect, and never change anything. Your budget is limited: give your verdict before you run out, reporting what you could not check.".into()
+            "Review the supplied diff. Open changed files by their relative paths when you need more context. List evidence you could not check.".into()
         }),
         timeout_s: config.codex_timeout.as_secs().max(1),
         lean: true,
@@ -410,10 +436,11 @@ fn try_agy(
     let schema_path = dir.join("verdict.schema.json");
     base::atomic_write(&schema_path, shape.to_string().as_bytes())
         .map_err(|e| format!("agy: {e}"))?;
-    let reply = council::ask_agy(
+    let scope = review_scope(config, repo, range, files).map_err(|e| e.message)?;
+    let reply = council::ask_agy_scoped(
         &config.agy,
         &p.text,
-        repo,
+        &scope,
         shape,
         &schema_path,
         config.agy_timeout,

@@ -253,6 +253,19 @@ pub(super) fn readonly(cmd: &mut Command, policy: &Policy) -> Res<Guard> {
     configure(cmd, policy)
 }
 
+pub(super) fn bind_parent(cmd: &mut Command) {
+    let parent = std::process::id() as libc::pid_t;
+    unsafe {
+        cmd.pre_exec(move || {
+            check(libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0).into())?;
+            if libc::getppid() != parent {
+                return Err(io::Error::from_raw_os_error(libc::ESRCH));
+            }
+            Ok(())
+        });
+    }
+}
+
 fn configure(cmd: &mut Command, policy: &Policy) -> Res<Guard> {
     let ruleset = ruleset(policy).map_err(|err| unavailable(format!("Landlock rules: {err}")))?;
     let scope =

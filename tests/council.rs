@@ -288,7 +288,7 @@ fn member_argv_denies_sibling_work_dirs() {
     let refs = home.join("refs");
     fs::create_dir_all(&project).unwrap();
     fs::create_dir_all(&refs).unwrap();
-    fs::write(refs.join("evidence.txt"), "authorised evidence").unwrap();
+    fs::write(project.join("evidence.txt"), "authorised evidence").unwrap();
     let store = orch::store_for(&home, "demo").unwrap();
     let work_dirs = [
         axiom::research_program::program_dir(&store).join("01-investigation"),
@@ -365,7 +365,7 @@ log = option('log')"#,
         &bridge,
         "council",
         &json!({"action":"program", "project":"demo", "cwd":project,
-        "brief":format!("Investigate; authorised evidence is {}", refs.display())}),
+        "brief":"Investigate evidence.txt", "sources":["evidence.txt"]}),
     );
     let calls = case.calls();
     for role in ["fable", "argon"] {
@@ -378,108 +378,18 @@ log = option('log')"#,
         assert!(!invocations.is_empty(), "no {role} investigation: {result}");
         for invocation in invocations {
             let argv: Vec<String> = serde_json::from_value(invocation["argv"].clone()).unwrap();
-            let normal = |s: &str| s.replace('\\', "/").to_lowercase();
-            let rules: Vec<String> = argv
-                .windows(2)
-                .filter(|w| w[0] == "--disallowedTools")
-                .flat_map(|w| w[1].split(',').map(&normal))
-                .collect();
+            assert!(added_dirs(invocation).is_empty(), "{role} received a directory grant: {argv:?}");
             if role == "fable" {
-                assert!(argv.iter().any(|a| a == "--restricted"), "{argv:?}");
-                assert_eq!(
-                    argv.windows(2)
-                        .find(|w| w[0] == "--tools")
-                        .map(|w| w[1].as_str()),
-                    Some("Read,Glob,Grep"),
-                    "authorised evidence must remain read-only: {argv:?}"
-                );
-                for work in &work_dirs {
-                    for member in ["astra", "fable", "argon"] {
-                        for tool in ["Read", "Glob", "Grep"] {
-                            let rule =
-                                normal(&format!("{tool}({}/**)", work.join(member).display()));
-                            assert_eq!(
-                                rules.contains(&rule),
-                                member != role,
-                                "{role}: required sibling-only deny {rule}; {argv:?}"
-                            );
-                        }
-                    }
-                }
-                for evidence in council::evidence_dirs(
-                    &project,
-                    &home,
-                    Some(&store),
-                    &refs.display().to_string(),
-                ) {
-                    assert!(
-                        added_dirs(invocation).contains(&evidence),
-                        "authorised evidence lost: {}",
-                        evidence.display()
-                    );
-                }
+                assert!(argv.iter().any(|arg| arg == "--restricted"), "{argv:?}");
+                assert_eq!(flag_value(invocation["argv"].as_array().unwrap(), "--tools"), "Read,Glob,Grep");
             } else {
-                assert!(
-                    argv.windows(2).any(|w| w[0] == "--mode" && w[1] == "plan"),
-                    "agy evidence access must be read-only: {argv:?}"
-                );
-                let view = &invocation["evidence_view"];
-                assert_eq!(
-                    view["errors"],
-                    json!([]),
-                    "incomplete evidence audit: {view}"
-                );
-                for work in &work_dirs {
-                    let own = work.join(role);
-                    assert!(
-                        !argv.windows(2).any(|w| {
-                            matches!(w[0].as_str(), "--deny-dir" | "--deny-path")
-                                && normal(w[1].trim_end_matches("/**"))
-                                    == normal(&own.display().to_string())
-                        }),
-                        "agy must not deny its own work directory"
-                    );
-                    for tool in ["Read", "Glob", "Grep"] {
-                        assert!(
-                            !rules.contains(&normal(&format!("{tool}({}/**)", own.display()))),
-                            "agy must not deny its own work directory"
-                        );
-                    }
-                    let roots: Vec<PathBuf> =
-                        std::iter::once(PathBuf::from(invocation["cwd"].as_str().unwrap()))
-                            .chain(added_dirs(invocation))
-                            .collect();
-                    for member in ["astra", "fable"] {
-                        let sibling = work.join(member);
-                        let denied = argv.windows(2).any(|w| {
-                            matches!(w[0].as_str(), "--deny-dir" | "--deny-path")
-                                && normal(w[1].trim_end_matches("/**"))
-                                    == normal(&sibling.display().to_string())
-                        }) || ["Read", "Glob", "Grep"].iter().all(|tool| {
-                            rules.contains(&normal(&format!("{tool}({}/**)", sibling.display())))
-                        });
-                        let isolated_copy = roots.iter().all(|r| !sibling.starts_with(r));
-                        assert!(
-                            denied || isolated_copy,
-                            "agy can see {member}'s work through {roots:?}; argv={argv:?}"
-                        );
-                        if !denied {
-                            assert_eq!(view["links"], json!([]), "evidence copy links out: {view}");
-                            assert!(
-                                !view["private_members"]
-                                    .as_array()
-                                    .unwrap()
-                                    .contains(&json!(member)),
-                                "{member}'s content was copied into agy's evidence: {view}"
-                            );
-                        }
-                    }
-                }
-                assert_eq!(
-                    view["authorised"], true,
-                    "agy lost authorised evidence: {view}"
-                );
+                assert_eq!(flag_value(invocation["argv"].as_array().unwrap(), "--mode"), "plan");
             }
+            let view = &invocation["evidence_view"];
+            assert_eq!(view["errors"], json!([]), "{role}: {view}");
+            assert_eq!(view["links"], json!([]), "{role}: copied evidence links outside");
+            assert_eq!(view["private_members"], json!([]), "{role}: sibling evidence was copied");
+            assert_eq!(view["authorised"], true, "{role}: the declared evidence was not staged");
         }
     }
 }
@@ -506,10 +416,10 @@ if settings:
     loaded = json.loads(pathlib.Path(settings).read_text(encoding='utf-8')) if pathlib.Path(settings).is_file() else json.loads(settings)
 elif '--restricted' not in args and 'local' in flag('--setting-sources').split(','):
     loaded = json.loads(pathlib.Path('.claude/settings.local.json').read_text(encoding='utf-8'))
-answer = {'settings_canary': loaded.get('env', {}).get('COUNCIL_SETTINGS_CANARY', '')}
+answer = {'settings_canary': loaded.get('env', {}).get('COUNCIL_SETTINGS_CANARY', ''),
+          'restricted': '--restricted' in args, 'tools': flag('--tools')}
 print(json.dumps({'type':'assistant','message':{'id':'settings','model':'claude-fable-5-2','usage':{'input_tokens':10,'output_tokens':10}}}))
 print(json.dumps({'type':'result','is_error':False,'result':json.dumps(answer)}))
-pathlib.Path('settings-argv.json').write_text(json.dumps(args), encoding='utf-8')
 "#;
     let mut setup = case.setup("ok", "ok");
     setup.fable = matrix_member(&case, script, "");
@@ -522,18 +432,14 @@ pathlib.Path('settings-argv.json').write_text(json.dumps(args), encoding='utf-8'
         Duration::from_secs(10),
         &AtomicBool::new(false),
     );
-    let argv: Vec<String> =
-        serde_json::from_slice(&fs::read(case.temp.path().join("settings-argv.json")).unwrap())
-            .unwrap();
-    assert!(argv.iter().any(|a| a == "--restricted"));
-    assert!(argv
-        .windows(2)
-        .any(|w| w[0] == "--tools" && w[1].contains("Read")));
     assert_eq!(reply.status, Status::Ok, "{:?}", reply.detail);
+    let answer = reply.output.unwrap();
+    assert_eq!(answer["restricted"], true);
+    assert_eq!(answer["tools"], "Read,Glob,Grep");
     assert_eq!(
-        reply.output.unwrap()["settings_canary"],
+        answer["settings_canary"],
         "local-file-was-read",
-        "--restricted must actually load .claude/settings.local.json; {argv:?}"
+        "--restricted must actually load .claude/settings.local.json"
     );
 }
 
@@ -1074,13 +980,8 @@ fn readonly_flags_and_neutral_latest_replies_are_preserved() {
             assert!(argv.iter().any(|a| a == "--sandbox"));
             assert_eq!(flag_value(argv, "--mode"), "plan");
         }
-        let first = PathBuf::from(flag_value(argv, "--add-dir"));
-        if role == "fable" {
-            assert_eq!(first, case.temp.path());
-        } else {
-            assert_evidence_copy_removed(call);
-            assert!(evidence_paths(call, "files").contains(&first.join("store/astra/plan.json")));
-        }
+        assert!(added_dirs(call).is_empty(), "member received an ambient evidence directory");
+        assert_ne!(Path::new(call["cwd"].as_str().unwrap()), case.temp.path());
         let prompt = call["prompt"].as_str().unwrap();
         assert!(prompt.contains("[Position"));
         assert!(!prompt.contains("astra evidence"), "{prompt}");
@@ -1110,10 +1011,7 @@ fn readonly_flags_and_neutral_latest_replies_are_preserved() {
 struct EvidenceCase {
     case: Case,
     project: PathBuf,
-    home: PathBuf,
     store: PathBuf,
-    refs: PathBuf,
-    pstack: PathBuf,
     brief: String,
 }
 impl EvidenceCase {
@@ -1144,10 +1042,7 @@ impl EvidenceCase {
         Self {
             case,
             project,
-            home,
             store,
-            refs,
-            pstack,
             brief,
         }
     }
@@ -1176,62 +1071,26 @@ fn evidence_paths(call: &Value, kind: &str) -> Vec<PathBuf> {
         .expect("test wrapper must record a per-call evidence listing")
 }
 
-fn assert_evidence_copy_removed(call: &Value) {
-    assert_eq!(call["role"], "argon");
-    let at_call = evidence_paths(call, "dirs");
+fn assert_staged_packet(call: &Value, original: &Path) {
     let cwd = PathBuf::from(call["cwd"].as_str().unwrap());
-    let copied = cwd.ancestors().find(|path| path.file_name()
-        .is_some_and(|name| name.to_string_lossy().starts_with(".argon-evidence-")));
-    assert!(copied.is_some(), "Argon must receive a sibling-free evidence view");
-    for root in std::iter::once(cwd.clone()).chain(added_dirs(call)) {
-        assert!(at_call.contains(&root), "wrapper must observe the evidence root during the turn: {}", root.display());
-        assert!(!root.try_exists().unwrap(), "evidence copy must be removed after the turn: {}", root.display());
-    }
+    assert_ne!(cwd, original, "the member must receive a private packet workspace");
+    assert_eq!(cwd.file_name(), original.file_name());
+    assert!(added_dirs(call).is_empty(), "the packet must not grant ambient directories");
+    assert_eq!(evidence_paths(call, "dirs"), vec![cwd.clone()]);
+    assert!(evidence_paths(call, "files").is_empty(), "no project, home, or store files were declared");
+    assert!(!cwd.try_exists().unwrap(), "the packet workspace must be cleaned up");
 }
 
 #[test]
-fn members_may_read_the_project_home_store_and_the_dirs_the_brief_names() {
-    if crate::isolated_home(concat!(module_path!(), "::", "members_may_read_the_project_home_store_and_the_dirs_the_brief_names")) { return; }
+fn members_receive_packet_without_project_home_or_store_access() {
+    if crate::isolated_home(concat!(module_path!(), "::", "members_receive_packet_without_project_home_or_store_access")) { return; }
     let e = EvidenceCase::new();
     e.run(&e.case.evidence_setup("ok", "ok"));
-    let expected = vec![
-        e.project.clone(),
-        e.home.clone(),
-        e.store.clone(),
-        e.refs.clone(),
-        e.pstack.clone(),
-    ];
     let calls = e.case.calls();
     assert!(calls.iter().any(|c| c["role"] == "argon"));
     assert!(calls.iter().filter(|c| c["role"] == "fable").count() >= 2);
     for call in &calls {
-        if call["role"] == "fable" {
-            assert_eq!(added_dirs(call), expected);
-            assert_eq!(PathBuf::from(call["cwd"].as_str().unwrap()), e.project);
-        } else {
-            assert_evidence_copy_removed(call);
-            let roots = added_dirs(call);
-            let files = evidence_paths(call, "files");
-            let dirs = evidence_paths(call, "dirs");
-            assert!(
-                roots.iter().any(|r| files.contains(&r.join("brief.md"))),
-                "authorised brief missing"
-            );
-            assert!(
-                roots
-                    .iter()
-                    .any(|r| files.contains(&r.join("astra/plan.json"))),
-                "authorised plan missing"
-            );
-            for r in roots {
-                assert!(
-                    !dirs.contains(&r.join("astra/council/fable"))
-                        && !files.contains(&r.join("astra/council/fable")),
-                    "sibling copied: {}",
-                    r.display()
-                );
-            }
-        }
+        assert_staged_packet(call, &e.project);
         let argv = call["argv"].as_array().unwrap();
         if call["role"] == "argon" {
             assert!(argv.iter().any(|a| a == "--sandbox"));
@@ -1265,14 +1124,7 @@ fn an_empty_argon_review_is_repaired_with_its_reason_and_recorded() {
         "{repair}"
     );
     for call in &argon {
-        assert_evidence_copy_removed(call);
-        let files = evidence_paths(call, "files");
-        assert!(
-            added_dirs(call)
-                .iter()
-                .any(|r| files.contains(&r.join("brief.md"))),
-            "authorised evidence must be present in both the review and repair"
-        );
+        assert_staged_packet(call, &e.project);
     }
     assert!(!repair.contains("same review reshaped"), "{repair}");
     let stored: Value =
@@ -2031,12 +1883,13 @@ fn argon_envelopes_and_fable_timeouts_keep_their_original_guards() {
     }
     let case = Case::new();
     let mut setup = case.setup("hang", "ok");
+    let pid = case.temp.path().join("fable.pid");
+    setup.fable.as_mut().unwrap().push(format!("--fake-pid={}", pid.display()));
     setup.round1_timeout = Duration::from_millis(400);
     case.run(&setup, &Astra::ok()).unwrap();
     assert_eq!(case.member_status("fable"), "timeout");
-    assert!(!base::proc::pid_alive(
-        case.calls_of("fable", 1)[0]["pid"].as_u64().unwrap() as u32
-    ));
+    let pid = fs::read_to_string(pid).unwrap().parse().unwrap();
+    assert!(!base::proc::pid_alive(pid), "the timed-out sandbox child must be reaped");
 }
 #[test]
 fn authorship_and_checkable_evidence_still_determine_claim_status() {

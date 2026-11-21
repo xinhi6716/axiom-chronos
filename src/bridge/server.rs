@@ -55,6 +55,7 @@ pub struct Bridge {
 }
 impl Bridge {
     pub fn new(config: Config) -> Self {
+        crate::council::sandbox_guard::install_codex_launcher();
         Self {
             config,
             codex: Mutex::new(None),

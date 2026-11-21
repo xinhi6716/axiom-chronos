@@ -308,9 +308,17 @@ pub(super) fn create_directory(path: &Path, app_container: &Sid, writable: bool)
     } else {
         read
     };
-    let user = current_user()?;
     let sid = sid_text(app_container.raw())?;
-    let sddl = format!("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;{user})(A;OICI;{rights:#x};;;{sid})");
+    create_user_directory(path, &format!("(A;OICI;{rights:#x};;;{sid})"))
+}
+
+pub(in crate::sandbox) fn create_private_directory(path: &Path) -> io::Result<()> {
+    create_user_directory(path, "")
+}
+
+fn create_user_directory(path: &Path, app_access: &str) -> io::Result<()> {
+    let user = current_user()?;
+    let sddl = format!("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;{user}){app_access}");
     let descriptor = security_descriptor(&sddl)?;
     let attributes = SECURITY_ATTRIBUTES {
         nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,

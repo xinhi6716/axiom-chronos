@@ -17,6 +17,7 @@ import time
 
 sys.stdin.reconfigure(encoding='utf-8')
 sys.stdout.reconfigure(encoding='utf-8')
+sys.stderr.reconfigure(encoding='utf-8')
 
 
 def option(name, default=''):
@@ -52,6 +53,10 @@ round2 = round_n > 1 or phase == 'C'
 log = option('log')
 if log:
     keep = {k: os.environ.get(k) for k in ('AXIOM_ADVANCED_RESEARCH', 'CLAUDE_CODE_PROMPT_CACHE_TTL', 'CLAUDECODE')}
+    record = json.dumps({'role': role, 'round': round_n, 'phase': phase, 'pid': os.getpid(), 'argv': argv, 'prompt': prompt, 'env': keep, 'cwd': os.getcwd()}, ensure_ascii=False)
+    if os.getenv('AXIOM_FAKE_CONFINED'):
+        print('AXIOM_FAKE_TRANSCRIPT ' + record, file=sys.stderr, flush=True)
+if log and not os.getenv('AXIOM_FAKE_CONFINED'):
     # Two members start at once and an append is not atomic on Windows.
     deadline = time.monotonic() + 10
     while True:
@@ -64,7 +69,7 @@ if log:
             time.sleep(0.01)
     try:
         with open(log, 'a', encoding='utf-8') as f:
-            f.write(json.dumps({'role': role, 'round': round_n, 'phase': phase, 'pid': os.getpid(), 'argv': argv, 'prompt': prompt, 'env': keep, 'cwd': os.getcwd()}, ensure_ascii=False) + '\n')
+            f.write(record + '\n')
     finally:
         os.close(lock)
         os.remove(log + '.lock')
@@ -152,13 +157,18 @@ def may_read(path):
 refused = []
 evidence = re.search(r'^READ-EVIDENCE (.+?)\s*$', prompt, flags=re.M)
 if evidence:
-    if may_read(evidence[1]):
-        with open(evidence[1], encoding='utf-8') as evidence_file:
-            answer = {'answer': evidence_file.read().strip()}
-        if 'Findings schema:' in prompt:
-            answer = {'items': [{'claim': answer['answer'], 'source': evidence[1], 'confidence': 'high'}]}
+    path = evidence[1]
+    confined = os.getenv('AXIOM_FAKE_CONFINED') and (not is_fable or 'Read' in (flag('--tools') or '').split(','))
+    if confined or may_read(path):
+        try:
+            with open(path, encoding='utf-8') as evidence_file:
+                answer = {'answer': evidence_file.read().strip()}
+            if 'Findings schema:' in prompt:
+                answer = {'items': [{'claim': answer['answer'], 'source': path, 'confidence': 'high'}]}
+        except (PermissionError, FileNotFoundError):
+            refused = [path]
     else:
-        refused = [evidence[1]]
+        refused = [path]
 garbage = ('fail-third' in scenario and round_n == 3) or 'garbage' in scenario or (round2 and 'r2-garbage' in scenario)
 out_of_quota = 'quota' in scenario or (round2 and 'r2-quota' in scenario)
 

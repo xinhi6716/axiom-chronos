@@ -87,6 +87,7 @@ fn ask<'a>(call: &'a MemberCall, stop: &'a AtomicBool) -> Ask<'a> {
         timeout: Duration::from_secs(call.timeout_s),
         stop,
         raw_path: None,
+        scope: None,
     }
 }
 impl ResearchMember for PaperFable {

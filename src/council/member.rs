@@ -12,17 +12,16 @@ pub(super) use agy::{ask_agy, ask_agy_stdin, ask_argon, ask_argon_with_leaves};
 pub(super) use claude::{ask_fable, ask_fable_model};
 pub use claude::{claude_call, MemberUsage};
 
-use super::{evidence::plain_path, Status};
+use super::Status;
 use crate::{
-    base::{proc, schema, Failure, Res},
+    base::{schema, Failure, Res},
     usage::price,
 };
 use serde_json::{json, Value};
 use std::{
     collections::HashMap,
-    io::{BufRead, BufReader, Read, Write},
+    io::{BufRead, BufReader, Write},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
     sync::{
         atomic::{AtomicBool, Ordering},
         mpsc, Arc, Mutex, OnceLock,
@@ -442,7 +441,7 @@ struct Finished {
 }
 
 fn run_process(
-    mut command: Command,
+    mut launch: crate::sandbox::provider::Child,
     stdin: Option<String>,
     timeout: Duration,
     stop: &AtomicBool,
@@ -450,24 +449,8 @@ fn run_process(
     raw_path: Option<&Path>,
     on_line: &mut dyn FnMut(&[u8]) -> bool,
 ) -> std::io::Result<Finished> {
-    command
-        .stdin(if stdin.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
     let home = crate::base::data_home().map_err(std::io::Error::other)?;
-    let mut child = command.spawn().map_err(|e| {
-        std::io::Error::new(
-            e.kind(),
-            format!(
-                "spawn in {}: {e}",
-                command.get_current_dir().unwrap_or(Path::new(".")).display()
-            ),
-        )
-    })?;
+    let child = &mut launch.process;
     // Reporting failure must not abort a paid call or invent an occupancy.
     let _running = super::running::Member::start(&home, member).ok();
     if let (Some(text), Some(mut pipe)) = (stdin, child.stdin.take()) {
@@ -476,7 +459,8 @@ fn run_process(
         });
     }
     let stdout = child.stdout.take().unwrap();
-    let mut stderr_pipe = child.stderr.take().unwrap();
+    let stderr_pipe = child.stderr.take().unwrap();
+    let fixture_log = launch.fixture_log.take();
     let (tx, lines) = mpsc::channel();
     std::thread::spawn(move || {
         let mut reader = BufReader::new(stdout);
@@ -491,15 +475,21 @@ fn run_process(
     let kept = Arc::new(Mutex::new(Vec::new()));
     let sink = Arc::clone(&kept);
     let errors = std::thread::spawn(move || {
-        let mut chunk = [0u8; 4096];
-        while let Ok(n) = stderr_pipe.read(&mut chunk) {
+        let mut stderr_pipe = BufReader::new(stderr_pipe);
+        let mut line = Vec::new();
+        while let Ok(n) = stderr_pipe.read_until(b'\n', &mut line) {
             if n == 0 {
                 break;
             }
+            if fixture_log.as_ref().is_some_and(|log| log.record(String::from_utf8_lossy(&line).trim_end())) {
+                line.clear();
+                continue;
+            }
             let mut kept = sink.lock().unwrap_or_else(|e| e.into_inner());
-            kept.extend_from_slice(&chunk[..n]);
+            kept.extend_from_slice(&line);
             let excess = kept.len().saturating_sub(STDERR_KEEP);
             kept.drain(..excess);
+            line.clear();
         }
     });
     let start = Instant::now();
@@ -508,11 +498,11 @@ fn run_process(
     let mut exited_at = None;
     let end = loop {
         if stop.load(Ordering::SeqCst) {
-            proc::kill_tree(&mut child);
+            let _ = child.kill();
             break End::Stopped;
         }
         if start.elapsed() >= timeout {
-            proc::kill_tree(&mut child);
+            let _ = child.kill();
             break End::Timeout;
         }
         match lines.recv_timeout(Duration::from_millis(50)) {
@@ -525,13 +515,13 @@ fn run_process(
                         raw_file.as_mut().unwrap().write_all(&line)
                     })();
                     if let Err(e) = write {
-                        proc::kill_tree(&mut child);
+                        let _ = child.kill();
                         return Err(e);
                     }
                 }
                 stdout.extend_from_slice(&line);
                 if !on_line(&line) {
-                    proc::kill_tree(&mut child);
+                    let _ = child.kill();
                     break End::MeterBroken;
                 }
             }
@@ -550,6 +540,7 @@ fn run_process(
             },
         }
     };
+    let _ = child.wait();
     let waited = Instant::now();
     while !errors.is_finished() && waited.elapsed() < Duration::from_millis(500) {
         std::thread::sleep(Duration::from_millis(10));
@@ -561,6 +552,22 @@ fn run_process(
         stdout,
         stderr,
     })
+}
+
+fn launch_member(
+    provider: crate::sandbox::provider::Provider,
+    argv: &[String],
+    configured: usize,
+    ask: &Ask<'_>,
+    config: Option<&Path>,
+) -> Res<crate::sandbox::provider::Child> {
+    let mut scope = match ask.scope {
+        Some(scope) => scope.clone(),
+        None => crate::base::proc::ReadScope::new(&crate::base::axiom_home()?, ask.cwd),
+    };
+    scope.files.extend(ask.readable.iter().filter(|p| p.is_file()).cloned());
+    scope.files.extend(config.map(Path::to_path_buf));
+    crate::council::sandbox_guard::launch(provider, &argv[..configured], &argv[configured..], &scope)
 }
 
 fn quota(text: &str) -> bool {
@@ -614,28 +621,23 @@ fn spawn_failure(error: std::io::Error) -> Answer {
 pub(super) struct Ask<'a> {
     pub prompt: String,
     pub cwd: &'a Path,
-    /// Directories the member may read besides `cwd`; each becomes an `--add-dir`.
+    /// Individual packet inputs declared by the caller.
     pub readable: &'a [PathBuf],
     pub schema: &'a Value,
     pub timeout: Duration,
     pub stop: &'a AtomicBool,
     pub raw_path: Option<&'a Path>,
+    pub scope: Option<&'a crate::base::proc::ReadScope>,
 }
 
 /// What a Claude member may use. There is no variant that writes or runs commands.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Tools {
     None,
-    /// Read, Glob and Grep, confined by `--restricted` to `cwd` and the `--add-dir` list.
+    /// Read, Glob and Grep within the confined packet workspace.
     ReadOnly,
 }
 pub(super) const READ_ONLY_TOOLS: &str = "Read,Glob,Grep";
-
-fn add_dirs(argv: &mut Vec<String>, readable: &[PathBuf]) {
-    for dir in readable {
-        argv.extend(["--add-dir".to_owned(), plain_path(dir).to_string_lossy().into_owned()]);
-    }
-}
 
 /// The start of a reply, on one line, so a failure says what the member answered instead.
 fn excerpt(text: &str) -> String {

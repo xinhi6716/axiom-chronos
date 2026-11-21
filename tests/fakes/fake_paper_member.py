@@ -4,6 +4,8 @@ import os
 import sys
 import time
 
+sys.stderr.reconfigure(encoding='utf-8')
+
 args = sys.argv[1:]
 def flag(name, default=None):
     prefix = name + '='
@@ -25,8 +27,12 @@ else:
 
 log = flag('--fake-log')
 if log:
-    with open(log, 'a', encoding='utf-8', newline='\n') as f:
-        f.write(json.dumps({'argv': args, 'prompt': prompt, 'cwd': os.getcwd()}, ensure_ascii=False) + '\n')
+    record = json.dumps({'argv': args, 'prompt': prompt, 'cwd': os.getcwd()}, ensure_ascii=False)
+    if os.getenv('AXIOM_FAKE_CONFINED'):
+        print('AXIOM_FAKE_TRANSCRIPT ' + record, file=sys.stderr, flush=True)
+    else:
+        with open(log, 'a', encoding='utf-8', newline='\n') as f:
+            f.write(record + '\n')
 scenario = flag('--fake-scenario', 'ok')
 model = args[args.index('--model') + 1]
 if scenario == 'hang':
@@ -43,7 +49,7 @@ if scenario == 'wrong-model':
 if flag('--fake-paper-output') == '1':
     from pathlib import Path
     number = int(Path.cwd().name.split('-')[0])
-    fixture = Path(__file__).resolve().parents[1] / 'fixtures' / 'paper' / 'runner' / ('pass%d.json' % number)
+    fixture = Path(flag(f'--fake-input-paper-{number}'))
     answer = fixture.read_text(encoding='utf-8')
 else:
     answer = json.dumps({'ok': True, 'echo_len': len(prompt)}, ensure_ascii=False)

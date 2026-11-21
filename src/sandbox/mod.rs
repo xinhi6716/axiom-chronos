@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus};
 
 mod opt_out;
+pub(crate) mod provider;
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod linux;
@@ -77,6 +78,27 @@ impl Guard {
     pub fn opted_out_reason(&self) -> Option<&str> {
         self.opted_out.as_deref()
     }
+
+    pub(crate) fn staged_path(&self, path: &Path) -> PathBuf {
+        #[cfg(windows)]
+        if let Some(mapped) = self._lifetime.lock().unwrap().as_ref()
+            .and_then(|lifetime| lifetime.staged_path(path))
+        {
+            return mapped;
+        }
+        path.to_owned()
+    }
+}
+
+pub struct LaunchCommand {
+    command: Command,
+    private_runtime: Option<PathBuf>,
+}
+
+impl From<Command> for LaunchCommand {
+    fn from(command: Command) -> Self {
+        Self { command, private_runtime: None }
+    }
 }
 
 pub struct SandboxChild {
@@ -116,27 +138,42 @@ pub fn spawn(cmd: Command, policy: &Policy) -> Res<(SandboxChild, Guard)> {
 /// working directory, and standalone absolute argument or environment paths under them.
 /// Set `[sandbox] max_input_bytes` in `config.toml` to change the 256 MiB input limit.
 /// Successful waits publish output.
-pub fn spawn_in(cmd: Command, policy: &Policy, home: &Path) -> Res<(SandboxChild, Guard)> {
+pub fn spawn_in(cmd: impl Into<LaunchCommand>, policy: &Policy, home: &Path) -> Res<(SandboxChild, Guard)> {
     #[cfg(windows)]
     let support = platform::support(policy.network);
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     let support = platform::support().map(|_| ());
     #[cfg(not(any(windows, all(target_os = "linux", target_arch = "x86_64"))))]
     let support = available().map(|_| ());
-    spawn_with_probe(cmd, policy, support, home)
+    spawn_with_probe(cmd.into(), policy, support, home)
 }
 
 fn spawn_with_probe(
-    mut cmd: Command,
+    cmd: LaunchCommand,
     policy: &Policy,
     support: Result<(), String>,
     home: &Path,
 ) -> Res<(SandboxChild, Guard)> {
+    let LaunchCommand { command: mut cmd, private_runtime } = cmd;
     match support {
-        Ok(()) => platform::spawn(&mut cmd, policy, home),
+        Ok(()) => {
+            #[cfg(windows)]
+            { platform::spawn(&mut cmd, policy, home, private_runtime.as_deref()) }
+            #[cfg(not(windows))]
+            {
+                if let Some(runtime) = private_runtime {
+                    let mut write = policy.write.clone();
+                    write.push(runtime);
+                    let policy = Policy { read: policy.read.clone(), write, network: policy.network };
+                    platform::spawn(&mut cmd, &policy, home)
+                } else {
+                    platform::spawn(&mut cmd, policy, home)
+                }
+            }
+        }
         Err(reason) => {
             #[cfg(windows)]
-            platform::validate_fallback_inputs(policy, home)?;
+            platform::validate_fallback_inputs(policy, home, private_runtime.as_deref())?;
             opt_out::record(home, cmd.get_program(), &reason)?;
             let (child, mut guard) = platform::spawn_unrestricted(&mut cmd)?;
             guard.opted_out = Some(reason);
@@ -152,6 +189,10 @@ pub fn readonly(cmd: &mut Command, policy: &Policy) -> Res<Guard> {
 
 pub fn available() -> Result<String, String> {
     platform::available()
+}
+
+pub(crate) fn opt_out_enabled(home: &Path) -> Res<bool> {
+    opt_out::enabled(home).map_err(|err| Failure::new("sandbox_settings", err.to_string()))
 }
 
 fn unavailable(reason: impl Into<String>) -> Failure {
@@ -186,7 +227,7 @@ mod tests {
             .current_dir(home.path())
             .env("AXIOM_HOME", home.path());
         let failure = match spawn_with_probe(
-            command,
+            command.into(),
             &policy,
             Err("probe unavailable".into()),
             home.path(),
@@ -236,7 +277,7 @@ mod tests {
             network: false,
         };
         let reason = "fake unavailable mechanism";
-        let launch = spawn_with_probe(command(), &policy, Err(reason.into()), home.path());
+        let launch = spawn_with_probe(command().into(), &policy, Err(reason.into()), home.path());
         assert_eq!(
             launch.err().map(|err| err.kind).as_deref(),
             Some("sandbox_unavailable"),
@@ -249,7 +290,7 @@ mod tests {
         )
         .unwrap();
         let (mut child, guard) =
-            spawn_with_probe(command(), &policy, Err(reason.into()), home.path()).unwrap();
+            spawn_with_probe(command().into(), &policy, Err(reason.into()), home.path()).unwrap();
         assert_eq!(guard.opted_out_reason(), Some(reason));
         assert!(child.wait().unwrap().success());
         let mut output = String::new();

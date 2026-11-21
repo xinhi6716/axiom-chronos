@@ -24,9 +24,20 @@ impl NativeCommand {
             None => env::current_dir()?,
         };
         let remap = |value: &OsStr| {
-            staging
-                .and_then(|stage| stage.map(value))
-                .map_or_else(|| value.to_owned(), PathBuf::into_os_string)
+            let Some(stage) = staging else { return value.to_owned() };
+            if let Some(path) = stage.map(value) {
+                return path.into_os_string();
+            }
+            if let Some((key, arg)) = value.to_str().and_then(|arg| arg.split_once('='))
+                .filter(|(key, _)| key.starts_with("--") && key.len() < 64)
+            {
+                if let Some(path) = stage.map(OsStr::new(arg)) {
+                    let mut combined = OsString::from(format!("{key}="));
+                    combined.push(path);
+                    return combined;
+                }
+            }
+            value.to_owned()
         };
         let program_path = remap(path.as_os_str());
         let program = terminated(&program_path)?;

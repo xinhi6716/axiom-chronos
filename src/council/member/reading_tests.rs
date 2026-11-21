@@ -24,9 +24,8 @@ fn overflowing_provider_counts_are_unknown_in_the_turn_receipt() {
 struct Dirs {
     _root: tempfile::TempDir,
     cwd: PathBuf,
-    refs: PathBuf,
-    store: PathBuf,
     file: PathBuf,
+    outside: PathBuf,
     log: PathBuf,
     schema_path: PathBuf,
     shape: Value,
@@ -34,14 +33,11 @@ struct Dirs {
 fn dirs() -> Dirs {
     let root = tempfile::tempdir().unwrap();
     let cwd = root.path().join("project");
-    let refs = root.path().join("home").join("refs");
-    let store = root.path().join("home").join("orchestrate").join("proj");
-    for dir in [&cwd, &refs, &store] {
-        std::fs::create_dir_all(dir).unwrap();
-    }
-    let file = refs.join("brief.md");
+    std::fs::create_dir(&cwd).unwrap();
+    let file = cwd.join("brief.md");
     std::fs::write(&file, EVIDENCE).unwrap();
-    assert!(!file.starts_with(&cwd), "the evidence must lie outside cwd");
+    let outside = root.path().join("outside.md");
+    std::fs::write(&outside, EVIDENCE).unwrap();
     let shape = json!({"type":"object","required":["answer"],"properties":{"answer":{"type":"string"}}});
     let schema_path = root.path().join("schema.json");
     std::fs::write(&schema_path, shape.to_string()).unwrap();
@@ -49,9 +45,8 @@ fn dirs() -> Dirs {
         log: root.path().join("log.jsonl"),
         _root: root,
         cwd,
-        refs,
-        store,
         file,
+        outside,
         schema_path,
         shape,
     }
@@ -64,10 +59,11 @@ impl Dirs {
         ])
     }
     fn ask<'a>(&'a self, readable: &'a [PathBuf], stop: &'a AtomicBool) -> Ask<'a> {
+        let path = if readable.contains(&self.file) { Path::new("brief.md") } else { &self.outside };
         Ask {
             prompt: format!(
                 "Confirm P1 from the brief.\nREAD-EVIDENCE {}\n",
-                self.file.display()
+                path.display()
             ),
             cwd: &self.cwd,
             readable,
@@ -75,6 +71,7 @@ impl Dirs {
             timeout: Duration::from_secs(30),
             stop,
             raw_path: None,
+            scope: None,
         }
     }
     fn argv(&self) -> Vec<String> {
@@ -98,11 +95,11 @@ fn value_of<'a>(argv: &'a [String], flag: &str) -> &'a str {
 }
 
 #[test]
-fn agy_adds_each_readable_dir_stays_in_plan_mode_and_reads_outside_cwd() {
-    if crate::council::commands::isolated_home(concat!(module_path!(), "::agy_adds_each_readable_dir_stays_in_plan_mode_and_reads_outside_cwd")) { return; }
+fn agy_reads_the_declared_file_in_plan_mode() {
+    if crate::council::commands::isolated_home(concat!(module_path!(), "::agy_reads_the_declared_file_in_plan_mode")) { return; }
     let d = dirs();
     let stop = AtomicBool::new(false);
-    let readable = vec![d.cwd.clone(), d.refs.clone(), d.store.clone()];
+    let readable = [d.file.clone()];
     let answer = ask_agy(
         &d.command(""),
         d.ask(&readable, &stop),
@@ -113,7 +110,7 @@ fn agy_adds_each_readable_dir_stays_in_plan_mode_and_reads_outside_cwd() {
     assert_eq!(answer.output, Some(json!({"answer": EVIDENCE})));
     assert_eq!(answer.detail, None);
     let argv = d.argv();
-    assert_eq!(added(&argv), readable);
+    assert!(added(&argv).is_empty());
     assert!(argv.iter().any(|a| a == "--sandbox"));
     assert_eq!(value_of(&argv, "--mode"), "plan");
     assert_eq!(argv[argv.len() - 2], "--print");
@@ -125,7 +122,7 @@ fn a_prompt_too_long_for_a_command_line_goes_to_agy_on_stdin() {
     if crate::council::commands::isolated_home(concat!(module_path!(), "::a_prompt_too_long_for_a_command_line_goes_to_agy_on_stdin")) { return; }
     let d = dirs();
     let stop = AtomicBool::new(false);
-    let readable = vec![d.cwd.clone(), d.refs.clone(), d.store.clone()];
+    let readable = [d.file.clone()];
     let mut ask = d.ask(&readable, &stop);
     ask.prompt = format!(
         "{}\n{}",
@@ -141,7 +138,7 @@ fn a_prompt_too_long_for_a_command_line_goes_to_agy_on_stdin() {
     assert_eq!(value_of(&argv, "--input-format"), "stream-json");
     assert_eq!(value_of(&argv, "--output-format"), "stream-json");
     assert!(!argv.iter().any(|a| a == "--print"));
-    assert_eq!(added(&argv), readable);
+    assert!(added(&argv).is_empty());
     assert_eq!(value_of(&argv, "--mode"), "plan");
     let text = std::fs::read_to_string(&d.log).unwrap();
     let last: Value = serde_json::from_str(text.lines().last().unwrap()).unwrap();
@@ -240,11 +237,11 @@ fn the_observed_argon_envelope_is_an_empty_response_not_a_schema_error() {
 }
 
 #[test]
-fn fable_reads_outside_cwd_with_read_only_tools_confined_to_the_readable_dirs() {
-    if crate::council::commands::isolated_home(concat!(module_path!(), "::fable_reads_outside_cwd_with_read_only_tools_confined_to_the_readable_dirs")) { return; }
+fn fable_reads_the_declared_file_with_read_only_tools() {
+    if crate::council::commands::isolated_home(concat!(module_path!(), "::fable_reads_the_declared_file_with_read_only_tools")) { return; }
     let d = dirs();
     let stop = AtomicBool::new(false);
-    let readable = vec![d.cwd.clone(), d.refs.clone(), d.store.clone()];
+    let readable = [d.file.clone()];
     let mut meter = Meter::single_call();
     let answer = ask_fable(
         &d.command(""),
@@ -258,7 +255,7 @@ fn fable_reads_outside_cwd_with_read_only_tools_confined_to_the_readable_dirs() 
     assert_eq!(value_of(&argv, "--tools"), READ_ONLY_TOOLS);
     assert_eq!(value_of(&argv, "--allowedTools"), READ_ONLY_TOOLS);
     assert!(argv.iter().any(|a| a == "--restricted"));
-    assert_eq!(added(&argv), readable);
+    assert!(added(&argv).is_empty());
     for tool in ["Write", "Edit", "Bash", "PowerShell", "WebFetch"] {
         assert!(!argv.iter().any(|a| a.contains(tool)), "{tool} in {argv:?}");
     }
@@ -286,7 +283,7 @@ fn fable_refused_read_and_tools_off_are_reported_with_the_reason() {
         detail.starts_with("fable: no JSON object; refused: Read "),
         "{detail}"
     );
-    assert!(detail.contains(&d.file.display().to_string()), "{detail}");
+    assert!(detail.contains(&d.outside.display().to_string()), "{detail}");
     assert!(detail.contains("it replied: I could not read"), "{detail}");
     let off = ask_fable(
         &d.command(""),

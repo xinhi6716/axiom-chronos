@@ -2,6 +2,8 @@ mod access;
 mod command;
 mod staging;
 
+pub(super) use access::create_private_directory;
+
 use super::{unavailable, Guard, Policy, SandboxChild};
 use crate::base::{Failure, Res};
 use std::{
@@ -185,6 +187,12 @@ pub(super) struct Lifetime {
     staging: Option<staging::Staging>,
 }
 
+impl Lifetime {
+    pub(super) fn staged_path(&self, path: &Path) -> Option<std::path::PathBuf> {
+        self.staging.as_ref()?.map(path.as_os_str())
+    }
+}
+
 pub(super) struct Child {
     process: OwnedHandle,
     id: u32,
@@ -264,11 +272,11 @@ impl Drop for Child {
 
 fn launch(
     cmd: &Command,
-    protection: Option<(&Policy, &Path)>,
+    protection: Option<(&Policy, &Path, Option<&Path>)>,
 ) -> io::Result<(SandboxChild, Guard)> {
     let (staging, sids) = match protection {
-        Some((policy, home)) => (
-            Some(staging::Staging::new(home, policy)?),
+        Some((policy, home, runtime)) => (
+            Some(staging::Staging::new(home, policy, runtime)?),
             capabilities(policy.network)?,
         ),
         None => (None, Vec::new()),
@@ -363,12 +371,12 @@ fn launch(
     ))
 }
 
-pub(super) fn spawn(cmd: &mut Command, policy: &Policy, home: &Path) -> Res<(SandboxChild, Guard)> {
-    launch(cmd, Some((policy, home))).map_err(launch_failure)
+pub(super) fn spawn(cmd: &mut Command, policy: &Policy, home: &Path, runtime: Option<&Path>) -> Res<(SandboxChild, Guard)> {
+    launch(cmd, Some((policy, home, runtime))).map_err(launch_failure)
 }
 
-pub(super) fn validate_fallback_inputs(policy: &Policy, home: &Path) -> Res<()> {
-    staging::validate_fallback_inputs(home, policy).map_err(launch_failure)
+pub(super) fn validate_fallback_inputs(policy: &Policy, home: &Path, runtime: Option<&Path>) -> Res<()> {
+    staging::validate_fallback_inputs(home, policy, runtime).map_err(launch_failure)
 }
 
 fn launch_failure(err: io::Error) -> Failure {

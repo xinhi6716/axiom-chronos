@@ -87,6 +87,7 @@ sys.stdin = Input()
                 .join("tests/fakes/fake_codex.py")
                 .to_string_lossy()
                 .into_owned(),
+            format!("--fake-log={}", log.display()),
         ]);
         config.wsl = None;
         config.on_windows = false;

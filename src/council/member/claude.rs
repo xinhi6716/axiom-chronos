@@ -1,27 +1,15 @@
 use super::{
-    add_dirs, checked, excerpt, json_in, quota, run_process, spawn_failure, Answer, Ask, End,
+    checked, excerpt, json_in, launch_member, quota, run_process, spawn_failure, Answer, Ask, End,
     Meter, Tools, READ_ONLY_TOOLS,
 };
 use crate::{
-    base::{proc, Failure, Res},
-    council::{evidence::{deny_claude_siblings, plain_path}, Status, FABLE_MODEL, ENV},
+    base::{Failure, Res},
+    council::{evidence::{deny_claude_siblings, plain_path}, Status, FABLE_MODEL},
+    sandbox::provider::Provider,
     usage::{self, price},
 };
 use serde_json::Value;
 use std::{path::Path, sync::atomic::AtomicBool, time::Duration};
-
-/// Parent settings that would change a nested claude: the one-hour cache TTL bills cache
-/// writes at a higher rate, and the rest mark it as a child of the wish.
-const FABLE_ENV_CLEARED: [&str; 8] = [
-    "CLAUDECODE",
-    "CLAUDE_CODE_ENTRYPOINT",
-    "CLAUDE_CODE_PROMPT_CACHE_TTL",
-    "CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL",
-    ENV,
-    "AXIOM_HEADLESS",
-    "AXIOM_BIN",
-    "AXIOM_PROVENANCE",
-];
 
 /// The prompt goes on stdin.
 pub(in crate::council) fn ask_fable(
@@ -233,6 +221,7 @@ fn metered_claude_call(
             timeout,
             stop: &stop,
             raw_path: None,
+            scope: None,
         },
         Tools::None,
         &mut meter,
@@ -274,6 +263,9 @@ fn ask_claude(
         Ok(argv) => argv.clone(),
         Err(e) => return Answer::bad(Status::Missing, 0, e.message.clone()),
     };
+    let configured = argv.len();
+    let local = ask.cwd.join(".claude/settings.local.json");
+    let local = (tools == Tools::ReadOnly && local.is_file()).then_some(local);
     argv.extend(
         [
             "-p",
@@ -301,32 +293,16 @@ fn ask_claude(
                 ]
                 .map(String::from),
             );
-            add_dirs(&mut argv, ask.readable);
-            let local = ask.cwd.join(".claude/settings.local.json");
-            if local.is_file() {
-                argv.extend(["--settings".into(), local.to_string_lossy().into_owned()]);
+            if let Some(local) = &local {
+                argv.extend(["--settings".into(), plain_path(local).to_string_lossy().into_owned()]);
             }
             deny_claude_siblings(&mut argv, &ask, "fable");
         }
     }
-    let mut child = proc::command(&argv);
-    child.current_dir(plain_path(ask.cwd));
-    for name in FABLE_ENV_CLEARED {
-        child.env_remove(name);
-    }
-    let _guard = if tools == Tools::ReadOnly {
-        let stage = match ask.raw_path.and_then(Path::parent) {
-            Some(parent) => parent.join("fable"),
-            None => match crate::base::axiom_home() {
-                Ok(home) => home.join("scratch/council/fable"),
-                Err(e) => return Answer::bad(Status::Failed, 0, e.to_string()),
-            },
-        };
-        match crate::council::sandbox_guard::attach(&mut child, ask.cwd, ask.readable, &stage) {
-            Ok(guard) => guard,
-            Err(e) => return Answer::bad(Status::Failed, 0, e.to_string()),
-        }
-    } else { None };
+    let child = match launch_member(Provider::Claude, &argv, configured, &ask, local.as_deref()) {
+        Ok(child) => child,
+        Err(e) => return Answer::bad(if e.kind == "not_installed" { Status::Missing } else { Status::Failed }, 0, e.to_string()),
+    };
     let mut result: Option<Value> = None;
     let mut usage_in_this_run = false;
     let finished = run_process(

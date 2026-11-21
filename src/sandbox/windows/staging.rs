@@ -97,9 +97,10 @@ impl InputBudget {
     }
 }
 
-pub(super) fn validate_fallback_inputs(home: &Path, policy: &Policy) -> io::Result<()> {
+pub(super) fn validate_fallback_inputs(home: &Path, policy: &Policy, runtime: Option<&Path>) -> io::Result<()> {
     let mut budget = InputBudget::new(home)?;
     let mut paths = roots(&policy.read)?;
+    paths.extend(runtime.map(Path::to_path_buf));
     while let Some(path) = paths.pop() {
         let metadata = plain(&path)?;
         if metadata.is_dir() {
@@ -317,10 +318,11 @@ pub(super) struct Staging {
     profile: Option<access::Sid>,
     reads: Vec<(PathBuf, PathBuf)>,
     writes: Vec<(PathBuf, PathBuf)>,
+    runtime: Option<(PathBuf, PathBuf)>,
 }
 
 impl Staging {
-    pub(super) fn new(home: &Path, policy: &Policy) -> io::Result<Self> {
+    pub(super) fn new(home: &Path, policy: &Policy, runtime: Option<&Path>) -> io::Result<Self> {
         let mut budget = InputBudget::new(home)?;
         let read = roots(&policy.read)?;
         let write = roots(&policy.write)?;
@@ -353,6 +355,7 @@ impl Staging {
                     profile: None,
                     reads: Vec::new(),
                     writes: Vec::new(),
+                    runtime: None,
                 },
                 Err(err) => {
                     let _ = fs::remove_dir_all(path);
@@ -362,6 +365,12 @@ impl Staging {
         };
         let profile = access::create_profile(&staging.name)?;
         access::protect_profile(&profile, &staging.name)?;
+        if let Some(runtime) = runtime {
+            let destination = staging.path.join("runtime");
+            access::create_directory(&destination, &profile, true)?;
+            copy_tree(runtime, &destination, |source, target| budget.copy(source, target))?;
+            staging.runtime = Some((runtime.to_owned(), destination));
+        }
         for (index, input) in read.into_iter().enumerate() {
             let destination = staging.path.join(format!("input-{index}"));
             access::create_directory(&destination, &profile, false)?;
@@ -414,6 +423,7 @@ impl Staging {
         self.reads
             .iter()
             .chain(&self.writes)
+            .chain(self.runtime.iter())
             .filter_map(|(original, staged)| {
                 let relative = path.strip_prefix(original).ok()?;
                 Some((

@@ -241,11 +241,13 @@ fn bounds_context_and_disables_native_claude_tools() {
     let d = tempfile::tempdir().unwrap();
     let p = d.path().join("fake.py");
     let log = d.path().join("input.json");
-    fs::write(&p, format!("import json,sys\nwith open({}, 'w', encoding='utf-8') as f: json.dump({{'argv':sys.argv,'prompt':sys.stdin.read()}},f)\nprint(json.dumps({{'type':'result','result':json.dumps({{'text':'ok','tool_requests':[]}})}}))\n", serde_json::to_string(&log.to_string_lossy().to_string()).unwrap())).unwrap();
+    fs::write(&p, "import json,sys\nprint('AXIOM_FAKE_TRANSCRIPT ' + json.dumps({'argv':sys.argv,'prompt':sys.stdin.read()}), file=sys.stderr, flush=True)\nprint(json.dumps({'type':'result','result':json.dumps({'text':'ok','tool_requests':[]})}))\n").unwrap();
     let mut a = ask(Member::Fable);
     a.context = "x".repeat(50_000);
     a.tools = vec!["write_file".into(), "read_file".into()];
-    ModelProvider::with_commands(d.path().into(), commands(&p))
+    let mut command = commands(&p);
+    command.claude.as_mut().unwrap().push(format!("--fake-log={}", log.display()));
+    ModelProvider::with_commands(d.path().into(), command)
         .ask(&a)
         .unwrap();
     let input: serde_json::Value = serde_json::from_slice(&fs::read(log).unwrap()).unwrap();

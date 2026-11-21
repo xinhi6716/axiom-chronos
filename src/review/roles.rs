@@ -110,11 +110,18 @@ pub fn engine_review_with_home(
         .filter(|r| r.exit_code == 0)
         .map(|r| r.commit)
         .ok_or_else(|| Failure::new("not_built", "no passing verify"))?;
-    let pack = std::fs::read_to_string(orch::pack_path(store, unit))
+    let pack_path = orch::pack_path(store, unit);
+    let mut pack = std::fs::read_to_string(&pack_path)
         .map_err(|e| Failure::new("no_review_pack", e.to_string()))?;
     let brief = orch::unit_brief(store, unit)?;
     if tree.is_empty() || !pack.contains(&tree) || orch::snapshot(repo, &brief.scope) != tree {
         return Err(Failure::new("no_review_pack", "review pack is not current"));
+    }
+    let manifest = orch::report::manifest_path(store, unit);
+    if !manifest.try_exists().map_err(|err| Failure::new("no_review_pack", err.to_string()))? {
+        orch::hooks::reviewer_start(store, &orch::hooks::UnitId::new(unit), repo)?;
+        pack = std::fs::read_to_string(&pack_path)
+            .map_err(|err| Failure::new("no_review_pack", err.to_string()))?;
     }
     let stage = policy::effective_models(home, store)?.models.reviewer;
     let call = EngineCall {
@@ -130,8 +137,16 @@ pub fn engine_review_with_home(
         schema: json!({"type":"object","properties":{"verdict":{"type":"string"},"findings":{"type":"array","items":{"type":"object","properties":{"severity":{"type":"string"},"location":{"type":"string"},"check":{"type":"string"},"evidence":{"type":"string"},"fix":{"type":"string"},"needs":{"type":["string","null"]}}}}},"required":["verdict","findings"]}),
     };
     budgets::check(store, call.role, call.case)?;
-    let model = codex.resolve_model(&stage.tier)?;
-    let report = codex.run(&RunRequest {
+    let mut scope = base::proc::ReadScope::new(match home {
+        Some(home) => home,
+        None => codex.slot_home()?,
+    }, repo);
+    scope.tree = orch::report::manifest_files(store, unit, repo, &tree, &pack)?;
+    let judge = codex.confined(Box::new(move |argv, args| {
+        crate::council::sandbox_guard::launch_codex(argv, args, &scope)
+    }));
+    let model = judge.resolve_model(&stage.tier)?;
+    let report = judge.run(&RunRequest {
         model: model.clone(),
         effort: Some(stage.effort),
         sandbox: "read-only".into(),
@@ -175,7 +190,7 @@ pub fn engine_review_with_home(
         orch::passes(&verdict, &BTreeSet::new()),
         repo,
     )?;
-    finding_verification::verify_review(codex, store, unit, repo)?;
+    finding_verification::verify_review(&judge, store, unit, repo)?;
     orch::evidence::update_unit_state(store, unit)?;
     Ok(Some(value))
 }

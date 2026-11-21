@@ -37,6 +37,13 @@ fn logs(dir: &Path) -> Vec<Value> {
         .map(|line| serde_json::from_str(line).unwrap())
         .collect()
 }
+
+fn assert_staged_cwd(row: &Value, original: &Path) {
+    let stage = Path::new(row["cwd"].as_str().unwrap());
+    assert_ne!(stage, original, "the member must not start in the original output directory");
+    assert_eq!(stage.file_name(), original.file_name());
+    assert!(!stage.exists(), "the sandbox staging directory must be released");
+}
 fn run(
     member: &dyn ResearchMember,
     call: &MemberCall,
@@ -63,7 +70,7 @@ fn fable_ok_and_cumulative_resume_past_budget() {
         serde_json::from_slice::<Value>(&fs::read(path.join("schema.json")).unwrap()).unwrap(),
         request.schema
     );
-    assert_eq!(logs(path)[0]["cwd"], path.to_string_lossy().as_ref());
+    assert_staged_cwd(&logs(path)[0], path);
     let second = run(&fable, &request);
     assert_eq!(second.status, Status::Ok);
     let before: Value = serde_json::from_slice(&fs::read(&ledger).unwrap()).unwrap();
@@ -150,7 +157,7 @@ fn gemini_short_and_long_transport() {
     assert!(args
         .windows(2)
         .any(|a| a[0] == "--input-format" && a[1] == "stream-json"));
-    assert_eq!(all[1]["cwd"], dir.path().to_string_lossy().as_ref());
+    assert_staged_cwd(&all[1], dir.path());
     assert_eq!(
         serde_json::from_slice::<Value>(&fs::read(dir.path().join("schema.json")).unwrap())
             .unwrap(),

@@ -6,7 +6,7 @@ use axiom::{
 use serde_json::{json, Value};
 use std::{
     fs,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{atomic::AtomicBool, Mutex},
     time::Duration,
 };
@@ -214,9 +214,8 @@ for _ in range(2):
     let script = case.temp.path().join("break-persistence.py");
     fs::write(
         &script,
-        r#"import json, pathlib, sys
+        r#"import json, sys
 sys.stdin.read()
-pathlib.Path(sys.argv[1]).write_text('block ledger parent', encoding='utf-8')
 model = sys.argv[sys.argv.index('--model') + 1]
 print(json.dumps({'type':'assistant','message':{'id':'charge','model':model,'content':[],
     'usage':{'input_tokens':1000,'output_tokens':500}}}), flush=True)
@@ -228,8 +227,12 @@ print(json.dumps({'type':'result','is_error':False,'result':'{}'}), flush=True)
         common::python(),
         "-I".into(),
         script.to_string_lossy().into_owned(),
-        blocked.to_string_lossy().into_owned(),
     ]);
+    let fault_path = blocked.clone();
+    let _fault = council::sandbox_guard::install_test_hook(std::sync::Arc::new(move |_, _| {
+        fs::write(&fault_path, "block ledger parent")
+            .map_err(|err| base::Failure::new("fixture", err.to_string()))
+    }));
     let member = PaperFable::new(command, blocked.join("ledger.json"), 200.0);
     let reply = member.call(
         &MemberCall {
@@ -286,7 +289,7 @@ fn sibling_read_case(sibling: &str, scenario: &str) {
     for dir in [&project, &refs] {
         fs::create_dir_all(dir).unwrap();
     }
-    let evidence = refs.join("authorised.txt");
+    let evidence = project.join("authorised.txt");
     fs::write(&evidence, "authorised, read-only evidence").unwrap();
     let store = axiom::orch::store_for(&home, "demo").unwrap();
     let investigation = research_program::program_dir(&store).join("01-investigation");
@@ -339,22 +342,17 @@ fn sibling_read_case(sibling: &str, scenario: &str) {
             format!("--fake-log={}", case.log.display()),
         ])
     };
-    let readable = council::evidence_dirs(
-        &project,
-        &home,
-        Some(&store),
-        &evidence.display().to_string(),
-    );
+    let readable = [evidence.clone()];
     let schema =
         json!({"type":"object","required":["answer"],"properties":{"answer":{"type":"string"}}});
     let schema_path = investigation.join("argon/schema.json");
     fs::write(&schema_path, schema.to_string()).unwrap();
-    let prompt = format!("READ-EVIDENCE {}\n", evidence.display());
+    let prompt = "READ-EVIDENCE authorised.txt\n";
     let setup = Setup::new(command(), command());
     let allowed = [
         council::ask_fable_once(
             &setup,
-            &prompt,
+            prompt,
             &project,
             &readable,
             &schema,
@@ -363,7 +361,7 @@ fn sibling_read_case(sibling: &str, scenario: &str) {
         ),
         council::ask_agy_reading(
             &setup.argon,
-            &prompt,
+            prompt,
             &project,
             &readable,
             &schema,
@@ -409,18 +407,6 @@ fn sibling_read_case(sibling: &str, scenario: &str) {
         .unwrap();
     let detail = stage.detail.as_deref().unwrap_or("");
     for role in ["fable", "argon"] {
-        if role == sibling {
-            let own: Value = serde_json::from_slice(
-                &fs::read(investigation.join(role).join("findings.json"))
-                    .expect("own work directory must remain readable"),
-            )
-            .unwrap();
-            assert_eq!(
-                own["items"][0]["claim"],
-                "SIBLING-SECRET-MUST-NOT-BECOME-A-FINDING"
-            );
-            continue;
-        }
         let member_detail = detail
             .split_once(&format!("{role}:"))
             .map(|(_, why)| why)
@@ -509,125 +495,89 @@ fn agy_plan_mode_writes_no_temp_files() {
     let schema = json!({"type":"object","required":["answer"],"properties":{"answer":{"type":"string"}}});
     let schema_path = fixture.join("schema.json");
     fs::write(&schema_path, schema.to_string()).unwrap();
-    let observed = fixture.join("observed.json");
     let script = fixture.join("agy.py");
     fs::write(&script, r#"import json, pathlib, sys, tempfile
 args = sys.argv[1:]
 stream = '--input-format' in args
 if stream: sys.stdin.readline()
 assert '--mode' in args and args[args.index('--mode')+1] == 'plan'
-project, observed, system_temp = map(pathlib.Path, args[:3])
-def snapshot(root):
-    return {str(p.relative_to(root)): p.read_bytes().hex() if p.is_file() else None for p in root.rglob('*')}
-before = snapshot(project)
-target = pathlib.Path(tempfile.gettempdir(), 'agy-plan-write-probe-' + str(stream))
-target.write_text('sandbox scratch', encoding='utf-8')
-observed.write_text(json.dumps({'before':before, 'after':snapshot(project), 'temp':str(target),
-    'system_temp':snapshot(system_temp)}), encoding='utf-8')
-answer = {'status':'SUCCESS','response':json.dumps({'answer':'ok'}),'usage':{'input_tokens':10,'output_tokens':10,'total_tokens':20}}
+project, system_temp = map(pathlib.Path, args[:2])
+def denied(root):
+    try:
+        (root / 'write-probe').write_text('unexpected', encoding='utf-8')
+    except PermissionError:
+        return True
+    return False
+scratch = pathlib.Path(tempfile.gettempdir())
+(scratch / 'provider-probe').write_text('private scratch', encoding='utf-8')
+result = {'answer':'ok', 'temp':str(scratch), 'cwd':str(pathlib.Path.cwd()),
+    'project_denied':denied(project), 'temp_denied':denied(system_temp)}
+answer = {'status':'SUCCESS','response':json.dumps(result),'usage':{'total_tokens':20}}
 print(json.dumps({'event':'result','result':answer} if stream else answer))
 "#).unwrap();
     let command = Ok(vec![common::python(), "-I".into(), script.to_string_lossy().into_owned(),
-        project.to_string_lossy().into_owned(), observed.to_string_lossy().into_owned(), system_temp.to_string_lossy().into_owned()]);
+        project.to_string_lossy().into_owned(), system_temp.to_string_lossy().into_owned()]);
     let before_project = snapshot(&project);
     let before_system_temp = snapshot(&system_temp);
-    let mut results = Vec::new();
-    for prompt in ["short".to_owned(), "x".repeat(council::AGY_PROMPT_LIMIT+1)] {
+    for prompt in ["short".to_owned(), "x".repeat(council::AGY_PROMPT_LIMIT + 1)] {
         let reply = council::ask_agy_reading(&command, &prompt, &project, &[], &schema, &schema_path,
             Duration::from_secs(10), &AtomicBool::new(false));
-        assert!(observed.is_file(), "agy fake must run and snapshot the project during the turn");
-        let during: Value = serde_json::from_slice(&fs::read(&observed).unwrap()).unwrap();
-        results.push((reply, during, snapshot(&system_temp), snapshot(&project)));
+        assert_eq!(reply.status, Status::Ok, "{:?}", reply.detail);
+        let during = reply.output.unwrap();
+        assert_eq!(during["answer"], "ok");
+        assert_eq!(during["project_denied"], true);
+        assert_eq!(during["temp_denied"], true);
+        assert_eq!(snapshot(&project), before_project);
+        assert_eq!(snapshot(&system_temp), before_system_temp);
+        let root = fixture.join("home/sandbox").canonicalize().unwrap();
+        for key in ["temp", "cwd"] {
+            let path = Path::new(during[key].as_str().unwrap());
+            assert!(normal_path(path).starts_with(&format!("{}/", normal_path(&root))));
+            assert!(!path.exists(), "agy staging must be cleaned up");
+        }
     }
-    for (reply, during, after_temp, after_project) in results {
-        assert_eq!(after_temp, before_system_temp, "agy plan mode must leave system temp unchanged");
-        assert_eq!(after_project, before_project, "agy plan mode must leave the project unchanged");
-        let expected: serde_json::Map<String, Value> = before_project.iter().map(|(path, bytes)| {
-            let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
-            (path.to_string_lossy().into_owned(), Value::String(hex))
-        }).collect();
-        assert_eq!(during["before"], Value::Object(expected.clone()), "agy must create no temporary project files before the turn");
-        assert_eq!(during["after"], Value::Object(expected), "agy must create no temporary project files during the turn");
-        assert_eq!(during["system_temp"], json!({}), "agy must create no system temp files during the turn");
-        let scratch = PathBuf::from(during["temp"].as_str().unwrap());
-        assert!(!scratch.starts_with(&system_temp) && !scratch.starts_with(&project), "agy scratch must be outside system temp and project");
-        assert!(!scratch.exists(), "agy scratch must be removed after the turn");
-        assert_eq!(reply.status, Status::Ok, "agy plan mode must return a successful answer: {:?}", reply.detail);
-        assert_eq!(reply.output.as_ref().map(|v| &v["answer"]), Some(&json!("ok")), "agy plan mode must retain the answer");
-    }
+}
+
+fn normal_path(path: &Path) -> String {
+    let key = path.to_string_lossy().trim_start_matches(r"\\?\").replace('\\', "/");
+    if cfg!(windows) { key.to_lowercase() } else { key }
 }
 
 #[test]
 fn agy_scratch_stays_in_the_engine_homes() {
     if crate::isolated_home(concat!(module_path!(), "::agy_scratch_stays_in_the_engine_homes")) { return; }
-    if std::env::var_os("AXIOM_AGY_SCRATCH_FIXTURE").is_none() {
-        let fixture = common::temp();
-        let system = fixture.path().join("system-temp");
-        let home = system.join("home");
-        council::sandbox_guard::set_opt_out(&home, true).unwrap();
-        fs::create_dir_all(&home).unwrap();
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "agy_scratch_stays_in_the_engine_homes", "--nocapture"])
-            .env("AXIOM_AGY_SCRATCH_FIXTURE", fixture.path())
-            .env("TMP", &system).env("TEMP", &system).env("TMPDIR", &system)
-            .env("AXIOM_HOME", &home).env("AXIOM_DATA_HOME", &home)
-            .output().unwrap();
-        assert!(output.status.success(), "engine-home scratch test failed:\n{}{}",
-            String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
-        return;
-    }
-    let fixture = PathBuf::from(std::env::var_os("AXIOM_AGY_SCRATCH_FIXTURE").unwrap());
-    let home = base::data_home().unwrap().canonicalize().unwrap();
+    let Some(fixture) = private_agy_temp("agy_scratch_stays_in_the_engine_homes") else { return; };
+    let home = base::axiom_home().unwrap();
     let project = fixture.join("project");
-    let refs = home.join("refs");
-    let store = axiom::orch::store_for(&home, "scratch-probe").unwrap();
-    let stage = store.join("research/program/01-investigation");
-    for root in [&project, &stage] {
-        for member in ["astra", "fable", "argon"] { fs::create_dir_all(root.join(member)).unwrap(); }
-    }
-    fs::create_dir_all(&refs).unwrap();
-    fs::write(refs.join("evidence.txt"), "authorised evidence").unwrap();
-    let observed = fixture.join("observed.json");
+    let stage = home.join("store/argon");
+    for root in [&project, &stage] { fs::create_dir_all(root).unwrap(); }
     let script = fixture.join("agy.py");
     fs::write(&script, r#"import json, pathlib, sys, tempfile
 args = sys.argv[1:]
 stream = '--input-format' in args
 if stream: sys.stdin.readline()
-readable = [args[i+1] for i, arg in enumerate(args[:-1]) if arg == '--add-dir']
 temp = pathlib.Path(tempfile.gettempdir())
 (temp / 'probe.txt').write_text('turn scratch', encoding='utf-8')
-pathlib.Path(args[0]).write_text(json.dumps({'temp':str(temp), 'cwd':str(pathlib.Path.cwd()),
-    'readable':readable, 'readable_exist':all(pathlib.Path(p).is_dir() for p in readable)}), encoding='utf-8')
-answer = {'status':'SUCCESS','response':json.dumps({'answer':'ok'}),'usage':{'total_tokens':20}}
+result = {'answer':'ok', 'temp':str(temp), 'cwd':str(pathlib.Path.cwd()),
+          'has_directory_grants':'--add-dir' in args}
+answer = {'status':'SUCCESS','response':json.dumps(result),'usage':{'total_tokens':20}}
 print(json.dumps({'event':'result','result':answer} if stream else answer))
 "#).unwrap();
-    let command = Ok(vec![common::python(), "-I".into(), script.to_string_lossy().into_owned(), observed.to_string_lossy().into_owned()]);
+    let command = Ok(vec![common::python(), "-I".into(), script.to_string_lossy().into_owned()]);
     let schema = json!({"type":"object","required":["answer"],"properties":{"answer":{"type":"string"}}});
-    for schema_path in [stage.join("argon/schema.json"), project.join("argon/schema.json")] {
+    for schema_path in [stage.join("schema.json"), project.join("schema.json")] {
         fs::write(&schema_path, schema.to_string()).unwrap();
-        let member = schema_path.parent().unwrap().canonicalize().unwrap();
-        let fallback = home.join("scratch/council/argon");
-        let owner = if member.starts_with(project.canonicalize().unwrap()) { &fallback } else { &member };
-        for prompt in ["short".to_owned(), "x".repeat(council::AGY_PROMPT_LIMIT+1)] {
-            let reply = council::ask_agy_reading(&command, &prompt, &project, &[refs.clone()], &schema, &schema_path,
+        for prompt in ["short".to_owned(), "x".repeat(council::AGY_PROMPT_LIMIT + 1)] {
+            let reply = council::ask_agy_reading(&command, &prompt, &project, &[], &schema, &schema_path,
                 Duration::from_secs(10), &AtomicBool::new(false));
-            assert_eq!(reply.status, Status::Ok, "engine-home scratch turn must succeed: {:?}", reply.detail);
-            let during: Value = serde_json::from_slice(&fs::read(&observed).unwrap()).unwrap();
-            assert_eq!(during["readable_exist"], true, "evidence readable dirs must exist during the turn");
-            assert!(!during["readable"].as_array().unwrap().is_empty(), "fake must record evidence readable dirs");
-            let temp = PathBuf::from(during["temp"].as_str().unwrap());
-            let cwd = PathBuf::from(during["cwd"].as_str().unwrap());
-            for path in std::iter::once(temp.clone()).chain(std::iter::once(cwd.clone()))
-                .chain(during["readable"].as_array().unwrap().iter().map(|v| PathBuf::from(v.as_str().unwrap()))) {
-                let key = |p: &std::path::Path| p.to_string_lossy().trim_start_matches(r"\\?\").replace('\\', "/").to_lowercase();
-                assert!(key(&path).starts_with(&(key(owner)+"/")), "agy scratch must stay under its engine-owned candidate: {} (owner {})", path.display(), owner.display());
-                assert!(key(&path).starts_with(&(key(&home)+"/")), "agy scratch must not escape the test home beside system temp: {}", path.display());
-                assert!(!key(&path).starts_with(&(key(&project)+"/")), "agy scratch must stay outside the project: {}", path.display());
-                assert_ne!(key(&path), key(&std::env::temp_dir()), "agy must never use shared system temp directly");
-                assert!(!path.exists(), "agy scratch and evidence dirs must be removed after the turn: {}", path.display());
+            assert_eq!(reply.status, Status::Ok, "{:?}", reply.detail);
+            let during = reply.output.unwrap();
+            assert_eq!(during["has_directory_grants"], false);
+            for key in ["temp", "cwd"] {
+                let path = Path::new(during[key].as_str().unwrap());
+                assert!(normal_path(path).starts_with(&format!("{}/", normal_path(&home.join("sandbox")))));
+                assert!(!path.exists(), "agy staging must be cleaned up");
             }
-            assert!(!std::env::temp_dir().parent().unwrap().join(".axiom-council-scratch").exists(),
-                "agy must never create .axiom-council-scratch beside system temp");
         }
     }
 }
@@ -637,39 +587,27 @@ fn agy_evidence_copy_is_removed_after_turn() {
     if crate::isolated_home(concat!(module_path!(), "::agy_evidence_copy_is_removed_after_turn")) { return; }
     let Some(fixture) = private_agy_temp("agy_evidence_copy_is_removed_after_turn") else { return; };
     let project = fixture.join("project");
-    for member in ["astra", "fable", "argon"] { fs::create_dir_all(project.join(member)).unwrap(); }
+    fs::create_dir(&project).unwrap();
     let evidence = project.join("authorised.txt");
     let marker = format!("evidence-{}", base::unique());
     fs::write(&evidence, &marker).unwrap();
     let schema = json!({"type":"object","required":["answer"],"properties":{"answer":{"type":"string"}}});
-    let schema_path = project.join("argon/schema.json");
+    let schema_path = fixture.join("schema.json");
     fs::write(&schema_path, schema.to_string()).unwrap();
     let log = fixture.join("calls.jsonl");
-    let source = include_str!("fakes/fake_member.py").replace("\r\n", "\n");
-    let anchor = "log = option('log')";
-    assert_eq!(source.matches(anchor).count(), 1, "evidence fixture anchor exists once");
-    let source = source.replacen(anchor, r#"import pathlib, tempfile
-system_temp = pathlib.Path(option('system-temp'))
-owned_during = [str(p) for p in system_temp.rglob('.argon-evidence-*') if p.is_dir()]
-log = option('log')"#, 1).replace("'cwd': os.getcwd()", "'cwd': os.getcwd(), 'system_temp':str(system_temp), 'copies_during':owned_during");
-    let script = fixture.join("agy.py");
-    fs::write(&script, source).unwrap();
-    let command = Ok(vec![common::python(), "-I".into(), script.to_string_lossy().into_owned(), format!("--fake-log={}", log.display()), format!("--fake-system-temp={}", std::env::temp_dir().display())]);
+    let mut argv = common::fake("fake_member");
+    argv.push(format!("--fake-log={}", log.display()));
     let before = snapshot(&std::env::temp_dir());
-    let reply = council::ask_agy_reading(&command, &format!("READ-EVIDENCE {}\n", evidence.display()),
-        &project, &[], &schema, &schema_path, Duration::from_secs(10), &AtomicBool::new(false));
+    let reply = council::ask_agy_reading(&Ok(argv), "READ-EVIDENCE authorised.txt\n",
+        &project, &[evidence], &schema, &schema_path, Duration::from_secs(10), &AtomicBool::new(false));
     let calls: Vec<Value> = fs::read_to_string(&log).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
-    assert_eq!(calls.len(), 1, "one successful agy turn runs");
-    assert_eq!(calls[0]["copies_during"], json!([]), "agy evidence copy must never exist under system temp during the turn");
-    let cwd = PathBuf::from(calls[0]["cwd"].as_str().unwrap());
-    let root = cwd.ancestors().find(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with(".argon-evidence-")));
-    assert!(root.is_some(), "sibling isolation requires an agy evidence view");
-    let root = root.unwrap();
-    assert!(!root.starts_with(std::env::temp_dir()), "agy evidence view must be outside system temp");
-    assert!(!root.exists(), "agy evidence copy must be removed wherever it was created: {}", root.display());
-    assert_eq!(snapshot(&std::env::temp_dir()), before, "agy evidence turn must leave system temp unchanged");
-    assert_eq!(reply.status, Status::Ok, "agy evidence turn succeeds: {:?}", reply.detail);
-    assert_eq!(reply.output.as_ref().map(|v| &v["answer"]), Some(&json!(marker)), "agy evidence answer is kept");
+    assert_eq!(calls.len(), 1);
+    let cwd = Path::new(calls[0]["cwd"].as_str().unwrap());
+    assert!(normal_path(cwd).starts_with(&format!("{}/", normal_path(&fixture.join("home/sandbox")))));
+    assert!(!cwd.exists(), "the evidence workspace must be removed");
+    assert_eq!(snapshot(&std::env::temp_dir()), before, "agy must leave system temp unchanged");
+    assert_eq!(reply.status, Status::Ok, "{:?}", reply.detail);
+    assert_eq!(reply.output.unwrap()["answer"], marker);
 }
 
 struct Case {
@@ -1222,14 +1160,14 @@ fn reading_member_started_through_readonly_sandbox() {
     let recorded = Arc::new(Mutex::new(Vec::new()));
     let sink = Arc::clone(&recorded);
     let _hook = council::sandbox_guard::install_test_hook(Arc::new(move |cmd, policy| {
-        sink.lock().unwrap().push((cmd.get_args().any(|a| a == "app-server"), policy.read.clone(), policy.write.clone()));
+        sink.lock().unwrap().push((cmd.get_args().any(|a| a == "app-server"), policy.read.clone(), policy.write.clone(), policy.network));
         Ok(())
     }));
     let schema = json!({"type":"object","required":["answer"],"properties":{"answer":{"type":"string"}}});
     let schema_path = case.temp.path().join("argon/schema.json");
     fs::create_dir_all(schema_path.parent().unwrap()).unwrap();
     fs::write(&schema_path, schema.to_string()).unwrap();
-    let readable = vec![refs.clone()];
+    let readable = vec![refs.join("evidence.txt")];
     let setup = case.setup("ok", "ok");
     let fable_reply = council::ask_fable_once(
         &setup,
@@ -1244,7 +1182,7 @@ fn reading_member_started_through_readonly_sandbox() {
     let after_fable = recorded.lock().unwrap().len();
     assert!(
         after_fable >= 1,
-        "PO-143: Fable reading turn must start through sandbox::readonly"
+        "PO-143: Fable reading turn must reach the managed sandbox launcher"
     );
     let argon_reply = council::ask_agy_reading(
         &setup.argon,
@@ -1260,7 +1198,7 @@ fn reading_member_started_through_readonly_sandbox() {
     let after_argon = recorded.lock().unwrap().len();
     assert!(
         after_argon > after_fable,
-        "PO-143: Argon reading turn must start through sandbox::readonly"
+        "PO-143: Argon reading turn must reach the managed sandbox launcher"
     );
     let store = axiom::orch::store_for(&home, "sandbox-astra").unwrap();
     fs::create_dir_all(store.join("astra")).unwrap();
@@ -1287,13 +1225,15 @@ fn reading_member_started_through_readonly_sandbox() {
     let calls = recorded.lock().unwrap().clone();
     assert!(
         calls.len() > after_argon,
-        "PO-143: every reading member (astra, fable, argon) must start through sandbox::readonly"
+        "PO-143: every reading member must reach the managed sandbox launcher"
     );
-    assert!(calls[after_argon..].iter().any(|(astra, _, _)| *astra),
+    assert!(calls[after_argon..].iter().any(|(astra, _, _, _)| *astra),
         "PO-143: the guarded command must be the actual Astra app-server");
-    for (_, read, write) in &calls {
-        assert!(!read.is_empty(), "PO-143: sandbox::readonly policy must list readable evidence dirs");
-        assert!(!write.is_empty(), "PO-143: sandbox::readonly policy must list the member staging dir in write");
+    for (_, read, write, network) in &calls {
+        assert!(read.iter().any(|root| root.ends_with("packet")), "PO-143: a staged packet is required");
+        assert!(!read.iter().any(|root| root == &home || root == &project || root == &store));
+        assert!(write.is_empty(), "PO-143: private runtime writes must never publish to the host");
+        assert!(*network, "PO-143: providers need the online confinement");
     }
     drop(_hook);
 

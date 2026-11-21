@@ -135,8 +135,11 @@ impl AppServer {
             }
             e
         };
-        let mut thread = json!({"model":req.model,"ephemeral":true,"sandbox":req.sandbox,"approvalPolicy":"never","cwd":req.cwd});
-        if read_access.is_some() { thread["sandbox"] = json!("read-only"); }
+        let confined = self.confined_cwd()?;
+        let cwd = confined.as_deref().map_or_else(|| Path::new(&req.cwd), |path| path);
+        let mut thread = json!({"model":req.model,"ephemeral":true,"sandbox":req.sandbox,"approvalPolicy":"never","cwd":cwd});
+        let restrict_reads = read_access.is_some() || confined.is_some();
+        if restrict_reads { thread["sandbox"] = json!("read-only"); }
         if let Some(s) = req
             .developer_instructions
             .as_ref()
@@ -144,10 +147,10 @@ impl AppServer {
         {
             thread["developerInstructions"] = json!(s);
         }
-        let graph = codegraph::enabled(Path::new(&req.cwd));
+        let graph = confined.is_none() && codegraph::enabled(cwd);
         let disabled = if req.lean {
             let installed = self
-                .request("plugin/installed", json!({"cwds":[req.cwd]}))
+                .request("plugin/installed", json!({"cwds":[cwd]}))
                 .map_err(&with_wait)?;
             let mut plugins: Vec<String> = installed["marketplaces"]
                 .as_array()
@@ -161,7 +164,7 @@ impl AppServer {
                 .collect();
             plugins.sort();
             let config = self
-                .request("config/read", json!({"cwd":req.cwd}))
+                .request("config/read", json!({"cwd":cwd}))
                 .map_err(&with_wait)?;
             let mut servers: Vec<String> = config["config"]["mcp_servers"]
                 .as_object()
@@ -199,7 +202,7 @@ impl AppServer {
                 .collect();
             thread["config"]["shell_environment_policy"]["set"] = Value::Object(set);
         }
-        if read_access.is_none() && req.sandbox == "workspace-write" && !writable_roots.is_empty() {
+        if !restrict_reads && req.sandbox == "workspace-write" && !writable_roots.is_empty() {
             let roots: Vec<PathBuf> = writable_roots
                 .iter()
                 .map(std::path::absolute)
@@ -207,11 +210,15 @@ impl AppServer {
                 .map_err(|e| Failure::new("io", e.to_string()))?;
             thread["config"]["sandbox_workspace_write"]["writable_roots"] = json!(roots);
         }
-        if let Some((readable, denied)) = read_access {
+        if restrict_reads {
             let mut filesystem = Map::new();
             filesystem.insert(":minimal".into(), json!("read"));
-            for dir in readable { filesystem.insert(dir.to_string_lossy().into_owned(), json!("read")); }
-            for dir in denied { filesystem.insert(dir.to_string_lossy().into_owned(), json!("deny")); }
+            if confined.is_some() {
+                filesystem.insert(cwd.to_string_lossy().into_owned(), json!("read"));
+            } else if let Some((readable, denied)) = read_access {
+                for dir in readable { filesystem.insert(dir.to_string_lossy().into_owned(), json!("read")); }
+                for dir in denied { filesystem.insert(dir.to_string_lossy().into_owned(), json!("deny")); }
+            }
             thread["config"]["permissions"]["axiom-evidence"] = json!({"filesystem":filesystem});
         }
         if let Err(e) = stopped() {
@@ -228,7 +235,7 @@ impl AppServer {
             .to_owned();
         let events = self.subscribe(&thread_id);
         let mut turn = json!({"threadId":thread_id,"input":[{"type":"text","text":req.brief}]});
-        if read_access.is_some() { turn["permissions"] = json!("axiom-evidence"); }
+        if restrict_reads { turn["permissions"] = json!("axiom-evidence"); }
         if let Some(s) = req.effort.as_ref().filter(|s| !s.is_empty()) {
             turn["effort"] = json!(s);
         }

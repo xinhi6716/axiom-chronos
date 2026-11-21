@@ -79,10 +79,9 @@ pub fn run_with_events(
     for name in MEMBERS {
         std::fs::create_dir_all(work.join(name)).map_err(io)?;
     }
-    let readable = evidence_dirs(&request.cwd, &home, Some(store), &request.brief);
     let mut roots = vec![request.cwd.clone(), home.clone(), store.to_path_buf()];
     roots.retain(|p| p.is_dir());
-    let private = evidence::private_seat_dirs(&request.cwd, &readable, &work);
+    let private = evidence::private_seat_dirs(&request.cwd, &roots, &work);
     let leaves = packet::referenced(&request.brief, &roots, &home, &private)?;
     let mut identity = format!("{}\0{}\0{}", request.brief, sha256(&plan_bytes), setup.argon_every_round);
     if !leaves.content.is_empty() {
@@ -271,11 +270,12 @@ pub fn run_with_events(
                     let ask = Ask {
                         prompt: if index == 1 { format!("{prompt}{}", leaves.content) } else { prompt.clone() },
                         cwd: &request.cwd,
-                        readable: &readable,
+                        readable: &[],
                         schema: &schema_for,
                         timeout,
                         stop,
                         raw_path: Some(&raw_path),
+                        scope: None,
                     };
                     if index == 1 {
                         // Every turn may check evidence; a stance needs something checkable.
@@ -340,14 +340,7 @@ pub fn run_with_events(
                         .unwrap_or_else(|| "malformed reply".into());
                     // An empty reply has nothing to reshape: say so, and say what it may read.
                     let ask_again = if first.starts_with("argon: empty response") {
-                        format!(
-                            "Your previous reply was empty. Review now. You may read only under {}; if evidence you need lies elsewhere, say so in the stance evidence instead of reading it. Answer with one JSON object matching this schema: {schema_for}",
-                            readable
-                                .iter()
-                                .map(|d| d.display().to_string())
-                                .collect::<Vec<_>>()
-                                .join(", ")
-                        )
+                        format!("Your previous reply was empty. Review the evidence in the packet. List any missing evidence. Answer with one JSON object matching this schema: {schema_for}")
                     } else {
                         format!(
                             "Return the same review reshaped to match this schema: {schema_for}"
@@ -361,11 +354,12 @@ pub fn run_with_events(
                     let (mut repaired, protection) = sandbox_guard::observe(|| call_argon(Ask {
                         prompt: repair_prompt,
                         cwd: &request.cwd,
-                        readable: &readable,
+                        readable: &[],
                         schema: &schema_for,
                         timeout,
                         stop,
                         raw_path: Some(&repair_path),
+                        scope: None,
                     }));
                     protection.record(&mut seat.opted_out, &mut sandbox_reason);
                     seat.count_tokens(repaired.tokens);

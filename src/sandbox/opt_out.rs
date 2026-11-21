@@ -6,7 +6,6 @@ use std::{ffi::OsStr, fs, io, path::Path};
 #[derive(Default)]
 struct SandboxConfig {
     allow_unsandboxed: Option<bool>,
-    #[cfg(windows)]
     max_input_bytes: Option<u64>,
 }
 
@@ -36,7 +35,7 @@ fn configured(home: &Path) -> io::Result<SandboxConfig> {
                     }
                     found_table = true;
                 } else if key[1] == "allow_unsandboxed"
-                    || cfg!(windows) && key[1] == "max_input_bytes"
+                    || key[1] == "max_input_bytes"
                 {
                     return Err(invalid_config());
                 }
@@ -62,7 +61,6 @@ fn configured(home: &Path) -> io::Result<SandboxConfig> {
                         _ => return Err(io::Error::other("allow_unsandboxed must be a boolean")),
                     });
                 }
-                #[cfg(windows)]
                 "max_input_bytes" => {
                     if config.max_input_bytes.is_some() || key.len() != 1 {
                         return Err(invalid_config());
@@ -81,12 +79,15 @@ fn configured(home: &Path) -> io::Result<SandboxConfig> {
     Ok(config)
 }
 
-#[cfg(windows)]
 pub(super) fn input_limit(home: &Path) -> io::Result<u64> {
     const DEFAULT_MAX_INPUT_BYTES: u64 = 256 * 1024 * 1024;
     Ok(configured(home)?
         .max_input_bytes
         .unwrap_or(DEFAULT_MAX_INPUT_BYTES))
+}
+
+pub(super) fn enabled(home: &Path) -> io::Result<bool> {
+    Ok(configured(home)?.allow_unsandboxed == Some(true))
 }
 
 fn invalid_config() -> io::Error {

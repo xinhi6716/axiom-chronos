@@ -7,12 +7,12 @@ use std::{
     cell::RefCell,
     fs,
     io::ErrorKind,
-    path::{Path, PathBuf},
+    path::Path,
     process::Command,
     sync::Arc,
 };
 
-pub const OPT_OUT_SETTING: &str = "sandbox.opt_out";
+pub const OPT_OUT_SETTING: &str = "sandbox.allow_unsandboxed";
 pub const SANDBOX_UNAVAILABLE: &str = "sandbox_unavailable";
 
 pub type HookFn = dyn Fn(&Command, &sandbox::Policy) -> Res<()> + Send + Sync;
@@ -64,7 +64,7 @@ impl OwnerAlert {
         Self {
             cause: SANDBOX_UNAVAILABLE.into(), reason: reason.into(),
             opt_out_setting: OPT_OUT_SETTING.into(), degraded_rounds: 2, halted: true,
-            message: format!("{SANDBOX_UNAVAILABLE}: {reason}. Review {OPT_OUT_SETTING} in settings/sandbox.json before starting another council."),
+            message: format!("{SANDBOX_UNAVAILABLE}: {reason}. Review {OPT_OUT_SETTING} in config.toml before starting another council."),
         }
     }
 }
@@ -88,77 +88,58 @@ pub fn install_test_hook(hook: Arc<HookFn>) -> HookGuard {
     }
 }
 
-#[derive(Serialize, Deserialize, Default)]
-struct Settings {
-    opt_out: bool,
-}
-
-fn settings_path(home: &Path) -> PathBuf {
-    home.join("settings/sandbox.json")
-}
-
 pub fn opted_out(home: &Path) -> bool {
     owner_opt_out(home).unwrap_or(false)
 }
 
 pub(super) fn owner_opt_out(home: &Path) -> Res<bool> {
-    match fs::read(settings_path(home)) {
-        Ok(bytes) => serde_json::from_slice::<Settings>(&bytes)
-            .map(|s| s.opt_out)
-            .map_err(|e| Failure::new("sandbox_settings", e.to_string())),
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(super::io(e)),
-    }
+    sandbox::opt_out_enabled(home)
 }
 
+#[doc(hidden)]
 pub fn set_opt_out(home: &Path, enabled: bool) -> Res<()> {
-    let bytes = serde_json::to_vec_pretty(&Settings { opt_out: enabled }).map_err(super::io)?;
-    fs::create_dir_all(home.join("settings")).map_err(super::io)?;
-    base::atomic_write(&settings_path(home), &bytes).map_err(super::io)
+    let path = home.join("config.toml");
+    match fs::read_to_string(&path) {
+        Ok(s) if s != "[sandbox]\nallow_unsandboxed = true\n"
+            && s != "[sandbox]\nallow_unsandboxed = false\n" => {
+            return Err(Failure::new("sandbox_settings", "the sandbox fixture requires an isolated config.toml"));
+        }
+        Ok(_) => {}
+        Err(e) if e.kind() == ErrorKind::NotFound => {}
+        Err(e) => return Err(super::io(e)),
+    }
+    fs::create_dir_all(home).map_err(super::io)?;
+    base::atomic_write(&path, format!("[sandbox]\nallow_unsandboxed = {enabled}\n").as_bytes()).map_err(super::io)
 }
 
-pub(crate) fn attach(
-    cmd: &mut Command,
-    cwd: &Path,
-    readable: &[PathBuf],
-    staging: &Path,
-) -> Res<Option<sandbox::Guard>> {
-    fs::create_dir_all(staging).map_err(super::io)?;
-    let mut read = readable.to_vec();
-    if !read.iter().any(|p| p == cwd) {
-        read.push(cwd.to_owned());
-    }
-    let policy = sandbox::Policy {
-        read,
-        write: vec![staging.to_owned()],
-        network: true,
-    };
+pub(crate) fn launch(
+    provider: sandbox::provider::Provider,
+    argv: &[String],
+    args: &[String],
+    scope: &base::proc::ReadScope,
+) -> Res<sandbox::provider::Child> {
     let hook = HOOK.with_borrow(Clone::clone);
-    let applied = hook
-        .map_or(Ok(()), |check| check(cmd, &policy))
-        .and_then(|_| sandbox::available().map_err(|why| Failure::new(SANDBOX_UNAVAILABLE, why)))
-        .and_then(|_| sandbox::readonly(cmd, &policy));
-    match applied {
-        Ok(guard) => Ok(Some(guard)),
-        Err(e) if e.kind == SANDBOX_UNAVAILABLE => {
-            let opted_out = owner_opt_out(&base::axiom_home()?)?;
-            OBSERVATION.with_borrow_mut(|slot| {
-                if let Some(observed) = slot {
-                    if opted_out {
-                        observed.opted_out = true;
-                    } else {
-                        observed.unavailable = Some(e.message.clone());
-                    }
-                }
-            });
-            if opted_out {
-                Ok(None)
-            } else {
-                Err(e)
+    let result = sandbox::provider::launch(
+        provider, argv, args, scope, hook.as_deref().map(|hook| hook as &sandbox::provider::Inspect),
+    );
+    OBSERVATION.with_borrow_mut(|slot| {
+        if let Some(observed) = slot {
+            match &result {
+                Ok(child) => observed.opted_out |= child.guard.opted_out_reason().is_some(),
+                Err(err) if err.kind == SANDBOX_UNAVAILABLE => observed.unavailable = Some(err.message.clone()),
+                Err(_) => {}
             }
         }
-        Err(e) => Err(e),
-    }
+    });
+    result
+}
+
+pub(crate) fn launch_codex(argv: &[String], args: &[String], scope: &base::proc::ReadScope) -> Res<base::proc::ManagedLaunch> {
+    launch(sandbox::provider::Provider::Codex, argv, args, scope).map(sandbox::provider::Child::app)
+}
+
+pub(crate) fn install_codex_launcher() {
+    crate::seams::install_codex_launcher(launch_codex);
 }
 
 pub(super) fn record(work: &Path) -> Res<Option<super::Council>> {

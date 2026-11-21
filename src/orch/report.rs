@@ -5,6 +5,8 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
 };
+mod files;
+pub(crate) use files::{manifest_files, manifest_path, verified_files};
 
 const PACK_BYTES: usize = 80_000;
 const PACK_CONTEXT: &str = "-U8";
@@ -411,6 +413,9 @@ pub fn review_pack(store: &Path, unit: &str, repo: &Path) -> Res<PackInfo> {
         "{head}{listing}\n## Diffs\n\nEvery changed file follows with 8 lines of surrounding code; a new file appears in full.\n\n{diffs}"
     );
     let path = pack_path(store, unit);
+    let bounded_scope = !brief.scope.iter().any(|p| matches!(p.as_str(), "." | "./" | ".\\"));
+    let filter = (base.is_some() || !bounded_scope).then_some(&changed);
+    files::write_manifest(store, unit, repo, &tree, &text, filter)?;
     base::atomic_write(&path, text.as_bytes()).map_err(io)?;
     Ok(PackInfo {
         path,

@@ -163,6 +163,26 @@ fn codex_absent_falls_back_to_agy() {
 }
 
 #[test]
+fn agy_reads_only_the_changed_files_from_the_reviewed_tree() {
+    let case = Case::new();
+    let temp = repo(&source("committed"));
+    let repo = repo_dir(&temp);
+    fs::write(repo.join("src/a.py"), "unverified working copy").unwrap();
+    let fake = case.temp.path().join("read-verified.py");
+    fs::write(&fake, r#"import json
+from pathlib import Path
+assert Path('src/a.py').read_text(encoding='utf-8').endswith('# committed\n')
+assert not Path('README').exists()
+print(json.dumps({'result':json.dumps({'verdict':'pass','findings':[]})}))
+"#).unwrap();
+    let mut config = case.config(false, None);
+    config.agy = Ok(vec![common::python(), "-I".into(), fake.to_string_lossy().into_owned()]);
+    let resolved = reviewed(run(&config, &temp).unwrap());
+    assert_eq!(resolved.reviewer, "agy");
+    assert!(resolved.pass());
+}
+
+#[test]
 fn agy_review_is_recorded_as_google() {
     let case = Case::new();
     let temp = repo(&source("BLOCKME"));
@@ -327,11 +347,21 @@ fn axiom(case: &Case, temp: &tempfile::TempDir, args: &[&str]) -> Command {
 fn command_exits_zero_when_skipped_and_prints_the_reason() {
     let case = Case::new();
     let temp = repo(&source("plain"));
-    // PATH holds git alone, so neither codex nor agy can be found.
+    #[cfg(windows)]
     let git_dir = Path::new(&base::on_path("git").expect("git on PATH"))
         .parent()
         .unwrap()
         .to_path_buf();
+    #[cfg(unix)]
+    let git_dir = {
+        let dir = case.temp.path().join("git-bin");
+        fs::create_dir(&dir).unwrap();
+        for command in ["git", "bash"] {
+            let binary = base::on_path(command).expect("test Git runtime on PATH");
+            std::os::unix::fs::symlink(binary, dir.join(command)).unwrap();
+        }
+        dir
+    };
     let output = {
         let mut command = Command::new(env!("CARGO_BIN_EXE_axiom"));
         command
