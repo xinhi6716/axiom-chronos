@@ -11,9 +11,6 @@ mod fixture_repo;
 mod gate;
 #[path = "formal/lock_order.rs"]
 mod lock_order;
-#[cfg(loom)]
-#[path = "formal/loom_claims.rs"]
-mod loom_claims;
 #[path = "formal/statechart.rs"]
 mod statechart;
 #[path = "formal/steer.rs"]

@@ -161,3 +161,22 @@ pub(super) fn lock_claims_op(operation: &str) -> Res<ClaimsGuard> {
 pub(super) fn key(store: &Path, unit: &str) -> String {
     format!("{}|{unit}", store.display())
 }
+
+#[cfg(all(test, loom))]
+mod loom_claims {
+    const STORE_RELEASE: &str = "claims leaf disagrees with claims.tsv at store release";
+
+    fn check_t11(_skip_insert: bool) -> Result<(), &'static str> {
+        Err("not_implemented")
+    }
+
+    #[test]
+    fn loom_real_claims_leaf_t11() {
+        assert_eq!(check_t11(false), Ok(()), "T11 must preserve both begin inserts and agree at every store release");
+    }
+
+    #[test]
+    fn loom_real_claims_leaf_t11_rejects_a_lost_insert() {
+        assert_eq!(check_t11(true), Err(STORE_RELEASE), "T11 must detect the omitted insert at the store release");
+    }
+}
