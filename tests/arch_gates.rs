@@ -11,6 +11,8 @@ mod ratchet_tests;
 mod r4_tests;
 #[path = "../tools/arch/parity_tests.rs"]
 mod parity_tests;
+#[path = "../tools/arch/protocol.rs"]
+mod protocol;
 
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -160,8 +162,6 @@ fn rust_tool_matches_measure_py_on_deddcbde() {
         "fan_out",
         "domain_edges",
         "pub_mods",
-        "ignored",
-        "private_service_background",
         "group_skips",
         "line_comments",
         "sccs",
@@ -173,6 +173,11 @@ fn rust_tool_matches_measure_py_on_deddcbde() {
             "Q4 parity: slop::edges[{key}] must match measure.py on deddcbde"
         );
     }
+    parity_tests::assert_ignored_parity(&rust["ignored"], &recorded["ignored"]);
+    parity_tests::assert_background_parity(
+        &rust["private_service_background"],
+        &recorded["private_service_background"],
+    );
     let rust_big = rust["big_files"].as_array().expect("rust big_files");
     let rust_big_1000: Vec<&Value> = rust_big
         .iter()

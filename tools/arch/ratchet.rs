@@ -1,5 +1,6 @@
 use crate::{
     bypass::{self, Diagnostic, MeasuredBypasses},
+    protocol::{protocol_file, Protocol},
     validate,
 };
 use axiom::base::proc::cmd;
@@ -371,6 +372,52 @@ fn e1_violations(metrics: &Value, old: &Value) -> Vec<Diagnostic> {
     out
 }
 
+type Importers<'a> = BTreeMap<(&'a str, &'a str), BTreeSet<String>>;
+
+#[derive(Default)]
+struct LayeredUses<'a> {
+    upward: Importers<'a>,
+    same_layer: BTreeMap<u64, Importers<'a>>,
+    workshop_protocol_only: BTreeMap<(&'a str, &'a str), bool>,
+}
+
+fn layered_uses<'a>(
+    metrics: &'a Value,
+    ranks: &BTreeMap<String, u64>,
+    measured: &MeasuredBypasses,
+) -> Result<LayeredUses<'a>, String> {
+    let mut layers = LayeredUses::default();
+    for usage in metrics["uses"].as_array().ok_or("metrics missing uses")? {
+        let from = usage["from"].as_str().ok_or("use missing from")?;
+        let to = usage["to"].as_str().ok_or("use missing to")?;
+        let file = usage["file"].as_str().ok_or("use missing file")?;
+        let symbol = usage["symbol"].as_str().ok_or("use missing symbol")?;
+        let destination = measured.protocol_targets.get(symbol).copied().flatten();
+        let rank = |module, protocol: Option<Protocol>| {
+            if protocol.is_some() {
+                Ok(0)
+            } else {
+                ranks.get(module).copied().ok_or_else(|| format!("missing layer for {module}"))
+            }
+        };
+        let from_rank = rank(from, protocol_file(file))?;
+        let to_rank = rank(to, destination)?;
+        let pair = (from, to);
+        if from_rank < to_rank {
+            layers.upward.entry(pair).or_default().insert(file.to_owned());
+        } else if from_rank == to_rank {
+            layers.same_layer.entry(from_rank).or_default()
+                .entry(pair).or_default().insert(file.to_owned());
+        }
+        if to == "workshop" {
+            let protocol_use = destination == Some(Protocol::Workshop);
+            let only = layers.workshop_protocol_only.entry(pair).or_insert(true);
+            *only &= protocol_use;
+        }
+    }
+    Ok(layers)
+}
+
 fn ruled_failures(
     metrics: &Value,
     old: &Value,
@@ -393,97 +440,80 @@ fn ruled_failures(
     }
     let merging_set: BTreeSet<&str> = merging.iter().map(String::as_str).collect();
     let edges = metrics["edges"].as_array().ok_or("metrics missing edges")?;
+    let layers = layered_uses(metrics, &ranks, measured_bypasses)?;
     let mut out = Vec::new();
-    let mut same_edges = Vec::new();
 
-    for edge in edges {
-        let a = edge["from"].as_str().ok_or("edge missing from")?;
-        let b = edge["to"].as_str().ok_or("edge missing to")?;
-        let ra = *ranks.get(a).ok_or_else(|| format!("missing layer for {a}"))?;
-        let rb = *ranks.get(b).ok_or_else(|| format!("missing layer for {b}"))?;
-        let files: BTreeSet<String> = edge["files"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
-        if ra < rb {
-            let mut mods = vec![a.to_owned(), b.to_owned()];
-            mods.sort();
-            match allowed.get(&(a.to_owned(), b.to_owned())) {
-                None => out.push(Diagnostic {
-                    rule: "upward_edge".into(),
-                    modules: mods,
-                    files: files.into_iter().collect(),
-                    why: "unlisted upward dependencies violate the ruled layer order".into(),
-                    fix: "break this edge using the R2-3 method; never add an allowance".into(),
-                }),
-                Some(_) if final_check => out.push(Diagnostic {
-                    rule: "upward_edge".into(),
-                    modules: mods,
-                    files: files.into_iter().collect(),
-                    why: "unlisted upward dependencies violate the ruled layer order".into(),
-                    fix: "break this edge using the R2-3 method; never add an allowance".into(),
-                }),
-                Some(assignment) => {
-                    if assignment.get("owner_files").is_some() {
-                        let covered = validate::covered_owner_files(assignment);
-                        let uncovered: Vec<String> = files.difference(&covered).cloned().collect();
-                        if !uncovered.is_empty() {
-                            out.push(Diagnostic {
-                                rule: "upward_edge".into(),
-                                modules: mods.clone(),
-                                files: uncovered,
-                                why: "importer files not covered by owner_files violate the ruled partition".into(),
-                                fix: "remove the upward import or assign the importer file through a council ruling".into(),
-                            });
-                        }
+    for (&(a, b), files) in &layers.upward {
+        let mut mods = vec![a.to_owned(), b.to_owned()];
+        mods.sort();
+        match allowed.get(&(a.to_owned(), b.to_owned())).filter(|_| !final_check) {
+            None => out.push(Diagnostic {
+                rule: "upward_edge".into(),
+                modules: mods,
+                files: files.iter().cloned().collect(),
+                why: "unlisted upward dependencies violate the ruled layer order".into(),
+                fix: "break this edge using the R2-3 method; never add an allowance".into(),
+            }),
+            Some(assignment) => {
+                if assignment.get("owner_files").is_some() {
+                    let covered = validate::covered_owner_files(assignment);
+                    let uncovered: Vec<String> = files.difference(&covered).cloned().collect();
+                    if !uncovered.is_empty() {
+                        out.push(Diagnostic {
+                            rule: "upward_edge".into(),
+                            modules: mods.clone(),
+                            files: uncovered,
+                            why: "importer files not covered by owner_files violate the ruled partition".into(),
+                            fix: "remove the upward import or assign the importer file through a council ruling".into(),
+                        });
                     }
-                    let assigned_owners: BTreeSet<&str> = assignment["owners"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
-                    let active_owners: Vec<&str> = assigned_owners.intersection(&merging_set).copied().collect();
-                    if !active_owners.is_empty() {
-                        let owned: Vec<String> = if let Some(of) = assignment.get("owner_files").and_then(Value::as_object) {
-                            let mut owner_set = BTreeSet::new();
-                            for owner in &active_owners {
-                                for f in of.get(*owner).and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str) {
-                                    owner_set.insert(f.to_owned());
-                                }
+                }
+                let assigned_owners: BTreeSet<&str> = assignment["owners"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+                let active_owners: Vec<&str> = assigned_owners.intersection(&merging_set).copied().collect();
+                if !active_owners.is_empty() {
+                    let owned: Vec<String> = if let Some(of) = assignment.get("owner_files").and_then(Value::as_object) {
+                        let mut owner_set = BTreeSet::new();
+                        for owner in &active_owners {
+                            for f in of.get(*owner).and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str) {
+                                owner_set.insert(f.to_owned());
                             }
-                            files.intersection(&owner_set).cloned().collect()
-                        } else {
-                            files.into_iter().collect()
-                        };
-                        if !owned.is_empty() {
-                            out.push(Diagnostic {
-                                rule: "assigned_upward_edge".into(),
-                                modules: mods,
-                                files: owned,
-                                why: "the merging owner still carries its assigned upward import".into(),
-                                fix: "finish the assigned importer files before merging; other owners retain their own debt".into(),
-                            });
                         }
+                        files.intersection(&owner_set).cloned().collect()
+                    } else {
+                        files.iter().cloned().collect()
+                    };
+                    if !owned.is_empty() {
+                        out.push(Diagnostic {
+                            rule: "assigned_upward_edge".into(),
+                            modules: mods,
+                            files: owned,
+                            why: "the merging owner still carries its assigned upward import".into(),
+                            fix: "finish the assigned importer files before merging; other owners retain their own debt".into(),
+                        });
                     }
                 }
             }
-        } else if ra == rb {
-            same_edges.push((a, b));
         }
     }
 
-    for group in validate::strongly_connected(&same_edges) {
-        let gset: BTreeSet<&str> = group.iter().map(String::as_str).collect();
-        let mut files = BTreeSet::new();
-        for edge in edges {
-            if let (Some(a), Some(b)) = (edge["from"].as_str(), edge["to"].as_str()) {
-                if gset.contains(a) && gset.contains(b) && ranks.get(a) == ranks.get(b) {
-                    for f in edge["files"].as_array().into_iter().flatten().filter_map(Value::as_str) {
-                        files.insert(f.to_owned());
-                    }
+    for imports in layers.same_layer.values() {
+        let pairs: Vec<_> = imports.keys().copied().collect();
+        for group in validate::strongly_connected(&pairs) {
+            let gset: BTreeSet<&str> = group.iter().map(String::as_str).collect();
+            let mut files = BTreeSet::new();
+            for (&(a, b), importers) in imports {
+                if gset.contains(a) && gset.contains(b) {
+                    files.extend(importers.iter().cloned());
                 }
             }
+            out.push(Diagnostic {
+                rule: "same_layer_scc".into(),
+                modules: group,
+                files: files.into_iter().collect(),
+                why: "same-layer SCCs are independently forbidden by R2-1".into(),
+                fix: "break a direction inside this same-layer cycle".into(),
+            });
         }
-        out.push(Diagnostic {
-            rule: "same_layer_scc".into(),
-            modules: group,
-            files: files.into_iter().collect(),
-            why: "same-layer SCCs are independently forbidden by R2-1".into(),
-            fix: "break a direction inside this same-layer cycle".into(),
-        });
     }
 
     if final_check {
@@ -514,7 +544,11 @@ fn ruled_failures(
     for module in metrics["top_modules"].as_array().into_iter().flatten().filter_map(Value::as_str) {
         let target_list = targets_obj.get(module).and_then(Value::as_array).ok_or_else(|| format!("missing fan_out_targets for {module}"))?;
         let target_set: BTreeSet<&str> = target_list.iter().filter_map(Value::as_str).collect();
-        let target = target_set.len();
+        let workshop_protocol = matches!(module, "paper" | "research_program" | "research_workspace")
+            && !target_set.contains("workshop")
+            && layers.workshop_protocol_only.get(&(module, "workshop")) == Some(&true);
+        let target = target_set.len().checked_add(usize::from(workshop_protocol))
+            .ok_or("protocol fan-out target count overflow")?;
         let debt = if final_check {
             0
         } else {
@@ -522,7 +556,7 @@ fn ruled_failures(
             for edge in edges {
                 if let (Some(a), Some(b)) = (edge["from"].as_str(), edge["to"].as_str()) {
                     if a == module && !target_set.contains(b) {
-                        let is_upward = ranks.get(a) < ranks.get(b);
+                        let is_upward = layers.upward.contains_key(&(a, b));
                         let key = (a.to_owned(), b.to_owned());
                         let is_bypass = measured_bypasses.presentation.contains_key(&key)
                             || measured_bypasses.research.contains_key(&key);
@@ -591,6 +625,18 @@ pub fn check_repo_inner(
     };
     if let Err(err) = validate::validate_baseline(&old) {
         return GateOutcome { code: 2, stdout: String::new(), stderr: format!("{}: {err}", baseline_path.display()) };
+    }
+    if opts.reference.is_some()
+        && (old.get("presentation_bypass").is_none() || old.get("research_bypass").is_none())
+    {
+        return GateOutcome {
+            code: 2,
+            stdout: String::new(),
+            stderr: format!(
+                "{}: candidate baseline must declare presentation_bypass and research_bypass",
+                baseline_path.display()
+            ),
+        };
     }
     let (measured_bypasses, bypass_diags) =
         match bypass::check_bypasses(repo, &metrics, &old, opts.final_check) {

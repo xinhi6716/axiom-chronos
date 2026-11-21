@@ -1,10 +1,9 @@
-use axiom::base::proc::cmd;
+use crate::protocol::{Protocol, ProtocolDefinitions};
 use serde_json::{json, Value};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{btree_map::Entry, BTreeMap, BTreeSet},
     path::Path,
 };
-use syn::{Item, UseTree, Visibility};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Diagnostic {
@@ -33,168 +32,9 @@ pub type ClassMap = BTreeMap<(String, String), BTreeMap<String, MeasuredRow>>;
 pub struct MeasuredBypasses {
     pub presentation: ClassMap,
     pub research: ClassMap,
+    pub protocol_targets: BTreeMap<String, Option<Protocol>>,
 }
-
-#[derive(Debug, Clone, Default)]
-struct ProtocolExports {
-    service: BTreeSet<String>,
-    workshop: BTreeSet<String>,
-}
-
 const RESEARCH_MODULES: [&str; 3] = ["paper", "research_program", "research_workspace"];
-
-fn git_optional_file(repo: &Path, commit: &str, path: &str) -> Result<Option<String>, String> {
-    let ls = cmd("git")
-        .current_dir(repo)
-        .args(["ls-tree", "--name-only", commit, "--", path])
-        .output()
-        .map_err(|e| format!("git ls-tree {path}: {e}"))?;
-    if !ls.status.success() {
-        return Err(format!(
-            "git ls-tree {path}: {}",
-            String::from_utf8_lossy(&ls.stderr).trim()
-        ));
-    }
-    let listed = String::from_utf8_lossy(&ls.stdout);
-    if !listed.lines().any(|line| line.trim() == path) {
-        return Ok(None);
-    }
-    let show = cmd("git")
-        .current_dir(repo)
-        .args(["cat-file", "blob", &format!("{commit}:{path}")])
-        .output()
-        .map_err(|e| format!("git cat-file {path}: {e}"))?;
-    if !show.status.success() {
-        return Err(format!(
-            "git cat-file {path}: {}",
-            String::from_utf8_lossy(&show.stderr).trim()
-        ));
-    }
-    String::from_utf8(show.stdout)
-        .map(Some)
-        .map_err(|e| format!("{path}: invalid UTF-8: {e}"))
-}
-
-fn collect_pub_use_leaves(tree: &UseTree, prefix: &mut Vec<String>, out: &mut Vec<(Vec<String>, String)>) {
-    match tree {
-        UseTree::Path(node) => {
-            prefix.push(node.ident.to_string().trim_start_matches("r#").to_owned());
-            collect_pub_use_leaves(&node.tree, prefix, out);
-            prefix.pop();
-        }
-        UseTree::Group(node) => {
-            for item in &node.items {
-                collect_pub_use_leaves(item, prefix, out);
-            }
-        }
-        UseTree::Name(node) => {
-            let name = node.ident.to_string().trim_start_matches("r#").to_owned();
-            if name == "self" {
-                if let Some(last) = prefix.last().cloned() {
-                    out.push((prefix.clone(), last));
-                }
-            } else {
-                let mut full = prefix.clone();
-                full.push(name.clone());
-                out.push((full, name));
-            }
-        }
-        UseTree::Rename(node) => {
-            let orig = node.ident.to_string().trim_start_matches("r#").to_owned();
-            let alias = node.rename.to_string().trim_start_matches("r#").to_owned();
-            let mut full = prefix.clone();
-            if orig != "self" {
-                full.push(orig);
-            }
-            out.push((full, alias));
-        }
-        UseTree::Glob(_) => {}
-    }
-}
-
-fn parse_reexports(source: &str, module_name: &str, allowed_submods: &[&str]) -> Result<BTreeSet<String>, String> {
-    let ast = syn::parse_file(source).map_err(|e| format!("parse {module_name}/mod.rs: {e}"))?;
-    let mut exports = BTreeSet::new();
-    for item in &ast.items {
-        let Item::Use(node) = item else { continue };
-        if !matches!(node.vis, Visibility::Public(_)) {
-            continue;
-        }
-        let mut leaves = Vec::new();
-        collect_pub_use_leaves(&node.tree, &mut Vec::new(), &mut leaves);
-        for (path, exported) in leaves {
-            let trimmed: &[String] = match path.as_slice() {
-                [a, b, rest @ ..] if a == "crate" && b == module_name => rest,
-                [a, rest @ ..] if a == "self" => rest,
-                other => other,
-            };
-            if trimmed
-                .first()
-                .is_some_and(|sub| allowed_submods.contains(&sub.as_str()))
-            {
-                exports.insert(exported);
-            }
-        }
-    }
-    Ok(exports)
-}
-
-fn load_protocol_exports(repo: &Path, commit: &str) -> Result<ProtocolExports, String> {
-    let service = match git_optional_file(repo, commit, "src/service/mod.rs")? {
-        Some(text) => parse_reexports(&text, "service", &["client", "protocol"])?,
-        None => BTreeSet::new(),
-    };
-    let workshop = match git_optional_file(repo, commit, "src/workshop/mod.rs")? {
-        Some(text) => parse_reexports(&text, "workshop", &["manifest", "permissions", "protocol"])?,
-        None => BTreeSet::new(),
-    };
-    Ok(ProtocolExports { service, workshop })
-}
-
-fn symbol_starts_with(symbol: &str, prefix: &str) -> bool {
-    symbol == prefix
-        || symbol
-            .strip_prefix(prefix)
-            .is_some_and(|rest| rest.starts_with("::"))
-}
-
-fn is_service_protocol_use(to: &str, symbol: &str, target_file: &str, exports: &ProtocolExports) -> bool {
-    if to != "service" {
-        return false;
-    }
-    if matches!(target_file, "src/service/protocol.rs" | "src/service/client.rs") {
-        return true;
-    }
-    if symbol_starts_with(symbol, "service::protocol") || symbol_starts_with(symbol, "service::client") {
-        return true;
-    }
-    symbol
-        .strip_prefix("service::")
-        .and_then(|rest| rest.split("::").next())
-        .is_some_and(|item| exports.service.contains(item))
-}
-
-fn is_workshop_protocol_use(to: &str, symbol: &str, target_file: &str, exports: &ProtocolExports) -> bool {
-    if to != "workshop" {
-        return false;
-    }
-    if matches!(
-        target_file,
-        "src/workshop/manifest.rs" | "src/workshop/permissions.rs" | "src/workshop/protocol.rs"
-    ) {
-        return true;
-    }
-    if symbol_starts_with(symbol, "workshop::manifest")
-        || symbol_starts_with(symbol, "workshop::permissions")
-        || symbol_starts_with(symbol, "workshop::protocol")
-    {
-        return true;
-    }
-    symbol
-        .strip_prefix("workshop::")
-        .and_then(|rest| rest.split("::").next())
-        .is_some_and(|item| exports.workshop.contains(item))
-}
 
 fn record_use(map: &mut ClassMap, from: &str, to: &str, file: &str, test_only: bool) -> Result<(), String> {
     let entry = map
@@ -220,19 +60,26 @@ pub fn classify_bypasses(repo: &Path, metrics: &Value) -> Result<MeasuredBypasse
     let uses = metrics["uses"]
         .as_array()
         .ok_or_else(|| "metrics missing uses array".to_owned())?;
-    let exports = load_protocol_exports(repo, commit)?;
+    let mut definitions = ProtocolDefinitions::load(repo, commit)?;
     let mut out = MeasuredBypasses::default();
     for item in uses {
         let from = item["from"].as_str().ok_or("use missing from")?;
         let to = item["to"].as_str().ok_or("use missing to")?;
         let file = item["file"].as_str().ok_or("use missing file")?;
         let symbol = item["symbol"].as_str().ok_or("use missing symbol")?;
-        let target_file = item["target_file"].as_str().unwrap_or("");
         let test_only = item["test_only"].as_bool().ok_or("use missing test_only")?;
+        let protocol = if matches!(to, "service" | "workshop") {
+            match out.protocol_targets.entry(symbol.to_owned()) {
+                Entry::Occupied(entry) => *entry.get(),
+                Entry::Vacant(entry) => *entry.insert(definitions.resolve(symbol)?),
+            }
+        } else {
+            None
+        };
 
         if matches!(from, "desktop" | "cli")
             && !matches!(to, "base" | "seams")
-            && !is_service_protocol_use(to, symbol, target_file, &exports)
+            && protocol != Some(Protocol::Service)
         {
             record_use(&mut out.presentation, from, to, file, test_only)?;
         }
@@ -242,7 +89,7 @@ pub fn classify_bypasses(repo: &Path, metrics: &Value) -> Result<MeasuredBypasse
         if from_res != to_res && file != "src/cli/compose.rs" {
             let other = if from_res { to } else { from };
             if !matches!(other, "base" | "seams")
-                && !is_workshop_protocol_use(to, symbol, target_file, &exports)
+                && protocol != Some(Protocol::Workshop)
             {
                 record_use(&mut out.research, from, to, file, test_only)?;
             }
