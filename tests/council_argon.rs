@@ -358,6 +358,8 @@ mod council {
         assert!(statuses.iter().any(|status| status.pool.id() == "neon"
             && status.used_tokens.is_some_and(|tokens| tokens > 1234)),
             "Neon agy turns must debit their own pool: {statuses:?}");
+        assert!(statuses.iter().any(|status| status.pool.id() == "neon" && status.cost_usd.is_none()),
+            "aggregate-only Neon quota tokens must not fabricate a USD charge: {statuses:?}");
         assert!(statuses.iter().filter(|status| status.pool.id() != "neon")
             .all(|status| status.used_tokens == Some(0)), "{statuses:?}");
     }
