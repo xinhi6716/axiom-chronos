@@ -60,7 +60,10 @@ pub(super) fn cross(b: &Bridge, cwd: &str, store: &std::path::Path, request: &Cr
     let read = readable.clone();
     let staging = store.join("astra/council/astra");
     let server = crate::codex::AppServer::new(args).with_slots_home(home.to_owned())
-        .with_spawn_guard(Box::new(move |cmd| council::sandbox_guard::attach(cmd, &project, &read, &staging)));
+        .with_spawn_guard(Box::new(move |cmd| {
+            council::sandbox_guard::attach(cmd, &project, &read, &staging)
+                .map(|guard| guard.map(|guard| Box::new(guard) as Box<dyn Send + Sync>))
+        }));
     let model = match server.resolve_model("astra") {
         Ok(model) => model,
         Err(e) => return failed(e),

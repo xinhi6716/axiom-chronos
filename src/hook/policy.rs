@@ -1,6 +1,7 @@
 use super::{absolute, normalize, real, resolved_path, same_path};
 use crate::{base, goal::Goal};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::{
     fs, io,
     path::{Path, PathBuf},
@@ -282,7 +283,7 @@ pub(super) fn poll_reason(
         None
     };
     let key = serde_json::json!([session, g.wish_id, event.get("agent_id"), kind, cursor, progress]);
-    let marker = home.join("goals").join(format!(".poll-{}", crate::seams::sha256_hex(key.to_string().as_bytes())));
+    let marker = home.join("goals").join(format!(".poll-{:x}", Sha256::digest(key.to_string())));
     match fs::OpenOptions::new().write(true).create_new(true).open(marker) {
         Ok(_) => None,
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Some(format!("Repeated {kind} polling is not allowed; wait for an engine event.")),

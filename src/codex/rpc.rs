@@ -17,9 +17,10 @@ use std::{
 };
 
 pub const SANDBOXES: [&str; 2] = ["read-only", "workspace-write"];
-type SpawnGuard = dyn Fn(&mut std::process::Command) -> Res<Option<crate::sandbox::Guard>> + Send + Sync;
+type Guard = Box<dyn Send + Sync>;
+type SpawnGuard = dyn Fn(&mut std::process::Command) -> Res<Option<Guard>> + Send + Sync;
 struct Connection {
-    _guard: Option<crate::sandbox::Guard>,
+    _guard: Option<Guard>,
     // extreme-mode begin
     stderr: Mutex<(u64, std::collections::VecDeque<(u64, String)>)>,
     // extreme-mode end
