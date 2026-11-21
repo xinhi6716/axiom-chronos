@@ -109,23 +109,41 @@ fn exercise_windowless_supervisor() {
     let _stop = Stop(stop);
     let command = |argv: &[&str]| axiom::base::proc::cmd(tool())
         .arg("--session").arg(&session_dir).arg("--exe").arg(&fake).args(argv).output().unwrap();
-    let launched = command(&["health", "relaunch"]);
+    let launched = command(&["navigate", "open", "mini"]);
     assert!(launched.status.success(), "real CLI must supervise a windowless fake: {}",
         String::from_utf8_lossy(&launched.stderr));
     let session = drive::Session::load(&session_dir).unwrap();
     let root = session.launch_dir(&session_dir).unwrap().unwrap();
     fs::write(&session.perf_log, b"{\"t\":\"first_frame\"}\n{\"t\":\"content_ready\"}\n").unwrap();
     let perf = command(&["perf", "record"]);
+    let spec: serde_json::Value =
+        serde_json::from_str(include_str!("../verify-chronos/driver.json")).unwrap();
+    let fake_image = std::env::var_os("ComSpec").expect("cmd.exe path for the batch fixture");
+    let verify_stage = |stage: &str| {
+        let argv = spec["commands"][stage].as_array().unwrap();
+        axiom::base::proc::cmd(tool())
+            .env("AXIOM_VERIFY_OUT", run.path()).env("AXIOM_VERIFY_FEATURE", "mini")
+            .env("DESK_DRIVE_EXE", &fake_image)
+            .args(argv.iter().skip(1).map(|arg| arg.as_str().unwrap())).output().unwrap()
+    };
+    let drive_without_mini = verify_stage("drive");
+    let capture_without_mini = verify_stage("evidence");
     fs::write(root.join("isolation-error"), "transient foreground violation").unwrap();
-    let evidence = axiom::base::proc::cmd(tool())
-        .env("AXIOM_VERIFY_OUT", run.path()).env("AXIOM_VERIFY_FEATURE", "usage")
-        .env("DESK_DRIVE_EXE", &fake)
-        .args(["--verify-context", "inspect", "journey", "@artifact"]).output().unwrap();
+    let evidence = verify_stage("evidence");
     let cleanup = command(&["health", "cleanup"]);
     assert!(perf.status.success(), "a separate command must reach the live supervisor: {}\nFake stderr: {}",
         String::from_utf8_lossy(&perf.stderr),
         fs::read_to_string(session_dir.join("evidence/stderr.log")).unwrap_or_default());
     assert!(String::from_utf8_lossy(&perf.stdout).contains("content_ready: yes"));
+    let mut missing_mini_errors = Vec::new();
+    for (stage, output) in [("drive", drive_without_mini), ("evidence", capture_without_mini)] {
+        let error = String::from_utf8_lossy(&output.stderr);
+        if output.status.success() || !error.contains("no visible Mini window") || !output.stdout.is_empty() {
+            missing_mini_errors.push(format!("{stage}: {error}"));
+        }
+    }
+    assert!(missing_mini_errors.is_empty(),
+        "the shipped drive and evidence commands must require the session's Mini window: {missing_mini_errors:?}");
     assert!(!evidence.status.success() && String::from_utf8_lossy(&evidence.stderr).contains("transient foreground violation"),
         "the shipped journey command must reject persisted window violations: {}", String::from_utf8_lossy(&evidence.stderr));
     assert!(evidence.stdout.is_empty() && !run.path().join("chronos.png").exists());
