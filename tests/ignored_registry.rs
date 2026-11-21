@@ -538,6 +538,25 @@ fn base_fixture() -> tempfile::TempDir {
     dir
 }
 
+fn compiled_ignored_names(repo: &Path, manifest: &str, target: &str) -> Result<BTreeSet<String>, String> {
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let output = cmd(cargo)
+        .current_dir(repo)
+        .args(["test", "--locked", "--offline", "--manifest-path", manifest, "--test", target])
+        .args(["--", "--list", "--ignored"])
+        .output()
+        .map_err(|e| format!("cannot list ignored tests for {target}: {e}"))?;
+    if !output.status.success() {
+        return Err(format!("cannot list ignored tests for {target}: {}\n{}", output.status, String::from_utf8_lossy(&output.stderr)));
+    }
+    let stdout = String::from_utf8(output.stdout).map_err(|e| format!("invalid test listing for {target}: {e}"))?;
+    Ok(stdout.lines().filter_map(|line| line.strip_suffix(": test").map(str::to_owned)).collect())
+}
+
+fn check_compiled_ignores(_: &Reconciled, _: &str, _: BTreeSet<String>) -> Result<(), String> {
+    Ok(())
+}
+
 #[test]
 fn every_ignore_registered() {
     let repo = common::repo_root();
@@ -548,6 +567,34 @@ fn every_ignore_registered() {
         result.err().unwrap_or_default().join("\n")
     );
     assert!(!result.unwrap().entries.is_empty(), "real checkout must register its active manual runners and tracked skips");
+}
+
+#[test]
+fn known_macro_definition_cannot_hide_compiled_ignores() {
+    let dir = base_fixture();
+    let repo = dir.path();
+    write_file(repo, "Cargo.toml", "[package]\nname = \"ignore-macro-fixture\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n[workspace]\n");
+    write_file(repo, "Cargo.lock", "version = 4\n\n[[package]]\nname = \"ignore-macro-fixture\"\nversion = \"0.0.0\"\n");
+    write_file(repo, REGISTRY_PATH, "version = 1\n\n[[group_skip]]\nfile = \"tests/desktop_architecture.rs\"\ngroup = \"tokens::mini\"\ntest = \"tokens::mini::violations\"\nreason = \"migration pending\"\nowner = \"desk-gates\"\nresolution = \"remove\"\n");
+    let source = r#"
+        macro_rules! group_tests {
+            ($($name:ident $(: $skip:literal)?),*) => {
+                $(mod $name { #[test] $(#[ignore = $skip])? fn violations() {} })*
+            };
+        }
+        mod tokens { group_tests!(root, mini: "pending"); }
+    "#;
+    let check = |source: &str| {
+        write_file(repo, DESKTOP_ARCH_PATH, source);
+        let reconciled = reconcile(repo).expect("the macro invocations and registry still match");
+        let ignored = compiled_ignored_names(repo, "Cargo.toml", "desktop_architecture").unwrap();
+        check_compiled_ignores(&reconciled, DESKTOP_ARCH_PATH, ignored)
+    };
+    assert!(check(source).is_ok(), "the compiled registered macro skip must pass");
+    let changed = source.replace("$(#[ignore = $skip])?", "#[ignore] $(#[doc = $skip])?");
+    let result = check(&changed);
+    assert!(matches!(&result, Err(error) if error.contains("unregistered compiled ignore") && error.contains("tokens::root::violations")),
+        "the registry gate must reject a new compiled macro ignore even when its invocation did not change: {result:?}");
 }
 
 #[test]
@@ -649,6 +696,15 @@ fn slop_lint_parses_real_ignored_registry() {
     let slop = axiom::slop::lint_diff(temp.path(), &base, &invalid_head, None);
     assert!(matches!(slop, Err(ref e) if e.kind == "slop_ignore_registry"), "S04 must reject noncanonical version: {slop:?}");
     assert!(parse_registry(&invalid).is_err(), "registry gate must reject the same noncanonical version as S04");
+
+    let versionless = extended.replacen("version = 1", "", 1);
+    write_file(temp.path(), REGISTRY_PATH, &versionless);
+    git(&["add", "."]);
+    git(&["commit", "-q", "-m", "missing registry version"]);
+    let versionless_head = git(&["rev-parse", "HEAD"]);
+    let slop = axiom::slop::lint_diff(temp.path(), &base, &versionless_head, None);
+    assert!(parse_registry(&versionless).is_err(),
+        "registry gate must reject a registry with no version header (S04 result: {slop:?})");
 }
 
 #[test]

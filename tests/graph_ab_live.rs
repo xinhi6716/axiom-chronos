@@ -426,6 +426,27 @@ fn failed_sessions_never_measure_zero_usage() -> Result<()> {
 }
 
 #[test]
+fn evidence_command_fails_when_sessions_do_not_measure() -> Result<()> {
+    let out = tempfile::tempdir()?;
+    let argv = serde_json::to_string(&[common::python(), "-c".into(), "raise SystemExit(1)".into()])?;
+    let output = common::set_home(&mut cmd(std::env::current_exe()?), out.path())
+        .args(["--ignored", "--exact", "live_graph_ab"])
+        .env("CLAUDE_CONFIG_DIR", out.path())
+        .env("AXIOM_AB_CLAUDE", argv)
+        .env("AXIOM_AB_OUT", out.path())
+        .env_remove("AXIOM_AB_RUNS")
+        .env_remove("AXIOM_AB_SCENARIOS")
+        .env_remove("AXIOM_AB_MARKER")
+        .env_remove("AXIOM_AB_PROGRESS")
+        .output()?;
+    let report: serde_json::Value = serde_json::from_slice(&fs::read(out.path().join("report.json"))?)?;
+    assert_eq!(report["status"], "not_measured");
+    assert!(fs::read_to_string(out.path().join("report.md"))?.contains("Not measured"));
+    assert!(!output.status.success(), "the Graph A/B evidence command must exit nonzero after writing diagnostics for an unmeasured run");
+    Ok(())
+}
+
+#[test]
 fn unknown_scenario_starts_no_sessions() -> Result<()> {
     let out = tempfile::tempdir()?;
     let progress = out.path().join("progress");
