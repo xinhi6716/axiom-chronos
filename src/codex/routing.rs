@@ -21,13 +21,22 @@ pub fn for_attempt(
     let invalid = |s: String| Failure::new("invalid_argument", s);
     let fix = read_fix(store, unit)?;
     let map_line = if fix.is_none() {
-        let text = std::fs::read_to_string(store.join("modules.md")).unwrap_or_default();
+        let path = store.join("modules.md");
+        let map = match std::fs::read_to_string(&path) {
+            Ok(text) => Some(crate::orch::parse::parse_map(&text).map_err(invalid)?),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => {
+                return Err(Failure::new(
+                    "io",
+                    format!("read {}: {error}", path.display()),
+                ));
+            }
+        };
         let track = crate::orch::store::read_units(store)?
             .into_iter()
             .find(|u| u.id == unit)
             .map(|u| u.track);
-        crate::orch::parse::parse_map(&text)
-            .ok()
+        map
             .and_then(|m| {
                 m.modules
                     .into_iter()
@@ -290,15 +299,13 @@ pub fn check_rubric(r: &Routing) -> Result<(), String> {
     Ok(())
 }
 pub fn rubric(risk: Risk) -> Routing {
-    let (tier, effort) = match risk {
-        Risk::Trivial => (Tier::Terra, Effort::Medium),
-        Risk::Standard => (Tier::Sol, Effort::High),
-        Risk::Novel => (Tier::Astra, Effort::Xhigh),
-        _ => (Tier::Sol, Effort::Xhigh),
+    let effort = match risk {
+        Risk::Trivial | Risk::Standard => Effort::High,
+        _ => Effort::Xhigh,
     };
     let name = serde_json::to_value(risk).unwrap();
     Routing {
-        tier,
+        tier: Tier::Sol,
         effort,
         risk: Some(risk),
         reason: format!("rubric {}", name.as_str().unwrap()),
