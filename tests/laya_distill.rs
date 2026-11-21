@@ -1,4 +1,4 @@
-use axiom::laya::{infer, ort, router};
+use axiom::laya::{curate, infer, ort, router, shadow};
 use serde_json::{json, Value};
 use std::{
     fs,
@@ -62,8 +62,8 @@ fn pair(unit: &str, wish: &str, chain: &str, high: &str, cause: Option<&str>) ->
     ]
 }
 
-fn run(home: &Path, out: &Path, stores: &[&Path], apply: bool) -> Output {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_axiom"));
+fn laya_command(home: &Path) -> Command {
+    let mut cmd = axiom::base::proc::cmd(env!("CARGO_BIN_EXE_axiom"));
     if std::env::var("AXIOM_TEST_FORBID_DEFAULT_HOME").as_deref() != Ok("1") {
         cmd.env("AXIOM_DATA_HOME", home);
     }
@@ -72,7 +72,13 @@ fn run(home: &Path, out: &Path, stores: &[&Path], apply: bool) -> Output {
         .env("AXIOM_CLAUDE_CMD", "unused-claude-fake")
         .env("AXIOM_AGY_CMD", "unused-agy-fake")
         .env("AXIOM_CODEX_CMD", "unused-codex-fake")
-        .args(["laya", "distill"]);
+        .arg("laya");
+    cmd
+}
+
+fn run(home: &Path, out: &Path, stores: &[&Path], apply: bool) -> Output {
+    let mut cmd = laya_command(home);
+    cmd.arg("distill");
     for store in stores {
         cmd.arg("--receipts").arg(store);
     }
@@ -590,4 +596,178 @@ fn weight_training_not_run_names_pair_counts() {
     }
     assert!(result.status.success());
     assert!(!home.exists(), "preview must not write Laya settings");
+}
+
+fn acceptance_path(home: &Path, config: &router::RouterConfig) -> (String, PathBuf) {
+    let hash = ort::sha256_file(&config.model_dir.as_ref().unwrap().join("axiom-laya.json")).unwrap();
+    let path = home.join("laya/eval").join(format!("{hash}-acceptance.json"));
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    (hash, path)
+}
+
+fn acceptance_report(hash: &str) -> shadow::EvalReport {
+    let kind = router::DecisionKind::Routing;
+    shadow::EvalReport {
+        model_hash: hash.into(),
+        split: "acceptance".into(),
+        thresholds_sha256: shadow::load_thresholds(None).unwrap().1,
+        metrics: [(kind, shadow::TypeMetrics {
+            kind,
+            samples: 200,
+            agreement: Some(1.0),
+            verified_samples: 200,
+            verified_accuracy: Some(1.0),
+            ece: Some(0.02),
+            abstain_rate: Some(0.0),
+        })].into(),
+        ts_ms: 1,
+    }
+}
+
+fn save_comparison(path: &Path, hash: &str, matched: u64) {
+    let mut report = serde_json::to_value(acceptance_report(hash)).unwrap();
+    report["routing_comparison"] = json!({
+        "samples": 3, "laya_matches": matched, "current_matches": 2
+    });
+    fs::write(path, report.to_string()).unwrap();
+}
+
+#[test]
+fn active_mode_refused_without_evidence() {
+    let (_temp, home, store, _) = dirs();
+    let config = setup_model(&home);
+    let config_path = home.join("laya/router.json");
+    let mut active = serde_json::to_value(&config).unwrap();
+    active["mode"] = json!("active");
+    let set_active = || fs::write(&config_path, active.to_string()).unwrap();
+    let check = |missing_calibration, missing_comparison| {
+        set_active();
+        let result = laya_command(&home).arg("status").output().unwrap();
+        let msg = stderr(&result);
+        assert!(!result.status.success() && msg.contains("laya_pd3_refused"),
+            "active config must fail with the PD3 refusal: {msg}");
+        assert_eq!(msg.contains("calibration.json"), missing_calibration,
+            "active refusal names the missing calibration exactly when needed: {msg}");
+        assert_eq!(msg.contains("held-out routing comparison"), missing_comparison,
+            "active refusal names the missing comparison exactly when needed: {msg}");
+        assert_eq!(fs::read_to_string(&config_path).unwrap(), active.to_string());
+        router::save_config(&home, &config).unwrap();
+    };
+    check(true, true);
+    let (hash, comparison) = acceptance_path(&home, &config);
+    save_comparison(&comparison, &hash, 2);
+    check(true, false);
+
+    let report_dir = home.join("laya/distill");
+    improving(&store);
+    let result = run(&home, &report_dir, &[&store], false);
+    assert!(result.status.success(), "calibration fixture must produce evidence: {}", stderr(&result));
+    let report_path = report_dir.join("calibration.json");
+    let good = report(&report_dir);
+    for (field, value) in [
+        ("ece_after", good["ece_before"].clone()),
+        ("ece_before", json!(1.1)),
+        ("heldout_scored", json!(0)),
+        ("model_version", json!("stale")),
+    ] {
+        let mut bad = good.clone();
+        bad[field] = value;
+        fs::write(&report_path, bad.to_string()).unwrap();
+        check(true, false);
+    }
+    fs::write(&report_path, good.to_string()).unwrap();
+    save_comparison(&comparison, &hash, 1);
+    check(false, true);
+    save_comparison(&comparison, "stale", 3);
+    check(false, true);
+    save_comparison(&comparison, &hash, 4);
+    check(false, true);
+    save_comparison(&comparison, &hash, 2);
+    set_active();
+    let result = laya_command(&home).arg("status").output().unwrap();
+    assert!(result.status.success(), "equal held-out routing quality authorizes the user setting: {}", stderr(&result));
+    assert!(String::from_utf8_lossy(&result.stdout).starts_with("mode: shadow\n"),
+        "authorized setting still reports effective shadow mode");
+    let config = router::load_config(&home).unwrap();
+    fs::write(&report_path, "{").unwrap();
+    let error = router::save_config(&home, &config).unwrap_err();
+    assert_eq!(error.kind, "laya_pd3_refused", "saving active mode rechecks current evidence");
+    assert_eq!(fs::read_to_string(&config_path).unwrap(), active.to_string());
+}
+
+#[test]
+fn promote_requires_pd3_at_both_entry_points_and_reports_shadow_status() {
+    let (temp, home, _, _) = dirs();
+    let config = setup_model(&home);
+    let (hash, path) = acceptance_path(&home, &config);
+    let acceptance = acceptance_report(&hash);
+    fs::write(path, serde_json::to_vec(&acceptance).unwrap()).unwrap();
+    let repo = temp.path().join("unused-repo");
+    let result = laya_command(&home)
+        .args(["promote", "routing", "--confirm", "routing", "--repo"])
+        .arg(&repo)
+        .output().unwrap();
+    let msg = stderr(&result);
+    assert!(!result.status.success() && msg.contains("laya_pd3_refused")
+        && msg.contains("calibration.json") && msg.contains("held-out routing comparison"),
+        "CLI promote must name both missing PD3 artifacts before Git: {msg}");
+    let kind = router::DecisionKind::Routing;
+    let confirmation = shadow::Confirmation { kind, model_hash: hash.clone() };
+    let error = shadow::promote(&home, &repo, &[kind], &acceptance,
+        &shadow::load_thresholds(None).unwrap().0, Some(&confirmation), "2026-11-21")
+        .unwrap_err();
+    assert_eq!(error.kind, "laya_pd3_refused", "library promotion cannot bypass PD3");
+    assert!(!home.join("laya/promotion.json").exists());
+
+    fs::write(home.join("laya/promotion.json"), json!({"types": {"routing": {
+        "decider": "laya", "model_hash": hash, "agreement_at_promotion": 1.0,
+        "history": [], "since_ms": 1
+    }}}).to_string()).unwrap();
+    let result = laya_command(&home).arg("status").output().unwrap();
+    let status = String::from_utf8_lossy(&result.stdout);
+    assert!(result.status.success() && status.contains("promotion routing: shadow candidate"),
+        "status must describe the recorded promotion without advertising an active decider: {status}");
+}
+
+#[test]
+fn acceptance_eval_records_a_paired_comparison_against_verified_outcomes() {
+    let (_temp, home, _, _) = dirs();
+    let config = setup_model(&home);
+    let (_, path) = acceptance_path(&home, &config);
+    for (index, (wish, baseline, version, abstain)) in [
+        ("wish-6", "terra", "distill-v1", infer::Abstain::Answer),
+        ("wish-13", "sol", "distill-v1", infer::Abstain::Abstain),
+        ("wish-14", "terra", "stale", infer::Abstain::Answer),
+        ("wish-16", "terra", "distill-v1", infer::Abstain::Answer),
+    ].into_iter().enumerate() {
+        let id = format!("routing-{wish}");
+        let record = router::DecisionRecord {
+            schema: 1, id: id.clone(), ts_ms: index as i64,
+            kind: router::DecisionKind::Routing, wish_id: Some(wish.into()),
+            subject: id.clone(), context: format!("distinct route {wish}"),
+            claude: baseline.into(), policy_version: "test".into(),
+            mode: "shadow".into(), executed: "claude".into(), laya_error: None,
+            laya: Some(router::LayaSide {
+                model_version: version.into(),
+                prediction: infer::Prediction {
+                    labels: vec!["terra".into(), "sol".into(), "astra".into()],
+                    probs: vec![0.1, 0.8, 0.1], top: 1, confidence: 0.8, tokens: 1, abstain,
+                },
+            }),
+        };
+        router::append_record(&home, &record).unwrap();
+        curate::record_outcome(&home, &curate::Outcome {
+            record_id: id, label: "sol".into(), verified_by: "adjudicated".into(),
+            ts_ms: index as i64,
+        }).unwrap();
+    }
+    let result = laya_command(&home).args(["eval", "--split", "acceptance"]).output().unwrap();
+    assert!(result.status.success(), "acceptance evaluation must run: {}", stderr(&result));
+    let bytes = fs::read(&path).unwrap();
+    let saved: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(saved["routing_comparison"], json!({"samples": 3, "laya_matches": 1, "current_matches": 1}),
+        "comparison scores both routers on the same realized outcomes, counting a stale prediction and an abstention as unmatched");
+    let retry = laya_command(&home).args(["eval", "--split", "acceptance"]).output().unwrap();
+    assert!(!retry.status.success() && stderr(&retry).contains("acceptance_already_scored"));
+    assert_eq!(fs::read(path).unwrap(), bytes, "retry leaves frozen acceptance evidence intact");
 }
