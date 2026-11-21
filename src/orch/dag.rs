@@ -2,7 +2,8 @@ use super::{
     derive_state, events, evidence, overlaps, parse_brief, parse_map, read_claims, read_units,
     standing_unit, Brief, Map, Module, Unit,
 };
-use crate::{base::{Failure, Res}, playbook::{self, Checkpoint}};
+use crate::{base::{Failure, Res}, codex::routing::{parse_effort, Effort}, playbook::{self, Checkpoint}};
+use serde::Serialize;
 use std::{
     cmp::Reverse,
     collections::{HashMap, HashSet, VecDeque},
@@ -16,6 +17,72 @@ struct Node {
     module: Option<usize>,
     phase: Phase,
     risk: usize,
+    race: Option<RaceOffer>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RaceRule {
+    FirstPass,
+    RankAll,
+    BestOf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RaceArm {
+    pub model: String,
+    pub effort: Effort,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RaceOffer {
+    pub unit: String,
+    pub rule: RaceRule,
+    pub arms: Vec<RaceArm>,
+    pub brief_sha256: String,
+}
+
+fn race_offer(unit: &str, text: &str) -> Res<Option<RaceOffer>> {
+    let invalid = |message| Failure::new("invalid_argument", format!("unit {unit} RACE: {message}"));
+    let mut declaration = None;
+    let mut arms = Vec::new();
+    let lines = text.lines().skip_while(|line| !field(line, "GOAL"))
+        .take_while(|line| !field(line, "CONTEXT"));
+    for line in lines {
+        if field(line, "RACE") {
+            if declaration.is_some() {
+                return Err(invalid("duplicate declaration"));
+            }
+            let mut words = line.split_whitespace().skip(1);
+            let rule = match words.next() {
+                Some("first_pass") => RaceRule::FirstPass,
+                Some("rank_all") => RaceRule::RankAll,
+                Some("best_of") => RaceRule::BestOf,
+                _ => return Err(invalid("expected first_pass, rank_all or best_of")),
+            };
+            let count = words.next().and_then(|word| word.parse::<usize>().ok())
+                .filter(|&count| count > 0 && words.next().is_none())
+                .ok_or_else(|| invalid("expected one positive arm count"))?;
+            declaration = Some((rule, count));
+        } else if field(line, "RACE_ARM") {
+            let mut words = line.split_whitespace().skip(1);
+            let model = words.next().filter(|word| word.bytes().all(|b| b.is_ascii_alphanumeric() || b"._/-".contains(&b)))
+                .ok_or_else(|| invalid("each RACE_ARM needs a model"))?;
+            let effort = words.next().and_then(|word| parse_effort(word).ok())
+                .filter(|_| words.next().is_none())
+                .ok_or_else(|| invalid("each RACE_ARM needs a model and effort"))?;
+            arms.push(RaceArm { model: model.into(), effort });
+        }
+    }
+    match declaration {
+        Some((rule, count)) if count == arms.len() => Ok(Some(RaceOffer {
+            unit: unit.into(), rule, arms,
+            brief_sha256: crate::seams::sha256_hex(text.as_bytes()),
+        })),
+        Some(_) => Err(invalid("declare one RACE_ARM per arm")),
+        None if arms.is_empty() => Ok(None),
+        None => Err(invalid("RACE_ARM requires a race declaration")),
+    }
 }
 
 pub(crate) fn owned_path_overlap(a: &str, b: &str) -> bool {
@@ -106,7 +173,12 @@ struct Dag {
 }
 
 pub(super) fn scaffold(map: Option<&Map>, track: &str) -> bool {
-    map.and_then(|map| map.module_kind(track)).map_or(track == "scaffold", |kind| kind == "scaffold")
+    match map.and_then(|map| map.module_kind(track)) {
+        Some(kind) => kind == "scaffold",
+        None => track == "scaffold" && map.is_none_or(|map| {
+            !map.modules.iter().any(|m| m.kind.as_deref() == Some("scaffold"))
+        }),
+    }
 }
 
 pub(super) fn checkpoint_error() -> Failure {
@@ -148,13 +220,14 @@ impl Dag {
         for (i, unit) in units.into_iter().enumerate() {
             tracks.entry(unit.track.clone()).or_default().push(i);
             let module = module_indices.get(unit.track.as_str()).copied();
-            let brief = if unit.brief.is_empty() || unit.superseded_by().is_some() {
-                None
+            let (brief, race) = if unit.brief.is_empty() || unit.superseded_by().is_some() {
+                (None, None)
             } else {
                 let text = fs::read_to_string(&unit.brief).map_err(io)?;
-                Some(parse_brief(&text).map_err(|e| {
+                let brief = parse_brief(&text).map_err(|e| {
                     Failure::new("invalid_argument", format!("brief {} {e}", unit.brief))
-                })?)
+                })?;
+                (Some(brief), race_offer(&unit.id, &text)?)
             };
             let phase = if scaffold(map.as_ref(), &unit.track) {
                 Phase::Scaffold
@@ -169,6 +242,7 @@ impl Dag {
                 module,
                 phase,
                 risk,
+                race,
             });
         }
         Ok(Self {
@@ -316,18 +390,18 @@ pub(super) fn ready_units_with_states(
 ) -> Res<Vec<String>> {
     let (map, text) = load_map(store)?;
     let checkpoint = playbook::checkpoint_state(store, "goal.json", (text.as_deref(), None))?;
-    ready_units_for_map(store, free, states, map, checkpoint)
+    Ok(ready_offers_for_map(store, free, states, map, checkpoint)?.0)
 }
 
-pub(super) fn ready_units_for_map(
+pub(super) fn ready_offers_for_map(
     store: &Path,
     free: usize,
     states: &HashMap<String, String>,
     map: Option<Map>,
     checkpoint: Checkpoint,
-) -> Res<Vec<String>> {
+) -> Res<(Vec<String>, Vec<RaceOffer>)> {
     if free == 0 {
-        return Ok(vec![]);
+        return Ok((vec![], vec![]));
     }
     let dag = Dag::with_units(read_units(store)?, map)?;
     let claims = read_claims(store)?;
@@ -367,6 +441,8 @@ pub(super) fn ready_units_for_map(
         )
     });
     let mut out = Vec::new();
+    let mut races = Vec::new();
+    let mut remaining = free;
     for i in order {
         let deps = &edges[i];
         let node = &dag.nodes[i];
@@ -378,16 +454,22 @@ pub(super) fn ready_units_for_map(
         let Some(brief) = &node.brief else {
             continue;
         };
+        let slots = node.race.as_ref().map_or(1, |race| race.arms.len());
+        if slots > remaining {
+            continue;
+        }
         if scope.iter().any(|s| overlaps(s, &brief.scope)) {
             continue;
         }
         scope.push(&brief.scope);
         out.push(node.unit.id.clone());
-        if out.len() == free {
+        races.extend(node.race.clone());
+        remaining -= slots;
+        if remaining == 0 {
             break;
         }
     }
-    Ok(out)
+    Ok((out, races))
 }
 
 pub(super) fn missing_for_claim(

@@ -31,6 +31,8 @@ pub struct ScheduleReply {
     pub cursor: u64,
     pub start: Vec<String>,
     pub units_ready: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub race_offers: Vec<orch::dag::RaceOffer>,
     pub running: Vec<String>,
     pub verified: Vec<String>,
     pub waiting: Vec<ModuleWait>,
@@ -631,14 +633,14 @@ fn next_using(
             }
         }
         let done = verified.len() == m.modules.len();
-        let units_ready = if held.is_none() && !done {
+        let (units_ready, race_offers) = if held.is_none() && !done {
             let (home, _) = store_home_project(store)?;
             let cap = crate::codex::slots::cap(home)?;
             let occupied = crate::codex::slots::in_use(home)?;
             let free = usize::try_from(cap.saturating_sub(occupied)).unwrap_or(usize::MAX);
-            orch::dag::ready_units_for_map(store, free, &state, Some(m.clone()), checkpoint)?
+            orch::dag::ready_offers_for_map(store, free, &state, Some(m.clone()), checkpoint)?
         } else {
-            Vec::new()
+            (Vec::new(), Vec::new())
         };
         let signal = all.iter().any(|e| {
             [
@@ -686,6 +688,7 @@ fn next_using(
                 },
                 start,
                 units_ready,
+                race_offers,
                 running,
                 verified,
                 waiting,
