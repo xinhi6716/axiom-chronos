@@ -137,6 +137,20 @@ pub(super) fn handle(event: &Value, home: Option<&Path>, headless: bool, session
     let is_dispatcher = agent && context::in_dispatcher(event);
     let is_architect = agent && event.get("agent_type").and_then(Value::as_str) == Some("chronos:architect");
     let cwd = event.get("cwd").and_then(Value::as_str);
+    let mut warning = None;
+    if g.status == "active" && is_dispatcher {
+        confirm_handoffs(home, &g, event);
+        if !context::lock_allows(tool, input) {
+            if let Some(limit) = context::handoff_limit() {
+                let module = agent_module(home, &g, input, event);
+                if let Some(reason) = context::handoff_refusal(event, limit, module.as_deref()) {
+                    return deny(&reason);
+                }
+                warning = context::warn_percent()
+                    .and_then(|p| context::handoff_warning(event, limit, p));
+            }
+        }
+    }
     if policy::status_message(tool, input) {
         return deny("A status-only message does not advance work; use the engine's recorded state.");
     }
@@ -202,11 +216,7 @@ pub(super) fn handle(event: &Value, home: Option<&Path>, headless: bool, session
             }
         }
     }
-    let mut warning = None;
     if g.status == "active" {
-        if context::in_dispatcher(event) {
-            confirm_handoffs(home, &g, event);
-        }
         if !agent
             && matches!(tool, "Agent" | "Task")
             && input.get("resume").and_then(Value::as_str).is_none()
@@ -220,18 +230,6 @@ pub(super) fn handle(event: &Value, home: Option<&Path>, headless: bool, session
         if tool == CODEX {
             if let Some(reason) = other_module(home, event, input) {
                 return deny(&reason);
-            }
-        }
-        if agent && !context::lock_allows(tool, input) {
-            if let Some(limit) = context::handoff_limit() {
-                let module = agent_module(home, &g, input, event);
-                if let Some(reason) =
-                    context::handoff_refusal(event, limit, module.as_deref())
-                {
-                    return deny(&reason);
-                }
-                warning = context::warn_percent()
-                    .and_then(|p| context::handoff_warning(event, limit, p));
             }
         }
         if !previously_routed {
