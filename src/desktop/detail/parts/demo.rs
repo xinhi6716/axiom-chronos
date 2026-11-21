@@ -135,3 +135,26 @@ const SCENE_CITED: [&str; 5] = [
     "tests/adoption_doc.rs",
 ];
 const SCENE_REVIEW: &str = "{\"unit\":\"bridge-no-gemini\",\"verdict\":\"pass\",\"findings\":[{\"check\":\"untested\",\"severity\":\"minor\",\"location\":\"tests/bridge_tools.rs\",\"evidence\":\"bridge_status description not asserted\",\"fix\":\"assert description\"},{\"severity\":\"minor\",\"file\":\"tests/adoption_doc.rs\",\"text\":\"14/167 label not tied to figure\"}]}";
+
+#[cfg(test)]
+mod accept {
+    use super::SCENE_BRIEF;
+    use std::path::{Component, Path};
+    use std::prelude::v1::test;
+
+    #[test]
+    fn detail_demo_brief_uses_workspace_relative_paths() {
+        let verify_target = SCENE_BRIEF
+            .lines()
+            .find_map(|line| line.strip_prefix("python -m pytest -q "));
+        let has_rooted_path = SCENE_BRIEF.split_whitespace().any(|word| {
+            let path = Path::new(word.trim_matches(['`', '(', ')', ',', ';']));
+            matches!(path.components().next(), Some(Component::Prefix(_) | Component::RootDir))
+        });
+        assert_eq!(
+            (verify_target, has_rooted_path),
+            (Some("hf6_study/hf6/core"), false),
+            "the Detail demo brief must use workspace-relative paths in scope and verification"
+        );
+    }
+}

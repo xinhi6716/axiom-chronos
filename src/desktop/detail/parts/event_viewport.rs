@@ -195,4 +195,30 @@ mod accept {
         );
         assert_eq!(viewport.list.item_count(), 2_001);
     }
+
+    #[test]
+    fn detail_event_viewport_keeps_the_same_occurrence_when_a_full_log_rotates() {
+        let wish = "wish".into();
+        let rows: Vec<_> = (0..2_003)
+            .map(|index| {
+                let text = match index {
+                    0 => 3,
+                    1_987..=1_989 => index - 3,
+                    _ => index,
+                };
+                row(text.to_string())
+            })
+            .collect();
+        let mut viewport = EventViewport::new();
+        viewport.sync(&wish, &rows[..2_000], components::LOG_HEIGHT);
+        let offset_in_item = theme::space(theme::Density::Comfortable, Step::Sm);
+        viewport.list.scroll_to(ListOffset { item_ix: 15, offset_in_item });
+
+        viewport.sync(&wish, &rows[3..], components::LOG_HEIGHT);
+        assert_eq!(
+            viewport.list.logical_scroll_top(),
+            ListOffset { item_ix: 18, offset_in_item },
+            "FIFO rotation must keep the same duplicate occurrence and its intra-row offset"
+        );
+    }
 }
