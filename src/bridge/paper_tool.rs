@@ -1,4 +1,3 @@
-use super::{council_tool::cross, Bridge};
 use crate::{
     council::{
         self,
@@ -11,7 +10,7 @@ use crate::{
         models::DEFAULT_ASTRA_MODEL,
         paper_dir,
     },
-    research_program::investigation::{MemberCall, MemberReply, ResearchMember},
+    base::domain::{DomainHost, MemberCall, MemberReply, ResearchMember},
 };
 use serde_json::Value;
 use std::{
@@ -22,7 +21,7 @@ use std::{
 struct CrossMember<'a> {
     name: &'static str,
     role: Role,
-    bridge: &'a Bridge,
+    host: &'a dyn DomainHost,
     store: PathBuf,
     cwd: PathBuf,
     home: PathBuf,
@@ -53,10 +52,8 @@ impl PaperMember for CrossMember<'_> {
             };
         }
         let cwd = if call.readable.is_empty() { &self.cwd } else { &call.out_dir };
-        let mut reply = cross(
-            self.bridge,
-            &cwd.to_string_lossy(),
-            &self.store,
+        let mut reply = self.host.cross(
+            cwd,
             &CrossRequest {
                 prompt: format!(
                     "{}\nReturn only JSON matching this schema:\n{}",
@@ -68,7 +65,7 @@ impl PaperMember for CrossMember<'_> {
             },
             &call.readable,
         );
-        let receipt = crate::research_program::budget::UsageReceipt::from_raw(
+        let receipt = crate::usage::receipt::UsageReceipt::from_raw(
             reply.raw.as_deref(), reply.model.as_deref().unwrap_or(model), reply.tokens);
         if let Err(e) = budgets::record_receipt(&self.store, self.role, &serde_json::json!(receipt), "paper")
             .and_then(|_| crate::usage::pools::charge(&self.home, &receipt.model,
@@ -117,18 +114,16 @@ pub struct ProductionMembers<'a> {
 }
 
 impl<'a> ProductionMembers<'a> {
-    pub fn new(bridge: &'a Bridge, setup: &'a council::Setup, store: &Path, cwd: &Path) -> Self {
+    pub fn new(host: &'a dyn DomainHost, cwd: &Path) -> Self {
+        let store = host.store();
+        let setup = host.setup();
         let member = |name, role| CrossMember {
             name,
             role,
-            bridge,
+            host,
             store: store.to_owned(),
             cwd: cwd.to_owned(),
-            home: bridge
-                .config
-                .data_home
-                .clone()
-                .unwrap_or_else(|| store.to_owned()),
+            home: host.home().unwrap_or(store).to_owned(),
         };
         Self {
             astra: member("astra", Role::CouncilMember),
@@ -155,7 +150,7 @@ impl<'a> ProductionMembers<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{base::Failure, bridge::Config, engine::policy, orch::events};
+    use crate::{base::Failure, bridge::{Bridge, Config}, engine::policy, orch::events};
     use serde_json::json;
     use tempfile::tempdir;
 
@@ -181,7 +176,8 @@ mod tests {
             on_windows: false,
         });
         let setup = council::Setup::new(Ok(vec![]), Ok(vec![]));
-        let members = ProductionMembers::new(&bridge, &setup, dir.path(), dir.path());
+        let host = bridge.domain_host(&setup, dir.path());
+        let members = ProductionMembers::new(&host, dir.path());
         let stop = AtomicBool::new(false);
         let request = call(dir.path());
         for (member, role) in [
@@ -208,7 +204,8 @@ mod tests {
             on_windows: false,
         });
         let setup = council::Setup::new(Ok(vec![]), Ok(vec![]));
-        let members = ProductionMembers::new(&bridge, &setup, dir.path(), dir.path());
+        let host = bridge.domain_host(&setup, dir.path());
+        let members = ProductionMembers::new(&host, dir.path());
         for member in [&members.astra, &members.reviewer] {
             let reply = member.call(&call(dir.path()), &AtomicBool::new(false));
             assert_eq!(reply.status, Status::Failed);

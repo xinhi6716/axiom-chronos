@@ -1,7 +1,7 @@
 //! The `council` tool. It exists only in a session launched with `--advanced-research`.
 use super::{codex_tool::destination, server::Bridge};
 use crate::{
-    base::{self, Failure, Res},
+    base::{self, domain::{self, DomainHost, DomainProgram}, Failure, Res},
     codex::RunRequest,
     council::{self, CrossReply, CrossRequest, Status},
     engine::{
@@ -15,7 +15,7 @@ use crate::{
 use serde_json::{json, Value};
 use std::{
     io::Write,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
 };
 
@@ -126,43 +126,42 @@ pub(super) fn cross(b: &Bridge, cwd: &str, store: &std::path::Path, request: &Cr
     }
 }
 
-fn program(b: &Bridge, setup: &council::Setup, store: PathBuf, a: &Value) -> Res<Value> {
-    use crate::research_program::{bridge_tools, runner::ProgramConfig};
-    let brief = text(a, "brief")?;
-    let cwd = text(a, "cwd")?;
-    base::require_directory(cwd)?;
-    let sources = match a.get("sources") {
-        None => Vec::new(),
-        Some(Value::Array(items)) => items
-            .iter()
-            .map(|v| {
-                v.as_str()
-                    .map(str::to_owned)
-                    .ok_or_else(|| invalid("sources must be an array of strings"))
-            })
-            .collect::<Res<Vec<_>>>()?,
-        Some(_) => return Err(invalid("sources must be an array of strings")),
-    };
+struct BridgeDomainHost<'a> {
+    bridge: &'a Bridge,
+    setup: &'a council::Setup,
+    store: &'a Path,
+}
+
+impl DomainHost for BridgeDomainHost<'_> {
+    fn home(&self) -> Res<&Path> { self.bridge.home() }
+    fn store(&self) -> &Path { self.store }
+    fn setup(&self) -> &council::Setup { self.setup }
+    fn stop(&self) -> &AtomicBool { self.bridge.council_flags().1 }
+    fn cross(&self, cwd: &Path, request: &CrossRequest, readable: &[PathBuf]) -> CrossReply {
+        cross(self.bridge, &cwd.to_string_lossy(), self.store, request, readable)
+    }
+}
+
+impl Bridge {
+    pub fn domain_host<'a>(&'a self, setup: &'a council::Setup, store: &'a Path) -> impl DomainHost + 'a {
+        BridgeDomainHost { bridge: self, setup, store }
+    }
+}
+
+fn program(b: &Bridge, domain: &dyn DomainProgram, host: &dyn DomainHost, a: &Value) -> Res<Value> {
+    let store = host.store();
     let (running, stop) = b.council_flags();
     if running.swap(true, Ordering::SeqCst) {
         return Err(Failure::new("busy", "a council is already running"));
     }
     let _running = Running(running);
     stop.store(false, Ordering::SeqCst);
-    if let Err(e) = budgets::check(&store, Role::CouncilMember, "program") {
+    if let Err(e) = budgets::check(store, Role::CouncilMember, "program") {
         if e.kind == "budget_exceeded" || e.kind == "pool_exhausted" {
             return Ok(json!({"status":"refused","error":e.to_json()}));
         }
         return Err(e);
     }
-    let cfg = ProgramConfig {
-        store,
-        cwd: cwd.into(),
-        question: brief.into(),
-        sources,
-        home: b.home()?.into(),
-        initial_cap_usd: 0.0,
-    };
     let progress = base::progress::current();
     let done = AtomicBool::new(false);
     std::thread::scope(|scope| {
@@ -178,8 +177,7 @@ fn program(b: &Bridge, setup: &council::Setup, store: PathBuf, a: &Value) -> Res
                 }
             }
         });
-        let astra = |request: &CrossRequest, evidence: &[PathBuf]| cross(b, cwd, &cfg.store, request, evidence);
-        let result = bridge_tools::run_program(setup, &cfg, &astra, stop);
+        let result = domain.call("program", a, host);
         done.store(true, Ordering::SeqCst);
         result
     })
@@ -189,14 +187,20 @@ pub fn council(b: &Bridge, a: &Value) -> Res<Value> {
     let Some(setup) = b.council_setup() else {
         return Err(Failure::new("unknown_tool", "unknown tool council"));
     };
-    let store = orch::store_for(b.home()?, text(a, "project")?)?;
-    // BEGIN research-program dispatch
-    if a.get("action").and_then(Value::as_str) == Some("program") {
-        return program(b, setup, store, a);
+    let action = a["action"].as_str().unwrap_or("run");
+    if !matches!(action, "program" | "run" | "rule") {
+        return Err(invalid(format!("unknown action {action}")));
     }
-    // END research-program dispatch
+    let domain = domain::installed().into_iter()
+        .find(|program| program.id() == "research_program")
+        .ok_or_else(|| Failure::new("domain_missing", "the research program is not installed"))?;
+    let store = orch::store_for(b.home()?, text(a, "project")?)?;
+    let host = b.domain_host(setup, &store);
+    if action == "program" {
+        return program(b, domain.as_ref(), &host, a);
+    }
     let plan_path = destination(&store, text(a, "plan_path")?)?;
-    match a.get("action").and_then(Value::as_str).unwrap_or("run") {
+    match action {
         "run" => {
             let cwd = text(a, "cwd")?;
             base::require_directory(cwd)?;
@@ -267,8 +271,9 @@ pub fn council(b: &Bridge, a: &Value) -> Res<Value> {
                 let mut result =
                     council::run_with_events(setup, &request, &|r| cross(b, cwd, &store, r, &[]), stop, &sink);
                 if result.is_ok() {
-                    if let Err(e) = crate::research_program::budget::record_council(
-                        &store, &request.plan_path.parent().unwrap().join("council.json"), "council") {
+                    if let Err(e) = domain.call("record_council", &json!({
+                        "path": request.plan_path.parent().unwrap().join("council.json")
+                    }), &host) {
                         result = Err(e);
                     }
                 }

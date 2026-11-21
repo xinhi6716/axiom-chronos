@@ -701,6 +701,7 @@ mod bridge_program {
     }
     impl Program {
         fn new() -> Self {
+            axiom::cli::compose::compose();
             let temp = common::temp();
             let (cwd, home) = (temp.path().join("project"), temp.path().join("home"));
             let refs = home.join("refs");

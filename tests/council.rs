@@ -1305,6 +1305,7 @@ fn bridge_args(store: &Path, repo: &Path) -> Value {
 }
 
 fn bridge_fixture(temp: &tempfile::TempDir) -> (PathBuf, PathBuf) {
+    axiom::cli::compose::compose();
     let store = orch::store_for(temp.path(), "demo").unwrap();
     let repo = temp.path().join("repo");
     fs::create_dir_all(store.join("astra")).unwrap();

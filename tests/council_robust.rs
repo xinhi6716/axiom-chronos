@@ -382,6 +382,7 @@ fn sibling_read_case(sibling: &str, scenario: &str) {
             "authorised, read-only evidence"
         );
     }
+    axiom::cli::compose::compose();
     let bridge = Bridge::new(Config {
         data_home: Some(home),
         codex: Err(base::Failure::new("not_installed", "no Codex in this test")),
@@ -1204,6 +1205,7 @@ fn reading_member_started_through_readonly_sandbox() {
     let store = axiom::orch::store_for(&home, "sandbox-astra").unwrap();
     fs::create_dir_all(store.join("astra")).unwrap();
     fs::copy(&case.plan, store.join("astra/plan.json")).unwrap();
+    axiom::cli::compose::compose();
     let bridge = Bridge::new(Config {
         data_home: Some(home.clone()),
         codex: Ok(common::fake_codex(&[])),

@@ -403,7 +403,7 @@ fn legacy_stage_rows_stay_readable() {
     }
     use axiom::{
         base::{Failure, Res},
-        seams::domain::{self, DomainProgram},
+        seams::domain::{self, DomainHost, DomainProgram},
     };
     use serde_json::Value;
     struct Domain;
@@ -414,7 +414,7 @@ fn legacy_stage_rows_stay_readable() {
         fn tools(&self) -> Vec<String> {
             vec![]
         }
-        fn call(&self, _: &str, _: &Value, _: &Path) -> Res<Value> {
+        fn call(&self, _: &str, _: &Value, _: &dyn DomainHost) -> Res<Value> {
             Err(Failure::new("unsupported", "fixture"))
         }
         fn gate(&self, store: &Path) -> Res<()> {

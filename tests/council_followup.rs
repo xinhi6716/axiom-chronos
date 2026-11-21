@@ -208,6 +208,7 @@ fn oversized_unpriced_role_total_is_unknown_in_both_ledgers() {
 fn busy_research_program_preserves_the_active_host_and_does_no_work() {
     use axiom::{base::Failure, bridge::{self, Bridge, Config}, council::Setup};
     use std::sync::atomic::Ordering;
+    axiom::cli::compose::compose();
     let temp = tempfile::tempdir().unwrap();
     let missing = Failure::new("fixture_unavailable", "fake member is offline");
     let bridge = Bridge::new(Config {

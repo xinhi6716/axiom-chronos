@@ -1,6 +1,7 @@
 //! Advanced research: an ordered planning dialogue, one independent review, then replies. The
 //! engine settles what they agree on mechanically. The switch is explicit: a session gets the
 //! bridge's `council` tool only when `--advanced-research` launched it.
+pub use crate::base::domain::{CouncilSetup as Setup, CrossReply, CrossRequest, Status};
 pub mod budgets;
 pub mod packet;
 pub mod sandbox_guard;
@@ -47,17 +48,6 @@ const CLAIM_TEXT_CHARS: usize = 400;
 const CLAIM_EVIDENCE_CHARS: usize = 300;
 const BRIEF_ECHO_CHARS: usize = 2_000;
 
-#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
-#[serde(rename_all = "snake_case")]
-pub enum Status {
-    Ok,
-    Missing,
-    Quota,
-    Timeout,
-    BudgetCut,
-    Malformed,
-    Failed,
-}
 impl Status {
     pub fn word(self) -> &'static str {
         match self {
@@ -230,19 +220,6 @@ pub struct DegradedMember {
     pub reason: String,
 }
 
-pub struct Setup {
-    pub argon_every_round: bool,
-    pub fable: Res<Vec<String>>,
-    pub argon: Res<Vec<String>>,
-    gemini_api: bool,
-    gemini_model: String,
-    pub fable_cap_usd: f64,
-    pub astra_token_cap: u64,
-    pub argon_token_cap: u64,
-    pub rounds: u64,
-    pub round1_timeout: Duration,
-    pub round2_timeout: Duration,
-}
 impl Setup {
     pub fn new(fable: Res<Vec<String>>, argon: Res<Vec<String>>) -> Self {
         Self {
@@ -304,21 +281,6 @@ pub struct Request {
     pub plan_path: PathBuf,
     pub schema_path: PathBuf,
 }
-pub struct CrossRequest {
-    pub prompt: String,
-    pub schema: Value,
-    pub timeout_s: u64,
-    pub token_cap: u64,
-}
-pub struct CrossReply {
-    pub status: Status,
-    pub output: Option<Value>,
-    pub raw: Option<String>,
-    pub tokens: u64,
-    pub model: Option<String>,
-    pub detail: Option<String>,
-}
-
 /// One agy call outside a council: `axiom review` asks Argon for a verdict on a diff. The
 /// invocation and output parsing are the council's own, so the two cannot drift apart.
 pub fn ask_agy(

@@ -3,7 +3,7 @@ mod common;
 #[path = "../src/orch/lifecycle/core/completion_fixture.rs"]
 mod completion_fixture;
 
-use axiom::{base::{Failure, Res}, bridge::{call, Bridge, Config}, goal, hook, orch, seams::domain::{self, DomainProgram}};
+use axiom::{base::{Failure, Res}, bridge::{call, Bridge, Config}, goal, hook, orch, seams::domain::{self, DomainHost, DomainProgram}};
 use serde_json::{json, Value};
 use std::{collections::{BTreeMap, HashMap}, fs, io::Write, path::{Path, PathBuf}, process::{Command, Stdio}, sync::Arc};
 
@@ -18,7 +18,7 @@ impl DomainProgram for FixtureDomain {
     fn id(&self) -> &'static str { "dispatch_fixture" }
     fn gate(&self, _: &Path) -> Res<()> { Ok(()) }
     fn tools(&self) -> Vec<String> { Vec::new() }
-    fn call(&self, _: &str, _: &Value, _: &Path) -> Res<Value> {
+    fn call(&self, _: &str, _: &Value, _: &dyn DomainHost) -> Res<Value> {
         Err(Failure::new("unsupported", "dispatch fixture has no domain tools"))
     }
 }
@@ -78,6 +78,7 @@ subprocess.run([sys.argv[2], '--exact', 'completion_fixture::seed_verify_quality
         goal::set_mode(home, "session", "change").unwrap();
         let project = g.project.unwrap();
         let store = orch::store_for(home, &project).unwrap();
+        axiom::engine::policy::set(&store, "dual_core", "off").unwrap();
         fs::create_dir_all(store.join("astra")).unwrap();
         orch::record_stage(&store, "astra", "gpt-6-astra", true).unwrap();
         for file in ["review.json", "ruling.md"] { fs::write(store.join("astra").join(file), "ok").unwrap(); }

@@ -6,6 +6,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 pub(crate) mod clock;
+pub mod domain;
 pub mod events;
 pub mod goal;
 pub mod graph_write;

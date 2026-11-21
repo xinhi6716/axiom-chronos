@@ -79,10 +79,50 @@ impl crate::seams::domain::DomainProgram for ResearchProgram {
     }
 
     fn tools(&self) -> Vec<String> {
-        Vec::new()
+        vec!["program".into(), "record_council".into()]
     }
 
-    fn call(&self, tool: &str, _: &serde_json::Value, _: &Path) -> crate::base::Res<serde_json::Value> {
-        Err(crate::base::Failure::new("unknown_tool", tool))
+    fn call(
+        &self,
+        tool: &str,
+        args: &serde_json::Value,
+        host: &dyn crate::seams::domain::DomainHost,
+    ) -> crate::base::Res<serde_json::Value> {
+        let text = |key: &str| args[key].as_str().filter(|s| !s.is_empty())
+            .ok_or_else(|| crate::base::Failure::new("invalid_argument", format!("{key} is required")));
+        match tool {
+            "program" => {
+                let question = text("brief")?;
+                let cwd = text("cwd")?;
+                crate::base::require_directory(cwd)?;
+                let sources = match args.get("sources") {
+                    None => Vec::new(),
+                    Some(serde_json::Value::Array(items)) => items.iter().map(|item| {
+                        item.as_str().map(str::to_owned).ok_or_else(|| {
+                            crate::base::Failure::new("invalid_argument", "sources must be an array of strings")
+                        })
+                    }).collect::<crate::base::Res<_>>()?,
+                    Some(_) => return Err(crate::base::Failure::new(
+                        "invalid_argument", "sources must be an array of strings"
+                    )),
+                };
+                let cfg = runner::ProgramConfig {
+                    store: host.store().into(),
+                    cwd: cwd.into(),
+                    question: question.into(),
+                    sources,
+                    home: host.home()?.into(),
+                    initial_cap_usd: 0.0,
+                };
+                bridge_tools::run_program(host.setup(), &cfg, &|request, evidence| {
+                    host.cross(&cfg.cwd, request, evidence)
+                }, host.stop())
+            }
+            "record_council" => {
+                budget::record_council(host.store(), Path::new(text("path")?), "council")?;
+                Ok(serde_json::Value::Null)
+            }
+            _ => Err(crate::base::Failure::new("unknown_tool", tool)),
+        }
     }
 }

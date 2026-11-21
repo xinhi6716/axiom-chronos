@@ -412,13 +412,13 @@ fn feature_map_signatures() {
 #[test]
 fn domain_signatures() {
     require(
-        "src/seams/domain.rs",
+        "src/base/domain.rs",
         &[
             "pub trait DomainProgram: Send + Sync {",
             "fn id(&self)->&'static str",
             "fn gate(&self, store:&Path)->Res<()>",
             "fn tools(&self)->Vec<String>",
-            "fn call(&self, tool:&str, args:&Value, store:&Path)->Res<Value>",
+            "fn call(&self, tool:&str, args:&Value, host:&dyn DomainHost)->Res<Value>",
             "pub fn install(p:std::sync::Arc<dyn DomainProgram>)",
             "pub fn installed()->Vec<std::sync::Arc<dyn DomainProgram>>",
         ],
@@ -686,8 +686,8 @@ fn compile_time_table() {
         fn id(&self) -> &'static str { "local" }
         fn gate(&self, store: &Path) -> Res<()> { let _ = store; Ok(()) }
         fn tools(&self) -> Vec<String> { vec![] }
-        fn call(&self, tool: &str, args: &Value, store: &Path) -> Res<Value> {
-            let _ = (tool, args, store);
+        fn call(&self, tool: &str, args: &Value, host: &dyn domain::DomainHost) -> Res<Value> {
+            let _ = (tool, args, host);
             Ok(Value::Null)
         }
     }
