@@ -477,13 +477,13 @@ fn start_dispatcher(
         Ok(pending) => pending,
         Err(e) => return Some(Err(format!("Could not read pending handoffs: {e}"))),
     };
-    if pending.is_empty() {
-        return None;
-    }
     let target = match target(&store, input, &pending) {
         Ok(target) => target,
         Err(e) => return Some(Err(format!("Could not read the dispatcher module map: {e}"))),
     };
+    if pending.is_empty() {
+        return None;
+    }
     let module = match &target {
         Target::Module(m) => Some(m.as_str()),
         _ => None,

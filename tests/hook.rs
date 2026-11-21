@@ -410,7 +410,9 @@ fn unreadable_handoff_refuses_dispatch_before_recording_it() {
 
 #[test]
 fn foreground_dispatch_validates_module_map_without_pending_handoffs() {
-    for repair in [Some("## a\n"), None] {
+    let valid = "## alpha\nPURPOSE test\nPATHS .\nDEPENDS none\nCONTRACT x\nACCEPT test `echo ok`\n";
+    axiom::orch::parse_map(valid).expect("valid repair fixture");
+    for repair in [Some(valid), None] {
         let home = tempfile::tempdir().unwrap();
         let repo = tempfile::tempdir().unwrap();
         let h = home.path();
@@ -436,7 +438,7 @@ fn foreground_dispatch_validates_module_map_without_pending_handoffs() {
             None => std::fs::remove_file(&map).unwrap(),
         }
         let reply = call(h, &dispatch).unwrap();
-        assert_eq!(reply["hookSpecificOutput"]["permissionDecision"], "allow");
+        assert_eq!(reply["hookSpecificOutput"]["permissionDecision"], "allow", "{reply}");
         assert!(goal::load(h, "s").unwrap().unwrap().dispatched);
     }
 }

@@ -45,14 +45,24 @@ pub fn handle(event: &Value, home: Option<&Path>, headless: bool) -> Option<Valu
                 }
                 context(text)
             } else {
-                let id = match crate::engine::interjections::submit(home, session, prompt) {
-                    Ok(Some((id, _))) => id,
+                if prompt.trim_start().starts_with('<') {
+                    return None;
+                }
+                let receipt = match crate::engine::interjections::submit(home, session, prompt) {
                     // Older goals can lack a project and therefore have no event store.
-                    Err(_) if goal::load(home, session).ok().flatten().is_some_and(|g| store_of_goal(home, &g).is_none()) => {
-                        let g = goal::interject(home, session, prompt).ok()??;
-                        format!("ij-{}", g.interjection_counter)
-                    }
-                    _ => return None,
+                    Err(e) => match goal::load(home, session) {
+                        Ok(Some(g)) if g.project.is_none() => goal::interject(home, session, prompt)
+                            .map(|goal| goal.map(|g| (format!("ij-{}", g.interjection_counter), g))),
+                        Ok(None) => return None,
+                        Err(load) if load.kind == "invalid_argument" => return None,
+                        _ => Err(e),
+                    },
+                    result => result,
+                };
+                let id = match receipt {
+                    Ok(pending) => pending?.0,
+                    Err(e) => return Some(json!({"decision":"block","reason":
+                        format!("Chronos could not save the interjection: {e}")})),
                 };
                 context(format!("This message amends Chronos goal {session}. The user's words take precedence over the plan. Classify interjection {id} with the bridge goal tool as amend, answer or stop; other options are replan and pause_batch."))
             }
