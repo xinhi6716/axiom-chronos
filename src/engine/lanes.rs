@@ -299,10 +299,7 @@ fn run_seat(store: &Path, repo: &Path, scope: &proc::ReadScope, lane: Lane, mode
         if f.lane != lane || f.text.trim().is_empty() {
             return Err(invalid("finding does not match its lane"));
         }
-        if f.confidence == Confidence::Direct
-            && (!f.text.lines().any(|line| line.trim_start().starts_with("> \"") && line.contains("\" - "))
-                || !crate::memory::lint::check_quotes(&f.text, repo, "finding").is_empty())
-        {
+        if f.confidence == Confidence::Direct && !resolving_quote(&f.text, repo) {
             return Err(invalid("direct finding requires a resolving quote"));
         }
         if matches!(lane, Lane::Adversary | Lane::BlastRadius) && !matches!(f.severity.as_str(), "major" | "blocker") {
@@ -310,6 +307,13 @@ fn run_seat(store: &Path, repo: &Path, scope: &proc::ReadScope, lane: Lane, mode
         }
     }
     Ok(findings)
+}
+
+pub(crate) fn resolving_quote(text: &str, repo: &Path) -> bool {
+    static QUOTE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let quote = QUOTE.get_or_init(|| regex::Regex::new(r#"^\s*>\s*"(.+)"\s+-\s+(.+?)\s*$"#).expect("constant quote pattern"));
+    text.lines().any(|line| quote.is_match(line))
+        && crate::memory::lint::check_quotes(text, repo, "finding").is_empty()
 }
 
 pub(crate) fn codex_seat(store: &Path, scope: &proc::ReadScope, model: &str, call: &EngineCall<'_>) -> Res<Value> {

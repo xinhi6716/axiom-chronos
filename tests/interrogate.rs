@@ -86,3 +86,44 @@ fn close_audit_refuses_same_family_record() {
         "a same-family audit cannot satisfy the close gate"
     );
 }
+
+#[test]
+fn sandbox_rerun_requires_matching_failure_and_preserves_the_tree() {
+    let repo = common::temp();
+    let store = common::temp();
+    let git = |args: &[&str]| {
+        let output = axiom::base::proc::cmd("git").args(args).current_dir(repo.path()).output().unwrap();
+        assert!(output.status.success(), "git fixture: {}", String::from_utf8_lossy(&output.stderr));
+    };
+    git(&["init", "-q"]);
+    fs::write(repo.path().join("proof-case.txt"), "read-only fixture").unwrap();
+    git(&["add", "proof-case.txt"]);
+    git(&["-c", "user.email=fixture@example.invalid", "-c", "user.name=Fixture",
+        "-c", "commit.gpgsign=false", "commit", "-qm", "fixture"]);
+    let exe = std::env::current_exe().unwrap();
+    let command = serde_json::to_string(&[
+        exe.to_str().unwrap(), "--exact", "fake_proof_child", "--nocapture",
+    ]).unwrap();
+    let mut f = LaneFinding {
+        lane: Lane::Adversary, severity: "major".into(),
+        location: Some("proof-case.txt:1".into()),
+        command: Some(command), output: Some("fixture assertion failed".into()),
+        expected: Some("success".into()), confidence: Confidence::Inferred,
+        text: "read-only fixture".into(),
+    };
+    let proof = lanes::rerun_proof(store.path(), repo.path(), &f);
+    assert!(matches!(proof, Ok(true)), "sandbox must reproduce the failure: {proof:?}");
+    assert_eq!(fs::read_to_string(repo.path().join("proof-case.txt")).unwrap(), "read-only fixture");
+    f.output = Some("different assertion failed".into());
+    assert!(!lanes::rerun_proof(store.path(), repo.path(), &f).unwrap(),
+        "a different failing assertion is not the claimed reproduction");
+}
+
+#[test]
+fn fake_proof_child() {
+    let Ok(text) = fs::read_to_string("proof-case.txt") else { return; };
+    assert_eq!(text, "read-only fixture");
+    assert!(fs::write("proof-case.txt", "unexpected write").is_err());
+    eprintln!("fixture assertion failed");
+    std::process::exit(38);
+}

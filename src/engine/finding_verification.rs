@@ -175,6 +175,16 @@ fn unit_risk(store: &Path, unit: &str) -> Res<Option<String>> {
     }
 }
 
+fn planned_deletions(store: &Path) -> Res<BTreeSet<String>> {
+    let plan = optional_text(&store.join("astra/plan.json"))?;
+    if plan.is_empty() {
+        return Ok(BTreeSet::new());
+    }
+    let plan: Value = serde_json::from_str(&plan).map_err(|err| Failure::new("invalid_plan", err.to_string()))?;
+    let Some(paths) = plan.get("planned_deletions") else { return Ok(BTreeSet::new()); };
+    serde_json::from_value(paths.clone()).map_err(|err| Failure::new("invalid_plan", err.to_string()))
+}
+
 fn reproduce(store: &Path, repo: &Path, unit: &str, tree: &str, f: &Finding, data: &Value) -> Res<Option<&'static str>> {
     let field = |name| data.get(name).and_then(Value::as_str).filter(|text| !text.trim().is_empty()).map(str::to_owned);
     let command = data.get("command").and_then(|value| {
@@ -208,6 +218,7 @@ pub fn verify_review(codex: &AppServer, store: &Path, unit: &str, repo: &Path) -
     base::require_slug("unit", unit)?;
     let rows = orch::evidence(store, unit)?;
     let reviews = current_reviews(store, unit, &rows)?;
+    let deletions = planned_deletions(store)?;
     let mut latest = all_checks(store)?;
     let mut result = Vec::new();
     for review in &reviews {
@@ -327,6 +338,12 @@ pub fn verify_review(codex: &AppServer, store: &Path, unit: &str, repo: &Path) -
                         Outcome::Person { reason } => reason,
                     };
                     reason = format!("protected finding sent to adjudication ({ruling}): {reason}");
+                } else if f.location.rsplit_once(':').is_some_and(|(path, line)| {
+                    deletions.contains(path) && line.parse::<usize>().is_ok_and(|line| line > 0)
+                }) {
+                    status = Status::Rejected;
+                    reason = "deprecated_target".into();
+                    failed = false;
                 }
                 let check = Check {
                     review_id: review.id.clone(),
