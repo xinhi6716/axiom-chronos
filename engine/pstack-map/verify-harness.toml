@@ -4,7 +4,7 @@ module = "verify-harness"
 today = "partial"
 state = "planned"
 adds_change = true
-owner = "verify-harness + briefs + orch-core"
+owner = "verify-harness + briefs + orch-core + accept-gate"
 code = ["src/setup/mod.rs::start", "src/setup/mod.rs::prove", "src/setup/verification.rs::start", "src/verify_harness/run.rs::setup", "src/verify_harness/project.rs::generate", "src/verify_harness/mod.rs::generation_module"]
 tests = [
   { fn = "tests/verify_skill.rs::setup_without_verify_path_generates_and_proves_once", first = "4f650a31" },
@@ -21,8 +21,10 @@ tests = [
   { fn = "tests/verify_skill.rs::required_setup_proof_accepts_only_retained_pass", first = "6f5f8d44" },
   { fn = "tests/verify_skill.rs::cli_setup_reports_verification_failure_and_starts_later_step", first = "6f5f8d44" },
   { fn = "tests/verify_skill.rs::concurrent_cli_setup_returns_running_state_without_replaying", first = "6f5f8d44" },
+  { fn = "tests/verify_skill.rs::cli_setup_cancel_runs_cleanup_after_launch", first = "040ab167" },
+  { fn = "tests/verify_skill.rs::required_setup_proof_accepts_registered_writer_checkout_only", first = "040ab167" },
 ]
-remaining = "Wire the strict setup prove subcommand in the real CLI and use the offer in briefs' change-map lint for a declared surface with no detected harness."
+remaining = "Wire setup prove in the real CLI, pass the resolved wish store from the ACCEPT runner and use the offer in briefs' surface change-map lint."
 
 [[entry]]
 id = "GD-50"
@@ -36,6 +38,8 @@ tests = [
   { fn = "tests/verify_skill.rs::generated_skill_proof_run_recorded", first = "29ec684b" },
   { fn = "tests/verify_skill.rs::evidence_survives_cleanup", first = "29ec684b" },
   { fn = "tests/verify_skill.rs::cli_setup_replays_after_retained_evidence_is_damaged", first = "6f5f8d44" },
+  { fn = "tests/verify_skill.rs::required_setup_proof_replays_legacy_evidence_as_a_journey", first = "040ab167" },
+  { fn = "tests/verify_skill.rs::required_setup_proof_rejects_missing_invalid_or_overwritten_journey", first = "040ab167" },
 ]
 remaining = "Dispatch a unit's feature drive from the real VERIFY path and attach its attempt-bound proof."
 
@@ -65,6 +69,7 @@ code = ["src/verify_harness/feature_map.rs::lint", "src/verify_harness/run.rs::s
 tests = [
   { fn = "tests/verify_harness.rs::vendored_feature_map_example_passes_lint", first = "29ec684b" },
   { fn = "tests/verify_harness.rs::feature_file_missing_gotchas_refused", first = "29ec684b" },
+  { fn = "tests/verify_harness.rs::feature_index_does_not_count_links_in_fenced_examples", first = "040ab167" },
   { fn = "tests/verify_skill.rs::generated_harness_feature_map_linted", first = "29ec684b" },
 ]
 
@@ -110,6 +115,11 @@ tests = [
   { fn = "tests/verify_harness.rs::repro_enable_refused_without_all_adapter_capabilities", first = "29ec684b" },
   { fn = "tests/verify_harness.rs::verify_mode_outcome_enum_two_runs_per_side", first = "29ec684b" },
   { fn = "tests/verify_harness.rs::verify_mode_terminates_hung_driver_and_removes_checkout", first = "8688300b" },
+  { fn = "tests/verify_harness.rs::verify_mode_refuses_driver_only_patch", first = "040ab167" },
+  { fn = "tests/verify_harness.rs::verify_mode_refuses_fixture_only_patch", first = "040ab167" },
+  { fn = "tests/verify_harness.rs::verify_mode_reuses_published_result_after_interruption", first = "040ab167" },
+  { fn = "tests/verify_skill.rs::repro_enablement_rejects_failing_declared_adapter", first = "040ab167" },
+  { fn = "tests/verify_skill.rs::repro_enablement_uses_retained_adapter_proof_of_selected_feature", first = "040ab167" },
   { fn = "tests/verify_harness.rs::vendored_benny_feature_map_example_passes_lint", first = "29ec684b" },
 ]
 remaining = "Wire the routine enablement and existing-fix input, including platform-neutral environment-block evidence."
@@ -139,6 +149,7 @@ tests = [
   { fn = "tests/verify_harness.rs::maintenance_without_an_edit_blocks_reported_doc_drift", first = "518e6e9b" },
   { fn = "tests/verify_harness.rs::maintenance_persists_clean_without_changes_or_gaps", first = "6f5f8d44" },
   { fn = "tests/verify_harness.rs::maintenance_persists_changed_for_in_scope_doc_drift_fix", first = "6f5f8d44" },
+  { fn = "tests/verify_harness.rs::maintenance_refuses_dirty_product_checkout", first = "040ab167" },
 ]
 
 [[entry]]

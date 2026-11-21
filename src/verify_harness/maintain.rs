@@ -163,14 +163,7 @@ pub fn maintenance(store: &Path, repo: &Path, args: &Value) -> Res<Value> {
     if commit(&repo, "HEAD")? != head
         || !git(
             &repo,
-            &[
-                "status",
-                "--porcelain=v1",
-                "-z",
-                "--untracked-files=all",
-                "--",
-                &audit.directory,
-            ],
+            &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
         )?
         .is_empty()
     {

@@ -64,7 +64,7 @@ fn read(path: &Path, file: &str, issues: &mut Vec<MapIssue>) -> Option<String> {
     }
 }
 
-pub(super) fn headings(text: &str) -> impl Iterator<Item = (usize, usize, &str)> {
+fn markdown_lines(text: &str) -> impl Iterator<Item = (usize, &str)> {
     let mut fence: Option<(u8, usize)> = None;
     text.lines().enumerate().filter_map(move |(line_no, line)| {
         let trimmed = line.trim_start_matches(' ');
@@ -84,9 +84,12 @@ pub(super) fn headings(text: &str) -> impl Iterator<Item = (usize, usize, &str)>
                 return None;
             }
         }
-        if fence.is_some() {
-            return None;
-        }
+        fence.is_none().then_some((line_no, trimmed))
+    })
+}
+
+pub(super) fn headings(text: &str) -> impl Iterator<Item = (usize, usize, &str)> {
+    markdown_lines(text).filter_map(|(line_no, trimmed)| {
         let level = trimmed.bytes().take_while(|&b| b == b'#').count();
         if !(1..=6).contains(&level) || !trimmed[level..].starts_with([' ', '\t']) {
             return None;
@@ -116,11 +119,17 @@ fn verify(dir: &Path, issues: &mut Vec<MapIssue>) {
                 .iter()
                 .find(|(line, _, _)| line > start)
                 .map(|(line, _, _)| *line);
-            for (line, content) in text.lines().enumerate().skip(start + 1) {
-                if stop == Some(line) {
+            for (line, content) in markdown_lines(&text).filter(|(line, _)| line > start) {
+                if stop.is_some_and(|stop| line >= stop) {
                     break;
                 }
-                for link in content.split("](").skip(1) {
+                for link in content.split('[').skip(1) {
+                    let Some((label, link)) = link.split_once("](") else {
+                        continue;
+                    };
+                    if label.trim().is_empty() {
+                        continue;
+                    }
                     let Some((target, _)) = link.split_once(')') else {
                         continue;
                     };

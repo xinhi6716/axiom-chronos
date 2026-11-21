@@ -332,26 +332,38 @@ fn required_setup_proof_rejects_missing_invalid_or_overwritten_journey() {
     for (case, observation, cleanup) in [
         ("missing", "", "pass"),
         ("invalid", "print('invalid JSON')", "pass"),
-        ("unchecked", r#"print('{"end_state":"opened","writes":true}')"#, "pass"),
-        ("overwritten", r#"print('{"end_state":"opened","writes":false}')"#,
-            r#"(out / 'evidence.stdout').write_text('{"end_state":"different","writes":false}')"#),
+        (
+            "unchecked",
+            r#"print('{"end_state":"opened","writes":true}')"#,
+            "pass",
+        ),
+        (
+            "overwritten",
+            r#"print('{"end_state":"opened","writes":false}')"#,
+            r#"(out / 'evidence.stdout').write_text('{"end_state":"different","writes":false}')"#,
+        ),
     ] {
         let p = Project::new();
         p.declare(cleanup, "change", true);
         let script = p.repo.join("fixture.py");
         let source = fs::read_to_string(&script).unwrap();
-        let source = source.lines().map(|line| {
-            if line.trim_start().starts_with("print(") {
-                format!("    {observation}")
-            } else {
-                line.to_owned()
-            }
-        }).collect::<Vec<_>>().join("\n");
+        let source = source
+            .lines()
+            .map(|line| {
+                if line.trim_start().starts_with("print(") {
+                    format!("    {observation}")
+                } else {
+                    line.to_owned()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
         fs::write(script, source).unwrap();
         let result = setup::prove(&p.store, &p.repo);
         assert!(
             matches!(&result, Err(e) if e.kind == "missing_check")
-                && verify_harness::proof(&p.store).unwrap().unwrap()["e04_proof"]["status"] == "FAIL",
+                && verify_harness::proof(&p.store).unwrap().unwrap()["e04_proof"]["status"]
+                    == "FAIL",
             "strict setup must reject {case} journey evidence: {result:?}"
         );
     }
@@ -362,12 +374,31 @@ fn required_setup_proof_accepts_registered_writer_checkout_only() {
     let p = Project::new();
     p.declare("pass", "change", true);
     git(&p.repo, &["add", "."]);
-    git(&p.repo, &["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
-        "commit", "-qm", "add driver"]);
+    git(
+        &p.repo,
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "commit",
+            "-qm",
+            "add driver",
+        ],
+    );
     let writers = p.store.join("writer-worktrees");
     let writer = writers.join("prove-unit");
     fs::create_dir_all(&writers).unwrap();
-    git(&p.repo, &["worktree", "add", "--detach", writer.to_str().unwrap(), "HEAD"]);
+    git(
+        &p.repo,
+        &[
+            "worktree",
+            "add",
+            "--detach",
+            writer.to_str().unwrap(),
+            "HEAD",
+        ],
+    );
     let result = setup::prove(&p.store, &writer);
     assert!(
         matches!(&result, Ok(step) if step.state == "succeeded")
@@ -380,9 +411,21 @@ fn required_setup_proof_accepts_registered_writer_checkout_only() {
     assert!(setup::prove(&p.store, &impostor).is_err());
 
     let nested = p.store.join("verify/unexpected");
-    git(&p.repo, &["worktree", "add", "--detach", nested.to_str().unwrap(), "HEAD"]);
+    git(
+        &p.repo,
+        &[
+            "worktree",
+            "add",
+            "--detach",
+            nested.to_str().unwrap(),
+            "HEAD",
+        ],
+    );
     let result = setup::prove(&p.store, &nested);
-    assert!(result.is_err(), "the evidence tree may not contain a verification checkout");
+    assert!(
+        result.is_err(),
+        "the evidence tree may not contain a verification checkout"
+    );
 }
 
 #[test]
@@ -811,10 +854,15 @@ fn cli_setup_cancel_stops_the_active_driver() {
 
 #[test]
 fn cli_setup_cancel_runs_cleanup_after_launch() {
-    use std::{thread, time::{Duration, Instant}};
+    use std::{
+        thread,
+        time::{Duration, Instant},
+    };
     let p = Project::new();
     p.declare("pass", "change", true);
-    fs::write(p.repo.join("fixture.py"), r#"
+    fs::write(
+        p.repo.join("fixture.py"),
+        r#"
 import pathlib, sys, time
 stage = sys.argv[1]
 if stage == 'launch':
@@ -825,7 +873,9 @@ elif stage == 'doctor':
 elif stage == 'cleanup':
     pathlib.Path('../resource').unlink()
     pathlib.Path('../cleaned').touch()
-"#).unwrap();
+"#,
+    )
+    .unwrap();
     let (cancel, start) = thread::scope(|scope| {
         let start = scope.spawn(|| p.cli_setup());
         let ready = p.temp.path().join("doctor-started");
@@ -835,9 +885,12 @@ elif stage == 'cleanup':
         }
         assert!(ready.is_file(), "fixture must reach Doctor after Launch");
         let cancel = proc::cmd(env!("CARGO_BIN_EXE_axiom"))
-            .args(["orch", "--store"]).arg(&p.store)
+            .args(["orch", "--store"])
+            .arg(&p.store)
             .args(["setup", "cancel", "verify-harness"])
-            .env("AXIOM_HOME", p.temp.path()).output().unwrap();
+            .env("AXIOM_HOME", p.temp.path())
+            .output()
+            .unwrap();
         (cancel, start.join().unwrap())
     });
     assert!(
@@ -854,13 +907,30 @@ fn declare_repro_adapter(p: &Project, feature: &str, failing: bool) {
     p.declare("pass", "change", true);
     let declaration = p.repo.join(".axiom/verify-project.json");
     let mut spec: Value = serde_json::from_slice(&fs::read(&declaration).unwrap()).unwrap();
-    spec["features"]["safe"] = json!({"name":"Safe","purpose":"Inspect a fixture.","entry":"Run safe."});
+    spec["features"]["safe"] =
+        json!({"name":"Safe","purpose":"Inspect a fixture.","entry":"Run safe."});
     spec["harmless_feature"] = json!(feature);
-    for stage in ["bring_up", "drive_ui", "drive_feature", "inspect_state", "screenshot", "record", "cleanup"] {
-        spec["adapter"][stage] = json!([common::python(), "adapter.py", stage, feature, failing.to_string()]);
+    for stage in [
+        "bring_up",
+        "drive_ui",
+        "drive_feature",
+        "inspect_state",
+        "screenshot",
+        "record",
+        "cleanup",
+    ] {
+        spec["adapter"][stage] = json!([
+            common::python(),
+            "adapter.py",
+            stage,
+            feature,
+            failing.to_string()
+        ]);
     }
     fs::write(declaration, spec.to_string()).unwrap();
-    fs::write(p.repo.join("adapter.py"), r#"
+    fs::write(
+        p.repo.join("adapter.py"),
+        r#"
 import os, pathlib, sys
 stage, feature, failing = sys.argv[1:]
 assert os.environ['AXIOM_VERIFY_FEATURE'] == feature
@@ -873,7 +943,9 @@ if stage == 'record':
     (out / 'proof.txt').write_text('adapter drove ' + feature)
 if stage == 'cleanup':
     (out / 'cleanup-done').touch()
-"#).unwrap();
+"#,
+    )
+    .unwrap();
 }
 
 #[test]
@@ -893,18 +965,30 @@ fn repro_enablement_rejects_failing_declared_adapter() {
 fn repro_enablement_uses_retained_adapter_proof_of_selected_feature() {
     let p = Project::new();
     declare_repro_adapter(&p, "safe", false);
-    let proof = p.prove().unwrap().unwrap();
+    let steps = setup::start(&p.store, &p.repo).unwrap();
+    let record = verify_harness::proof(&p.store).unwrap();
     let result = verify_harness::repro_enabled(&p.store, &p.repo);
     assert!(
-        result.is_ok() && proof["feature"] == "open",
-        "repro enablement must prove the declared harmless feature through the adapter: {result:?}"
+        result.is_ok() && record.as_ref().is_some_and(|proof| proof["feature"] == "open"),
+        "repro enablement must prove the declared harmless feature through the adapter: {result:?}, {steps:?}"
     );
+    let proof = record.unwrap();
     let adapter_proof = &proof["repro_adapter"];
     let path = p.store.join(adapter_proof["artifact"].as_str().unwrap());
     assert_eq!(fs::read_to_string(&path).unwrap(), "adapter drove safe");
     let steps = fs::read_to_string(path.with_file_name("steps")).unwrap();
-    assert_eq!(steps.lines().collect::<Vec<_>>(), ["bring_up", "drive_ui", "drive_feature",
-        "inspect_state", "screenshot", "record", "cleanup"]);
+    assert_eq!(
+        steps.lines().collect::<Vec<_>>(),
+        [
+            "bring_up",
+            "drive_ui",
+            "drive_feature",
+            "inspect_state",
+            "screenshot",
+            "record",
+            "cleanup"
+        ]
+    );
     assert!(path.with_file_name("cleanup-done").is_file());
     fs::write(&path, "changed observation").unwrap();
     assert!(verify_harness::repro_enabled(&p.store, &p.repo).is_err());

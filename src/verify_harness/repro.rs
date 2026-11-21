@@ -1,32 +1,25 @@
 use super::{
     argv_ok, artifact, artifact_path, commit, error, git, git_oid, hash, io, optional, portable,
-    project, project_and_store, read_artifact, read_json, relative, run_dir, store_lock, tree_id,
-    write_json, DriverExit, Execution,
+    project, project_and_store, read_artifact, read_json, relative, resolved_path,
+    run::{matches_workspace, ADAPTER_STAGES},
+    run_dir, store_lock, tree_id, write_json, DriverExit, Execution,
 };
 use crate::base::{proc, Res};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::{
+    collections::BTreeSet,
     fs,
     path::{Path, PathBuf},
     process::Stdio,
 };
 
-const ADAPTER: [&str; 7] = [
-    "bring_up",
-    "drive_ui",
-    "drive_feature",
-    "inspect_state",
-    "screenshot",
-    "record",
-    "cleanup",
-];
-
 pub fn repro_enabled(store: &Path, project: &Path) -> Res<()> {
-    let repo = fs::canonicalize(project).map_err(io)?;
+    let (repo, store) = project_and_store(project, store)?;
     let harness = project::locate(&repo)?;
     let spec = project::spec(&repo, harness.as_ref())?;
-    let missing: Vec<_> = ADAPTER
+    let missing: Vec<_> = ADAPTER_STAGES
         .into_iter()
         .filter(|key| {
             spec.as_ref()
@@ -47,19 +40,20 @@ pub fn repro_enabled(store: &Path, project: &Path) -> Res<()> {
             "declare a harmless entry point for the repro adapter",
         ));
     };
-    if super::proof_for_reuse(store)?.is_some_and(|record| {
-        record["e04_proof"]["status"] == "PASS"
-            && record["project"] == hash(repo.as_os_str().as_encoded_bytes())
+    if let Some(record) = super::proof_for_reuse(&store)? {
+        if record["project"] == hash(repo.as_os_str().as_encoded_bytes())
             && record["driver_sha256"] == fingerprint
-            && record["feature"] == feature
-    }) {
-        Ok(())
-    } else {
-        Err(error(
-            "missing_check",
-            "record a passing harmless check for this repro adapter",
-        ))
+            && record["repro_adapter"]["feature"] == feature
+            && super::run::adapter_passed(&record, &store)?
+            && matches_workspace(&repo, &record)?
+        {
+            return Ok(());
+        }
     }
+    Err(error(
+        "missing_check",
+        "record a passing harmless check for this repro adapter",
+    ))
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -236,42 +230,14 @@ fn worktree_name(path: &Path) -> Res<String> {
     Ok(name.to_owned())
 }
 
-fn registered(repo: &Path, checkout: &Path) -> Res<bool> {
-    let listed = git(
-        repo,
-        &[
-            "-c",
-            "core.quotePath=false",
-            "worktree",
-            "list",
-            "--porcelain",
-        ],
-    )?;
+pub(super) fn registered(repo: &Path, checkout: &Path) -> Res<bool> {
+    let listed = git(repo, &["worktree", "list", "--porcelain", "-z"])?;
     let listed = String::from_utf8(listed).map_err(io)?;
     let target = worktree_name(checkout)?;
-    let mut quoted = String::from("\"");
-    for ch in target.chars() {
-        match ch {
-            '\\' => quoted.push_str(r"\\"),
-            '"' => quoted.push_str(r#"\""#),
-            '\t' => quoted.push_str(r"\t"),
-            '\n' => quoted.push_str(r"\n"),
-            '\r' => quoted.push_str(r"\r"),
-            '\u{7}' => quoted.push_str(r"\a"),
-            '\u{8}' => quoted.push_str(r"\b"),
-            '\u{b}' => quoted.push_str(r"\v"),
-            '\u{c}' => quoted.push_str(r"\f"),
-            ch if ch.is_ascii_control() => quoted.push_str(&format!("\\{:03o}", ch as u32)),
-            ch => quoted.push(ch),
-        }
-    }
-    quoted.push('"');
     Ok(listed
-        .lines()
+        .split('\0')
         .filter_map(|row| row.strip_prefix("worktree "))
-        .any(|path| {
-            path == target || path == quoted || cfg!(windows) && path.eq_ignore_ascii_case(&target)
-        }))
+        .any(|path| path == target || cfg!(windows) && path.eq_ignore_ascii_case(&target)))
 }
 
 fn remove_checkout(repo: &Path, checkout: &Path) -> Res<()> {
@@ -304,6 +270,124 @@ struct Comparison<'a> {
     environment: Vec<(std::ffi::OsString, std::ffi::OsString)>,
     environment_id: String,
     argv: &'a [String],
+    inputs: RecipeInputs,
+    input_fingerprint: Option<Vec<String>>,
+}
+
+struct RecipeInputs {
+    files: BTreeSet<PathBuf>,
+    local_program: Option<PathBuf>,
+}
+
+impl RecipeInputs {
+    fn read(repo: &Path, store: &Path, base: &str, patched: &str, argv: &[String]) -> Res<Self> {
+        let mut inputs = Self {
+            files: BTreeSet::new(),
+            local_program: None,
+        };
+        for (index, argument) in argv.iter().enumerate() {
+            let operand = if index > 0 && argument.starts_with('-') {
+                let Some((_, value)) = argument.split_once('=') else {
+                    continue;
+                };
+                value
+            } else {
+                argument
+            };
+            let path = Path::new(operand);
+            if path.is_absolute() {
+                let resolved = resolved_path(path)?;
+                if resolved.starts_with(repo)
+                    || resolved.starts_with(store.join("verify/repro-checkout"))
+                {
+                    return Err(error(
+                        "verify_driver",
+                        format!("use a revision-relative recipe input: {operand}"),
+                    ));
+                }
+                if optional(fs::metadata(path))?.is_some_and(|metadata| metadata.is_file()) {
+                    inputs.files.insert(path.into());
+                }
+                continue;
+            }
+            if (index == 0 && !operand.contains(['/', '\\']))
+                || operand.is_empty()
+                || path.components().any(|component| {
+                    !matches!(
+                        component,
+                        std::path::Component::CurDir | std::path::Component::Normal(_)
+                    )
+                })
+            {
+                continue;
+            }
+            let name = portable(path)?;
+            if relative(&name).is_err() {
+                continue;
+            }
+            let entries = |revision| {
+                git(
+                    repo,
+                    &[
+                        "--literal-pathspecs",
+                        "ls-tree",
+                        "-r",
+                        "-z",
+                        revision,
+                        "--",
+                        &name,
+                    ],
+                )
+            };
+            let baseline = entries(base)?;
+            if baseline != entries(patched)? {
+                return Err(error(
+                    "verify_driver",
+                    format!("comparison input differs between revisions: {name}"),
+                ));
+            }
+            for row in baseline
+                .split(|&byte| byte == 0)
+                .filter(|row| !row.is_empty())
+            {
+                let row = std::str::from_utf8(row).map_err(io)?;
+                let Some((metadata, file)) = row.split_once('\t') else {
+                    return Err(error("git", "invalid comparison input tree entry"));
+                };
+                if !metadata.starts_with("100644 blob ") && !metadata.starts_with("100755 blob ") {
+                    return Err(error(
+                        "verify_driver",
+                        format!("comparison input must be a regular file: {file}"),
+                    ));
+                }
+                if index == 0 && file == name {
+                    inputs.local_program = Some(relative(file)?.into());
+                }
+                inputs.files.insert(relative(file)?.into());
+            }
+        }
+        Ok(inputs)
+    }
+
+    fn fingerprint(&self, checkout: &Path) -> Res<Vec<String>> {
+        self.files
+            .iter()
+            .map(|path| {
+                let candidate = checkout.join(path);
+                let resolved = fs::canonicalize(&candidate).map_err(io)?;
+                if !path.is_absolute() && !resolved.starts_with(checkout) {
+                    return Err(error(
+                        "verify_driver",
+                        format!("comparison input escapes its checkout: {}", path.display()),
+                    ));
+                }
+                let mut digest = Sha256::new();
+                std::io::copy(&mut fs::File::open(&resolved).map_err(io)?, &mut digest)
+                    .map_err(io)?;
+                Ok(format!("{:x}", digest.finalize()))
+            })
+            .collect()
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -315,7 +399,7 @@ struct RecordedOutput {
 
 impl Comparison<'_> {
     fn measure(
-        &self,
+        &mut self,
         revision: &str,
         tree: &str,
         name: &str,
@@ -327,9 +411,29 @@ impl Comparison<'_> {
                 self.repo,
                 &["worktree", "add", "--detach", "--", &path, revision],
             )?;
+            let inputs = self.inputs.fingerprint(&self.checkout)?;
+            if self
+                .input_fingerprint
+                .as_ref()
+                .is_some_and(|expected| *expected != inputs)
+            {
+                return Err(error(
+                    "verify_driver",
+                    "comparison inputs changed between measurements",
+                ));
+            }
             let stdout = self.evidence.join(format!("{name}.stdout"));
             let stderr = self.evidence.join(format!("{name}.stderr"));
-            let mut command = proc::checked_cmd(&self.argv[0])?;
+            let local_program = self
+                .inputs
+                .local_program
+                .as_ref()
+                .map(|path| self.checkout.join(path));
+            let program = local_program
+                .as_deref()
+                .map(Path::as_os_str)
+                .unwrap_or_else(|| self.argv[0].as_ref());
+            let mut command = proc::checked_cmd(program)?;
             command
                 .current_dir(&self.checkout)
                 .args(&self.argv[1..])
@@ -348,6 +452,13 @@ impl Comparison<'_> {
                 }
                 Err(err) => return Err(error("verify_driver", format!("{}: {err}", self.argv[0]))),
             };
+            if self.inputs.fingerprint(&self.checkout)? != inputs {
+                return Err(error(
+                    "verify_driver",
+                    "comparison inputs changed during measurement",
+                ));
+            }
+            self.input_fingerprint.get_or_insert(inputs);
             let body = RecordedOutput {
                 stdout: fs::read(stdout).map_err(io)?,
                 stderr: fs::read(stderr).map_err(io)?,
@@ -370,7 +481,7 @@ impl Comparison<'_> {
     }
 
     fn side(
-        &self,
+        &mut self,
         revision: &str,
         name: &str,
         execution: &Execution<'_, impl Sized>,
@@ -386,6 +497,68 @@ impl Comparison<'_> {
     }
 }
 
+fn comparison_outcome(before: &[Observation; 2], after: &[Observation; 2]) -> &'static str {
+    let matching_red = before[0].exit.is_some_and(|exit| exit != 0)
+        && before[0].exit == before[1].exit
+        && before[0].output_sha256 == before[1].output_sha256;
+    if !matching_red || after.iter().any(|run| run.exit.is_none()) {
+        "inconclusive"
+    } else if after.iter().all(|run| run.exit == Some(0)) {
+        "confirmed"
+    } else {
+        "insufficient_fix"
+    }
+}
+
+fn recover_result(
+    store: &Path,
+    repo: &Path,
+    evidence: &Path,
+    binding: &Value,
+) -> Res<Option<Value>> {
+    let Some(result) = read_json(&evidence.join("result.json"))? else {
+        return Ok(None);
+    };
+    let validated = |side: &str, revision: &str| -> Res<[Observation; 2]> {
+        let revision = field(binding, revision, "missing_repro")?;
+        let tree = format!("tree:{}", git_oid(repo, &format!("{revision}^{{tree}}"))?);
+        let runs: [Observation; 2] = serde_json::from_value(result[side].clone())
+            .map_err(|err| error("missing_repro", err.to_string()))?;
+        for (run, sample) in runs.iter().zip(["1", "2"]) {
+            if !observation(run)
+                || run.tree != tree
+                || json!(run.argv) != binding["argv"]
+                || retained_observation(store, run)?
+                    != evidence.join(format!("{side}-{sample}.json"))
+            {
+                return Err(error(
+                    "missing_repro",
+                    "retained comparison does not match its recovery record",
+                ));
+            }
+        }
+        Ok(runs)
+    };
+    let before = validated("base", "base")?;
+    let after = validated("patched", "patched")?;
+    if result["mode"] != "verify"
+        || result["base_revision"] != binding["base"]
+        || result["patched_revision"] != binding["patched"]
+        || result["outcome"] != comparison_outcome(&before, &after)
+        || before
+            .iter()
+            .chain(&after)
+            .any(|run| !same_recipe(run, &before[0]))
+    {
+        return Err(error(
+            "missing_repro",
+            "invalid published comparison result",
+        ));
+    }
+    Ok(Some(result))
+}
+
+/// Repository-relative driver and fixture files used by the recipe must be passed as arguments.
 pub fn verify_existing_fix(
     store: &Path,
     project: &Path,
@@ -407,15 +580,37 @@ pub fn verify_existing_fix(
     let _lock = store_lock(&store, "repro.lock")?;
     let checkout = store.join("verify/repro-checkout");
     let recovery = store.join("verify/repro-active.json");
-    let binding = json!({"project":hash(repo.as_os_str().as_encoded_bytes())});
+    let mut binding = json!({"project":hash(repo.as_os_str().as_encoded_bytes()),
+        "base":base, "patched":patched, "argv":argv});
+    let mut pending_evidence = None;
     if let Some(active) = read_json(&recovery)? {
-        if active != binding {
+        if active["project"] != binding["project"] {
             return Err(error(
                 "verify_scope",
                 "interrupted repro belongs to another project",
             ));
         }
         remove_checkout(&repo, &checkout)?;
+        if ["base", "patched", "argv"]
+            .iter()
+            .all(|&field| active[field] == binding[field])
+        {
+            let id = field(&active, "run", "missing_repro")?;
+            crate::base::require_slug("comparison run", id)?;
+            let evidence = store.join("verify/repro").join(id);
+            if resolved_path(&evidence)? != evidence {
+                return Err(error(
+                    "verify_scope",
+                    "comparison evidence directory is redirected",
+                ));
+            }
+            let lease = (execution.lease)(&evidence)?;
+            if let Some(result) = recover_result(&store, &repo, &evidence, &binding)? {
+                fs::remove_file(&recovery).map_err(io)?;
+                return Ok(result);
+            }
+            pending_evidence = Some((evidence, lease));
+        }
     }
     if optional(fs::symlink_metadata(&checkout))?.is_some() || registered(&repo, &checkout)? {
         return Err(error(
@@ -423,10 +618,18 @@ pub fn verify_existing_fix(
             "repro checkout already exists without a recovery record",
         ));
     }
-    let evidence = run_dir(&store, "repro")?;
-    let _lease = (execution.lease)(&evidence)?;
+    let inputs = RecipeInputs::read(&repo, &store, &base, &patched, argv)?;
+    let (evidence, _lease) = match pending_evidence {
+        Some(pending) => pending,
+        None => {
+            let evidence = run_dir(&store, "repro")?;
+            let lease = (execution.lease)(&evidence)?;
+            (evidence, lease)
+        }
+    };
+    binding["run"] = json!(evidence.file_name().and_then(|name| name.to_str()));
     write_json(&recovery, &binding)?;
-    let comparison = Comparison {
+    let mut comparison = Comparison {
         store: &store,
         repo: &repo,
         checkout,
@@ -434,20 +637,13 @@ pub fn verify_existing_fix(
         environment: std::env::vars_os().collect(),
         environment_id: crate::base::unique(),
         argv,
+        inputs,
+        input_fingerprint: None,
     };
     let result = (|| {
         let before = comparison.side(&base, "base", execution)?;
         let after = comparison.side(&patched, "patched", execution)?;
-        let matching_red = before[0].exit.is_some_and(|exit| exit != 0)
-            && before[0].exit == before[1].exit
-            && before[0].output_sha256 == before[1].output_sha256;
-        let outcome = if !matching_red || after.iter().any(|run| run.exit.is_none()) {
-            "inconclusive"
-        } else if after.iter().all(|run| run.exit == Some(0)) {
-            "confirmed"
-        } else {
-            "insufficient_fix"
-        };
+        let outcome = comparison_outcome(&before, &after);
         let result = json!({"mode":"verify","outcome":outcome,"base_revision":base,
             "patched_revision":patched, "base":before,"patched":after});
         write_json(&comparison.evidence.join("result.json"), &result)?;

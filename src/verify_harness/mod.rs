@@ -19,7 +19,7 @@ pub use maintain::{maintenance, maintenance_policy};
 pub use repro::{repro_enabled, repro_gate, verify_existing_fix};
 pub use run::{run, setup, smoke_ok_for, ProofBinding, UnitProof};
 
-pub(crate) use run::setup_available;
+pub(crate) use run::{setup_available, setup_with_policy};
 
 const PROOF: &str = "verify/proof.json";
 
@@ -52,7 +52,7 @@ NEW_PATHS  .axiom/verify/
 DEPENDS    none
 CONTRACT   Use the shipped create-verification-skill to write SKILL.md (Launch, Doctor, Drive, Evidence, Cleanup, Helpers), driver.json and a feature map under .axiom/verify/.
            The evidence command emits JSON to stdout with the observed end_state and Boolean writes. For writes, include side_effects with checked=true and the observed store_diff or file_diff. Retain the declared artifact and evidence stdout through cleanup.
-           With ORCH_STORE set to the wish store, run setup prove to launch the app, run Doctor, drive one mapped feature, capture evidence and clean up.
+           The ACCEPT runner passes the wish store to setup prove, which launches the app, runs Doctor, drives one mapped feature, captures evidence and cleans up.
            Require the verify-harness step to report succeeded and retain its PASS proof in the store after cleanup.
 ACCEPT     .axiom/verify/SKILL.md `axiom orch setup prove --repo .`
 "#
@@ -70,16 +70,16 @@ pub fn proof(store: &Path) -> Res<Option<Value>> {
 
 fn proof_for_reuse(store: &Path) -> Res<Option<Value>> {
     match proof(store) {
-        Err(err)
-            if matches!(
-                err.kind.as_str(),
-                "verify_record" | "verify_scope" | "verify_artifact_missing"
-            ) =>
-        {
-            Ok(None)
-        }
+        Err(err) if invalid_retained_proof(&err) => Ok(None),
         result => result,
     }
+}
+
+fn invalid_retained_proof(err: &Failure) -> bool {
+    matches!(
+        err.kind.as_str(),
+        "verify_record" | "verify_scope" | "verify_artifact_missing"
+    )
 }
 
 /// The scaffold entry lacks an authoritative tree and attempt, so it fails closed.
@@ -118,6 +118,12 @@ fn write_json(path: &Path, value: &Value) -> Res<()> {
 
 fn store_lock(store: &Path, name: &str) -> Res<File> {
     let dir = store.join("verify");
+    if resolved_path(&dir)? != dir {
+        return Err(error(
+            "verify_scope",
+            "verification directory is redirected",
+        ));
+    }
     fs::create_dir_all(&dir).map_err(io)?;
     let file = OpenOptions::new()
         .read(true)
@@ -247,13 +253,28 @@ fn tree_id(tree: &str) -> bool {
 fn project_and_store(project: &Path, store: &Path) -> Res<(PathBuf, PathBuf)> {
     let project = fs::canonicalize(project).map_err(io)?;
     let store = resolved_path(store)?;
-    if store.starts_with(&project) || project.starts_with(&store) {
+    if store.starts_with(&project)
+        || (project.starts_with(&store) && !registered_writer(&project, &store)?)
+    {
         return Err(error(
             "verify_scope",
             "verification store and project must be separate",
         ));
     }
     Ok((project, store))
+}
+
+fn registered_writer(project: &Path, store: &Path) -> Res<bool> {
+    if project.parent() != Some(store.join("writer-worktrees").as_path()) {
+        return Ok(false);
+    }
+    let Some(unit) = project.file_name().and_then(|name| name.to_str()) else {
+        return Ok(false);
+    };
+    Ok(base::require_slug("unit", unit).is_ok()
+        && optional(fs::symlink_metadata(project.join(".git")))?
+            .is_some_and(|metadata| metadata.is_file())
+        && repro::registered(project, project)?)
 }
 
 fn run_dir(store: &Path, family: &str) -> Res<PathBuf> {

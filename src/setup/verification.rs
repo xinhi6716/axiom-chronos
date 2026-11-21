@@ -59,6 +59,10 @@ impl Verification<'_> {
 }
 
 impl DriverControl for Verification<'_> {
+    fn cleanup_control(&self) -> Option<&dyn DriverControl> {
+        Some(&())
+    }
+
     fn spawn(&self, command: &mut Command) -> Res<std::io::Result<Child>> {
         let _lock = lock(self.store, ID)?;
         let mut state = self.active()?;
@@ -158,7 +162,7 @@ pub(super) fn start(
             lease: &lease,
             control: &control,
         };
-        verify_harness::setup(store, repo, Some(TEMPLATE), &execution)
+        verify_harness::setup_with_policy(store, repo, Some(TEMPLATE), require_pass, &execution)
     })();
     let _lock = lock(store, ID)?;
     let mut state = control.state()?;

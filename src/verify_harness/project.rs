@@ -192,10 +192,14 @@ pub(super) fn locate(root: &Path) -> Res<Option<Harness>> {
                     format!("{name} must be a regular file"),
                 ));
             }
-            return Ok(Some(Harness {
-                dir: root.into(),
-                features: vec![],
-            }));
+            let spec = load_spec(root, &root.join(DRIVER))?
+                .map_or_else(|| declaration(root), |spec| Ok(Some(spec)))?;
+            return Ok(spec
+                .filter(|spec| super::run::prerequisites(spec).is_empty())
+                .map(|spec| Harness {
+                    dir: root.into(),
+                    features: spec.features.into_keys().collect(),
+                }));
         }
     }
     Ok(None)

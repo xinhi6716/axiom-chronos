@@ -13,7 +13,15 @@ use std::{
 };
 
 const STAGES: [&str; 5] = ["launch", "doctor", "drive", "evidence", "cleanup"];
-const JOURNEY_STDOUT: &str = "evidence.stdout";
+pub(super) const ADAPTER_STAGES: [&str; 7] = [
+    "bring_up",
+    "drive_ui",
+    "drive_feature",
+    "inspect_state",
+    "screenshot",
+    "record",
+    "cleanup",
+];
 
 pub(crate) fn setup_available(project: &Path) -> Res<bool> {
     let root = fs::canonicalize(project).map_err(io)?;
@@ -83,6 +91,11 @@ impl Candidate {
     }
 }
 
+pub(super) fn matches_workspace(repo: &Path, record: &Value) -> Res<bool> {
+    let current = Candidate::read(repo, None)?;
+    Ok(record["tree"] == current.tree && record["workspace"] == current.workspace)
+}
+
 fn untracked_digest(repo: &Path) -> Res<String> {
     let listed = git(
         repo,
@@ -139,10 +152,14 @@ fn unit_record(store: &Path, unit: &str) -> PathBuf {
     store.join("verify").join(format!("unit-{unit}.json"))
 }
 
-fn retained_path<'a>(proof: &'a Value, key: &str) -> Res<&'a str> {
+fn retained_path<'a>(proof: &'a Value, key: &str, family: &str) -> Res<&'a str> {
     proof[key]
         .as_str()
-        .filter(|name| name.starts_with("verify/runs/"))
+        .filter(|name| {
+            name.strip_prefix("verify/")
+                .and_then(|path| path.split_once('/'))
+                .is_some_and(|(directory, _)| directory == family)
+        })
         .ok_or_else(|| {
             error(
                 "verify_record",
@@ -195,26 +212,10 @@ pub(super) fn retained(record: &Value, store: &Path) -> Res<()> {
         return Err(error("verify_record", "invalid verification proof record"));
     }
     if proof["status"] == "PASS" {
-        let path = retained_path(proof, "artifact")?;
-        let checks = proof["checks"]
-            .as_array()
-            .ok_or_else(|| error("verify_record", "passing proof has no check records"))?;
-        if !checks
-            .iter()
-            .map(|check| check["check"].as_str())
-            .eq(STAGES.map(Some))
-            || checks
-                .iter()
-                .any(|check| check["status"] != "PASS" || check["exit"] != 0)
-            || proof["sha256"] != hash(&artifact(store, path)?)
-        {
-            return Err(error(
-                "verify_record",
-                "passing proof no longer matches its checks or artifact",
-            ));
-        }
-        if record["unit"].is_string() {
-            let observed = observed_journey(store, retained_path(proof, "journey_stdout")?)?;
+        retained_checks(proof, store, &STAGES, "runs")?;
+        if record["unit"].is_string() || record["strict_journey"] == true {
+            let observed =
+                observed_journey(store, retained_path(proof, "journey_stdout", "runs")?)?;
             if proof["kind"] != "journey"
                 || nonblank(&proof["feature"]).is_none()
                 || observed
@@ -231,11 +232,45 @@ pub(super) fn retained(record: &Value, store: &Path) -> Res<()> {
     Ok(())
 }
 
+pub(super) fn adapter_passed(record: &Value, store: &Path) -> Res<bool> {
+    let adapter = &record["repro_adapter"];
+    if record["e04_proof"]["status"] != "PASS" || adapter["status"] != "PASS" {
+        return Ok(false);
+    }
+    match retained_checks(adapter, store, &ADAPTER_STAGES, "adapter") {
+        Ok(()) => Ok(true),
+        Err(err) if super::invalid_retained_proof(&err) => Ok(false),
+        Err(err) => Err(err),
+    }
+}
+
+fn retained_checks(proof: &Value, store: &Path, stages: &[&str], family: &str) -> Res<()> {
+    let path = retained_path(proof, "artifact", family)?;
+    let checks = proof["checks"]
+        .as_array()
+        .ok_or_else(|| error("verify_record", "passing proof has no check records"))?;
+    if !checks
+        .iter()
+        .map(|check| check["check"].as_str())
+        .eq(stages.iter().copied().map(Some))
+        || checks
+            .iter()
+            .any(|check| check["status"] != "PASS" || check["exit"] != 0)
+        || proof["sha256"] != hash(&artifact(store, path)?)
+    {
+        return Err(error(
+            "verify_record",
+            "passing proof no longer matches its checks or artifact",
+        ));
+    }
+    Ok(())
+}
+
 fn not_run(check: &str, missing_tool: &str, reason: &str) -> Value {
     json!({"check": check, "status": "NOT_RUN", "missing_tool": missing_tool, "reason": reason})
 }
 
-fn prerequisites(spec: &project::Spec) -> Vec<Value> {
+pub(super) fn prerequisites(spec: &project::Spec) -> Vec<Value> {
     let mut missing = STAGES
         .into_iter()
         .filter(|stage| !spec.commands.contains_key(*stage))
@@ -290,7 +325,7 @@ fn run_stage(
 fn collect_evidence(store: &Path, dir: &Path, spec: &project::Spec, journey: bool) -> Res<Value> {
     let relative = |path: &Path| portable(path.strip_prefix(store).map_err(io)?);
     let mut evidence = if journey {
-        observed_journey(store, &relative(&dir.join(JOURNEY_STDOUT))?)?
+        observed_journey(store, &relative(&dir.join("evidence.stdout"))?)?
     } else {
         json!({})
     };
@@ -299,43 +334,69 @@ fn collect_evidence(store: &Path, dir: &Path, spec: &project::Spec, journey: boo
     Ok(evidence)
 }
 
+enum Replay {
+    Harness { journey: bool },
+    Adapter,
+}
+
 fn replay(
     store: &Path,
     repo: &Path,
     spec: &project::Spec,
     feature: &str,
-    journey: bool,
+    mode: Replay,
     execution: &Execution<'_, impl Sized>,
 ) -> Res<(Vec<Value>, Value)> {
-    let dir = run_dir(store, "runs")?;
+    let (stages, commands, evidence_stage, journey, family) = match mode {
+        Replay::Harness { journey } => (&STAGES[..], &spec.commands, "evidence", journey, "runs"),
+        Replay::Adapter => (
+            &ADAPTER_STAGES[..],
+            &spec.adapter,
+            "record",
+            false,
+            "adapter",
+        ),
+    };
+    let dir = run_dir(store, family)?;
     let _lease = (execution.lease)(&dir)?;
     let mut checks = Vec::new();
     let mut blocked = false;
     let mut before_cleanup = None;
     let mut local_error = None;
-    for stage in STAGES {
+    for &stage in stages {
         if stage != "cleanup" && blocked {
             checks.push(not_run(
                 stage,
-                &spec.commands[stage][0],
+                &commands[stage][0],
                 "earlier check did not pass",
             ));
             continue;
         }
-        match run_stage(repo, &dir, feature, stage, &spec.commands[stage], execution) {
+        let cleanup;
+        let execution = if let Some(control) = execution
+            .control
+            .cleanup_control()
+            .filter(|_| stage == "cleanup")
+        {
+            cleanup = Execution {
+                control,
+                ..*execution
+            };
+            &cleanup
+        } else {
+            execution
+        };
+        match run_stage(repo, &dir, feature, stage, &commands[stage], execution) {
             Ok(check) => {
                 blocked |= check["status"] != "PASS";
                 checks.push(check);
             }
             Err(err) => {
-                if err.kind == "setup_cancelled" {
-                    return Err(err);
-                }
                 blocked = true;
                 local_error.get_or_insert(err);
             }
         }
-        if stage == "evidence" && !blocked {
+        if stage == evidence_stage && !blocked {
             match collect_evidence(store, &dir, spec, journey) {
                 Ok(evidence) => before_cleanup = Some(evidence),
                 Err(err) => {
@@ -362,6 +423,16 @@ fn replay(
         json!({})
     };
     Ok((checks, proof))
+}
+
+fn check_status(checks: &[Value]) -> &'static str {
+    if checks.iter().any(|check| check["status"] == "FAIL") {
+        "FAIL"
+    } else if checks.iter().any(|check| check["status"] == "NOT_RUN") {
+        "NOT_RUN"
+    } else {
+        "PASS"
+    }
 }
 
 fn checked_map(repo: &Path, harness: &Harness, spec: &project::Spec) -> Res<()> {
@@ -397,6 +468,7 @@ fn record(
     requested_feature: Option<&str>,
     harness: Option<Harness>,
     spec: Option<project::Spec>,
+    strict_journey: bool,
     execution: &Execution<'_, impl Sized>,
 ) -> Res<Value> {
     let candidate = Candidate::read(repo, unit.as_ref())?;
@@ -411,11 +483,23 @@ fn record(
         .map_err(io)?;
     let feature =
         requested_feature.or_else(|| spec.as_ref()?.features.keys().next().map(String::as_str));
+    let harmless_feature = spec.as_ref().and_then(|spec| {
+        spec.harmless_feature.as_deref().filter(|feature| {
+            unit.is_none()
+                && spec.features.contains_key(*feature)
+                && ADAPTER_STAGES
+                    .iter()
+                    .all(|stage| spec.adapter.contains_key(*stage))
+        })
+    });
     let mut row = json!({
         "v": 1, "unit": unit_id, "feature": feature, "tree": candidate.tree,
         "attempt_id": candidate.attempt, "workspace": candidate.workspace,
         "harness": harness_id, "project": project_id, "driver_sha256": driver_id,
     });
+    if strict_journey {
+        row["strict_journey"] = json!(true);
+    }
     let mut proof = json!({});
     let checks = match (harness.as_ref(), spec.as_ref()) {
         (_, None) => vec![not_run("journey", "surface driver", "missing check")],
@@ -443,14 +527,24 @@ fn record(
                         ];
                         if old["e04_proof"]["status"] == "PASS"
                             && KEYS.iter().all(|&key| old[key] == row[key])
+                            && (!strict_journey || old["strict_journey"] == true)
+                            && (harmless_feature.is_none() || adapter_passed(&old, store)?)
                         {
                             execution.control.publish(&old, &mut || Ok(()))?;
                             return Ok(old);
                         }
                     }
                 }
-                let (checks, evidence) =
-                    replay(store, repo, spec, feature, unit.is_some(), execution)?;
+                let (checks, evidence) = replay(
+                    store,
+                    repo,
+                    spec,
+                    feature,
+                    Replay::Harness {
+                        journey: strict_journey || unit.is_some(),
+                    },
+                    execution,
+                )?;
                 proof = evidence;
                 checks
             } else {
@@ -474,13 +568,17 @@ fn record(
             limit
         })
         .collect();
-    let status = if checks.iter().any(|check| check["status"] == "FAIL") {
-        "FAIL"
-    } else if !limits.is_empty() {
-        "NOT_RUN"
-    } else {
-        "PASS"
-    };
+    let status = check_status(&checks);
+    if status == "PASS" {
+        if let Some((spec, feature)) = spec.as_ref().zip(harmless_feature) {
+            let (checks, mut adapter) =
+                replay(store, repo, spec, feature, Replay::Adapter, execution)?;
+            adapter["status"] = json!(check_status(&checks));
+            adapter["feature"] = json!(feature);
+            adapter["checks"] = json!(checks);
+            row["repro_adapter"] = adapter;
+        }
+    }
     proof["kind"] = json!("journey");
     proof["status"] = json!(status);
     proof["feature"] = json!(feature);
@@ -494,6 +592,9 @@ fn record(
         ));
     }
     retained(&row, store)?;
+    if row["repro_adapter"]["status"] == "PASS" {
+        retained_checks(&row["repro_adapter"], store, &ADAPTER_STAGES, "adapter")?;
+    }
     let output = unit_id.map_or_else(|| store.join(PROOF), |unit| unit_record(store, unit));
     execution
         .control
@@ -512,13 +613,25 @@ pub fn run(
     let _lock = store_lock(&store, "harness.lock")?;
     let harness = project::locate(&repo)?;
     let spec = project::spec(&repo, harness.as_ref())?;
-    record(&store, &repo, unit, feature, harness, spec, execution)
+    record(
+        &store, &repo, unit, feature, harness, spec, false, execution,
+    )
 }
 
 pub fn setup(
     store: &Path,
     project: &Path,
     template: Option<&[u8]>,
+    execution: &Execution<'_, impl Sized>,
+) -> Res<Option<Value>> {
+    setup_with_policy(store, project, template, false, execution)
+}
+
+pub(crate) fn setup_with_policy(
+    store: &Path,
+    project: &Path,
+    template: Option<&[u8]>,
+    strict_journey: bool,
     execution: &Execution<'_, impl Sized>,
 ) -> Res<Option<Value>> {
     let (repo, store) = project_and_store(project, store)?;
@@ -545,7 +658,17 @@ pub fn setup(
             }
         }
     }
-    record(&store, &repo, None, None, harness, spec, execution).map(Some)
+    record(
+        &store,
+        &repo,
+        None,
+        None,
+        harness,
+        spec,
+        strict_journey,
+        execution,
+    )
+    .map(Some)
 }
 
 pub fn smoke_ok_for(

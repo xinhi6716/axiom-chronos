@@ -29,6 +29,10 @@ pub trait DriverControl {
         poll_child(child, expired)
     }
 
+    fn cleanup_control(&self) -> Option<&dyn DriverControl> {
+        None
+    }
+
     fn publish(&self, _proof: &Value, write: &mut dyn FnMut() -> Res<()>) -> Res<()> {
         write()
     }

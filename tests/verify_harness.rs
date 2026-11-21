@@ -130,10 +130,16 @@ fn feature_index_does_not_count_links_in_fenced_examples() {
     let index = dir.join("README.md");
     let text = fs::read_to_string(&index).unwrap();
     let (sections, features) = text.split_once("## Features").unwrap();
-    fs::write(index, format!("{sections}## Features\n\n~~~markdown\n{features}\n~~~\n")).unwrap();
+    fs::write(
+        index,
+        format!("{sections}## Features\n\n~~~markdown\n{features}\n~~~\n"),
+    )
+    .unwrap();
     let problems = lint(dir, MapProfile::Verify);
     assert!(
-        problems.iter().any(|issue| issue.rule.contains("listed exactly once")),
+        problems
+            .iter()
+            .any(|issue| issue.rule.contains("listed exactly once")),
         "links inside a fenced example must not satisfy the feature index: {problems:?}"
     );
 }
@@ -633,18 +639,30 @@ fn verify_mode_terminates_hung_driver_and_removes_checkout() {
 
 fn verify_mode_rejects_recipe_change(changed: &str, replacement: &str) {
     let r = Repo::new();
-    r.write("verification/check.py", r#"
+    r.write(
+        "verification/check.py",
+        r#"
 import pathlib, sys
 expected = pathlib.Path(sys.argv[1]).read_text()
 sys.exit(pathlib.Path('surface.txt').read_text() != expected)
-"#);
+"#,
+    );
     r.write("verification/expected.txt", "fixed");
     let base = r.commit();
     r.write(changed, replacement);
     let patched = r.commit();
-    let argv = [common::python(), "verification/check.py".into(), "verification/expected.txt".into()];
+    let argv = [
+        common::python(),
+        "verification/check.py".into(),
+        "verification/expected.txt".into(),
+    ];
     let result = harness::verify_existing_fix(
-        &r.store, &r.root, &base, &patched, &argv, &execution(Duration::from_secs(30)),
+        &r.store,
+        &r.root,
+        &base,
+        &patched,
+        &argv,
+        &execution(Duration::from_secs(30)),
     );
     assert!(
         matches!(&result, Err(err) if err.kind == "verify_driver" && err.message.contains(changed)),
@@ -664,7 +682,10 @@ fn verify_mode_refuses_fixture_only_patch() {
 
 #[test]
 fn verify_mode_reuses_published_result_after_interruption() {
-    use std::{cell::RefCell, process::{Child, Command}};
+    use std::{
+        cell::RefCell,
+        process::{Child, Command},
+    };
 
     struct CaptureMarker<'a> {
         path: &'a Path,
@@ -678,26 +699,52 @@ fn verify_mode_reuses_published_result_after_interruption() {
     }
     let r = Repo::new();
     let marker = r.store.join("verify/repro-active.json");
-    let control = CaptureMarker { path: &marker, contents: RefCell::new(None) };
+    let control = CaptureMarker {
+        path: &marker,
+        contents: RefCell::new(None),
+    };
     let base = git(&r.root, &["rev-parse", "HEAD"]);
     r.write("surface.txt", "fixed");
     let patched = r.commit();
-    let argv = [common::python(), "-c".into(), "import pathlib, sys; sys.exit(pathlib.Path('surface.txt').read_text() != 'fixed')".into()];
+    let argv = [
+        common::python(),
+        "-c".into(),
+        "import pathlib, sys; sys.exit(pathlib.Path('surface.txt').read_text() != 'fixed')".into(),
+    ];
     let run = execution(Duration::from_secs(30));
     let first = harness::verify_existing_fix(
-        &r.store, &r.root, &base, &patched, &argv,
-        &harness::Execution { control: &control, ..run },
-    ).unwrap();
+        &r.store,
+        &r.root,
+        &base,
+        &patched,
+        &argv,
+        &harness::Execution {
+            control: &control,
+            ..run
+        },
+    )
+    .unwrap();
     assert_eq!(first["outcome"], "confirmed");
     fs::write(&marker, control.contents.into_inner().unwrap()).unwrap();
     struct NoReplay;
     impl harness::DriverControl for NoReplay {
         fn spawn(&self, _: &mut Command) -> axiom::base::Res<std::io::Result<Child>> {
-            Err(Failure::new("fixture", "a published result must not spawn a driver"))
+            Err(Failure::new(
+                "fixture",
+                "a published result must not spawn a driver",
+            ))
         }
     }
     let recovered = harness::verify_existing_fix(
-        &r.store, &r.root, &base, &patched, &argv, &harness::Execution {control: &NoReplay, ..run },
+        &r.store,
+        &r.root,
+        &base,
+        &patched,
+        &argv,
+        &harness::Execution {
+            control: &NoReplay,
+            ..run
+        },
     );
     assert!(
         matches!(&recovered, Ok(result) if *result == first)
