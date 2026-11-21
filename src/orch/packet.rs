@@ -293,15 +293,17 @@ fn build(
     };
     core.push_str(&format!("VERDICT: {verdict}\nSTORE REFERENCES: status.json; modules.md; units.tsv; claims.tsv; gates.md; events.jsonl; adjudication.pending; astra/ruling.md; reports/; launch.json\n"));
     let inline = format!("WISH, verbatim:\n{}\n\n", goal.wish);
-    let mut text = if inline.len() <= budget.saturating_sub(core.len()) {
-        inline
+    let reference = format!(
+        "WISH, file reference: {} (field: wish)\n\n",
+        goal_path.display()
+    );
+    let (mut text, upgrade) = if inline.len() <= reference.len() {
+        (inline, None)
     } else {
-        format!(
-            "WISH, file reference: {} (field: wish)\n\n",
-            goal_path.display()
-        )
+        (reference, Some(inline))
     };
-    if text.len() > budget || !append(&mut text, &core) {
+    let wish_header = text.len();
+    if wish_header > budget || !append(&mut text, &core) {
         return Err(Failure::new(
             "packet_budget",
             "wish reference and decision do not fit",
@@ -317,6 +319,11 @@ fn build(
     if let Some(ruling) = optional(&store.join("astra/ruling.md"))? {
         if !ruling.trim().is_empty() {
             append(&mut text, &format!("RULING:\n{}\n", ruling.trim_end()));
+        }
+    }
+    if let Some(inline) = upgrade {
+        if inline.len() - wish_header <= budget - text.len() {
+            text.replace_range(..wish_header, &inline);
         }
     }
     if let Some(design) = &extras.design {
