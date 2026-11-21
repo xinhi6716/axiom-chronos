@@ -152,6 +152,16 @@ fn record_full_rows(store: &Path, rows: &[Value]) {
     fs::write(store.join("evidence/full.jsonl"), lines).unwrap();
 }
 
+fn record_candidate_verdict(store: &Path, tree: &str) {
+    fs::create_dir_all(store.join("evidence")).unwrap();
+    fs::write(
+        store.join("evidence/candidate-verdict.json"),
+        json!({"tree": tree, "verdict": "pass", "reviewer": "claude-review", "worker": "gpt-worker"})
+            .to_string(),
+    )
+    .unwrap();
+}
+
 #[test]
 fn review_round_ci_requires_independent_full_run_provenance() {
     use validation::{FullTestRecord, CI_FULL_PROVENANCE};
@@ -159,6 +169,7 @@ fn review_round_ci_requires_independent_full_run_provenance() {
     let work = tempfile::tempdir().unwrap();
     let store = tempfile::tempdir().unwrap();
     let tree = repo(work.path());
+    record_candidate_verdict(store.path(), &tree);
     let windows = full_row(&tree, "windows", 0);
     let mut ci = full_row(&tree, "linux", 0);
     ci["provenance"] = json!("ci");
@@ -209,6 +220,7 @@ fn integration_gate_refuses_windows_only_and_red_linux() {
     let work = tempfile::tempdir().unwrap();
     let store = tempfile::tempdir().unwrap();
     let tree = repo(work.path());
+    record_candidate_verdict(store.path(), &tree);
     let windows = full_row(&tree, "windows", 0);
     record_full_rows(store.path(), std::slice::from_ref(&windows));
     let windows_only = validation::integration_gate(store.path(), work.path(), &tree);
@@ -946,6 +958,7 @@ fn verdict_on_other_tree_does_not_authorize_merge() {
     let work = tempfile::tempdir().unwrap();
     let store = tempfile::tempdir().unwrap();
     let tree = repo(work.path());
+    record_candidate_verdict(store.path(), &tree);
     record_full_rows(
         store.path(),
         &[full_row(&tree, "windows", 0), full_row(&tree, "linux", 0)],
@@ -964,7 +977,8 @@ fn verdict_on_other_tree_does_not_authorize_merge() {
     )
     .unwrap();
     assert!(
-        validation::integration_gate(store.path(), work.path(), &tree).is_err(),
+        validation::integration_gate(store.path(), work.path(), &tree)
+            .is_err_and(|error| error.message.contains("unit u needs a passing independent review")),
         "a unit review verdict on another tree must not authorize merge for the current candidate"
     );
 }
@@ -974,6 +988,7 @@ fn ci_failure_for_candidate_tree_blocks_integration() {
     let work = tempfile::tempdir().unwrap();
     let store = tempfile::tempdir().unwrap();
     let tree = repo(work.path());
+    record_candidate_verdict(store.path(), &tree);
     record_full_rows(
         store.path(),
         &[full_row(&tree, "windows", 0), full_row(&tree, "linux", 0)],
@@ -993,7 +1008,8 @@ fn ci_failure_for_candidate_tree_blocks_integration() {
         "CI failure observation must be recorded with run provenance"
     );
     assert!(
-        validation::integration_gate(store.path(), work.path(), &tree).is_err(),
+        validation::integration_gate(store.path(), work.path(), &tree)
+            .is_err_and(|error| error.message.contains("CI failure")),
         "a CI failure for the candidate tree must block integration"
     );
     let plan = validation::classify_babysit_blockers(
@@ -1480,6 +1496,7 @@ fn integration_gate_runs_per_candidate() {
     let work = tempfile::tempdir().unwrap();
     let store = tempfile::tempdir().unwrap();
     let tree_a = repo(work.path());
+    record_candidate_verdict(store.path(), &tree_a);
     record_full_rows(
         store.path(),
         &[full_row(&tree_a, "windows", 0), full_row(&tree_a, "linux", 0)],
@@ -1722,6 +1739,44 @@ fn review_round_fulltest_retries_infra_once_on_the_same_tree() {
             && rows[1]["class"] == "real" && rows[1]["status"] == "fail",
         "FULL TEST must record one same-tree retry and classify the repeated failure as real: {rows:?}"
     );
+
+    let git = |args: &[&str]| {
+        let result = axiom::base::proc::cmd("git")
+            .current_dir(work.path())
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "git fixture {args:?}: {result:?}");
+    };
+    git(&["add", "--", "."]);
+    git(&[
+        "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+        "commit", "-qm", "baseline",
+    ]);
+    fs::write(work.path().join("candidate.txt"), "updated").unwrap();
+    let result = validation::fulltest_with_linux_runner(
+        store.path(),
+        work.path(),
+        Some("linux"),
+        &|_, command, _| {
+            if command == "cargo build --locked --offline" {
+                return Ok(axiom::base::proc::ShellRun {
+                    exit_code: 1,
+                    output: "  --> other/file.rs:8:1".into(),
+                    timed_out: false,
+                });
+            }
+            Ok(linux_output())
+        },
+    );
+    let log = fs::read_to_string(store.path().join("evidence/full.jsonl")).unwrap();
+    let latest: Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
+    assert!(
+        result.is_err_and(|error| error.kind == "stale_base")
+            && log.lines().count() == 3
+            && latest["class"] == "stale_base",
+        "FULL TEST must record a failure outside the candidate diff without retrying: {latest:?}"
+    );
 }
 
 fn linux_output() -> axiom::base::proc::ShellRun {
@@ -1834,6 +1889,7 @@ fn unavailable_linux_invalidates_a_prior_pass_for_the_same_tree() {
     let store = tempfile::tempdir().unwrap();
     fulltest_fixture(work.path(), store.path());
     let tree = orch::snapshot(work.path(), &[".".into()]);
+    record_candidate_verdict(store.path(), &tree);
     record_full_rows(
         store.path(),
         &[full_row(&tree, "windows", 0), full_row(&tree, "linux", 0)],
@@ -1893,20 +1949,30 @@ fn unit_with_run(store: &Path, scope: &str, command: &str, base: &str) {
 
 #[test]
 fn review_round_verify_refuses_an_unavailable_git_tree() {
-    let root = tempfile::tempdir().unwrap();
-    let store = report_store(root.path());
-    let work = root.path().join("not-a-git-worktree");
-    fs::create_dir(&work).unwrap();
-    fs::write(work.join("candidate.txt"), "outside Git").unwrap();
-    unit_with_run(&store, "candidate.txt", "echo verify-ran", "tree:base");
-    let outcome = orch::record_verify(&store, "u", &work);
-    assert!(
-        outcome.as_ref().is_err_and(|error| error.message.contains("snapshot candidate tree"))
-            && !store.join("reports/u.verify.txt").exists()
-            && orch::evidence(&store, "u").unwrap().iter().all(|row| row.kind != "verify"),
-        "VERIFY must refuse Git snapshot failure before writing evidence: {:?}",
-        outcome.as_ref().map(|run| (run.exit_code, &run.output))
-    );
+    for remove_during_verify in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let store = report_store(root.path());
+        let work = root.path().join("repo");
+        fs::create_dir(&work).unwrap();
+        fs::write(work.join("candidate.txt"), "fixture").unwrap();
+        let base = if remove_during_verify { repo(&work) } else { "tree:base".into() };
+        fs::write(
+            work.join("verify.py"),
+            "from pathlib import Path\nif Path('.git').exists():\n    Path('.git').rename('stashed-git')\nPath('verify-ran').touch()\n",
+        )
+        .unwrap();
+        let python = common::python();
+        unit_with_run(&store, "candidate.txt", &format!("\"{python}\" verify.py"), &base);
+        let outcome = orch::record_verify(&store, "u", &work);
+        assert!(
+            outcome.as_ref().is_err_and(|error| error.message.contains("snapshot candidate tree"))
+                && work.join("verify-ran").is_file() == remove_during_verify
+                && !store.join("reports/u.verify.txt").exists()
+                && orch::evidence(&store, "u").unwrap().iter().all(|row| row.kind != "verify"),
+            "VERIFY must refuse Git snapshot failure before writing evidence: {:?}",
+            outcome.as_ref().map(|run| (run.exit_code, &run.output))
+        );
+    }
 }
 
 fn wait_for_accept_marker(path: &Path) {
@@ -1917,14 +1983,28 @@ fn wait_for_accept_marker(path: &Path) {
     }
 }
 
-#[test]
-fn review_round_accept_checks_the_tree_after_waiting_for_publication() {
+fn assert_candidate_change_during_publication_is_refused(with_review: bool) {
     let root = tempfile::tempdir().unwrap();
     let work = root.path().join("repo");
     fs::create_dir(&work).unwrap();
     let tree = repo(&work);
     let store = report_store(root.path());
     unit_with_run(&store, "candidate.txt", "echo ok", &tree);
+    if with_review {
+        orch::append_evidence(
+            &store,
+            "u",
+            &orch::Evidence {
+                kind: "review".into(),
+                command: "claude-review".into(),
+                exit_code: 0,
+                commit: tree,
+                ts: "1001".into(),
+            },
+        )
+        .unwrap();
+        fs::write(work.join("candidate.txt"), "candidate after earlier review").unwrap();
+    }
     let python = common::python().replace('\\', "/");
     fs::write(work.join(".gitattributes"), "candidate.txt filter=accept-fence\n").unwrap();
     let config = axiom::base::proc::cmd("git")
@@ -1967,7 +2047,13 @@ fn review_round_accept_checks_the_tree_after_waiting_for_publication() {
     });
 }
 
-fn cli_accept_failure(stale: bool) -> (String, i32, Vec<Value>) {
+#[test]
+fn review_round_accept_checks_the_tree_after_waiting_for_publication() {
+    assert_candidate_change_during_publication_is_refused(false);
+    assert_candidate_change_during_publication_is_refused(true);
+}
+
+fn cli_accept_failure(stale: bool) -> (String, i32, Vec<Value>, Option<String>) {
     let root = tempfile::tempdir().unwrap();
     let work = root.path().join("repo");
     fs::create_dir(&work).unwrap();
@@ -1999,12 +2085,13 @@ fn cli_accept_failure(stale: bool) -> (String, i32, Vec<Value>) {
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();
-    (format!("{} {}", result.stderr, result.stdout), result.exit_code, rows)
+    let class = stale.then(|| orch::record_accept(&store, "m", &work).err()).flatten();
+    (format!("{} {}", result.stderr, result.stdout), result.exit_code, rows, class.map(|error| error.kind))
 }
 
 #[test]
 fn review_round_cli_accept_records_infra_retry() {
-    let (output, exit, rows) = cli_accept_failure(false);
+    let (output, exit, rows, _) = cli_accept_failure(false);
     assert!(
         exit != 0 && rows.len() == 2
             && rows[0]["key"] == rows[1]["key"]
@@ -2015,9 +2102,9 @@ fn review_round_cli_accept_records_infra_retry() {
 
 #[test]
 fn review_round_cli_accept_reports_stale_base() {
-    let (output, exit, _) = cli_accept_failure(true);
+    let (output, exit, _, class) = cli_accept_failure(true);
     assert!(
-        exit != 0 && output.contains("stale_base"),
+        exit != 0 && output.contains("rebase before fixing") && class.as_deref() == Some("stale_base"),
         "CLI ACCEPT outside module PATHS must request a rebase: {output}",
     );
 }
@@ -2444,6 +2531,7 @@ fn a_caller_verified_flag_cannot_clear_a_candidate_ci_failure() {
     let work = tempfile::tempdir().unwrap();
     let store = tempfile::tempdir().unwrap();
     let tree = repo(work.path());
+    record_candidate_verdict(store.path(), &tree);
     record_full_rows(
         store.path(),
         &[full_row(&tree, "windows", 0), full_row(&tree, "linux", 0)],
@@ -2484,6 +2572,7 @@ fn verified_unit_needs_a_current_independent_review_to_integrate() {
     let home = tempfile::tempdir().unwrap();
     let store = report_store(home.path());
     let tree = repo(work.path());
+    record_candidate_verdict(&store, &tree);
     let scope = orch::snapshot(work.path(), &["candidate.txt".into()]);
     unit_with_run(&store, "candidate.txt", "echo ok", &scope);
     let units = store.join("units.tsv");
@@ -2746,6 +2835,7 @@ mod installed_evidence {
         ci["provenance"] = json!("ci");
         ci["run_id"] = json!("job-17");
         let store = root.join("ci-store");
+        record_candidate_verdict(&store, &tree);
         let gate = |row: &Value| {
             record_full_rows(&store, &[windows.clone(), row.clone()]);
             validation::integration_gate(&store, work, &tree)
@@ -2861,6 +2951,7 @@ print(json.dumps(row))
                 fs::create_dir(&store).unwrap();
                 fulltest_fixture(&work, &store);
                 let tree = orch::snapshot(&work, &[".".into()]);
+                record_candidate_verdict(&store, &tree);
                 record_full_rows(
                     &store,
                     &[full_row(&tree, "windows", 0), full_row(&tree, "linux", 0)],

@@ -23,6 +23,7 @@ pub(super) fn append_accept_checks(
     spec: &Module,
     checks: &[AcceptCheck],
     output: &str,
+    candidate: &snapshots::PublicationFence,
 ) -> Res<()> {
     let snapshot = with_lock(store, false, || {
         let units = accept_fence(store, spec, checks)?;
@@ -42,6 +43,7 @@ pub(super) fn append_accept_checks(
             &units,
             histories,
             &BTreeMap::new(),
+            candidate,
         )?;
         Ok(None)
     })?;
@@ -88,6 +90,7 @@ pub(super) fn append_accept_checks(
             &units,
             current.histories,
             &reviews,
+            candidate,
         )
     })
 }
@@ -180,11 +183,13 @@ fn publish_accept(
     units: &[Unit],
     mut histories: Histories,
     reviews: &BTreeMap<&str, Evidence>,
+    candidate: &snapshots::PublicationFence,
 ) -> Res<()> {
     let (home, owner) = crate::orch::store::storage_context(store)?;
     let reports = store.join("reports");
     crate::storage::ensure_dir(&home, &reports, crate::storage::Class::Evidence, &owner)?;
     let output_path = super::runner::accept_output_path(store, &spec.id);
+    candidate.check()?;
     base::atomic_write(&output_path, output.as_bytes()).map_err(io)?;
     let active = units.iter().filter(|unit| unit.superseded_by().is_none());
     for (unit, check) in active.zip(checks) {

@@ -253,7 +253,7 @@ pub fn run_once_checked(
             return Ok(result);
         }
     }
-    let mut previous = None;
+    let mut retried = false;
     loop {
         validate()?;
         let started = now_ms();
@@ -269,8 +269,17 @@ pub fn run_once_checked(
             .as_bool()
             .ok_or_else(|| invalid("ACCEPT result is missing timeout status"))?;
         let hash = digest(log.as_bytes());
-        let infra = timeout || value["class"] == "infra";
-        let result = if infra && previous.is_none() {
+        let failed = exit != 0 || timeout;
+        let infra = value["class"] == "infra"
+            || (failed && classify_failure(&[], log, timeout) == "infra");
+        let class = if infra && !retried {
+            Some("infra")
+        } else if infra || failed {
+            Some("real")
+        } else {
+            None
+        };
+        let result = if class == Some("infra") {
             "infra"
         } else if exit == 0 && !infra {
             "pass"
@@ -289,13 +298,14 @@ pub fn run_once_checked(
             &store.join("evidence/accept.jsonl"),
             &json!({
                 "v": 1, "key": k, "result": result, "exit": exit, "started_ms": started,
-                "ended_ms": now_ms(), "lane": value["lane"], "log_sha256": hash
+                "ended_ms": now_ms(), "lane": value["lane"], "log_sha256": hash,
+                "class": class
             }),
         )?;
-        if !infra || previous.is_some() {
+        if !infra || retried {
             return Ok(value);
         }
-        previous = Some((exit, hash));
+        retried = true;
     }
 }
 pub fn key_for(store: &Path, module: &str, repo: &Path) -> Res<ValidationKey> {

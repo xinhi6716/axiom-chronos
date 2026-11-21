@@ -2,7 +2,12 @@ use super::{append_row, invalid, io, load_rows, parse_portable, tree_for, LinuxR
 use crate::base::{self, proc::ShellRun, Failure, Res};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::{fs, path::Path, sync::OnceLock, time::Duration};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::OnceLock,
+    time::Duration,
+};
 
 const CT: &str = "cargo test --locked --offline --no-fail-fast";
 const PLATFORMS: [&str; 2] = ["windows", "linux"];
@@ -162,23 +167,22 @@ fn validate_coverage(store: &Path, repo: &Path, platform: &str, suites: &[String
 pub fn fulltest(store: &Path, repo: &Path, platform: Option<&str>) -> Res<Value> {
     let platform = platform.unwrap_or(std::env::consts::OS);
     if platform == "linux" && cfg!(windows) {
-        return run_fulltest(store, repo, platform, &default_linux_validation);
+        return run_fulltest(store, repo, platform, Some(&default_linux_validation));
     }
     if platform != std::env::consts::OS {
-        return run_fulltest(store, repo, platform, &|_, _, _| {
-            Err(Failure::new(
-                "platform_unavailable",
-                format!("{platform} runner is unavailable"),
-            ))
-        });
+        return run_fulltest(
+            store,
+            repo,
+            platform,
+            Some(&|_, _, _| {
+                Err(Failure::new(
+                    "platform_unavailable",
+                    format!("{platform} runner is unavailable"),
+                ))
+            }),
+        );
     }
-    let home = super::super::evidence::scratch_dir(store, &["fulltest", &base::unique()]);
-    let (env, _) = super::isolated_env(&home, repo)?;
-    let result = run_fulltest(store, repo, platform, &|dir, text, timeout| {
-        super::run_portable_text(text, dir, timeout, &env)
-    });
-    let _ = fs::remove_dir_all(home);
-    result
+    run_fulltest(store, repo, platform, None)
 }
 
 pub fn fulltest_with_linux_runner(
@@ -189,9 +193,19 @@ pub fn fulltest_with_linux_runner(
 ) -> Res<Value> {
     let platform = platform.unwrap_or(std::env::consts::OS);
     if platform == "linux" {
-        run_fulltest(store, repo, platform, linux_runner)
+        run_fulltest(store, repo, platform, Some(linux_runner))
     } else {
         fulltest(store, repo, Some(platform))
+    }
+}
+
+type FullRunner<'a> = dyn Fn(&Path, &str, Duration) -> Res<ShellRun> + 'a;
+
+struct Scratch(PathBuf);
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
     }
 }
 
@@ -199,18 +213,63 @@ fn run_fulltest(
     store: &Path,
     repo: &Path,
     platform: &str,
-    run: &dyn Fn(&Path, &str, Duration) -> Res<ShellRun>,
+    remote: Option<&FullRunner<'_>>,
 ) -> Res<Value> {
     if !PLATFORMS.contains(&platform) {
         return Err(invalid("platform must be windows or linux"));
     }
     let suites = suites(repo);
     let tree = tree_for(repo, &[".".into()])?;
+    let mut retried = false;
+    let mut toolchain = None;
+    loop {
+        if retried && tree_for(repo, &[".".into()])? != tree {
+            return Err(Failure::new(
+                "stale_validation",
+                "candidate tree changed before FULL TEST retry",
+            ));
+        }
+        let (row, outcome) =
+            fulltest_attempt(store, repo, platform, &tree, &suites, remote, &mut toolchain, retried)?;
+        if row["class"] != "infra" {
+            return outcome.map(|()| row);
+        }
+        retried = true;
+    }
+}
+
+fn fulltest_attempt(
+    store: &Path,
+    repo: &Path,
+    platform: &str,
+    tree: &str,
+    suites: &[String],
+    remote: Option<&FullRunner<'_>>,
+    toolchain: &mut Option<String>,
+    retried: bool,
+) -> Res<(Value, Res<()>)> {
     let mut row = json!({"tree": tree, "platform": platform, "toolchain": null,
         "command": suites.join(" && "), "status": "missing", "provenance": "local"});
     let mut log = String::new();
     let outcome = (|| {
-        validate_coverage(store, repo, platform, &suites)?;
+        validate_coverage(store, repo, platform, suites)?;
+        let scratch;
+        let env;
+        let local;
+        let run = match remote {
+            Some(run) => run,
+            None => {
+                scratch = Scratch(super::super::evidence::scratch_dir(
+                    store,
+                    &["fulltest", &base::unique()],
+                ));
+                (env, _) = super::isolated_env(&scratch.0, repo)?;
+                local = |dir: &Path, command: &str, timeout| {
+                    super::run_portable_text(command, dir, timeout, &env)
+                };
+                &local
+            }
+        };
         let version = run(repo, "rustc -V && cargo -V", Duration::from_secs(30))?;
         if version.timed_out || version.exit_code != 0 || version.output.trim().is_empty() {
             return Err(Failure::new(
@@ -221,8 +280,18 @@ fn run_fulltest(
                 ),
             ));
         }
-        row["toolchain"] = json!(version.output.trim());
-        for step in &suites {
+        let version = version.output.trim();
+        if toolchain.as_deref().is_some_and(|previous| previous != version) {
+            return Err(Failure::new(
+                "stale_validation",
+                "toolchain changed before FULL TEST retry",
+            ));
+        }
+        if toolchain.is_none() {
+            *toolchain = Some(version.to_owned());
+        }
+        row["toolchain"] = json!(version);
+        for step in suites {
             row["failed_step"] = json!(step);
             super::check_build_space()?;
             let result = run(repo, step, Duration::from_secs(1800))?;
@@ -233,10 +302,23 @@ fn run_fulltest(
                 } else {
                     result.exit_code
                 };
+                let class = test_failure_class(repo, tree, &result)?;
+                let (class, status) = match (class, retried) {
+                    ("infra", false) => ("infra", "infra"),
+                    ("infra", true) => ("real", "fail"),
+                    (class, _) => (class, "fail"),
+                };
                 let cause = if result.timed_out { "deadline" } else { "exit" };
                 row["exit"] = json!(exit);
-                row["status"] = json!("fail");
+                row["status"] = json!(status);
+                row["class"] = json!(class);
                 row["cause"] = json!(cause);
+                if class == "stale_base" {
+                    return Err(Failure::new(
+                        "stale_base",
+                        format!("{platform} {cause} {exit} outside the candidate diff in {step}; rebase before fixing"),
+                    ));
+                }
                 return Err(Failure::new(
                     "fulltest_failed",
                     format!("{platform} {cause} {exit} in {step}"),
@@ -268,12 +350,66 @@ fn run_fulltest(
     row["log_sha256"] = json!(hash);
     row["ts"] = json!(base::now_iso());
     append_row(&store.join("evidence/full.jsonl"), &row)?;
-    outcome.map(|()| row).map_err(|error| {
+    let outcome = outcome.map_err(|error| {
         Failure::new(
             &error.kind,
             format!("{}; see {}", error.message, path.display()),
         )
-    })
+    });
+    Ok((row, outcome))
+}
+
+fn test_failure_class(repo: &Path, tree: &str, result: &ShellRun) -> Res<&'static str> {
+    use super::gates::{classify_failure, extract_error_paths};
+    let class = classify_failure(&[], &result.output, result.timed_out);
+    if class == "infra" || extract_error_paths(&result.output).is_empty() {
+        return Ok(class);
+    }
+    let git = |args: &[&str]| {
+        base::proc::cmd("git")
+            .current_dir(repo)
+            .args(args)
+            .output()
+            .map_err(io)
+    };
+    let read = |args: &[&str]| {
+        let output = git(args)?;
+        if !output.status.success() {
+            return Err(invalid(String::from_utf8_lossy(&output.stderr)));
+        }
+        String::from_utf8(output.stdout).map_err(invalid)
+    };
+    let head = git(&["rev-parse", "--verify", "--quiet", "HEAD"])?;
+    if head.status.code() == Some(1) && head.stderr.is_empty() && head.stdout.is_empty() {
+        return Ok(class);
+    }
+    if !head.status.success() {
+        return Err(invalid("could not resolve the FULL TEST baseline"));
+    }
+    let head = String::from_utf8(head.stdout).map_err(invalid)?;
+    let tested = tree.strip_prefix("tree:").unwrap_or(tree);
+    let head_tree = read(&["rev-parse", "HEAD^{tree}"])?;
+    let parents;
+    let baseline = if tested == head_tree.trim() {
+        parents = read(&["rev-list", "--parents", "-n", "1", "HEAD"])?;
+        let Some(parent) = parents.split_whitespace().nth(1) else {
+            return Ok(class);
+        };
+        parent
+    } else {
+        head.trim()
+    };
+    let paths = read(&[
+        "diff-tree",
+        "-r",
+        "--name-only",
+        "--no-renames",
+        "-z",
+        baseline,
+        tested,
+    ])?;
+    let paths: Vec<_> = paths.split_terminator('\0').map(str::to_owned).collect();
+    Ok(classify_failure(&paths, &result.output, false))
 }
 
 fn records(store: &Path) -> Res<Vec<FullTestRecord>> {
@@ -327,11 +463,17 @@ fn same_tree(candidate: &str, tree: &str) -> bool {
         || tree.strip_prefix("tree:") == Some(candidate)
 }
 
-fn check_candidate_verdict(store: &Path, candidate: &str) -> Res<()> {
+fn check_candidate_verdict(store: &Path, candidate: &str, required: bool) -> Res<()> {
     let path = store.join("evidence/candidate-verdict.json");
     let text = match fs::read_to_string(&path) {
         Ok(s) => s,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && !required => return Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Err(Failure::new(
+                "integration_gate",
+                format!("missing candidate verdict for {candidate}"),
+            ));
+        }
         Err(e) => return Err(io(e)),
     };
     let verdict: Value = serde_json::from_str(&text).map_err(invalid)?;
@@ -352,11 +494,19 @@ fn check_candidate_verdict(store: &Path, candidate: &str) -> Res<()> {
             format!("candidate verdict is not passing: {status}"),
         ));
     }
+    let family = |field: &str| base::family_of(verdict[field].as_str().unwrap_or(""));
+    let (reviewer, worker) = (family("reviewer"), family("worker"));
+    if reviewer == base::Family::Unknown || worker == base::Family::Unknown || reviewer == worker {
+        return Err(Failure::new(
+            "integration_gate",
+            format!("candidate verdict for {candidate} must name an independent reviewer and worker"),
+        ));
+    }
     Ok(())
 }
 
 fn check_unit_verdicts(store: &Path, repo: &Path) -> Res<()> {
-    if !store.join("units.tsv").is_file() {
+    if !store.join("units.tsv").try_exists().map_err(io)? {
         return Ok(());
     }
     let units = super::super::read_units(store)?;
@@ -372,11 +522,11 @@ fn check_unit_verdicts(store: &Path, repo: &Path) -> Res<()> {
             ));
         }
         let brief = super::super::unit_brief(store, &unit.id)?;
-        let current = super::super::snapshot(repo, &brief.scope);
+        let current = tree_for(repo, &brief.scope)?;
         let rows = super::super::evidence(store, &unit.id)?;
         let latest_review = rows.iter().rev().find(|r| r.kind == "review");
         let reviewed = latest_review.is_some_and(|review| {
-            review.exit_code == 0 && !current.is_empty() && same_tree(&current, &review.commit)
+            review.exit_code == 0 && same_tree(&current, &review.commit)
         });
         if !reviewed
             || super::super::derive_state(&rows, super::super::needs_accept(store, &unit.id)?)
@@ -446,7 +596,7 @@ pub fn integration_gate(store: &Path, repo: &Path, tree: &str) -> Res<()> {
             "candidate differs from the worktree",
         ));
     }
-    integration_passes(store, repo, &candidate, &records(store)?)?;
+    integration_passes(store, repo, &candidate, &records(store)?, true)?;
     Ok(())
 }
 
@@ -455,9 +605,10 @@ fn integration_passes<'a>(
     repo: &Path,
     candidate: &str,
     rows: &'a [FullTestRecord],
+    candidate_review_required: bool,
 ) -> Res<Vec<&'a FullTestRecord>> {
     let passes = require_passes(rows, repo, candidate)?;
-    check_candidate_verdict(store, candidate)?;
+    check_candidate_verdict(store, candidate, candidate_review_required)?;
     check_unit_verdicts(store, repo)?;
     check_ci_observations(store, candidate)?;
     if let Some(failure) = super::super::evidence::full_evidence(store)?
@@ -490,7 +641,7 @@ fn require_newer_passes(passes: &[&FullTestRecord], after: &str, event: &str) ->
 pub fn done_gate(store: &Path, repo: &Path) -> Res<()> {
     let candidate = tree_for(repo, &[".".into()])?;
     let rows = records(store)?;
-    let passes = integration_passes(store, repo, &candidate, &rows)?;
+    let passes = integration_passes(store, repo, &candidate, &rows, false)?;
     if store.join("units.tsv").try_exists().map_err(io)? {
         let mut latest = None;
         for unit in super::super::read_units(store)? {

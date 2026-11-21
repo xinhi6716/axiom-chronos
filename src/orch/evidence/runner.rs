@@ -128,7 +128,7 @@ pub(in crate::orch) fn record_accept_with_lane(
         })
         .collect::<Res<Vec<_>>>()?;
     let candidate = required_snapshot(repo, &m.paths)?;
-    let (result, lane) = run_scratch(
+    let (mut result, lane) = run_scratch(
         store,
         &m.accept_command,
         repo,
@@ -137,12 +137,16 @@ pub(in crate::orch) fn record_accept_with_lane(
     )?;
     let scopes_and_module = briefs_and_scopes.iter().map(|(_, scope)| scope)
         .chain(std::iter::once(&m.paths));
+    let fence = snapshots::PublicationFence::capture(repo, scopes_and_module.clone().flatten())?;
     let mut trees = snapshots::scoped_snapshots(repo, scopes_and_module)?;
     if trees.pop().as_deref() != Some(candidate.as_str()) {
         return Err(Failure::new(
             "validation_key_stale",
             "ACCEPT changed the candidate; discarded its unit results",
         ));
+    }
+    if result.timed_out && result.exit_code == 0 {
+        result.exit_code = 124;
     }
     if result.exit_code == 0 {
         crate::orch::validation::check_legacy_symbols(store, module, repo)?;
@@ -156,7 +160,19 @@ pub(in crate::orch) fn record_accept_with_lane(
             row: row("accept", &m.accept_command, result.exit_code, tree),
         })
         .collect::<Vec<_>>();
-    carry::append_accept_checks(store, repo, &m, &checks, &result.output)?;
+    carry::append_accept_checks(store, repo, &m, &checks, &result.output, &fence)?;
+    if result.exit_code != 0
+        && crate::orch::validation::classify_failure(&m.paths, &result.output, result.timed_out)
+            == "stale_base"
+    {
+        return Err(Failure::new(
+            "stale_base",
+            format!(
+                "ACCEPT failed outside module {module}'s PATHS; rebase before fixing; see {}",
+                accept_output_path(store, module).display()
+            ),
+        ));
+    }
     Ok((result, lane))
 }
 pub(super) fn store_goals(store: &Path) -> Res<Vec<(String, base::goal::Goal)>> {
@@ -319,7 +335,7 @@ pub fn record_verify(store: &Path, unit: &str, repo: &Path) -> Res<ShellRun> {
     let brief = unit_brief(store, unit)?;
     guard_verify(store, unit, repo)?;
     let module = unit_module(store, unit)?;
-    let tree = snapshot(repo, &brief.scope);
+    let tree = required_snapshot(repo, &brief.scope)?;
     let cached = if store.join("evidence/accept.jsonl").is_file() && needs_accept(store, unit)? {
         crate::orch::validation::verify_reuse_for_tree(
             store,
@@ -409,7 +425,7 @@ pub fn record_verify(store: &Path, unit: &str, repo: &Path) -> Res<ShellRun> {
             crate::orch::validation::append_row(&store.join("evidence/mutations.jsonl"), &outcome)?;
         }
     }
-    if snapshot(repo, &brief.scope) != tree {
+    if required_snapshot(repo, &brief.scope)? != tree {
         return Err(Failure::new(
             "validation_key_stale",
             "candidate changed during VERIFY",
