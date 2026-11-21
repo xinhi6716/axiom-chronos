@@ -213,12 +213,12 @@ class WaitP99Tests(unittest.TestCase):
         self.assertEqual(self.summary()["sites"]["core"]["p99_ms"], 30)
 
     def test_rust_json_number_range_is_checked(self):
-        for token in (b"1e400", b"-1e400", b"9" * 310, b"1.7976931348623158e308"):
+        for token in (b"1e400", b"-1e400", b"9" * 310, b"1.7976931348623158e308", b"9" * 310 + b"e-1"):
             with self.subTest(token=token[:16]):
                 self.write_sample(token)
                 self.rejected("line 3: JSON number out of range")
 
-        self.write_sample(b"[1.7976931348623157e308,1e-400,18446744073709551616,0e400]")
+        self.write_sample(b"[1.7976931348623157e308,1e-400,18446744073709551616,0e400,1e-2147483649]")
         self.assertEqual(self.summary()["sites"]["core"]["p99_ms"], 30)
 
     def test_rust_json_container_depth_is_checked(self):
@@ -240,9 +240,19 @@ class WaitP99Tests(unittest.TestCase):
             {"ts": "", "ts_ms": 132, "kind": "heartbeat", "wish": "",
              "unit": None, "module": None, "data": [False, {}, None], "extra": "placeholder"},
         ])
-        ignored = b"[" * 130 + br'["\uDC00",1e400]' + b"]" * 130
-        self.journal.write_bytes(raw.replace(b'"placeholder"', ignored))
-        self.assertEqual(self.summary()["sites"]["core"]["p99_ms"], 30)
+        prefix, suffix = b'{"x": [' * 600, b"]}" * 600
+        for token, diagnostic in [
+            (br'["\uDC00",1e400]', None),
+            (b'{"x":null,"x":true}', "duplicate JSON key 'x'"),
+            (b'["item",]', "invalid JSON"),
+        ]:
+            with self.subTest(token=token):
+                ignored = prefix + token + suffix
+                self.journal.write_bytes(raw.replace(b'"placeholder"', ignored))
+                if diagnostic is None:
+                    self.assertEqual(self.summary()["sites"]["core"]["p99_ms"], 30)
+                else:
+                    self.rejected(f"line 4: {diagnostic}")
 
     def test_wait_requires_an_explicit_unit(self):
         start = event("wait_started", 100, unit=None, site="core")
