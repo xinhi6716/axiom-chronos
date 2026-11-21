@@ -1,11 +1,13 @@
 use crate::base::{self, proc, Failure, Res};
 use crate::orch::scratch_dir;
+use crate::verify_harness::{self, resolved_path};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashSet,
     fs, io,
     path::{Component, Path, PathBuf},
     process::{Child, Stdio},
+    sync::Arc,
     thread,
     time::{Duration, Instant},
 };
@@ -43,6 +45,10 @@ fn invalid(e: impl std::fmt::Display) -> Failure {
 }
 
 pub fn builtin_steps(repo: &Path) -> Vec<Step> {
+    builtin_steps_with_verify(repo, verify_harness::setup_available(repo).unwrap_or(false))
+}
+
+fn builtin_steps_with_verify(repo: &Path, verify: bool) -> Vec<Step> {
     let make = |id: &str, argv: &[&str]| Step {
         id: id.into(),
         argv: argv.iter().map(|x| (*x).into()).collect(),
@@ -55,6 +61,9 @@ pub fn builtin_steps(repo: &Path) -> Vec<Step> {
     let mut steps = vec![make("index", &["git", "ls-files", "-z"])];
     if repo.join("Cargo.toml").exists() {
         steps.push(make("cargo-fetch", &["cargo", "fetch", "--locked"]));
+    }
+    if verify {
+        steps.push(make("verify-harness", &[]));
     }
     steps
 }
@@ -90,28 +99,8 @@ fn relative(path: &str) -> bool {
             .all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
 }
 
-fn resolved_path(path: &Path) -> Res<PathBuf> {
-    let path = std::path::absolute(path).map_err(failure)?;
-    let mut ancestor = path.as_path();
-    let mut suffix = Vec::new();
-    while !ancestor.exists() {
-        let name = ancestor
-            .file_name()
-            .ok_or_else(|| invalid("invalid store path"))?;
-        suffix.push(name.to_os_string());
-        ancestor = ancestor
-            .parent()
-            .ok_or_else(|| invalid("invalid store path"))?;
-    }
-    let mut resolved = fs::canonicalize(ancestor).map_err(failure)?;
-    for part in suffix.iter().rev() {
-        resolved.push(part);
-    }
-    Ok(resolved)
-}
-
 pub fn load_steps(repo: &Path) -> Res<(Vec<Step>, Vec<String>)> {
-    let mut steps = builtin_steps(repo);
+    let mut steps = builtin_steps_with_verify(repo, verify_harness::setup_available(repo)?);
     let bytes = match fs::read(repo.join(MANIFEST)) {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok((steps, vec![])),
@@ -221,6 +210,15 @@ fn lock(store: &Path, id: &str) -> Res<Lock> {
 }
 
 pub fn start(store: &Path, repo: &Path) -> Res<Vec<StepStatus>> {
+    start_with_clock(store, repo, Arc::new(Instant::now))
+}
+
+#[doc(hidden)]
+pub fn start_with_clock(
+    store: &Path,
+    repo: &Path,
+    clock: Arc<dyn Fn() -> Instant + Send + Sync>,
+) -> Res<Vec<StepStatus>> {
     let (steps, _) = load_steps(repo)?;
     let repo = fs::canonicalize(repo).map_err(failure)?;
     let store = resolved_path(store)?;
@@ -231,6 +229,31 @@ pub fn start(store: &Path, repo: &Path) -> Res<Vec<StepStatus>> {
     let mut result = Vec::new();
     for step in steps {
         let _guard = lock(&store, &step.id)?;
+        if step.builtin && step.id == "verify-harness" {
+            let started = base::now_iso();
+            let proof = verify_harness::setup(&store, &repo)?;
+            let verdict = proof
+                .as_ref()
+                .and_then(|proof| proof["e04_proof"]["status"].as_str());
+            let (state, reason) = match verdict {
+                Some("PASS") => ("succeeded", None),
+                Some("FAIL") => ("failed", Some("verification proof failed")),
+                _ => ("skipped", Some("missing verification check")),
+            };
+            let state = StepStatus {
+                id: step.id,
+                state: state.into(),
+                pid: None,
+                started_at: Some(started),
+                ended_at: Some(base::now_iso()),
+                exit_code: None,
+                scratch: store.join("verify"),
+                reason: reason.map(str::to_owned),
+            };
+            write_state(&store, &state)?;
+            result.push(state);
+            continue;
+        }
         if let Some(state) = read_state(&store, &step.id)? {
             if state.state != "paused"
                 || !state
@@ -334,6 +357,7 @@ pub fn start(store: &Path, repo: &Path) -> Res<Vec<StepStatus>> {
         } else {
             command.stdout(Stdio::null()).stderr(Stdio::null());
         }
+        let started = clock();
         let mut child = match proc::spawn_group(&mut command) {
             Ok(child) => child,
             Err(e) => {
@@ -358,6 +382,7 @@ pub fn start(store: &Path, repo: &Path) -> Res<Vec<StepStatus>> {
         }
         let worker_store = store.clone();
         let worker_state = state.clone();
+        let worker_clock = Arc::clone(&clock);
         thread::spawn(move || {
             supervise(
                 worker_store,
@@ -367,20 +392,13 @@ pub fn start(store: &Path, repo: &Path) -> Res<Vec<StepStatus>> {
                 index_file,
                 lease,
                 reservation,
+                worker_clock,
+                started,
             )
         });
         result.push(state);
     }
     Ok(result)
-}
-
-#[doc(hidden)]
-pub fn start_with_clock(
-    store: &Path, repo: &Path,
-    clock: std::sync::Arc<dyn Fn() -> Instant + Send + Sync>,
-) -> Res<Vec<StepStatus>> {
-    let _ = clock;
-    start(store, repo)
 }
 
 fn supervise(
@@ -391,6 +409,8 @@ fn supervise(
     index_file: Option<fs::File>,
     lease: crate::storage::Lease,
     reservation: crate::storage::preflight::Reservation,
+    clock: Arc<dyn Fn() -> Instant + Send + Sync>,
+    started: Instant,
 ) {
     let drain = if let Some(mut file) = index_file {
         let mut out = child.stdout.take().unwrap();
@@ -401,11 +421,13 @@ fn supervise(
     } else {
         None
     };
-    let deadline = Instant::now() + Duration::from_secs(timeout);
+    let timeout = Duration::from_secs(timeout);
     let (exit, timed_out, error, can_drain) = loop {
         match child.try_wait() {
             Ok(Some(exit)) => break (Some(exit), false, None, true),
-            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(10)),
+            Ok(None) if clock().saturating_duration_since(started) < timeout => {
+                thread::sleep(Duration::from_millis(10))
+            }
             Ok(None) => {
                 let error = proc::terminate_tree(&mut child)
                     .err()
@@ -549,7 +571,11 @@ pub fn cancel(store: &Path, ids: Option<&[String]>, reason: &str) -> Res<Vec<Ste
         loop {
             if !cancellation_recorded {
                 let cancelled = crate::storage::retention::remove_scratch(
-                    &home, &state.scratch, &owner, "cancelled", true,
+                    &home,
+                    &state.scratch,
+                    &owner,
+                    "cancelled",
+                    true,
                 );
                 if cancelled.outcome != "cancelled" {
                     return Err(Failure::new("storage", cancelled.outcome));

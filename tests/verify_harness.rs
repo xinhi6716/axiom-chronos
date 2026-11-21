@@ -1,8 +1,18 @@
 mod common;
 
-use axiom::{base::proc, orch::findings, verify_harness::{self as harness, feature_map::{lint, MapProfile}}};
+use axiom::{
+    base::proc,
+    orch::findings,
+    verify_harness::{
+        self as harness,
+        feature_map::{lint, MapProfile},
+    },
+};
 use serde_json::{json, Value};
-use std::{fs, path::{Path, PathBuf}};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
 struct Repo {
     temp: tempfile::TempDir,
@@ -31,20 +41,40 @@ impl Repo {
 
     fn commit(&self) -> String {
         git(&self.root, &["add", "."]);
-        git(&self.root, &["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "fixture"]);
+        git(
+            &self.root,
+            &[
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+                "commit",
+                "-qm",
+                "fixture",
+            ],
+        );
         git(&self.root, &["rev-parse", "HEAD"])
     }
 }
 
 fn git(repo: &Path, args: &[&str]) -> String {
-    let out = proc::cmd("git").args(args).current_dir(repo).output().unwrap();
-    assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    let out = proc::cmd("git")
+        .args(args)
+        .current_dir(repo)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     String::from_utf8(out.stdout).unwrap().trim().into()
 }
 
 fn copy_map() -> (tempfile::TempDir, PathBuf) {
     let temp = common::temp();
-    let source = common::repo_root().join("third_party/pstack/skills/create-verification-skill/references/feature-map-example");
+    let source = common::repo_root()
+        .join("third_party/pstack/skills/create-verification-skill/references/feature-map-example");
     for entry in fs::read_dir(&source).unwrap() {
         let entry = entry.unwrap();
         fs::copy(entry.path(), temp.path().join(entry.file_name())).unwrap();
@@ -56,9 +86,17 @@ fn copy_map() -> (tempfile::TempDir, PathBuf) {
 fn vendored_feature_map_example_passes_lint() {
     let (temp, source) = copy_map();
     assert!(lint(&source, MapProfile::Verify).is_empty());
-    fs::copy(temp.path().join("create-note.md"), temp.path().join("unlisted.md")).unwrap();
-    assert!(lint(temp.path(), MapProfile::Verify).iter().any(|issue| issue.file == "unlisted.md"),
-        "an unlisted feature must be reported");
+    fs::copy(
+        temp.path().join("create-note.md"),
+        temp.path().join("unlisted.md"),
+    )
+    .unwrap();
+    assert!(
+        lint(temp.path(), MapProfile::Verify)
+            .iter()
+            .any(|issue| issue.file == "unlisted.md"),
+        "an unlisted feature must be reported"
+    );
 }
 
 #[test]
@@ -67,8 +105,12 @@ fn feature_file_missing_gotchas_refused() {
     let path = temp.path().join("create-note.md");
     let original = fs::read_to_string(&path).unwrap();
     fs::write(&path, original.split("## Gotchas").next().unwrap()).unwrap();
-    assert!(lint(temp.path(), MapProfile::Verify).iter().any(|issue| issue.file == "create-note.md"),
-        "a missing Gotchas section must be reported");
+    assert!(
+        lint(temp.path(), MapProfile::Verify)
+            .iter()
+            .any(|issue| issue.file == "create-note.md"),
+        "a missing Gotchas section must be reported"
+    );
 }
 
 #[test]
@@ -77,19 +119,33 @@ fn vendored_benny_feature_map_example_passes_lint() {
     assert!(lint(&source, MapProfile::Repro).is_empty());
     let temp = common::temp();
     let broken = temp.path().join("repro.md");
-    fs::write(&broken, fs::read_to_string(source).unwrap().replacen(
-        "#### Stable selectors", "#### Unexpected heading", 1)).unwrap();
-    assert!(!lint(&broken, MapProfile::Repro).is_empty(), "an invalid repro heading must fail");
+    fs::write(
+        &broken,
+        fs::read_to_string(source).unwrap().replacen(
+            "#### Stable selectors",
+            "#### Unexpected heading",
+            1,
+        ),
+    )
+    .unwrap();
+    assert!(
+        !lint(&broken, MapProfile::Repro).is_empty(),
+        "an invalid repro heading must fail"
+    );
 }
 
 #[test]
 fn harness_check_with_no_driver_recorded_not_run() {
     let r = Repo::new();
+    let initialized = axiom::orch::run(&r.store, &["init".into()], false, false);
+    assert_eq!(initialized.exit_code, 0, "{:?}", initialized.stderr);
     let result = harness::run(&r.store, &r.root, Some("unit"), Some("open"));
-    assert!(matches!(result, Ok(v) if v["e04_proof"]["status"] == "NOT_RUN"
+    assert!(
+        matches!(&result, Ok(v) if v["e04_proof"]["status"] == "NOT_RUN"
         && v["e05_limits"]["not_run"][0]["missing_tool"] == "surface driver"
         && v["e05_limits"]["not_run"][0]["reason"] == "missing check"),
-        "a missing driver must record NOT_RUN with a named missing tool");
+        "a missing driver must record NOT_RUN with a named missing tool: {result:?}"
+    );
 }
 
 #[test]
@@ -98,15 +154,25 @@ fn smoke_finding_blocks_done_without_harness_run() {
     let unit = "unit";
     let tree = format!("tree:{}", git(&r.root, &["rev-parse", "HEAD^{tree}"]));
     fs::create_dir_all(r.store.join("reports")).unwrap();
-    fs::write(findings::verdict_path(&r.store, unit), json!({
-        "unit":unit, "tree":tree,"verdict":"fail",
-        "findings":[{"check":"untested","severity":"major","location":"surface.txt",
-            "evidence":"missing live replay","fix":"drive the surface","needs":"smoke"}]
-    }).to_string()).unwrap();
-    assert!(matches!(harness::smoke_ok(&r.store, unit), Err(e) if e.kind == "missing_check"),
-        "a standing smoke finding must block without tree-bound proof");
+    fs::write(
+        findings::verdict_path(&r.store, unit),
+        json!({
+            "unit":unit, "tree":tree,"verdict":"fail",
+            "findings":[{"check":"untested","severity":"major","location":"surface.txt",
+                "evidence":"missing live replay","fix":"drive the surface","needs":"smoke"}]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    assert!(
+        matches!(harness::smoke_ok(&r.store, unit), Err(e) if e.kind == "missing_check"),
+        "a standing smoke finding must block without tree-bound proof"
+    );
     fs::write(findings::verdict_path(&r.store, unit), "{bad").unwrap();
-    assert!(harness::smoke_ok(&r.store, unit).is_err(), "malformed findings must fail closed");
+    assert!(
+        harness::smoke_ok(&r.store, unit).is_err(),
+        "malformed findings must fail closed"
+    );
 }
 
 fn repro() -> Value {
@@ -121,8 +187,10 @@ fn repro() -> Value {
 #[test]
 fn fix_unit_refused_without_two_matching_repros() {
     let mut record = repro();
-    assert!(matches!(harness::repro_gate(&record), Ok(v) if v["mode"] == "fix"),
-        "two matching base failures must qualify the bounded fix");
+    assert!(
+        matches!(harness::repro_gate(&record), Ok(v) if v["mode"] == "fix"),
+        "two matching base failures must qualify the bounded fix"
+    );
     record["base"][1]["output_sha256"] = json!("c".repeat(64));
     assert!(matches!(harness::repro_gate(&record), Err(e) if e.kind == "missing_repro"));
 }
@@ -131,8 +199,10 @@ fn fix_unit_refused_without_two_matching_repros() {
 fn fix_unit_refused_without_qualification_record() {
     let mut record = repro();
     record["qualification"]["claimant"] = json!("owner");
-    assert!(matches!(harness::repro_gate(&record), Err(e) if e.kind == "fix_owned"),
-        "a claimed issue must refuse dispatch");
+    assert!(
+        matches!(harness::repro_gate(&record), Err(e) if e.kind == "fix_owned"),
+        "a claimed issue must refuse dispatch"
+    );
     record["qualification"] = Value::Null;
     assert!(matches!(harness::repro_gate(&record), Err(e) if e.kind == "missing_qualification"));
 }
@@ -140,16 +210,20 @@ fn fix_unit_refused_without_qualification_record() {
 #[test]
 fn existing_fix_switches_to_verify_mode() {
     let result = harness::repro_gate(&json!({"existing_fix":{"base":"base","patched":"patched"}}));
-    assert!(matches!(result, Ok(v) if v["mode"] == "verify" && v["patched"] == "patched"),
-        "an existing fix must select verify mode even without dispatch evidence");
+    assert!(
+        matches!(result, Ok(v) if v["mode"] == "verify" && v["patched"] == "patched"),
+        "an existing fix must select verify mode even without dispatch evidence"
+    );
 }
 
 #[test]
 fn repro_enable_refused_without_all_adapter_capabilities() {
     let r = Repo::new();
-    assert!(matches!(harness::repro_enabled(&r.store, &r.root), Err(e)
+    assert!(
+        matches!(harness::repro_enabled(&r.store, &r.root), Err(e)
         if e.kind == "missing_check" && e.message.contains("bring_up") && e.message.contains("cleanup")),
-        "repro enablement must report missing control adapter capabilities");
+        "repro enablement must report missing control adapter capabilities"
+    );
 }
 
 #[test]
@@ -163,29 +237,53 @@ fn verify_mode_outcome_enum_two_runs_per_side() {
     fs::write(&runner, "import pathlib, sys\ns = pathlib.Path('surface.txt').read_text()\nprint(s)\nsys.exit(s != 'fixed')\n").unwrap();
     let argv = [common::python(), runner.to_string_lossy().into_owned()];
     let result = harness::verify_existing_fix(&r.store, &r.root, &base, &patched, &argv);
-    assert!(matches!(&result, Ok(v) if v["outcome"] == "confirmed"
+    assert!(
+        matches!(&result, Ok(v) if v["outcome"] == "confirmed"
         && v["base"].as_array().is_some_and(|a| a.len()==2)
         && v["patched"].as_array().is_some_and(|a| a.len()==2)),
-        "verify mode must compare two controlled base and patched runs: {result:?}");
+        "verify mode must compare two controlled base and patched runs: {result:?}"
+    );
     let v = result.unwrap();
     assert_eq!(v["base"][0]["environment"], v["patched"][1]["environment"]);
     assert_eq!(v["base"][0]["output_sha256"], v["base"][1]["output_sha256"]);
     assert_eq!(git(&r.root, &["rev-parse", "HEAD"]), patched);
-    assert_eq!(fs::read_to_string(r.root.join("surface.txt")).unwrap(), "owner's uncommitted value");
-    assert_eq!(git(&r.root, &["worktree", "list", "--porcelain"]).matches("worktree ").count(), 1);
-    assert!(matches!(harness::verify_existing_fix(&r.store, &r.root, &base, "missing-ref", &argv),
-        Err(e) if e.kind == "git"), "failed git resolution must stop verification");
+    assert_eq!(
+        fs::read_to_string(r.root.join("surface.txt")).unwrap(),
+        "owner's uncommitted value"
+    );
+    assert_eq!(
+        git(&r.root, &["worktree", "list", "--porcelain"])
+            .matches("worktree ")
+            .count(),
+        1
+    );
+    assert!(
+        matches!(harness::verify_existing_fix(&r.store, &r.root, &base, "missing-ref", &argv),
+        Err(e) if e.kind == "git"),
+        "failed git resolution must stop verification"
+    );
 }
 
 const SKILL: &str = "# Verify Chronos\n\n## Launch\n\n## Doctor\n\n## Drive\n\n## Evidence\n\n## Cleanup\n\n## Helpers\n";
 const CHRONOS: &str = "tests/desktop-smoke/verify-chronos";
 
 fn chronos(r: &Repo) {
-    git(&r.root, &["remote", "add", "origin", "https://github.com/xinhi6716/axiom-chronos.git"]);
+    git(
+        &r.root,
+        &[
+            "remote",
+            "add",
+            "origin",
+            "https://github.com/xinhi6716/axiom-chronos.git",
+        ],
+    );
     r.write(&format!("{CHRONOS}/SKILL.md"), SKILL);
     let (_, sample) = copy_map();
     for name in ["README.md", "create-note.md", "search.md"] {
-        r.write(&format!("{CHRONOS}/features/{name}"), &fs::read_to_string(sample.join(name)).unwrap());
+        r.write(
+            &format!("{CHRONOS}/features/{name}"),
+            &fs::read_to_string(sample.join(name)).unwrap(),
+        );
     }
 }
 
@@ -194,9 +292,11 @@ fn maintain_verify_template_daily_covers_verify_chronos() {
     let r = Repo::new();
     chronos(&r);
     let result = harness::maintenance_policy(&r.store, &r.root, false);
-    assert!(matches!(result, Ok(v) if v["cadence"] == "daily" && v["enabled"] == false
+    assert!(
+        matches!(result, Ok(v) if v["cadence"] == "daily" && v["enabled"] == false
         && v["directories"].as_array().is_some_and(|dirs| dirs.iter().any(|p| p.as_str() == Some(CHRONOS)))),
-        "verify-chronos must be discoverable by the disabled daily template before proof");
+        "verify-chronos must be discoverable by the disabled daily template before proof"
+    );
     assert!(lint(&r.root.join(CHRONOS).join("features"), MapProfile::Verify).is_empty());
 }
 
@@ -207,11 +307,17 @@ fn maintain_verify_branch_touching_product_code_refused() {
     chronos(&r);
     r.write("surface.txt", "changed");
     let head = r.commit();
-    let result = harness::maintenance(&r.store, &r.root, &json!({
-        "directory":CHRONOS,"base":base,"head":head,"features":{}
-    }));
-    assert!(matches!(result, Err(e) if e.kind == "verify_scope" && e.message.contains("surface.txt")),
-        "maintenance must refuse product changes in the branch");
+    let result = harness::maintenance(
+        &r.store,
+        &r.root,
+        &json!({
+            "directory":CHRONOS,"base":base,"head":head,"features":{}
+        }),
+    );
+    assert!(
+        matches!(result, Err(e) if e.kind == "verify_scope" && e.message.contains("surface.txt")),
+        "maintenance must refuse product changes in the branch"
+    );
 }
 
 #[test]
@@ -230,14 +336,19 @@ fn maintain_verify_records_source_and_live_per_feature() {
         }
     });
     let result = harness::maintenance(&r.store, &r.root, &args);
-    assert!(matches!(result, Ok(v) if v["outcome"] == "blocked"
+    assert!(
+        matches!(result, Ok(v) if v["outcome"] == "blocked"
         && v["features"]["create-note"]["source_read"] == "reports/source.txt"
         && v["features"]["search"]["live_driven"] == "reports/live.txt"),
-        "maintenance must retain per-feature evidence and block on a product gap");
+        "maintenance must retain per-feature evidence and block on a product gap"
+    );
     harness::maintenance(&r.store, &r.root, &args).unwrap();
     let events = axiom::base::events::read_events(&r.store, 0).unwrap();
-    assert_eq!(events.iter().filter(|e| e.kind == "person_request").count(), 1,
-        "a product gap must create exactly one person request after a retry");
+    assert_eq!(
+        events.iter().filter(|e| e.kind == "person_request").count(),
+        1,
+        "a product gap must create exactly one person request after a retry"
+    );
     args["features"].as_object_mut().unwrap().remove("search");
     assert!(harness::maintenance(&r.store, &r.root, &args).is_err());
 }

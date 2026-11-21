@@ -9,7 +9,10 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::Stdio,
-    sync::{Arc, atomic::{AtomicBool, Ordering}},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -383,19 +386,24 @@ fn injected_clock_drives_timeout_instead_of_elapsed_wall_time() {
     let advanced = Arc::new(AtomicBool::new(false));
     let clock_advanced = Arc::clone(&advanced);
     let now = Instant::now();
-    setup::start_with_clock(&f.store, &f.repo, Arc::new(move || {
-        if clock_advanced.load(Ordering::Acquire) {
-            now + Duration::from_secs(31)
-        } else {
-            now
-        }
-    })).unwrap();
+    setup::start_with_clock(
+        &f.store,
+        &f.repo,
+        Arc::new(move || {
+            if clock_advanced.load(Ordering::Acquire) {
+                now + Duration::from_secs(31)
+            } else {
+                now
+            }
+        }),
+    )
+    .unwrap();
     let descendant = f.ready("clock");
     advanced.store(true, Ordering::Release);
     let until = Instant::now() + Duration::from_secs(4);
     let state = loop {
         let state = f.status("clock");
-        if state.state != "running" || Instant::now() >= until {
+        if state.state == "timeout" || Instant::now() >= until {
             break state;
         }
         thread::sleep(Duration::from_millis(10));
@@ -403,7 +411,10 @@ fn injected_clock_drives_timeout_instead_of_elapsed_wall_time() {
     if state.state == "running" {
         setup::cancel_all(&f.store, "fixture teardown").unwrap();
     }
-    assert_eq!(state.state, "timeout", "timeout must follow the injected clock");
+    assert_eq!(
+        state.state, "timeout",
+        "timeout must follow the injected clock"
+    );
     dead(descendant);
 }
 
