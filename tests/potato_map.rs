@@ -93,13 +93,24 @@ state = "planned"
     finding(&potato::check_adopted(repo, &fixture), "PO-02");
 
     let registry = r#"
-[[entry]]
+# Fixture registry
+version = 1
+
+[[group_skip]]
+file = "tests/desktop_architecture.rs"
+group = "deps::mini"
+test = "deps::mini::violations"
+reason = "Migration in progress"
+owner = "desk-gates"
+resolution = "remove"
+
+[[ignore]]
 file = "tests/demo.rs"
 test = "works"
 reason = "Runs in release"
 owner = "release"
 resolution = "manual_runner"
-runner = "release CI"
+runner = 'release CI'
 "#;
     write_case("engine/arch/ignored.toml", registry);
     clean(
@@ -107,11 +118,19 @@ runner = "release CI"
         "a registered ignored test counts as a manual runner",
     );
 
-    write_case(
-        "engine/arch/ignored.toml",
-        &registry.replace("manual_runner", "remove"),
-    );
-    finding(&potato::check_adopted(repo, &fixture), "PO-02");
+    for invalid in [
+        registry.replace("manual_runner", "remove"),
+        registry.replace("version = 1", "version = 2"),
+        registry.replace("version = 1\n", ""),
+        registry.replace("[[ignore]]", "[[entry]]"),
+        registry.replace("test = \"works\"", "test = \"works_again\""),
+        registry.replace("test = \"works\"", "group = \"works\""),
+        registry.replace("runner = 'release CI'", "runner = '   '"),
+        format!("{registry}\n[[ignore]]\nfile = \"tests/incomplete.rs\"\n"),
+    ] {
+        write_case("engine/arch/ignored.toml", &invalid);
+        finding(&potato::check_adopted(repo, &fixture), "PO-02");
+    }
 }
 
 #[test]

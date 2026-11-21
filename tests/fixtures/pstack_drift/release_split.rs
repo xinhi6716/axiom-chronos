@@ -45,6 +45,105 @@ tests = [{{ fn = "tests/future.rs::enforces", first = "beta1-red" }}]
 }
 
 #[test]
+fn fixture_release_rejects_deferral_rulings_as_deviations() {
+    let mut fixture = Fixture::new();
+    let evidence = fixture.evidence(&["windows"]);
+    let _env = EvidenceEnv::set(&evidence);
+    let reason = "Deliberate fixture difference";
+    fixture.entry.state = "deviation".into();
+    fixture.entry.code.clear();
+    fixture.entry.tests.clear();
+    let mut accepted = Vec::new();
+    for ruling in ["R13", "PB-51", "PB-52"] {
+        fixture.entry.deviation = Some((
+            reason.into(),
+            vec!["docs/fixture-evidence.md".into()],
+            ruling.into(),
+        ));
+        fixture.save_map();
+        put(
+            &fixture.repo,
+            READINESS,
+            &format!("## Fail-first evidence\n\n## Pstack adoption\n\n| {ROW} | {reason} | {ruling} |\n"),
+        );
+        fixture.evidence(&[]);
+        let findings = fixture.release();
+        if ruling == "R13" {
+            assert_clean(&findings, "a genuine deviation still passes F6");
+        } else if !findings.iter().any(|message| {
+            message.contains(ROW) && message.contains("deviation") && message.contains(ruling)
+        }) {
+            accepted.push(ruling);
+        }
+    }
+    assert!(
+        accepted.is_empty(),
+        "deferral rulings cannot authorize a 3.0 deviation: {accepted:?}"
+    );
+}
+
+#[test]
+fn fixture_release_requires_a_visible_four_column_deferral_table() {
+    let fixture = Fixture::new();
+    put(&fixture.maps, "ab-run.toml", &planned_pstack_row("PL-034", "ab-run"));
+    let row = "| PL-034 | ab-run | 3.1 | PB-51 |";
+    let table = format!("| Row | Owner | Release | Ruling |\n| --- | --- | --- | --- |\n{row}\n");
+    let evidence = fixture.evidence(&["windows"]);
+    let _env = EvidenceEnv::set(&evidence);
+    let baseline = fs::read_to_string(fixture.repo.join(READINESS)).unwrap();
+    let mut accepted = Vec::new();
+    for (case, body) in [
+        ("fenced section", format!("\x60\x60\x60md\n## Planned (3.1)\n\n{table}\x60\x60\x60\n")),
+        ("fenced table", format!("## Planned (3.1)\n\n   ~~~md\n{table}   ~~~\n")),
+        ("indented code", format!("## Planned (3.1)\n\n    {row}\n")),
+        ("commented table", format!("## Planned (3.1)\n\n<!--\n{table}-->\n")),
+        ("unsupported header", format!("## Planned (3.1)\n\n{}", table.replace("Owner", "Example"))),
+        ("missing separator", format!("## Planned (3.1)\n\n| Row | Owner | Release | Ruling |\n{row}\n")),
+        ("detached row", format!("## Planned (3.1)\n\n| Row | Owner | Release | Ruling |\n| --- | --- | --- | --- |\n\n{row}\n")),
+    ] {
+        put(&fixture.repo, READINESS, &format!("{baseline}\n{body}"));
+        fixture.evidence(&["windows"]);
+        if !fixture.release().iter().any(|message| {
+            message.contains("PL-034") && message.contains("readiness")
+        }) {
+            accepted.push(case);
+        }
+    }
+    assert!(
+        accepted.is_empty(),
+        "F6 requires a visible four-column deferral table: {accepted:?}"
+    );
+    put(&fixture.repo, READINESS, &format!("{baseline}\n  ##\tPlanned (3.1) ##\n\n{table}"));
+    fixture.evidence(&["windows"]);
+    assert_clean(&fixture.release(), "a visible table below a valid ATX heading");
+}
+
+#[test]
+fn fixture_release_rejects_extra_rows_under_closed_atx_heading() {
+    let fixture = Fixture::new();
+    put(&fixture.maps, "ab-run.toml", &planned_pstack_row("PL-034", "ab-run"));
+    fixture.save_deferrals(
+        "| PL-034 | ab-run | 3.1 | PB-51 |\n\n## Planned (3.1) ##\n\n| Row | Owner | Release | Ruling |\n| --- | --- | --- | --- |\n| PM-42 | watch | 3.1 | PB-51 |",
+    );
+    let evidence = fixture.evidence(&["windows"]);
+    let _env = EvidenceEnv::set(&evidence);
+    finding(&fixture.release(), &["PM-42", "no approved planned entry"]);
+}
+
+#[test]
+fn fixture_release_rejects_fenced_fail_first_evidence() {
+    let fixture = Fixture::new();
+    let baseline = fs::read_to_string(fixture.repo.join(READINESS)).unwrap();
+    let readiness = baseline
+        .replace("## Fail-first evidence\n", "## Fail-first evidence\n\n~~~md\n")
+        .replace("## Pstack adoption", "~~~\n\n## Pstack adoption");
+    put(&fixture.repo, READINESS, &readiness);
+    let evidence = fixture.evidence(&["windows"]);
+    let _env = EvidenceEnv::set(&evidence);
+    finding(&fixture.release(), &[NAMED_TEST, "lacks named-assertion fail-first evidence"]);
+}
+
+#[test]
 fn fixture_release_accepts_only_authorized_pstack_deferrals() {
     let mut fixture = Fixture::new();
     fixture
@@ -336,11 +435,32 @@ fn fixture_release_split_maps_have_one_pm22_and_pm42_owner() {
     assert_eq!(
         owners,
         BTreeMap::from([
-            ("PM-22".into(), vec!["prompts".into()]),
+            ("PM-22".into(), vec!["registry".into()]),
             ("PM-42".into(), vec!["pstack-drift-guard".into()]),
         ]),
         "PM-22 and PM-42 each require one canonical row",
     );
+    let registry = release_split_map("registry");
+    let pm22 = registry.entries.iter().find(|row| row["id"] == "PM-22").unwrap();
+    assert_eq!(pm22["module"], "registry");
+    for reference in [
+        "src/hook/policy.rs::shell_reason",
+        "src/engine/approvals.rs::execute",
+        "engine/registry/gates.json",
+        "src/engine/mod.rs::OWN_FILES",
+    ] {
+        assert!(pm22["code"].as_array().unwrap().iter().any(|code| code == reference),
+            "PM-22 must retain the {reference} mechanism");
+    }
+    for reference in [
+        "tests/pstack_mechanisms.rs::dispatcher_force_push_denied_without_approval",
+        "tests/gate_registry.rs::engine_installs_registry_assets_and_release_preapproval",
+        "tests/gate_registry.rs::trusted_operator_resolution_permits_action_on_its_tree",
+        "tests/approvals.rs::execution_checks_action_after_approval",
+    ] {
+        assert!(pm22["tests"].as_array().unwrap().iter().any(|test| test["fn"] == reference),
+            "PM-22 must retain {reference} evidence");
+    }
     assert_eq!(plan_ports.len(), 1, "check-plan requires one Rust port");
     assert_eq!(plan_ports[0]["port"], "tests/brief_gate.rs::pstack_check_plan");
 }
