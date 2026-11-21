@@ -2,6 +2,7 @@ use super::{background::{clipped, detach, request_service_quit, STOP_DEADLINE}, 
 use crate::desktop::{demo::sample_run, palette::Command};
 use crate::desktop::{parse_options, state_scene, theme::Density};
 use std::prelude::v1::test;
+use std::time::Duration;
 
 #[test]
 fn shell_target_states_prepare_the_declared_view() {
