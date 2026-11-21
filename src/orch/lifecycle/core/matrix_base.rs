@@ -28,7 +28,7 @@ pub(super) fn with_base<T>(store: &Path, repo: &Path, cp: &Checkpoint, run: impl
     let commit = cp.original_commit.as_deref().filter(|id|
         matches!(id.len(), 40 | 64) && id.bytes().all(|c| c.is_ascii_hexdigit())
     ).ok_or_else(|| invalid("attempt has no recorded original Git commit"))?;
-    let (home, owner) = crate::orch::store::storage_context(store);
+    let (home, owner) = crate::orch::store::storage_context(store)?;
     let dir = scratch_dir(store, &[&cp.unit, &cp.attempt_id, "original", &base::unique()]);
     crate::storage::ensure_dir(&home, &dir, crate::storage::Class::Scratch, &owner)?;
     let lease = crate::storage::Ledger::open(&home)?.lease(&dir)?;

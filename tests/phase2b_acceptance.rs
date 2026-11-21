@@ -70,8 +70,7 @@ impl Fixture {
             {"match":"AXIOM-ENGINE adjudicator needs_check", "reply":{"decision":"pass","reason":"capture confirms the check", "evidence":["E1"]}},
             {"match":"AXIOM-ENGINE verifier", "reply":{"findings":[{"finding":1,"status":"rejected","reason":"the contract is already satisfied"}]}}
         ]).to_string()).unwrap();
-        let mut config = Config::from_env();
-        config.data_home = Some(temp.path().into());
+        let mut config = Config::from_home(Some(temp.path().into()));
         let mut cmd = common::fake("fake_codex");
         cmd.push(format!("--fake-script={}", script.display()));
         cmd.push(format!("--fake-log={}", log.display()));
@@ -175,7 +174,7 @@ fn needs_manual_wish_finishes_through_adjudicator() {
     let policy = axiom::base::proc::cmd(env!("CARGO_BIN_EXE_axiom"))
         .args(["orch", "--store", f.store.to_str().unwrap(), "--json", "policy", "set", "adjudicator", "on"])
         .env("AXIOM_HOME", f.temp.path())
-        .env("AXIOM_DATA_HOME", f.temp.path())
+        .env_remove("AXIOM_DATA_HOME").env_remove("CLAUDE_PLUGIN_DATA")
         .output()
         .unwrap();
     let capture = f.temp.path().join("capture.txt");
@@ -263,7 +262,7 @@ fn approval_runs_exactly_once() {
                 "--digest",
                 digest,
             ])
-            .env("AXIOM_DATA_HOME", f.temp.path())
+            .env("AXIOM_HOME", f.temp.path()).env_remove("AXIOM_DATA_HOME").env_remove("CLAUDE_PLUGIN_DATA")
             .output()
             .unwrap()
     };

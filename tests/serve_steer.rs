@@ -224,7 +224,7 @@ fn cli(home: &Path, identity: Option<&str>, args: &[&str]) -> Output {
     cmd.args(args)
         .current_dir(home)
         .env("AXIOM_HOME", home)
-        .env("AXIOM_DATA_HOME", home)
+        .env_remove("AXIOM_DATA_HOME").env_remove("CLAUDE_PLUGIN_DATA")
         .env_remove("AXIOM_STEER_CLIENT");
     if let Some(id) = identity {
         cmd.env("AXIOM_STEER_CLIENT", id);

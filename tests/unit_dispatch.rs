@@ -1,4 +1,7 @@
 mod common;
+#[allow(dead_code)]
+#[path = "../src/orch/lifecycle/core/completion_fixture.rs"]
+mod proof_fixture;
 
 use axiom::{
     bridge::{call, Bridge, Config},
@@ -74,6 +77,7 @@ impl Fixture {
         }
     }
     fn bridge(home: &Path, log: &Path) -> Bridge {
+        common::enable_sandbox_fixtures();
         let wrapper = home.join("logged.py");
         fs::write(&wrapper, "import os,runpy,sys\nos.environ['FAKE_CODEX_LOG']=sys.argv[1]\nsys.argv=sys.argv[2:]\nrunpy.run_path(sys.argv[0],run_name='__main__')\n").unwrap();
         Bridge::new(Config {
@@ -86,6 +90,7 @@ impl Fixture {
                     .join("tests/fakes/fake_codex.py")
                     .to_string_lossy()
                     .into_owned(),
+                format!("--fake-log={}", log.display()),
             ]),
             wsl: None,
             on_windows: false,
@@ -139,6 +144,58 @@ impl Fixture {
         fs::write(&brief, format!("{text}\nFAKE_GATE {}\n", gate.display())).unwrap();
         gate
     }
+}
+
+#[test]
+fn tests_first_records_actual_turns_and_selfcheck_is_confined() {
+    let f = Fixture::new("");
+    let verify = proof_fixture::verify_with_quality(&f.store, "one", "echo verified");
+    let outside = f.home.join("outside-selfcheck.txt");
+    fs::write(&outside, "untouched").unwrap();
+    fs::create_dir(f.repo.join("tests")).unwrap();
+    fs::write(
+        f.store.join("one.brief"),
+        format!(
+            "GOAL build\nSCOPE src/mod.py tests/\nRISK trivial\nVERIFY {verify}\nCONTRACT Implement the result\nTEST_MATRIX\ncase | behaviour | tests/matrix.py::test_seed_result | result matches | \"{}\" tests/matrix.py\nCONTEXT\nFAKE_SELFCHECK {{\"status\":\"pass\",\"changed\":false,\"fixed\":0,\"findings\":[]}}\nFAKE_SELFCHECK_EXPECT_DENIED yes\nFAKE_SELFCHECK_READ src/mod.py\nFAKE_SELFCHECK_WRITE {}\nFAKE_WRITE src/mod.py\n",
+            common::python(),
+            outside.display()
+        ),
+    ).unwrap();
+    let wrapper = f.home.join("logged.py");
+    let source = fs::read_to_string(&wrapper).unwrap();
+    fs::write(
+        wrapper,
+        source.replace("runpy.run_path", r#"original_stdin = sys.stdin
+class Input:
+    def __getattr__(self, key): return getattr(original_stdin, key)
+    def __iter__(self): return self
+    def __next__(self):
+        line = next(original_stdin)
+        if '"TESTS-FIRST' in line:
+            import json
+            message = json.loads(line)
+            message['params']['input'][0]['text'] += '\nFAKE_MATRIX_STUB tests/matrix.py src/mod.py\n'
+            return json.dumps(message)
+        return line
+sys.stdin = Input()
+runpy.run_path"#),
+    ).unwrap();
+
+    let result = f.run("one", false);
+    assert_eq!(fs::read_to_string(outside).unwrap(), "untouched", "the actual self-check process must be denied an outside write");
+    assert_eq!(result["status"], "completed", "{result}");
+    let turns: Vec<Value> = fs::read_to_string(&f.log).unwrap().lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .filter(|row: &Value| row["method"] == "turn/start")
+        .collect();
+    assert_eq!(turns.len(), 3, "tests-first, implementation and self-check must run actual turns");
+    assert!(turns[0]["params"]["input"][0]["text"].as_str().unwrap().starts_with("TESTS-FIRST"));
+    assert!(turns[1]["params"]["input"][0]["text"].as_str().unwrap().contains("FAKE_WRITE src/mod.py"));
+    assert_eq!(turns[2]["params"]["outputSchema"]["title"], "axiom.self_check.v1");
+    let rows = orch::evidence(&f.store, "one").unwrap();
+    assert!(rows.iter().any(|row| row.kind == "red" && row.exit_code == 1));
+    assert!(rows.iter().any(|row| row.kind == "matrix" && row.exit_code == 0));
+    assert!(rows.iter().any(|row| row.kind == "selfcheck" && row.exit_code == 0));
 }
 
 #[test]

@@ -46,9 +46,7 @@ fn options(home: &Path, login_launch: bool) -> ServerOptions {
     ServerOptions {
         home: home.to_path_buf(),
         config: Arc::new(move || {
-            let mut c = session::Config::from_env();
-            c.home = cfg_home.clone();
-            c
+            session::Config::with_home(cfg_home.clone())
         }),
         tray: Box::new(tray::Recording::new(calls.clone())),
         desktop: Box::new(tray::Recording::new(calls.clone())),

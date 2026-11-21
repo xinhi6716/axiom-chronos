@@ -265,7 +265,7 @@ pub(super) fn restated_goal(store: &Path) -> Res<Option<String>> {
             return Ok(Some(goal.to_owned()));
         }
     }
-    let (home, _) = crate::orch::store::storage_context(store);
+    let (home, _) = crate::orch::store::storage_context(store)?;
     let dir = home.join("goals");
     if dir.try_exists().map_err(io)? {
         for entry in fs::read_dir(dir).map_err(io)? {
@@ -295,7 +295,7 @@ pub static PROSE_CHECK: OnceLock<ProseCheck> = OnceLock::new();
 
 pub(super) fn reply(store: &Path, s: &mut String) -> Res<()> {
     s.push_str("\n## Reply\n");
-    let (home, _) = crate::orch::store::storage_context(store);
+    let (home, _) = crate::orch::store::storage_context(store)?;
     let dir = home.join("goals");
     if dir.try_exists().map_err(io)? {
         for entry in fs::read_dir(dir).map_err(io)? {

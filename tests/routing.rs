@@ -78,8 +78,7 @@ sys.stdin = Input()
             )
             .unwrap();
         }
-        let mut config = axiom::bridge::Config::from_env();
-        config.data_home = Some(temp.path().into());
+        let mut config = axiom::bridge::Config::from_home(Some(temp.path().into()));
         config.codex = Ok(vec![
             common::python(),
             wrapper.to_string_lossy().into_owned(),
@@ -88,6 +87,7 @@ sys.stdin = Input()
                 .join("tests/fakes/fake_codex.py")
                 .to_string_lossy()
                 .into_owned(),
+            format!("--fake-log={}", log.display()),
         ]);
         config.wsl = None;
         config.on_windows = false;

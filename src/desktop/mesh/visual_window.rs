@@ -25,7 +25,7 @@ fn open_graph(cx: &mut TestAppContext, width: f32, height: f32, core: Arc<Counti
         gpui_kit::init(cx);
         theme::apply(ThemeMode::Dark, None, cx);
         i18n::set(Lang::En, cx);
-        let mut store = Store::open(true);
+        let mut store = Store::open(true).unwrap();
         store.settings.mode = WindowMode::Focus(FocusPanel::Graph);
         cx.set_global(store);
         cx.set_reduce_motion(true);

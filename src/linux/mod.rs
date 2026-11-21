@@ -16,7 +16,19 @@ pub fn run_validation(
     text: &str,
     timeout: Duration,
 ) -> Res<base::proc::ShellRun> {
-    let script = "scratch=$(mktemp -d) || exit 125; trap 'rm -rf -- \"$scratch\"' EXIT; export AXIOM_HOME=\"$scratch\" AXIOM_DATA_HOME=\"$scratch\" TMPDIR=\"$scratch\"; sh -c \"$1\"";
+    let script = r#"
+        scratch=$(mktemp -d) || exit 125
+        trap 'rm -rf -- "$scratch"' EXIT
+        export AXIOM_HOME="$scratch" TMPDIR="$scratch"
+        if [ "$2" = 1 ] || [ "${AXIOM_TEST_FORBID_DEFAULT_HOME:-}" = 1 ]; then
+            export AXIOM_TEST_FORBID_DEFAULT_HOME=1
+            unset AXIOM_DATA_HOME AXIOM_CONFIG_HOME
+        else
+            export AXIOM_DATA_HOME="$scratch"
+        fi
+        sh -c "$1"
+    "#;
+    let guard = if base::test_home_guard() { "1" } else { "0" };
     let mut shell = if cfg!(target_os = "linux") {
         base::proc::cmd("sh")
     } else {
@@ -25,7 +37,7 @@ pub fn run_validation(
         wsl
     };
     shell
-        .args(["-c", script, "axiom-fulltest", text])
+        .args(["-c", script, "axiom-fulltest", text, guard])
         .current_dir(repo)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

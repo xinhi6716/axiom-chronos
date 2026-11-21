@@ -121,11 +121,14 @@ class InvestigationTests(unittest.TestCase):
             root = Path(directory)
             self.release_store(root, [(941, reason)])
             review = self.review_for([(941, reason, "fix_rounds", "disagree")])
-            row = events.release_table(root, review)["rows"][0]
+            classes = {"941": dict(historical_class="shared_tree", adjudicated_class="fix_rounds")}
+            row = events.release_table(root, review, classes)["rows"][0]
+            self.assertEqual(row.get("historical_class"), "shared_tree", "history comes from the frozen row")
+            self.assertEqual(row.get("adjudicated_class"), "fix_rounds", "adjudication comes from the frozen row")
             self.assertEqual(row.get("scripted_class"), "red_gate", "the script's own class stays visible")
             self.assertEqual(row.get("reviewer_class"), "fix_rounds", "reader class is a separate column")
             self.assertEqual(row.get("reviewer_disposition"), "disagree", "disagreement is not tuned away")
-            for column in ("historical_class", "immediate_refusal", "contributing_cause"):
+            for column in ("immediate_refusal", "contributing_cause"):
                 self.assertIn(column, row, "per-release table carries " + column)
 
     def test_release_review_must_cover_and_match_each_reason(self):
@@ -139,6 +142,44 @@ class InvestigationTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "reason hash", msg="a reader row bound to another reason is refused"):
                 events.release_table(root, review)
 
+    def test_release_classes_must_cover_each_reason(self):
+        reason = "red_tampered after valid RED"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.release_store(root, [(1, reason)])
+            review = self.review_for([(1, reason, "red_gate", "agree")])
+            with self.assertRaisesRegex(ValueError, "no frozen class row for release seq 1",
+                                        msg="a release without frozen classes is refused"):
+                events.release_table(root, review, {})
+
+    def test_release_table_refuses_duplicate_sequences(self):
+        reason = "red_tampered after valid RED"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.release_store(root, [(1, reason), (1, reason)])
+            review = self.review_for([(1, reason, "red_gate", "agree")])
+            classes = {"1": dict(historical_class="red_gate", adjudicated_class="red_gate")}
+            with self.assertRaisesRegex(ValueError, "duplicate release seq 1",
+                                        msg="a release sequence cannot contribute twice"):
+                events.release_table(root, review, classes)
+
+    def test_release_table_refuses_missing_event_stream(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with self.assertRaises(FileNotFoundError, msg="a missing event stream cannot become an empty table"):
+                events.release_table(Path(directory), dict(reader={}, rows={}), {})
+
+    def test_release_table_refuses_absent_frozen_release(self):
+        reason = "red_tampered after valid RED"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.release_store(root, [(1, reason)])
+            review = self.review_for([(1, reason, "red_gate", "agree")])
+            classes = {str(seq): dict(historical_class="red_gate", adjudicated_class="red_gate")
+                       for seq in (1, 2)}
+            with self.assertRaisesRegex(ValueError, "frozen class rows without releases: 2",
+                                        msg="a truncated export cannot drop a frozen release"):
+                events.release_table(root, review, classes)
+
     def test_release_summary_restates_dominant_share_from_reader_rows(self):
         reasons = [(1, "red_tampered a"), (2, "selfcheck_failed b"), (3, "fix_rounds c")]
         with tempfile.TemporaryDirectory() as directory:
@@ -147,11 +188,18 @@ class InvestigationTests(unittest.TestCase):
             review = self.review_for([(1, reasons[0][1], "red_gate", "agree"),
                                       (2, reasons[1][1], "self_check", "agree"),
                                       (3, reasons[2][1], "scope_gate", "ambiguous")])
-            table = events.release_table(root, review)
+            adjudicated = ["red_gate", "ambiguous(red_gate|shared_tree)", "scope_gate"]
+            classes = {str(seq): dict(historical_class=cls, adjudicated_class=cls)
+                       for (seq, _), cls in zip(reasons, adjudicated)}
+            table = events.release_table(root, review, classes)
             summary = table.get("review_summary", {})
             self.assertEqual(summary.get("scripted_dominant"), 2, "scripted dominant classes counted")
             self.assertEqual(summary.get("reader_dominant"), 2, "reader dominant classes counted")
             self.assertEqual(summary.get("both_agree_dominant"), 2, "rows both dominant and equal counted")
+            self.assertEqual(summary.get("adjudicated_counts"), dict.fromkeys(adjudicated, 1),
+                             "adjudicated counts retain the ambiguous class")
+            self.assertEqual(summary.get("adjudicated_dominant"), 2, "dominant tally includes ambiguous rows")
+            self.assertEqual(summary.get("single_class_dominant"), 1, "single-class tally excludes ambiguous rows")
             self.assertEqual(summary.get("disposition"), dict(agree=2, ambiguous=1), "dispositions counted")
             self.assertEqual(table["second_family_review"], "RUN", "the recorded reader replaces NOT_RUN")
 

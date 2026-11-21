@@ -126,7 +126,7 @@ impl Reviewer for CodeReviewer {
             }
         }
         let result = crate::review::run(
-            &crate::review::Config::from_env(),
+            &crate::review::Config::from_env()?,
             project,
             &base,
             &AtomicBool::new(false),
@@ -153,12 +153,13 @@ pub struct QuickConfig {
 impl QuickConfig {
     pub fn from_env(project: &Path) -> Res<Self> {
         let codex = base::resolve_command("AXIOM_CODEX_CMD", "codex")?;
-        let slots_home = codex::slots::home();
-        let server = AppServer::new(codex.clone()).with_slots_home(slots_home.clone());
+        let home = base::axiom_home()?;
+        let slots_home = codex::slots::home()?;
+        let server = AppServer::in_home(codex.clone(), slots_home.clone());
         let model = server.resolve_model("terra")?;
         server.close();
         Ok(Self {
-            home: base::axiom_home(),
+            home,
             project: project.to_path_buf(),
             codex,
             model,
@@ -240,7 +241,7 @@ pub fn run_quick(
             orch::Begin::Run { attempt_id, .. } => attempt_id,
             orch::Begin::Reused => return Err(Failure::new("orch", "unexpected reused unit")),
         };
-        let server = AppServer::new(cfg.codex.clone()).with_slots_home(cfg.slots_home.clone());
+        let server = AppServer::in_home(cfg.codex.clone(), cfg.slots_home.clone());
         let unit_start = (cfg.now_ms)();
         let request = RunRequest {
             brief: text,

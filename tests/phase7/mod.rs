@@ -335,8 +335,7 @@ fn workload(seeds: &Path, routed: bool) -> Workload {
     if routed {orch::parse::parse_map(&fs::read_to_string(store.join("modules.md")).unwrap()).unwrap();}
     if !routed {axiom::engine::policy::set(&store, "reviewer", "claude").unwrap();}
     fs::write(store.join("units.tsv"), units).unwrap();
-    let mut config = Config::from_env();
-    config.data_home = Some(home.path().into());
+    let mut config = Config::from_home(Some(home.path().into()));
     let mut codex = crate::common::fake("fake_codex");
     if routed {codex.push(format!("--fake-log={}",home.path().join("codex.log").display()));}
     config.codex = Ok(codex);

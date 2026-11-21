@@ -48,7 +48,15 @@ pub struct Locations {
     pub projects: PathBuf,
 }
 impl Locations {
-    pub fn from_env() -> Self {
+    #[track_caller]
+    pub fn from_env() -> Res<Self> {
+        Ok(Self {
+            home: base::axiom_home()?,
+            projects: Self::projects_from_env(),
+        })
+    }
+
+    pub(crate) fn projects_from_env() -> PathBuf {
         let config = std::env::var_os("CLAUDE_CONFIG_DIR")
             .filter(|dir| !dir.is_empty())
             .map(PathBuf::from)
@@ -60,10 +68,7 @@ impl Locations {
                 )
                 .join(".claude")
             });
-        Self {
-            home: base::axiom_home(),
-            projects: config.join("projects"),
-        }
+        config.join("projects")
     }
 }
 

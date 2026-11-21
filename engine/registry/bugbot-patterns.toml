@@ -1,0 +1,63 @@
+source = "skills/poteto-mode/references/bugbot-triage.md"
+version = "0.15.42"
+
+[[pattern]]
+name = "Intentional UI or design-system visual changes"
+confidence = "candidate"
+skip_when = "The change is documented as intentional and the finding only restates the changed default."
+exceptions = "Accessibility, focus visibility, keyboard navigation, contrast, or an unchanged API contract."
+
+[[pattern]]
+name = "Upstack or stack-local usage Bugbot cannot see"
+confidence = "candidate"
+skip_when = "A later PR in the active stack demonstrably uses the symbol."
+exceptions = "Not a stack, public API, or the later use cannot be verified."
+
+[[pattern]]
+name = "Temporary duplication during parallel implementation"
+confidence = "candidate"
+skip_when = "Small local duplication keeps a replacement parallel while it is proven."
+exceptions = "Security, billing, data access, API behavior, or a permanent abstraction clearly reduces risk."
+
+[[pattern]]
+name = "Existing framework or component invariant covers the warning"
+confidence = "candidate"
+skip_when = "An existing, visible type, framework or component invariant guarantees the behavior."
+exceptions = "The invariant is assumed, timing-dependent, or can diverge across async or state boundaries."
+
+[[pattern]]
+name = "Owner-declared follow-up or deferred cleanup"
+confidence = "candidate"
+skip_when = "The owner names a deferred low-risk issue and the change does not make it worse."
+exceptions = "No owner input, medium or high severity behavior, or a new regression."
+
+[[pattern]]
+name = "Self-withdrawn or explicit false-positive rule comments"
+confidence = "recurring"
+skip_when = "The reviewer withdraws the finding or describes it as compliant and the rule is verified locally."
+exceptions = "An unexplained false-positive dismissal on a high-risk issue."
+
+[[pattern]]
+name = "Manual reimplementations of native browser behavior"
+confidence = "candidate"
+skip_when = "Practically never for findings against a manual substitute for native behavior."
+exceptions = "Event forwarding, hit testing and observer timing findings default to fix."
+
+[[pattern]]
+name = "Contract-test drift claims are cheaply verifiable — run the test first"
+confidence = "candidate"
+skip_when = "Run the exact contract test on the tip and classify using the result."
+exceptions = "Never omit verification or infer dismissal from repeated review passes."
+verify_first = true
+
+[[pattern]]
+name = "Stale security-review finding already fixed later in the same PR"
+confidence = "candidate"
+skip_when = "Check whether the exact guard and its tests are already present at the tip."
+exceptions = "Ask by default; do not skip ineffective, late or untested guards."
+
+[[pattern]]
+name = "Widening a deliberately narrow error condition would mask the real error"
+confidence = "candidate"
+skip_when = "The narrow condition intentionally distinguishes two real classes of outcomes."
+exceptions = "An omitted case belongs to the same class or evidence disproves the distinction."

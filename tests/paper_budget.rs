@@ -8,21 +8,11 @@ use axiom::{
     research_program::history::{self, ProviderSpend, RunSummary},
     seams::sha256_hex,
 };
-use std::{collections::BTreeMap, fs, path::Path};
+use std::{collections::BTreeMap, fs};
 use tempfile::tempdir;
 
 fn models(names: &[&str]) -> Vec<String> {
     names.iter().map(|name| (*name).to_owned()).collect()
-}
-
-fn assert_exceeded(budget: &PaperBudget, store: &Path, member: &str) {
-    assert_eq!(
-        budget
-            .before_call(store, store, member, member)
-            .unwrap_err()
-            .kind,
-        "budget_exceeded"
-    );
 }
 
 #[test]
@@ -263,11 +253,13 @@ fn failed_save_latches_all_later_calls() {
     let path = paper_dir(store).join("budget.json");
     fs::remove_file(&path).unwrap();
     fs::create_dir(&path).unwrap();
-    assert!(budget
+    let save_error = budget
         .charge(store, store, "argon", "argon", Some(0.1), 10)
-        .is_err());
+        .unwrap_err();
+    assert_eq!(save_error.kind, "io");
     for member in ["fable", "argon", "reviewer"] {
-        assert_exceeded(&budget, store, member);
+        let error = budget.before_call(store, store, member, member).unwrap_err();
+        assert_eq!(error.message, "budget recording failed");
     }
 }
 

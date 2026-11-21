@@ -40,8 +40,7 @@ impl Fixture {
             rows.push_str(&format!("{id}\tm\tpending\t\t\t\t{}\n", brief.display()));
         }
         fs::write(store.join("units.tsv"), rows).unwrap();
-        let mut config = Config::from_env();
-        config.data_home = Some(temp.path().into());
+        let mut config = Config::from_home(Some(temp.path().into()));
         config.codex = Ok(common::fake("fake_codex"));
         config.wsl = None;
         config.on_windows = false;

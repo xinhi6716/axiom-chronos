@@ -20,8 +20,9 @@ pub struct Config {
     pub on_windows: bool,
 }
 impl Config {
-    pub fn from_env() -> Self {
-        Self::from_home(base::data_home().ok())
+    #[track_caller]
+    pub fn from_env() -> Res<Self> {
+        Ok(Self::from_home(Some(base::data_home()?)))
     }
     pub fn from_home(data_home: Option<PathBuf>) -> Self {
         let codex = if std::env::var_os("AXIOM_CODEX_CMD").is_some_and(|v| !v.is_empty()) {
@@ -54,6 +55,7 @@ pub struct Bridge {
 }
 impl Bridge {
     pub fn new(config: Config) -> Self {
+        crate::council::sandbox_guard::install_codex_launcher();
         Self {
             config,
             codex: Mutex::new(None),
@@ -89,14 +91,12 @@ impl Bridge {
     pub fn codex(&self) -> Res<Arc<AppServer>> {
         let mut lock = self.codex.lock().unwrap_or_else(|e| e.into_inner());
         if lock.is_none() {
-            *lock = Some(Arc::new(
-                AppServer::new(self.config.codex.clone()?).with_slots_home(
-                    self.config
-                        .data_home
-                        .clone()
-                        .unwrap_or_else(crate::codex::slots::home),
-                ),
-            ));
+            let command = self.config.codex.clone()?;
+            let server = match &self.config.data_home {
+                Some(home) => AppServer::in_home(command, home.clone()),
+                None => AppServer::new(command),
+            };
+            *lock = Some(Arc::new(server));
         }
         Ok(lock.as_ref().unwrap().clone())
     }

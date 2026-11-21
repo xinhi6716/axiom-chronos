@@ -40,8 +40,8 @@ fn store_with_units(home: &Path, map: bool) {
 fn dispatcher_must_run_in_the_foreground() {
     let d = tempfile::tempdir().unwrap();
     change_goal(d.path());
-    let background = json!({"subagent_type":"chronos:dispatcher","run_in_background":true});
-    let foreground = json!({"subagent_type":"chronos:dispatcher"});
+    let background = json!({"subagent_type":"chronos:dispatcher","prompt":"Decide the next action.","run_in_background":true});
+    let foreground = json!({"subagent_type":"chronos:dispatcher","prompt":"Decide the next action."});
     assert!(denied(d.path(), &tool("Agent", background)));
     assert!(!denied(d.path(), &tool("Agent", foreground)));
 }
@@ -91,7 +91,7 @@ fn a_pending_interjection_is_classified_before_the_turn_ends() {
 }
 
 #[test]
-fn the_core_cannot_poll_with_powershell() {
+fn chronos_sessions_cannot_poll_with_powershell() {
     let d = tempfile::tempdir().unwrap();
     change_goal(d.path());
     let ps = |command: &str| tool("PowerShell", json!({"command":command}));
@@ -102,14 +102,14 @@ fn the_core_cannot_poll_with_powershell() {
         "START-SLEEP -s 5",
     ] {
         assert!(denied(d.path(), &ps(command)), "{command}");
-        assert!(!denied(d.path(), &agent(ps(command), "x")), "{command}");
+        assert!(denied(d.path(), &agent(ps(command), "x")), "{command}");
     }
     for command in ["Get-Content units.tsv", "Start-Process python batch.py"] {
         assert!(denied(d.path(), &ps(command)), "{command}");
-        assert!(!denied(d.path(), &agent(ps(command), "x")), "{command}");
+        assert!(denied(d.path(), &agent(ps(command), "x")), "{command}");
     }
     goal::set_status(d.path(), "s", "blocked", Some("note")).unwrap();
-    assert!(!denied(d.path(), &agent(ps("Start-Sleep 5"), "x")));
+    assert!(denied(d.path(), &agent(ps("Start-Sleep 5"), "x")));
 }
 
 #[test]

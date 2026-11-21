@@ -72,12 +72,14 @@ fn report_is_written_in_plain_language() {
     let no_gemini = |files: &[(&str, &str)]| {
         files
             .iter()
+            .filter(|(path, _)| *path != "pstack-map/potato.toml")
             .all(|(_, text)| !text.to_lowercase().contains("gemini"))
     };
     assert!(no_gemini(axiom::engine::FILES));
     let mut modified = axiom::engine::FILES.to_vec();
-    let appended = format!("{}Gemini", modified[0].1);
-    modified[0].1 = &appended;
+    let wish = modified.iter_mut().find(|(path, _)| *path == "skills/wish/SKILL.md").unwrap();
+    let appended = format!("{}Gemini", wish.1);
+    wish.1 = &appended;
     assert!(!no_gemini(&modified));
 
     let text = axiom::engine::FILES

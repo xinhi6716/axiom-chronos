@@ -80,7 +80,7 @@ fn parse_size(text: &str) -> Option<Size<Pixels>> {
     Some(size(px(width.parse().ok()?), px(height.parse().ok()?)))
 }
 
-fn initial_state(options: &Options) -> model::AppState {
+fn initial_state(options: &Options) -> crate::base::Res<model::AppState> {
     let mut state = demo::state();
     if !options.demo || options.empty {
         state.codex_slots = None;
@@ -94,10 +94,11 @@ fn initial_state(options: &Options) -> model::AppState {
         state.ux = if options.demo {
             ux::UxState::default()
         } else {
+            let home = crate::base::axiom_home()?;
             ux::UxState {
-                seams: ux::real::wiring::production(&crate::base::axiom_home(), &crate::codex::slots::home()),
+                seams: ux::real::wiring::production(&home, &crate::codex::slots::home()?),
                 // --- research workspace (phase 9) ---
-                research: research::ResearchSeams::production(&crate::base::axiom_home()),
+                research: research::ResearchSeams::production(&home),
                 // --- end research workspace (phase 9) ---
                 ..Default::default()
             }
@@ -106,7 +107,7 @@ fn initial_state(options: &Options) -> model::AppState {
     }
     if !options.demo { state.quota = Default::default(); }
     state.feeds.quit_requested = options.confirm_quit;
-    state
+    Ok(state)
 }
 
 pub fn parse_options(args: &[String]) -> Result<Options, String> {
@@ -205,7 +206,20 @@ pub fn run(options: Options) -> i32 {
     let run_failed = failed.clone();
     // Read before the event loop starts, so no frame ever waits on the disk.
     let ephemeral = options.demo || options.offscreen;
-    let mut store = settings::Store::open(ephemeral);
+    let prepared: crate::base::Res<_> = (|| {
+        let initial = initial_state(&options)?;
+        let store = settings::Store::open(ephemeral)?;
+        let home = if options.demo { None } else { Some(crate::base::axiom_home()?) };
+        let cache = home.as_ref().filter(|_| !ephemeral).map(|home| home.join("desktop/plain-text.json"));
+        Ok((initial, store, home, cache))
+    })();
+    let (mut initial, mut store, home, cache) = match prepared {
+        Ok(prepared) => prepared,
+        Err(e) => {
+            eprintln!("axiom: {e}");
+            return 1;
+        }
+    };
     if ephemeral {
         store.settings.theme = if options.light { settings::ThemeChoice::Light } else { settings::ThemeChoice::Dark };
         if options.english {
@@ -226,10 +240,9 @@ pub fn run(options: Options) -> i32 {
         i18n::set(if options.english { i18n::Lang::En } else { prefs.language.resolve() }, cx);
         cx.set_global(store);
         theme::set_density(prefs.density, cx);
-        let source = if ephemeral {
-            plain_text::Source::Fake(std::sync::Arc::new(plain_text::DemoRunner))
-        } else {
-            plain_text::Source::Claude { cache: crate::base::axiom_home().join("desktop").join("plain-text.json") }
+        let source = match cache {
+            Some(cache) => plain_text::Source::Claude { cache },
+            None => plain_text::Source::Fake(std::sync::Arc::new(plain_text::DemoRunner)),
         };
         plain_text::install(cx, prefs.plain_words, source);
         cx.set_global(crate::desktop::mesh::TitleSource(std::rc::Rc::new(|cx, title| {
@@ -241,7 +254,6 @@ pub fn run(options: Options) -> i32 {
         if let Some(on) = prefs.reduce_motion {
             cx.set_reduce_motion(on);
         }
-        let mut initial = initial_state(&options);
         initial.scene = state_scene(&options);
         initial.reduce_motion = cx.reduce_motion();
         if options.demo {
@@ -252,8 +264,8 @@ pub fn run(options: Options) -> i32 {
         initial.view = options.view.unwrap_or(prefs.last_screen);
         let capture = options.target.as_deref().and_then(targets::find);
         let state = cx.new(|_| initial);
-        if !options.demo {
-            live::connect(state.clone(), cx);
+        if let Some(home) = home {
+            live::connect(state.clone(), home, cx);
         }
         let default_size = options.size.unwrap_or_else(|| size(px(layout::DEFAULT_WINDOW.0), px(layout::DEFAULT_WINDOW.1)));
         let min_size = size(px(layout::MIN_WINDOW.0), px(layout::MIN_WINDOW.1));
@@ -427,24 +439,24 @@ mod strip_startup_tests {
     }
     #[test]
     fn real_and_empty_starts_have_no_demo_running_counts() {
-        let real=initial_state(&Options::default());
+        let real=initial_state(&Options::default()).unwrap();
         assert_eq!(real.quota,crate::usage::quota::Quotas::default());
         assert!(real.codex_slots.is_none() && real.codex_models.is_empty() && real.live_models.is_empty());
-        let empty=initial_state(&Options {demo:true,empty:true,..Default::default()});
+        let empty=initial_state(&Options {demo:true,empty:true,..Default::default()}).unwrap();
         assert!(empty.codex_slots.is_none() && empty.codex_models.is_empty() && empty.live_models.is_empty());
-        let demo=initial_state(&Options {demo:true,..Default::default()});
+        let demo=initial_state(&Options {demo:true,..Default::default()}).unwrap();
         assert_eq!(demo.codex_slots,Some(15)); assert!(!demo.live_models.is_empty());
     }
 
     #[test]
     fn startup_uses_real_seams_only_outside_demo() {
-        let real = initial_state(&Options::default());
+        let real = initial_state(&Options::default()).unwrap();
         assert!(real.ux.seams.dual_core.is_some());
         assert!(real.ux.seams.sessions.is_some());
-        let demo = initial_state(&Options { demo: true, ..Default::default() });
+        let demo = initial_state(&Options { demo: true, ..Default::default() }).unwrap();
         assert!(demo.ux.seams.dual_core.is_some());
         assert!(demo.ux.seams.sessions.is_some());
-        let empty = initial_state(&Options { demo: true, empty: true, ..Default::default() });
+        let empty = initial_state(&Options { demo: true, empty: true, ..Default::default() }).unwrap();
         assert!(empty.ux.seams.dual_core.is_none());
         assert!(empty.ux.seams.sessions.is_none());
     }
@@ -454,7 +466,7 @@ mod strip_startup_tests {
         for (args, expected) in [(vec![], false), (vec!["--confirm-quit".into()], true)] {
             let options = parse_options(&args).unwrap();
             assert_eq!(options.confirm_quit, expected);
-            assert_eq!(initial_state(&options).feeds.quit_requested, expected);
+            assert_eq!(initial_state(&options).unwrap().feeds.quit_requested, expected);
         }
     }
 }

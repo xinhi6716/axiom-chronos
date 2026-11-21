@@ -72,7 +72,7 @@ fn reviewer_budget_reports_spent_and_unknown_without_denial() {
         let (home, store) = setup();
         budgets::record(&store, Role::Reviewer, "model", usd, 1, 1, "previous").unwrap();
         for (name, agent) in [("Agent", false), ("Task", true)] {
-            let event = tool(name, json!({"subagent_type":"chronos:reviewer"}), agent);
+            let event = tool(name, json!({"subagent_type":"chronos:reviewer","prompt":"Review this unit."}), agent);
             assert!(reason(call(home.path(), &event)).is_none());
             policy::set(&store, "budget.reviewer", "0.5").unwrap();
             assert!(reason(call(home.path(), &event)).is_none());
@@ -97,7 +97,7 @@ fn reviewer_budget_reports_spent_and_unknown_without_denial() {
 fn pm_qa_dispatch_and_verdict_are_bound() {
     let (home, store) = setup();
     for name in ["Agent", "Task"] {
-        let event = tool(name, json!({"subagent_type":"chronos:pm-qa"}), true);
+        let event = tool(name, json!({"subagent_type":"chronos:pm-qa","prompt":"Review the acceptance criteria."}), true);
         assert!(reason(call(home.path(), &event)).is_some());
         policy::set(&store, "pm_qa", "on").unwrap();
         assert!(reason(call(home.path(), &event)).is_none());

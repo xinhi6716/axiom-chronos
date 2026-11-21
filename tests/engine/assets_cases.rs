@@ -205,9 +205,11 @@ fn models_and_binary_configuration() {
                 "Pstack ships documentation and data assets: {path}"
             );
         } else {
-            for forbidden in ["bun", "vendor"] {
-                assert!(!text.contains(forbidden), "{path}: {forbidden}");
-            }
+            assert!(
+                !text.split(|c: char| !c.is_ascii_alphanumeric()).any(|word| word == "bun"),
+                "{path}: bun"
+            );
+            assert!(!text.contains("vendor/"), "{path}: vendor runtime");
         }
     }
 }

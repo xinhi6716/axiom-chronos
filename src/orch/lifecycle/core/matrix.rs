@@ -63,7 +63,7 @@ fn matrix_cp(store: &Path, unit: &str, attempt: &str) -> Res<Checkpoint> {
     Ok(cp)
 }
 fn matrix_command(store: &Path, unit: &str, attempt: &str, row: &TestRow, repo: &Path, cwd: &Path, kind: &str) -> Res<base::proc::ShellRun> {
-    let (home, owner) = crate::orch::store::storage_context(store);
+    let (home, owner) = crate::orch::store::storage_context(store)?;
     let scratch = scratch_dir(store, &[unit, attempt, kind, &row.id, &base::unique()]);
     crate::storage::ensure_dir(&home, &scratch, crate::storage::Class::Scratch, &owner)?;
     let mut env = base::proc::scratch_env(&scratch).map_err(|e| Failure::new("io", e.to_string()))?;
@@ -80,7 +80,7 @@ fn transcript(store: &Path, unit: &str, attempt: &str, row: &TestRow, kind: &str
     store.join("reports").join(format!("{unit}.{attempt}.{kind}.{}.txt", row.id))
 }
 fn save_output(store: &Path, unit: &str, attempt: &str, row: &TestRow, kind: &str, output: &str) -> Res<()> {
-    let (home, owner) = crate::orch::store::storage_context(store);
+    let (home, owner) = crate::orch::store::storage_context(store)?;
     let dir = store.join("reports");
     crate::storage::ensure_dir(&home, &dir, crate::storage::Class::Evidence, &owner)?;
     base::atomic_write(&transcript(store, unit, attempt, row, kind), output.as_bytes())

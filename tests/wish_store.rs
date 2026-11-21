@@ -22,8 +22,7 @@ fn consecutive_wishes_isolate_store_and_resume() {
     let home = tempfile::tempdir().unwrap();
     let scratch = tempfile::tempdir().unwrap();
     let cwd = scratch.path().to_str().unwrap();
-    let mut config = Config::from_env();
-    config.data_home = Some(home.path().into());
+    let config = Config::from_home(Some(home.path().into()));
     let bridge = Bridge::new(config);
     let first = goal::open(home.path(), "first", "first wish", Some(cwd)).unwrap();
     let project = first.project.as_deref().unwrap();

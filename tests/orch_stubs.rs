@@ -89,7 +89,7 @@ impl Cli {
         Command::new(env!("CARGO_BIN_EXE_axiom"))
             .args(args)
             .env("AXIOM_HOME", self.home.path())
-            .env("AXIOM_DATA_HOME", self.data.path())
+            .env("CLAUDE_PLUGIN_DATA", self.data.path()).env_remove("AXIOM_DATA_HOME")
             .env_remove("ORCH_STORE")
             .current_dir(self.root.path())
             .stdin(Stdio::null())
@@ -188,7 +188,6 @@ fn validation_signatures() {
         "pub struct ValidationKey{pub tree:String, pub command:String, pub toolchain:String, pub contract_rev:String, pub platform:String",
         "pub fn lookup(store:&Path, k:&ValidationKey)->Res<Option<Value>>",
         "pub fn lanes()->usize",
-        "pub fn lane_target(lane:usize)->PathBuf",
         "pub fn run_once(store:&Path, k:&ValidationKey, run:&mut dyn FnMut()->Res<Value>)->Res<Value>",
         "pub fn key_for(store:&Path, module:&str, repo:&Path)->Res<ValidationKey>",
         "pub struct PortableCommand{pub text:String, pub steps:Vec<Vec<String>>",
@@ -721,7 +720,7 @@ fn keeps_unit_claim_finish_review_accept() {
             ])
             .env("AXIOM_STUB_WORKFLOW", "1")
             .env("AXIOM_HOME", cli.home.path())
-            .env("AXIOM_DATA_HOME", cli.data.path())
+            .env("CLAUDE_PLUGIN_DATA", cli.data.path()).env_remove("AXIOM_DATA_HOME")
             .current_dir(cli.root.path())
             .output()
             .unwrap();
@@ -853,7 +852,7 @@ fn compile_time_table() {
     let _: fn(&Path, &str) -> Res<Vec<String>> = axiom::orch::dag::unit_inputs;
     let _: fn(&Path, &ValidationKey) -> Res<Option<Value>> = axiom::orch::validation::lookup;
     let _: fn() -> usize = axiom::orch::validation::lanes;
-    let _: fn(usize) -> PathBuf = axiom::orch::validation::lane_target;
+    let _: fn(usize) -> Res<PathBuf> = axiom::orch::validation::lane_target;
     let _: fn(&Path, &Path, &str) -> Res<()> = axiom::orch::validation::integration_gate;
     let _: fn(&Path, &ValidationKey, &mut dyn FnMut() -> Res<Value>) -> Res<Value> =
         axiom::orch::validation::run_once;
@@ -1058,7 +1057,7 @@ fn keeps_run_portable_shell() {
     let env = vec![
         ("AXIOM_HOME".into(), cli.home.path().display().to_string()),
         (
-            "AXIOM_DATA_HOME".into(),
+            "CLAUDE_PLUGIN_DATA".into(),
             cli.data.path().display().to_string(),
         ),
     ];
@@ -1087,7 +1086,7 @@ fn stubs_behave() {
             .args(["--exact", "stubs_behave", "--nocapture"])
             .env("AXIOM_STUB_BEHAVIOUR", "1")
             .env("AXIOM_HOME", cli.home.path())
-            .env("AXIOM_DATA_HOME", cli.data.path())
+            .env("CLAUDE_PLUGIN_DATA", cli.data.path()).env_remove("AXIOM_DATA_HOME")
             .current_dir(cli.root.path())
             .output()
             .unwrap();
@@ -1109,7 +1108,7 @@ fn stubs_behave() {
     assert_eq!(key.platform, std::env::consts::OS);
     assert_eq!(lanes(), 2);
     assert_eq!(
-        lane_target(3),
+        lane_target(3).unwrap(),
         axiom::base::data_home().unwrap().join("build-lanes/3")
     );
     assert!(lookup(path, &key).unwrap().is_none());
@@ -1145,11 +1144,19 @@ fn stubs_behave() {
         ),
     )
     .unwrap();
-    assert!(orch::proof::record(&status_store, "u", &Value::Null).is_err());
+    let err = orch::proof::gate(&status_store, "u").expect_err("gate must require proof");
+    assert_eq!(err.kind, "proof_incomplete");
+    let err = orch::proof::record(&status_store, "u", &Value::Null)
+        .expect_err("proof record must reject an unversioned receipt");
+    assert_eq!(err.kind, "proof_incomplete");
+    assert!(err.message.contains("receipt version"), "{err:?}");
     let tree = orch::snapshot(&repo, &["a.txt".into()]);
     proof_fixture::quality_receipt(&status_store, "u", "1", &revision, &tree);
-    assert!(orch::proof::gate(&status_store, "u").is_ok());
-    assert!(orch::registry::check_change(path, &Value::Null).is_ok());
+    orch::proof::gate(&status_store, "u").expect("passing receipt must open the gate");
+    let err = orch::registry::check_change(path, &json!({"op": "diff"}))
+        .expect_err("registry diff must require a trusted attempt base");
+    assert_eq!(err.kind, "registry_base");
+    assert!(err.message.contains("trusted attempt base"), "{err:?}");
     assert!(orch::watch::tick(path).unwrap().is_empty());
     assert!(orch::worktrees::release_writer(path, path, "u").is_ok());
     assert!(orch::attempts::reconcile(path).unwrap().is_empty());
@@ -1406,8 +1413,8 @@ fn fix_preflight_defaults_to_fix_and_registration_stays_pass_through() {
 fn lane_target_reports_config_home_fallback() {
     if std::env::var_os("AXIOM_TEST_LANE_FALLBACK").is_some() {
         assert_eq!(
-            axiom::orch::validation::lane_target(3),
-            axiom::base::axiom_home().join("build-lanes/3")
+            axiom::orch::validation::lane_target(3).unwrap(),
+            axiom::base::axiom_home().unwrap().join("build-lanes/3")
         );
         return;
     }

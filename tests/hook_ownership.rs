@@ -14,6 +14,7 @@ fn tool(name: &str, input: Value, agent: Option<&str>) -> Value {
     let mut e = json!({"hook_event_name":"PreToolUse","session_id":"s","tool_name":name,"tool_input":input});
     if let Some(id) = agent {
         e["agent_id"] = json!(id);
+        e["agent_type"] = json!("chronos:dispatcher");
     }
     e
 }
@@ -116,7 +117,7 @@ fn dispatcher_cannot_write_foreign_brief() {
         );
     }
     let outside = store.join("briefs/../outside.md");
-    assert!(reason(h, &write(&outside, &brief("src/b/y.rs"), "d1")).is_none());
+    assert!(reason(h, &write(&outside, &brief("src/b/y.rs"), "d1")).is_some());
     let mixed = write(
         &store.join("briefs/unbound.md"),
         &brief("src/a/x.rs src/b/y.rs"),
@@ -166,14 +167,21 @@ fn per_wish_store_state_is_protected() {
     let h = d.path();
     let (g, store) = setup(h);
     assert!(g.wish_id.is_some());
-    for name in ["briefs/x.md", "reports/u.verdict.json"] {
-        for agent in [None, Some("unbound")] {
-            assert!(reason(
-                h,
-                &tool("Write", json!({"file_path":store.join(name)}), agent)
-            )
-            .is_none());
-        }
+    let brief = json!({"file_path":store.join("briefs/x.md")});
+    assert!(reason(h, &tool("Write", brief.clone(), None)).is_some());
+    assert!(reason(h, &tool("Write", brief, Some("d1"))).is_none());
+    let reviewer = |name: &str, path: PathBuf| {
+        let mut event = tool(name, json!({"file_path":path}), Some("r1"));
+        event["agent_type"] = json!("chronos:reviewer");
+        event
+    };
+    let verdict = orch::review_verdict_path(&store, "u", "chronos:reviewer");
+    assert!(reason(h, &reviewer("Write", verdict.clone())).is_some());
+    assert!(reason(h, &reviewer("Read", orch::pack_path(&store, "u"))).is_none());
+    assert!(reason(h, &reviewer("Write", verdict)).is_none());
+    for agent in [None, Some("d1")] {
+        let foreign_verdict = orch::review_verdict_path(&store, "u", "chronos:reviewer");
+        assert!(reason(h, &tool("Write", json!({"file_path":foreign_verdict}), agent)).is_some());
     }
     for name in [
         "units.tsv",

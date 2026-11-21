@@ -19,6 +19,7 @@ struct Fixture {
 
 impl Fixture {
     fn new(units: &[(&str, &str)], accept: &str) -> Self {
+        common::enable_sandbox_fixtures();
         proof_fixture::compose();
         let temp = common::temp();
         let repo = temp.path().join("repo");
@@ -41,8 +42,7 @@ impl Fixture {
             rows.push_str(&format!("{id}\tm\tpending\t\t\t\t{}\n", brief.display()));
         }
         fs::write(store.join("units.tsv"), rows).unwrap();
-        let mut config = Config::from_env();
-        config.data_home = Some(temp.path().into());
+        let mut config = Config::from_home(Some(temp.path().into()));
         let mut fake = common::fake("fake_codex");
         fake.push(format!("--fake-log={}", temp.path().join("codex.log").display()));
         config.codex = Ok(fake);
@@ -202,7 +202,7 @@ fn crash_points_abort() {
         let f = Fixture::new(&[("one", "echo ok")], "echo ok");
         f.inline();
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_axiom"));
-        cmd.arg("bridge").env("AXIOM_DATA_HOME", f.temp.path()).env("AXIOM_HOME", f.temp.path())
+        common::set_home(&mut cmd, f.temp.path()).arg("bridge")
             .env("AXIOM_CODEX_CMD", serde_json::to_string(&common::fake("fake_codex")).unwrap())
             .env_remove("ORCH_STORE").env_remove("AXIOM_TEST_CRASH_AT")
             .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());

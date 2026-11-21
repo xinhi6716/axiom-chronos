@@ -58,7 +58,7 @@ impl Fixture {
             modules.push_str(&format!("## {m}\nPURPOSE build {m}\nPATHS {m}/\nDEPENDS {dep}\nCONTRACT write the files\nACCEPT files `{py} -I check.py {m}/one.txt {m}/two.txt`\nSERVES {serves}\n"));
         }
         fs::write(store.join("modules.md"), modules).unwrap();
-        let mut config = Config::from_env(); config.data_home = Some(home.into()); config.codex = Ok(common::fake("fake_codex")); config.wsl = None; config.on_windows = false;
+        let mut config = Config::from_home(Some(home.into())); config.codex = Ok(common::fake("fake_codex")); config.wsl = None; config.on_windows = false;
         let f = Self { temp, repo, store, project, bridge: Bridge::new(config), revision };
         let init = f.orch(json!(["init"]));
         assert_eq!(init["exit_code"], 0, "init: {init}");

@@ -60,8 +60,7 @@ impl Fixture {
         let log = temp.path().join("codex.log");
         let wrapper = temp.path().join("wrapper.py");
         fs::write(&wrapper, "import os,runpy,sys\nos.environ['FAKE_CODEX_LOG']=sys.argv[1]\nsys.argv=sys.argv[2:]\nrunpy.run_path(sys.argv[0],run_name='__main__')\n").unwrap();
-        let mut config = Config::from_env();
-        config.data_home = Some(temp.path().into());
+        let mut config = Config::from_home(Some(temp.path().into()));
         config.codex = Ok(vec![
             common::python(),
             wrapper.to_string_lossy().into_owned(),

@@ -64,8 +64,10 @@ fn pair(unit: &str, wish: &str, chain: &str, high: &str, cause: Option<&str>) ->
 
 fn run(home: &Path, out: &Path, stores: &[&Path], apply: bool) -> Output {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_axiom"));
+    if std::env::var("AXIOM_TEST_FORBID_DEFAULT_HOME").as_deref() != Ok("1") {
+        cmd.env("AXIOM_DATA_HOME", home);
+    }
     cmd.env("AXIOM_HOME", home)
-        .env("AXIOM_DATA_HOME", home)
         .env("CLAUDE_PLUGIN_DATA", home)
         .env("AXIOM_CLAUDE_CMD", "unused-claude-fake")
         .env("AXIOM_AGY_CMD", "unused-agy-fake")

@@ -315,6 +315,8 @@ fn self_check_uses_attempt_base_and_read_only_scoped_diff() {
     fs::write(repo.join("in.txt"), "new marker\n").unwrap();
     fs::write(repo.join("out.txt"), "peer marker\n").unwrap();
     fs::write(f.store.join("one.brief"), "GOAL test\nSCOPE in.txt\nVERIFY echo ok\nCONTEXT\nFAKE_SELFCHECK {\"status\":\"pass\",\"changed\":false,\"fixed\":0,\"findings\":[]}\n").unwrap();
+    common::enable_sandbox_fixtures();
+    axiom::cli::compose::compose();
     let log = f.root.path().join("fake.log");
     let flag = format!("--fake-log={}", log.display());
     let codex =
@@ -390,6 +392,8 @@ FAKE_SELFCHECK {answer}
 "),
     )
     .unwrap();
+    common::enable_sandbox_fixtures();
+    axiom::cli::compose::compose();
     let codex = AppServer::new(common::fake_codex(&[])).with_slots_home(f.root.path().join("slots"));
     let check = self_check::run(&codex, Some(f.root.path()), &f.store, "one", "a1", &repo)
         .expect("self-check completes");
