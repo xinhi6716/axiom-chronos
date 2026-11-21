@@ -1,4 +1,8 @@
 mod common;
+#[path = "../tools/arch/bypass.rs"]
+mod bypass;
+#[path = "../tools/arch/ratchet.rs"]
+mod ratchet;
 
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -768,4 +772,437 @@ fn evidence_doc_matches_baseline() {
         .collect();
     assert_eq!(actual_sccs, expected_sccs,
                "docs/architecture/a20-evidence.md: S1: every baseline SCC exactly once in descending size order");
+}
+
+fn git_init_and_commit(repo: &Path, message: &str) {
+    let run = |args: &[&str]| {
+        let out = axiom::base::proc::cmd("git")
+            .current_dir(repo)
+            .args(args)
+            .output()
+            .expect("run git");
+        assert!(
+            out.status.success(),
+            "git {} failed: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    if !repo.join(".git").exists() {
+        run(&["init", "-b", "main"]);
+        run(&["config", "user.email", "test@axiom.invalid"]);
+        run(&["config", "user.name", "Axiom Test"]);
+    }
+    run(&["add", "-A"]);
+    run(&["commit", "-m", message]);
+}
+
+#[test]
+fn rust_tool_matches_measure_py_on_deddcbde() {
+    let repo = common::repo_root();
+    let measured = ratchet::measure_commit(&repo, "deddcbde6f8935f15b71820280b9488f14b70e75");
+    assert!(
+        measured.is_ok(),
+        "Q4 parity: slop::edges must measure deddcbde without error: {measured:?}"
+    );
+    let rust = measured.unwrap();
+    let recorded: Value = serde_json::from_str(&read(
+        &repo.join("docs/architecture/data/metrics-r2-deddcbde.json"),
+        "deddcbde recorded measure.py output",
+    ))
+    .expect("recorded metrics-r2-deddcbde.json must be JSON");
+    for key in [
+        "version",
+        "commit",
+        "top_modules",
+        "edges",
+        "cycles",
+        "fan_out",
+        "domain_edges",
+        "pub_mods",
+        "group_skips",
+        "line_comments",
+        "sccs",
+        "bin_uses",
+        "reexports",
+    ] {
+        assert_eq!(
+            rust[key], recorded[key],
+            "Q4 parity: slop::edges[{key}] must match measure.py on deddcbde"
+        );
+    }
+    let rust_big_1000: Vec<&Value> = rust["big_files"]
+        .as_array()
+        .expect("rust big_files")
+        .iter()
+        .filter(|row| row["lines"].as_u64().unwrap_or(0) > 1000)
+        .collect();
+    let py_big_1000: Vec<&Value> = recorded["big_files"]
+        .as_array()
+        .expect("py big_files")
+        .iter()
+        .collect();
+    assert_eq!(
+        rust_big_1000, py_big_1000,
+        "Q4 parity: slop::edges big_files (>1000) must match measure.py on deddcbde"
+    );
+    let normalize_uses = |value: &Value| {
+        let mut rows: Vec<(String, String, String, u64, String, bool)> = value["uses"]
+            .as_array()
+            .expect("uses array")
+            .iter()
+            .map(|u| {
+                (
+                    u["from"].as_str().unwrap().to_owned(),
+                    u["to"].as_str().unwrap().to_owned(),
+                    u["file"].as_str().unwrap().to_owned(),
+                    u["line"].as_u64().unwrap(),
+                    u["symbol"].as_str().unwrap().to_owned(),
+                    u["test_only"].as_bool().unwrap(),
+                )
+            })
+            .collect();
+        rows.sort();
+        rows
+    };
+    assert_eq!(
+        normalize_uses(&rust),
+        normalize_uses(&recorded),
+        "Q4 parity: slop::edges uses must match measure.py on deddcbde"
+    );
+}
+
+#[test]
+fn rust_tool_matches_ruled_baseline() {
+    let repo = common::repo_root();
+    let measured = ratchet::measure_commit(&repo, "deddcbde6f8935f15b71820280b9488f14b70e75");
+    assert!(
+        measured.is_ok(),
+        "Q4 ruled baseline: slop::edges must measure deddcbde: {measured:?}"
+    );
+    let rules: Value =
+        serde_json::from_str(&read(&repo.join("tools/arch/ruled_r2.json"), "R2 ruling"))
+            .expect("ruled_r2.json must be JSON");
+    let summary = ratchet::ruled_summary(&measured.unwrap(), &rules);
+    assert!(
+        summary.is_ok(),
+        "Q4 ruled baseline: summary computation failed: {summary:?}"
+    );
+    let summary = summary.unwrap();
+    assert_eq!(summary.upward_edges, 24, "R2 ruled baseline has 24 upward edges");
+    assert_eq!(
+        summary.upward_uses, 88,
+        "R2 ruled baseline has 88 upward uses after Fable B1 alias resolution"
+    );
+    assert_eq!(
+        summary.same_layer_edges, 12,
+        "R2 ruled baseline has 12 same-layer edges"
+    );
+    assert_eq!(
+        summary.same_layer_sccs, 0,
+        "R2 ruled baseline has no same-layer SCC"
+    );
+}
+
+#[test]
+fn gate_reads_base_tree_baseline_without_env() {
+    let dir = common::temp();
+    let repo = dir.path();
+    fs::create_dir_all(repo.join("src")).unwrap();
+    fs::create_dir_all(repo.join("engine/arch")).unwrap();
+    fs::write(repo.join("src/lib.rs"), "pub mod a; pub mod b;").unwrap();
+    fs::write(repo.join("src/a.rs"), "").unwrap();
+    fs::write(repo.join("src/b.rs"), "pub fn f() {}").unwrap();
+    let strict = serde_json::json!({
+        "version": 1,
+        "commit": "1111111111111111111111111111111111111111",
+        "cycles": [],
+        "sccs": [],
+        "domain_edges": [],
+        "big_files": [],
+        "fan_out": {},
+        "layers": [
+            {"layer": 0, "name": "low", "modules": ["a"]},
+            {"layer": 1, "name": "high", "modules": ["b"]}
+        ],
+        "upward": [],
+        "fan_out_targets": {"a": [], "b": []},
+        "presentation_bypass": [],
+        "research_bypass": []
+    });
+    fs::write(
+        repo.join("engine/arch/baseline.json"),
+        serde_json::to_string_pretty(&strict).unwrap(),
+    )
+    .unwrap();
+    git_init_and_commit(repo, "base");
+    let tag_base = axiom::base::proc::cmd("git")
+        .current_dir(repo)
+        .args(["branch", "r13/official"])
+        .output()
+        .unwrap();
+    assert!(tag_base.status.success());
+
+    fs::write(repo.join("src/a.rs"), "pub fn call() { crate::b::f(); }").unwrap();
+    let mut tampered = strict.clone();
+    tampered["fan_out"] = serde_json::json!({"a": ["b"]});
+    tampered["upward"] = serde_json::json!([{
+        "from": "a",
+        "to": "b",
+        "owners": ["owner-a"],
+        "break_side": "from",
+        "method": "pass data"
+    }]);
+    fs::write(
+        repo.join("engine/arch/baseline.json"),
+        serde_json::to_string_pretty(&tampered).unwrap(),
+    )
+    .unwrap();
+    git_init_and_commit(repo, "tampered candidate");
+
+    let outcome = ratchet::check_repo_with_env(
+        repo,
+        &repo.join("engine/arch/baseline.json"),
+        &ratchet::GateEnv::default(),
+    );
+    assert_eq!(
+        outcome.code, 1,
+        "Q4: gate_reads_base_tree_baseline_without_env must fail with exit 1 on tampered candidate\nstdout:\n{}\nstderr:\n{}",
+        outcome.stdout, outcome.stderr
+    );
+    assert!(
+        outcome.stdout.contains("rule: baseline_growth"),
+        "Q4: gate must catch tampered candidate baseline via git show <base>:engine/arch/baseline.json without env\nstdout:\n{}",
+        outcome.stdout
+    );
+}
+
+#[test]
+fn baseline_has_potato_edge_classes_with_owners_and_lowered_targets() {
+    let (_, data) = baseline();
+    assert!(
+        data.get("presentation_bypass").is_some(),
+        "R4: engine/arch/baseline.json must contain presentation_bypass"
+    );
+    assert!(
+        data.get("research_bypass").is_some(),
+        "R4: engine/arch/baseline.json must contain research_bypass"
+    );
+    assert!(
+        bypass::validate_bypass_classes(&data).is_ok(),
+        "R4: baseline Potato edge classes must validate cleanly: {:?}",
+        bypass::validate_bypass_classes(&data)
+    );
+    assert_eq!(
+        data["fan_out_targets"]["desktop"],
+        serde_json::json!(["base", "seams", "service"]),
+        "R4: desktop fan_out_targets must be lowered to base, seams, service"
+    );
+    assert_eq!(
+        data["fan_out_targets"]["cli"],
+        serde_json::json!(["base", "seams", "service"]),
+        "R4: cli fan_out_targets must be lowered to base, seams, service"
+    );
+    assert_eq!(
+        data["fan_out_targets"]["paper"],
+        serde_json::json!(["base", "research_program", "seams"]),
+        "R4: paper fan_out_targets must be lowered to base, research_program, seams"
+    );
+    assert_eq!(
+        data["fan_out_targets"]["research_program"],
+        serde_json::json!(["base", "seams"]),
+        "R4: research_program fan_out_targets must be lowered to base, seams"
+    );
+}
+
+#[test]
+fn presentation_bypass_ratchet_refuses_growth_and_allows_protocol() {
+    let dir = common::temp();
+    let repo = dir.path();
+    fs::create_dir_all(repo.join("src/service")).unwrap();
+    fs::create_dir_all(repo.join("src/desktop")).unwrap();
+    fs::create_dir_all(repo.join("src/engine")).unwrap();
+    fs::write(
+        repo.join("src/lib.rs"),
+        "pub mod base; pub mod seams; pub mod engine; pub mod service; pub mod desktop;",
+    )
+    .unwrap();
+    fs::write(repo.join("src/base.rs"), "pub struct Id;").unwrap();
+    fs::write(repo.join("src/seams.rs"), "pub trait Port {}").unwrap();
+    fs::write(repo.join("src/engine/mod.rs"), "pub fn secret() {}").unwrap();
+    fs::write(
+        repo.join("src/service/mod.rs"),
+        "pub mod client; pub mod protocol; pub mod server; pub use client::Client; pub use protocol::Snapshot;",
+    )
+    .unwrap();
+    fs::write(repo.join("src/service/client.rs"), "pub struct Client;").unwrap();
+    fs::write(repo.join("src/service/protocol.rs"), "pub struct Snapshot;").unwrap();
+    fs::write(repo.join("src/service/server.rs"), "pub struct Server;").unwrap();
+    fs::write(
+        repo.join("src/desktop/mod.rs"),
+        "use crate::base::Id; use crate::seams::Port; use crate::service::{Client, Snapshot}; use crate::service::protocol;",
+    )
+    .unwrap();
+    let baseline_json = serde_json::json!({
+        "version": 1,
+        "commit": "1111111111111111111111111111111111111111",
+        "cycles": [],
+        "sccs": [],
+        "domain_edges": [],
+        "big_files": [],
+        "fan_out": {"desktop": ["base", "seams", "service"]},
+        "layers": [
+            {"layer": 0, "name": "base", "modules": ["base", "seams"]},
+            {"layer": 1, "name": "engine", "modules": ["engine"]},
+            {"layer": 2, "name": "service", "modules": ["service"]},
+            {"layer": 3, "name": "desktop", "modules": ["desktop"]}
+        ],
+        "upward": [],
+        "fan_out_targets": {
+            "base": [], "seams": [], "engine": [], "service": [],
+            "desktop": ["base", "seams", "service"]
+        },
+        "presentation_bypass": [],
+        "research_bypass": []
+    });
+    let bp = repo.join("baseline.json");
+    fs::write(&bp, serde_json::to_string_pretty(&baseline_json).unwrap()).unwrap();
+    git_init_and_commit(repo, "protocol only");
+    let ok = ratchet::check_repo(repo, &bp, &ratchet::CheckOptions::default());
+    assert_eq!(
+        ok.code, 0,
+        "R4: desktop using base, seams, service::protocol and service::client (including re-exports) must pass\nstdout:\n{}\nstderr:\n{}",
+        ok.stdout, ok.stderr
+    );
+    fs::write(
+        repo.join("src/desktop/mod.rs"),
+        "use crate::service::server::Server;",
+    )
+    .unwrap();
+    git_init_and_commit(repo, "non-protocol service bypass");
+    let bad = ratchet::check_repo(repo, &bp, &ratchet::CheckOptions::default());
+    assert_eq!(
+        bad.code, 1,
+        "R4: desktop importing service::server must fail presentation_bypass\nstdout:\n{}\nstderr:\n{}",
+        bad.stdout, bad.stderr
+    );
+    assert!(
+        bad.stdout.contains("rule: presentation_bypass"),
+        "R4: expected rule: presentation_bypass\nstdout:\n{}",
+        bad.stdout
+    );
+}
+
+#[test]
+fn research_bypass_ratchet_refuses_growth_and_exempts_compose_and_workshop_protocol() {
+    let dir = common::temp();
+    let repo = dir.path();
+    fs::create_dir_all(repo.join("src/workshop")).unwrap();
+    fs::create_dir_all(repo.join("src/cli")).unwrap();
+    fs::write(
+        repo.join("src/lib.rs"),
+        "pub mod base; pub mod seams; pub mod paper; pub mod research_program; pub mod workshop; pub mod cli;",
+    )
+    .unwrap();
+    fs::write(repo.join("src/base.rs"), "pub struct Id;").unwrap();
+    fs::write(repo.join("src/seams.rs"), "pub trait Port {}").unwrap();
+    fs::write(
+        repo.join("src/workshop/mod.rs"),
+        "pub mod manifest; pub mod permissions; pub mod host; pub use manifest::Manifest;",
+    )
+    .unwrap();
+    fs::write(repo.join("src/workshop/manifest.rs"), "pub struct Manifest;").unwrap();
+    fs::write(repo.join("src/workshop/permissions.rs"), "pub struct Grants;").unwrap();
+    fs::write(repo.join("src/workshop/host.rs"), "pub struct Host;").unwrap();
+    fs::write(repo.join("src/research_program.rs"), "pub fn install_domain() {}").unwrap();
+    fs::write(
+        repo.join("src/paper.rs"),
+        "use crate::base::Id; use crate::research_program::install_domain; use crate::workshop::Manifest; use crate::workshop::permissions::Grants;",
+    )
+    .unwrap();
+    fs::write(repo.join("src/cli/mod.rs"), "mod compose;").unwrap();
+    fs::write(
+        repo.join("src/cli/compose.rs"),
+        "pub fn compose() { crate::research_program::install_domain(); }",
+    )
+    .unwrap();
+    let baseline_json = serde_json::json!({
+        "version": 1,
+        "commit": "1111111111111111111111111111111111111111",
+        "cycles": [],
+        "sccs": [],
+        "domain_edges": [],
+        "big_files": [],
+        "fan_out": {
+            "paper": ["base", "research_program", "workshop"],
+            "cli": ["research_program"]
+        },
+        "layers": [
+            {"layer": 0, "name": "base", "modules": ["base", "seams"]},
+            {"layer": 1, "name": "workshop", "modules": ["workshop"]},
+            {"layer": 2, "name": "research", "modules": ["paper", "research_program"]},
+            {"layer": 3, "name": "cli", "modules": ["cli"]}
+        ],
+        "upward": [],
+        "fan_out_targets": {
+            "base": [], "seams": [], "workshop": [],
+            "paper": ["base", "research_program", "workshop"],
+            "research_program": ["base", "seams"],
+            "cli": ["base", "seams"]
+        },
+        "presentation_bypass": [{
+            "from": "cli",
+            "to": "research_program",
+            "owners": ["arch-layers"],
+            "owner_files": {"arch-layers": ["src/cli/compose.rs"]},
+            "rows": [{
+                "from": "cli",
+                "to": "research_program",
+                "file": "src/cli/compose.rs",
+                "uses": 1,
+                "test_only": false,
+                "owner": "arch-layers"
+            }]
+        }],
+        "research_bypass": []
+    });
+    let bp = repo.join("baseline.json");
+    fs::write(&bp, serde_json::to_string_pretty(&baseline_json).unwrap()).unwrap();
+    git_init_and_commit(repo, "exempt research uses");
+    let ok = ratchet::check_repo(repo, &bp, &ratchet::CheckOptions::default());
+    assert_eq!(
+        ok.code, 0,
+        "R4: research internal, workshop-protocol, and cli/compose.rs uses must pass research_bypass\nstdout:\n{}\nstderr:\n{}",
+        ok.stdout, ok.stderr
+    );
+    fs::write(repo.join("src/paper.rs"), "use crate::workshop::host::Host;").unwrap();
+    git_init_and_commit(repo, "non-protocol workshop bypass");
+    let bad = ratchet::check_repo(repo, &bp, &ratchet::CheckOptions::default());
+    assert_eq!(
+        bad.code, 1,
+        "R4: paper importing workshop::host must fail research_bypass\nstdout:\n{}\nstderr:\n{}",
+        bad.stdout, bad.stderr
+    );
+    assert!(
+        bad.stdout.contains("rule: research_bypass"),
+        "R4: expected rule: research_bypass\nstdout:\n{}",
+        bad.stdout
+    );
+}
+
+#[test]
+fn no_python_tools_remain_in_tools_arch() {
+    let dir = common::repo_root().join("tools/arch");
+    let mut py_files = Vec::new();
+    for entry in fs::read_dir(&dir).expect("read tools/arch") {
+        let path = entry.unwrap().path();
+        if path.extension().and_then(|ext| ext.to_str()) == Some("py") {
+            py_files.push(path.file_name().unwrap().to_string_lossy().into_owned());
+        }
+    }
+    py_files.sort();
+    assert!(
+        py_files.is_empty(),
+        "Q4: tools/arch/*.py must be deleted after parity, found: {py_files:?}"
+    );
 }
