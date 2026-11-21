@@ -1,0 +1,33 @@
+---
+title: "Who steers the wish"
+---
+stateDiagram-v2
+  s0: Nobody steers
+  s1: Wish ended
+  s2: Nobody steers, messages waiting
+  s3: One client steers
+  s4: Disconnected client holds control
+  s5: Wish ended, messages waiting
+  s6: One client steers, messages waiting
+  s7: Disconnected client holds control, messages waiting
+  [*] --> s0
+  s0 --> s1: the wish ends and the daemon clears steering
+  s0 --> s2: a client sends a message [while a client is connected and has a message to send]
+  s0 --> s3: a client attaches [while a live client is free]
+  s1 --> s0: the wish resumes
+  s2 --> s5: the wish ends and the daemon clears steering
+  s2 --> s0: the daemon delivers a message [the last one waiting]
+  s2 --> s6: a client attaches [while a live client is free]
+  s3 --> s0: the steering client lets go [while it lives]
+  s3 --> s1: the wish ends and the daemon clears steering
+  s3 --> s4: a client disconnects [while a client is connected]
+  s3 --> s6: a client sends a message [while a client is connected and has a message to send]
+  s4 --> s1: the wish ends and the daemon clears steering
+  s4 --> s7: a client sends a message [while a client is connected and has a message to send]
+  s5 --> s2: the wish resumes
+  s6 --> s2: the steering client lets go [while it lives]
+  s6 --> s5: the wish ends and the daemon clears steering
+  s6 --> s7: a client disconnects [while a client is connected]
+  s6 --> s3: the daemon delivers a message [the last one waiting]
+  s7 --> s5: the wish ends and the daemon clears steering
+  s7 --> s4: the daemon delivers a message [the last one waiting]

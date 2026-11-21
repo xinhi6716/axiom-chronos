@@ -1,0 +1,76 @@
+# One record per model (SK-36, SK-49). covered: the product files the model follows.
+# sync_commit: the commit at which the model was last confirmed to describe them.
+# Move sync_commit only with a recorded rerun, including the broken variant.
+
+[[model]]
+name = "UnitLease"
+covered = ["src/orch/supervise/mod.rs", "src/orch/lifecycle.rs", "src/orch/store.rs"]
+sync_commit = "eefb92a5bb0779407a31fa3790f054c1e08c1a8d"
+outcomes = ["blocked"]
+commits_read = []
+note = "Blocked on the Windows 3.0 base: supervise is still a stub in r13/official 9e991c9c. Re-sync after the reviewed supervise implementation is integrated."
+
+[model.as_is]
+StaleFinishRefused = "holds"
+StaleBeginRefused = "holds"
+InterruptionRecoverable = "holds"
+DoneStepNeverReruns = "holds"
+InterruptedNeverRetried = "holds"
+
+[model.broken_rerun]
+StaleFinishRefused = "breaks"
+StaleBeginRefused = "breaks"
+InterruptionRecoverable = "breaks"
+DoneStepNeverReruns = "breaks"
+InterruptedNeverRetried = "breaks"
+
+[[model]]
+name = "LockOrder"
+covered = ["src/base/events.rs", "src/base/locks.rs", "src/base/proc.rs", "src/orch/lifecycle.rs", "src/orch/lifecycle/core/claims_impl.rs", "src/orch/lifecycle/core/claims_leaf.rs", "src/orch/lifecycle/core/finish_impl.rs", "src/orch/lifecycle/core/reservation.rs", "src/orch/receipts.rs", "src/orch/store.rs", "src/orch/store/locking.rs"]
+sync_commit = "feb0df982762022999bd4b011b093025fd96e3af"
+previous_sync = "cbf484722e3b6c9bf0c759c82c7fdb284cabcd15"
+outcomes = ["in_sync"]
+commits_read = ["feb0df982762022999bd4b011b093025fd96e3af"]
+note = "D1 rank and timeout phases checked against the landed store, events, runs, routing and claims paths. The companion Loom leaf test models committed local claim rows; crash and replay remain outside this projection."
+
+[model.as_is]
+NoWaitCycle = "holds"
+IncreasingRank = "holds"
+BoundedWait = "holds"
+NoChildUnderLock = "holds"
+FenceUnchanged = "holds"
+
+[model.rerun]
+NoWaitCycle = "holds"
+IncreasingRank = "holds"
+BoundedWait = "holds"
+NoChildUnderLock = "holds"
+FenceUnchanged = "holds"
+
+[model.broken_rerun]
+NoWaitCycle = "breaks"
+IncreasingRank = "breaks"
+BoundedWait = "breaks"
+NoChildUnderLock = "breaks"
+FenceUnchanged = "breaks"
+
+[[model]]
+name = "SteerControl"
+covered = ["src/service/steer.rs", "src/service/protocol.rs", "src/service/server.rs", "src/engine/interjections.rs", "src/goal/mod.rs"]
+sync_commit = "f64b31d706677b9911367321c04aa5fa6a2fb93a"
+previous_sync = "eefb92a5bb0779407a31fa3790f054c1e08c1a8d"
+outcomes = ["updated"]
+commits_read = ["f64b31d706677b9911367321c04aa5fa6a2fb93a", "cab6a01d20e517a101cdd5df5d445988912a372d", "00b742e1eb7c4d8ebfa55744f29ac3da0e3e8079", "612157e78adf65dbd428d0c44d4d31e183d64300", "0fe4b8de6f977155908549d925f75160307c4e69", "3c0a7a20ad72ef7abcd3220d05239164ac7200aa", "7cec32bd17d1dd5683a532884c03763473baaba6", "0ebe6736193d5cf5f390030f93654c79329987d2", "75b43f66682525ca504eb2b66f59cb6b06f69dec", "c8c8ffc56cdd07604b10e9e68915dc6544777231", "907e28406ae731235765fcd666658f9bc3c6ec4e", "e408fef26be3b01b98b1b5553e3d56e800ab7d0a", "e2ce3fed097be659569492f83dbd587031c38cc8", "d5a28091cd1034d660a0c6dc6958ec87a3bdeaa9", "1bca8cf52aa2369b30469dda09655078a3ef73fb", "41d911bcaf7514c09c7f0a6df89704f360eaefbc", "a35c59b210a8ffb977efb76064e92d7e1b1b06f6", "407724b14de878ad422bfdcf0a7448e5e3b7581e", "4385f0b27a85dbb168846af01aaec630d1ca3a19", "f9861835c487ebf0ad2cf16923db105e8e227fa6", "cc717184970c071725591f7b04aad6affa05e247", "eafa2da8f0d640d985f03f75857e14e68fae1e44", "ba9e167cd5abbd07a3b1ddef7a947407ba153f1f", "06a851f2961e4ca32a581970f426947158cbdfbe", "ace82e8dcce056cd136c4d95470b9b9a7d5d7b5e", "f8f081f365b335d3d250bd70edee5cc5e43bdca4", "7f8271753ecde0418c424e901a6bf84a859da646", "8e49c0e7e07ec300dcacb903fe4f945825cf252b", "84a4aa1e58ebac0cc38abb7b36a3c8e7237edac5", "4cd1708e3c566caeeafa39b7f112e39b20ef4573", "72f4da911e0486fbe619ceaa0d78e4a793a42f55", "fb824e9c541f081ed799a1afcb5ebae46308c809", "4dc175e4917b9920a1bf78c9bb2d08e6f59b087d", "368f841422510986b6143259ebcd1b98cd9e6940", "fb0957b95c8b82eb9e1a33f01f40d272e7df1765", "e4572e34e6a4858cd5bae06acc77c52dce22c2f5", "46d3da60c7ce149f30303847fa6b52cfb7a8dbff", "e35555be2c11173ac9d0b1d6e006d74f16190585", "7c6dca24e3797c0c0bcfbe9d8949b0c2d256f5ee", "452dc5d9a04eae611eff9552bd7cbfc544f204bd", "60fbf3f743ab044dce23fefbe79bd6c1de3d0855"]
+note = "Matched landed owner-independent interjections, latest pending delivery, and daemon reset on stop or restart. Both rule mutations still produce shortest counterexamples."
+
+[model.as_is]
+OneSteeringClient = "holds"
+NoInterjectionLost = "holds"
+
+[model.rerun]
+OneSteeringClient = "holds"
+NoInterjectionLost = "holds"
+
+[model.broken_rerun]
+OneSteeringClient = "breaks"
+NoInterjectionLost = "breaks"
