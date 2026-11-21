@@ -747,3 +747,21 @@ fn released_module_units_wait_for_explicit_reclaim() {
     };
     orch::release_claim(&f.store, "a1", &attempt_id).unwrap();
 }
+
+#[test]
+fn release_closes_activities_after_an_interrupted_release() {
+    let f = Fixture::new(&[("a", "a/", "none")]);
+    f.schedule(&["schedule", "next", "--timeout", "0"]);
+    orch::events::activity_start(&f.store, "a", "dispatcher", "brief").unwrap();
+    orch::events::append_event(&f.store, orch::events::MODULE_RELEASED, Some("a"), None,
+        json!({"reason":"interrupted","ready":true})).unwrap();
+    let release = || f.cli(&["schedule", "release", "a", "--reason", "interrupted"]);
+    let recovered = release();
+    assert!(recovered.status.success(), "replaying a released module must finish cancelling its activities: {}",
+        String::from_utf8_lossy(&recovered.stderr));
+    assert!(orch::events::open_activities(&f.store).unwrap().is_empty());
+    let events = orch::events::read_events(&f.store, 0).unwrap();
+    assert_eq!(events.iter().filter(|e| e.kind == orch::events::MODULE_RELEASED).count(), 1);
+    assert_eq!(events.iter().filter(|e| e.kind == orch::events::ACTIVITY_FINISH).count(), 1);
+    assert!(!release().status.success(), "a completed release still reports not_claimed");
+}
