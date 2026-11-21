@@ -1483,7 +1483,8 @@ fn supervisor_starts_only_registered_roles() {
     assert!(
         events.iter().any(|e| e.kind == "supervisor_decision"
             && e.data["id"] == "registered"
-            && e.data["reason"] == "not_implemented"
+            && e.data["reason"] == "not_found"
+            && e.data["detail"].as_str().is_some_and(|detail| detail.contains("no goal belongs to"))
             && e.data["status"] == "NOT_RUN"),
         "a registered adjudicator with no decision packet must leave an actionable result"
     );
