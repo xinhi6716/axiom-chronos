@@ -1196,6 +1196,44 @@ fn typed_start_refuses_unresolved_rosters() {
 
 
 #[test]
+fn fixture_prototypes_share_the_store_scratch_root() {
+    const STORE: &str = "AXIOM_FIXTURE_PROTOTYPE_STORE";
+    let Some(store) = std::env::var_os(STORE) else {
+        let case = Case::new(json!({"brief":"Choose"}), two(), "opus", json!([]));
+        with_unit(&case, "case");
+        let home = tempfile::tempdir().unwrap();
+        let mut cmd = proc::cmd(std::env::current_exe().unwrap());
+        let child = common::set_home(&mut cmd, home.path())
+            .env_remove("AXIOM_CONFIG_HOME")
+            .env("AXIOM_TEST_FORBID_DEFAULT_HOME", "1")
+            .env(STORE, case.store())
+            .args(["--exact", "fixture_prototypes_share_the_store_scratch_root"])
+            .output()
+            .unwrap();
+        assert!(child.status.success(), "fixture scratch check: {}", detail(&child));
+        return;
+    };
+
+    let store = Path::new(&store);
+    let root = axiom::base::arena::scratch_root(store).unwrap();
+    let seats = [("opus", "First interaction"), ("claude-fable-5-2", "Second interaction")];
+    let out = arena_fixture::open_arena(store, "case", "case", "prototype", &seats, &[]);
+    assert!(out.status.success(), "open prototype fixture: {}", detail(&out));
+    let opened = arena::active(store, "case").unwrap().unwrap();
+    let out = arena_fixture::closed_arena(store, "case", "case-reframe", "prototype", &seats, &[]);
+    assert!(out.status.success(), "close prototype reframe: {}", detail(&out));
+    let closed = arena::active(store, "case").unwrap().unwrap();
+    assert!(closed.closed && closed.id == "case-reframe", "the active pointer selects the closed reframe");
+    assert_eq!(opened.scratch, Some(root.join("case")), "open fixture shares the caller's prototype scratch root");
+    assert_eq!(closed.scratch, Some(root.join("case-reframe")), "closed fixture shares the caller's prototype scratch root");
+    assert!(root.join("case").is_dir() && root.join("case-reframe/observation.txt").is_file(),
+        "both frames retain their scratch and the closed observation");
+    assert!(fs::read_dir(store).unwrap().all(|entry| {
+        !entry.unwrap().file_name().to_string_lossy().starts_with(".arena-fixture-")
+    }), "the store retains no per-call fixture homes");
+}
+
+#[test]
 fn prototype_gate_keeps_incomplete_decisions_parked() {
     use axiom::base::arena::{gate_unit, ArenaStage};
 
