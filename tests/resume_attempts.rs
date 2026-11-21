@@ -18,6 +18,7 @@ struct Fixture {
 
 impl Fixture {
     fn new(units: &[(&str, &str)], accept: &str) -> Self {
+        proof_fixture::compose();
         let temp = common::temp();
         let repo = temp.path().join("repo");
         let store = orch::store_for(temp.path(), "demo").unwrap();
@@ -126,6 +127,7 @@ fn claim_child() {
         return;
     }
     if let Ok(home) = std::env::var("RESUME_BRIDGE_HOME") {
+        proof_fixture::compose();
         let log = std::path::Path::new(&home).join("codex.log");
         let wrapper = std::path::Path::new(&home).join("wrapper.py");
         fs::write(&wrapper, "import os,runpy,sys\nos.environ['FAKE_CODEX_LOG']=sys.argv[1]\nsys.argv=sys.argv[2:]\nrunpy.run_path(sys.argv[0],run_name='__main__')\n").unwrap();
@@ -283,6 +285,7 @@ fn tree_change_invalidates_evidence() {
     let _ = f.cycle("one");
     assert_eq!(turns(&f), before);
     fs::write(f.repo.join("src/mod.py"), "changed").unwrap();
+    common::refresh_brief_receipts(&f.store, &f.store.join("one.brief"));
     let _ = f.cycle("one");
     assert!(turns(&f) > before);
     assert_eq!(evidence_count(&f, "verify"), 2);
