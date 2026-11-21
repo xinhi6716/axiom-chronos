@@ -401,44 +401,60 @@ fn claimed_modules_using(store: &Path, map: &orch::Map, state: &HashMap<String, 
 }
 pub fn claim_ready(store: &Path) -> Res<Vec<String>> {
     let checks = &mut ConflictChecks::prepare(store, &legacy_inputs(store))?;
-    Ok(claim_ready_using(store, checks, || legacy_holds(store).hold())?.2)
+    Ok(claim_ready_using(store, checks, false, || legacy_holds(store).hold())?.started)
+}
+
+struct ClaimPass {
+    map: orch::Map,
+    checkpoint: Checkpoint,
+    started: Vec<String>,
+    selection: orch::dag::Selection,
 }
 
 fn claim_ready_using(
     store: &Path,
     checks: &mut ConflictChecks,
+    offer_units: bool,
     hold: impl FnOnce() -> Res<Option<String>>,
-) -> Res<(orch::Map, Checkpoint, Vec<String>)> {
+) -> Res<ClaimPass> {
     orch::with_lock(store, false, || {
         let (map, text) = map_with_text(store)?;
         let held = hold()?;
         let checkpoint = playbook::checkpoint_state(store, "goal.json", (Some(&text), None))?;
+        let mut pass = ClaimPass { map, checkpoint, started: vec![], selection: Default::default() };
         if held.is_some() {
-            return Ok((map, checkpoint, vec![]));
+            return Ok(pass);
         }
+        let map = &pass.map;
         let state = states(store)?;
+        if offer_units {
+            let (home, _) = store_home_project(store)?;
+            let cap = crate::codex::slots::cap(home)?;
+            let occupied = crate::codex::slots::in_use(home)?;
+            let free = usize::try_from(cap.saturating_sub(occupied)).unwrap_or(usize::MAX);
+            pass.selection = orch::dag::ready_offers_for_map(store, free, &state, Some(map.clone()), checkpoint, None)?;
+        }
         let mut active = Vec::new();
         for m in &map.modules {
             if state
                 .get(&m.id)
                 .is_some_and(|s| s == events::MODULE_CLAIMED)
-                && !module_verified_using(store, &m.id, Some(&map))?
+                && !module_verified_using(store, &m.id, Some(map))?
             {
                 active.push(m.clone());
             }
         }
-        let mut out = vec![];
         for m in &map.modules {
-            if !checkpoint_allows(checkpoint, &map, &m.id) || state
+            if !checkpoint_allows(checkpoint, map, &m.id) || state
                 .get(&m.id)
                 .is_some_and(|s| s == events::MODULE_CLAIMED || s == events::MODULE_RELEASED)
-                || module_verified_using(store, &m.id, Some(&map))?
+                || module_verified_using(store, &m.id, Some(map))?
             {
                 continue;
             }
             let mut ready = true;
             for d in &m.depends {
-                if !module_verified_using(store, d, Some(&map))? {
+                if !module_verified_using(store, d, Some(map))? {
                     ready = false;
                     break;
                 }
@@ -451,11 +467,11 @@ fn claim_ready_using(
                     None,
                     json!({"depends":m.depends}),
                 )?;
-                out.push(m.id.clone());
+                pass.started.push(m.id.clone());
                 active.push(m.clone());
             }
         }
-        Ok((map, checkpoint, out))
+        Ok(pass)
     })
 }
 pub fn claim(store: &Path, module: &str) -> Res<()> {
@@ -623,7 +639,8 @@ fn next_using(
     let mut observed = after;
     loop {
         let current = inputs();
-        let (m, checkpoint, _) = claim_ready_using(store, checks, || claim_hold(&current))?;
+        let ClaimPass { map: m, checkpoint, selection, .. } =
+            claim_ready_using(store, checks, true, || claim_hold(&current))?;
         let history = events::read_events(store, 0)?;
         let state = states_from(&history);
         let all: Vec<_> = history.into_iter().filter(|event| event.seq > after).collect();
@@ -695,15 +712,7 @@ fn next_using(
             }
         }
         let done = verified.len() == m.modules.len();
-        let selection = if held.is_none() && !done {
-            let (home, _) = store_home_project(store)?;
-            let cap = crate::codex::slots::cap(home)?;
-            let occupied = crate::codex::slots::in_use(home)?;
-            let free = usize::try_from(cap.saturating_sub(occupied)).unwrap_or(usize::MAX);
-            orch::dag::ready_offers_for_map(store, free, &state, Some(m.clone()), checkpoint, None)?
-        } else {
-            orch::dag::Selection::default()
-        };
+        let selection = if held.is_none() && !done { selection } else { Default::default() };
         let units_ready = selection.ready;
         let signal = all.iter().any(|e| {
             [

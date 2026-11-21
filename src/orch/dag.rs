@@ -525,6 +525,11 @@ pub(super) fn missing_for_claim(
     units: &[Unit],
     claims: &[super::DiskClaim],
 ) -> Res<Vec<String>> {
+    if super::lifecycle::scheduler::states(store)?.get(&unit.track)
+        .is_some_and(|state| state == events::MODULE_RELEASED)
+    {
+        return Err(Failure::new("not_ready", format!("module {} is released; claim it before starting a unit", unit.track)));
+    }
     let (map, text) = load_map(store)?;
     let kind = scaffold(map.as_ref(), &unit.track).then_some("scaffold");
     if playbook::checkpoint_state(store, "goal.json", (text.as_deref(), kind))? == Checkpoint::Required {
