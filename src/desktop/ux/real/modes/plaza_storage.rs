@@ -1,10 +1,7 @@
 use super::ModesEngine;
 use crate::{
     base::{self, Failure, Res},
-    modes::{
-        plaza::{self, access},
-        providers::Member,
-    },
+    modes::plaza,
 };
 use std::{
     collections::HashMap,
@@ -137,11 +134,11 @@ impl PlazaScratch {
         }
         let session_dir = Path::new("modes/sessions").join(&room.session.id);
         fs::create_dir_all(self.root.join(&session_dir)).map_err(plaza_io)?;
-        for name in ["session.json", "budgets.json", "spend.json", "transcript.jsonl", "pins.jsonl"] {
+        for name in ["session.json", "spend.json", "transcript.jsonl", "pins.jsonl"] {
             let relative = session_dir.join(name);
             match fs::copy(room.home.join(&relative), self.root.join(&relative)) {
                 Ok(_) => {}
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound && !matches!(name, "session.json" | "budgets.json") => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound && name != "session.json" => {}
                 Err(e) => return Err(plaza_io(e)),
             }
         }
@@ -222,21 +219,7 @@ impl ModesEngine {
         let room = if let Some(legacy) = legacy {
             scratch.copy_room(legacy)?
         } else {
-            let budgets = access::Budgets(
-                Member::ALL
-                    .into_iter()
-                    .map(|m| {
-                        (
-                            m,
-                            access::Budget {
-                                max_calls: 20,
-                                max_usd: Some(5.0),
-                            },
-                        )
-                    })
-                    .collect(),
-            );
-            plaza::open(&scratch.root, None, &[], budgets)?
+            plaza::open(&scratch.root, None, &[], Default::default())?
         };
         scratch.rooms.insert(id.to_owned(), room.session.id.clone());
         scratch.persist()?;

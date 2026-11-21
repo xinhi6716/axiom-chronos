@@ -135,14 +135,16 @@ fn plaza_leaves_legacy_home_and_project_unchanged() {
             .map(|m| (m, plaza::access::Budget { max_calls: 20, max_usd: Some(5.0) }))
             .collect(),
     );
-    let legacy = plaza::open(&r.engine.home, Some(project.path()), &[], budgets).unwrap();
+    let legacy = plaza::open(&r.engine.home, Some(project.path()), &[], Default::default()).unwrap();
+    let legacy_dir = r.engine.home.join("modes/sessions").join(&legacy.session.id);
+    std::fs::write(legacy_dir.join("budgets.json"), serde_json::to_vec(&budgets).unwrap()).unwrap();
     legacy
         .post("legacy turn", Some("main"), &FakeRouter, &*r.provider, &ReadOnly::new(Some(project.path()), &r.engine.home))
         .unwrap();
     let aliases = r.engine.home.join("desktop/modes/aliases.json");
     std::fs::create_dir_all(aliases.parent().unwrap()).unwrap();
     std::fs::write(aliases, serde_json::json!({"plaza:room": legacy.session.id}).to_string()).unwrap();
-    std::fs::remove_file(r.engine.home.join("modes/sessions").join(&legacy.session.id).join("transcript.lock")).unwrap();
+    std::fs::remove_file(legacy_dir.join("transcript.lock")).unwrap();
     let home_before = tree(&r.engine.home);
     let provider = Arc::new(ToolProvider {
         project_file: project.path().join("file.txt"),
@@ -155,6 +157,7 @@ fn plaza_leaves_legacy_home_and_project_unchanged() {
 
     let previous = engine.plaza("room");
     assert_eq!(previous.messages.len(), 2);
+    assert!(previous.seats.iter().all(|seat| seat.budget_usd.is_none()));
     engine.plaza_send("room", &PlazaAsk::Round { text: "round".into() }).unwrap();
     engine.plaza_send("room", &PlazaAsk::Debate { text: "debate".into(), a: Speaker::Core, b: Speaker::Astra, judge: Speaker::Fable }).unwrap();
     engine.plaza_send("room", &PlazaAsk::Vote { question: "vote?".into() }).unwrap();

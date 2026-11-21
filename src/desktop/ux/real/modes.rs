@@ -402,16 +402,12 @@ impl ModesEngine {
                 ..Default::default()
             });
         };
-        let budgets = access::load(&home, &sid).ok();
         let spend = access::spend(&home, &sid).ok();
         let seats = Member::ALL
             .into_iter()
             .map(|m| PlazaSeat {
                 member: speaker(m),
-                budget_usd: budgets
-                    .as_ref()
-                    .and_then(|b| b.0.get(&m))
-                    .and_then(|b| b.max_usd),
+                budget_usd: None,
                 spent_usd: spend.as_ref().and_then(|spend| match spend.get(&m) {
                     Some(s) if s.unpriced_calls > 0 => None,
                     Some(s) => Some(s.usd),
@@ -453,14 +449,10 @@ impl ModesEngine {
     }
 }
 
-fn decision(picked: Vec<Speaker>, reason: &str, skipped: usize) -> RouteDecision {
+fn decision(picked: Vec<Speaker>, reason: &str) -> RouteDecision {
     RouteDecision {
         picked,
-        reason: if skipped > 0 {
-            format!("{reason}; over-budget member skipped")
-        } else {
-            reason.into()
-        },
+        reason: reason.into(),
     }
 }
 
@@ -616,7 +608,7 @@ impl ModeEngine for ModesEngine {
                         } else {
                             routing.note.clone()
                         };
-                        decision(picked, &why, out.skipped.len())
+                        decision(picked, &why)
                     }
                     None => decision(
                         plaza::protocol::mentions(&text)
@@ -624,18 +616,15 @@ impl ModeEngine for ModesEngine {
                             .map(speaker)
                             .collect(),
                         "Selected mentioned members",
-                        out.skipped.len(),
                     ),
                 })
             }
             PlazaAsk::Round { text } => {
                 person(text)?;
                 let replies = r.round(MAIN_THREAD, text, &[], provider, &tools)?;
-                let skipped = Member::ALL.len() - replies.len();
                 Ok(decision(
                     replies.iter().filter_map(|m| author(&m.author)).collect(),
                     "Asked every member",
-                    skipped,
                 ))
             }
             PlazaAsk::Debate { text, a, b, judge } => {
@@ -650,7 +639,6 @@ impl ModeEngine for ModesEngine {
                 Ok(decision(
                     replies.iter().filter_map(|m| author(&m.author)).collect(),
                     "Selected debate participants",
-                    3 - replies.len().min(3),
                 ))
             }
             PlazaAsk::Vote { question } => {
@@ -664,7 +652,6 @@ impl ModeEngine for ModesEngine {
                 Ok(decision(
                     result.ballots.iter().map(|(m, _)| speaker(*m)).collect(),
                     "Selected council members for vote",
-                    Member::ALL.len() - result.ballots.len(),
                 ))
             }
         }

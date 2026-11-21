@@ -8,7 +8,7 @@ use crate::{
     base::{self, Failure, Res},
     modes::{
         context::{bounded, truncate_utf8, DEFAULT_CONTEXT_BYTES},
-        providers::{Ask, Member, Provider, MAX_CALLS_PER_TURN},
+        providers::{Ask, Member, Provider, Reply, MAX_CALLS_PER_TURN},
         readonly::ReadOnly,
         runs,
         store::Transcript,
@@ -31,16 +31,15 @@ pub struct PostOutcome {
     pub thread: String,
     pub routing: Option<Routing>,
     pub replies: Vec<Message>,
-    pub skipped: Vec<(Member, String)>,
 }
+/// Opens a Plaza room without per-member budgets.
 pub fn open(
     home: &Path,
     project: Option<&Path>,
     scope: &[String],
-    budgets: access::Budgets,
+    _legacy_budgets: access::Budgets,
 ) -> Res<Room> {
     let session = runs::create_session(home, project, scope)?;
-    access::save(home, &session.id, &budgets)?;
     let run = runs::start_run(home, &session.id, Mode::Plaza, None, None)?;
     Ok(Room {
         home: home.to_path_buf(),
@@ -51,7 +50,6 @@ pub fn open(
 pub fn resume(home: &Path, session: &str) -> Res<Room> {
     base::require_slug("session", session)?;
     let session = runs::load_session(home, session)?;
-    access::load(home, &session.id)?;
     let run = runs::session_runs(home, &session.id)?
         .into_iter()
         .find(|r| r.mode == Mode::Plaza)
@@ -79,6 +77,12 @@ impl Room {
             DEFAULT_CONTEXT_BYTES,
         ))
     }
+    fn metered_ask(&self, ask: &Ask, provider: &dyn Provider) -> Res<Reply> {
+        access::spend(&self.home, &self.session.id)?;
+        let reply = provider.ask(ask)?;
+        access::settle(&self.home, &self.session.id, ask.member, &reply)?;
+        Ok(reply)
+    }
     fn turn(
         &self,
         thread: &str,
@@ -91,7 +95,6 @@ impl Room {
         let mut context = self.context(thread)?;
         let grants = access::grant();
         for index in 0..MAX_CALLS_PER_TURN {
-            access::check(&self.home, &self.session.id, member)?;
             let ask = Ask {
                 member,
                 mode: Mode::Plaza,
@@ -100,8 +103,7 @@ impl Room {
                 context: truncate_utf8(&context, DEFAULT_CONTEXT_BYTES).to_owned(),
                 tools: grants.clone(),
             };
-            let reply = provider.ask(&ask)?;
-            access::settle(&self.home, &self.session.id, member, &reply)?;
+            let reply = self.metered_ask(&ask, provider)?;
             if reply.tool_requests.is_empty() {
                 return transcript.append(
                     member.name(),
@@ -193,19 +195,13 @@ impl Room {
             (None, mentions)
         };
         let mut replies = Vec::new();
-        let mut skipped = Vec::new();
         for member in members {
-            match self.turn(&actual_thread, text, member, provider, tools) {
-                Ok(reply) => replies.push(reply),
-                Err(e) if e.kind == "budget" => skipped.push((member, e.message)),
-                Err(e) => return Err(e),
-            }
+            replies.push(self.turn(&actual_thread, text, member, provider, tools)?);
         }
         Ok(PostOutcome {
             thread: actual_thread,
             routing,
             replies,
-            skipped,
         })
     }
     pub fn round(
@@ -222,15 +218,10 @@ impl Room {
             members
         };
         distinct(members)?;
-        let mut replies = Vec::new();
-        for &member in members {
-            match self.turn(thread, prompt, member, provider, tools) {
-                Ok(reply) => replies.push(reply),
-                Err(e) if e.kind == "budget" => {}
-                Err(e) => return Err(e),
-            }
-        }
-        Ok(replies)
+        members
+            .iter()
+            .map(|&member| self.turn(thread, prompt, member, provider, tools))
+            .collect()
     }
     pub fn debate(
         &self,
@@ -243,25 +234,17 @@ impl Room {
         tools: &ReadOnly,
     ) -> Res<Vec<Message>> {
         distinct(&[a, b, judge])?;
-        let mut replies = Vec::new();
-        for member in [a, b] {
-            match self.turn(thread, topic, member, provider, tools) {
-                Ok(reply) => replies.push(reply),
-                Err(e) if e.kind == "budget" => {}
-                Err(e) => return Err(e),
-            }
-        }
+        let mut replies = vec![
+            self.turn(thread, topic, a, provider, tools)?,
+            self.turn(thread, topic, b, provider, tools)?,
+        ];
         let arguments = replies
             .iter()
             .map(|m| format!("{}: {}", m.author, m.text))
             .collect::<Vec<_>>()
             .join("\n");
         let prompt = format!("Judge the debate on: {topic}\nArguments:\n{arguments}");
-        match self.turn(thread, &prompt, judge, provider, tools) {
-            Ok(reply) => replies.push(reply),
-            Err(e) if e.kind == "budget" => {}
-            Err(e) => return Err(e),
-        }
+        replies.push(self.turn(thread, &prompt, judge, provider, tools)?);
         Ok(replies)
     }
     pub fn vote(
@@ -281,11 +264,6 @@ impl Room {
         distinct(voters)?;
         let mut ballots = Vec::new();
         for &member in voters {
-            match access::check(&self.home, &self.session.id, member) {
-                Ok(()) => {}
-                Err(e) if e.kind == "budget" => continue,
-                Err(e) => return Err(e),
-            }
             let ask = Ask {
                 member,
                 mode: Mode::Plaza,
@@ -297,8 +275,7 @@ impl Room {
                 context: self.context(thread)?,
                 tools: vec![],
             };
-            let reply = provider.ask(&ask)?;
-            access::settle(&self.home, &self.session.id, member, &reply)?;
+            let reply = self.metered_ask(&ask, provider)?;
             ballots.push((member, reply.text));
         }
         let mut result = protocol::tally(options, &ballots);
