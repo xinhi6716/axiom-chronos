@@ -421,7 +421,7 @@ use super::super::model::*;
             },
             complete: true,
         });
-        let aggregate = wish_scope::aggregate(&sessions, Some("wish"));
+        let aggregate = super::wish_scope::aggregate(&sessions, Some("wish"));
         assert_eq!((aggregate.total_usd, aggregate.models[0].usd, aggregate.incomplete),
             (None, None, true), "overflow must mark the wish and model costs unknown");
     }
