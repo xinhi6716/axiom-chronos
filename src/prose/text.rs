@@ -225,6 +225,11 @@ pub(super) fn visible(text: &str) -> String {
             .into_iter()
             .map(|(range, _)| range)
             .chain(
+                rx!(r#"(?i)</?picture[ \t]*>|<(?:source|img)[ \t]+(?:[^>"'\r\n]|"[^"\r\n]*"|'[^'\r\n]*')*>"#)
+                    .find_iter(text)
+                    .map(|tag| tag.range()),
+            )
+            .chain(
                 links()
                     .captures_iter(text)
                     .filter_map(|m| m.get(2).map(|m| m.range())),

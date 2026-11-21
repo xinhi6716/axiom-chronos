@@ -1,5 +1,7 @@
 # Integration 3.0
 
+This record describes the earlier r9 integration. See the [3.0 release draft](releases/3.0.0.md) for the current release scope.
+
 ## Merges
 
 ### r9/p2b — f407deaa

@@ -33,7 +33,7 @@ Other seams and integrations:
 
 Demo and tests keep fakes; an empty demo uses the default empty UX state. Production leaves optimizer and GitHub seams empty so their `ClaudeOptimizer` and `RealGh` fallbacks remain active.
 
-## Known limits
+## Council evidence and usage
 
-- Astra read-only tools are enforced only by the prompt (`src/codex/run.rs`), not by the sandbox.
-- The Claude runner charges no usage on unparseable replies (`council/member.rs`).
+- The council requests a read-only Codex evidence profile for Astra (`src/codex/run.rs`).
+- The council records unknown usage when it cannot read a member's usage (`src/council/member.rs`).

@@ -229,7 +229,8 @@ fn capture_files(doc: &str) -> Vec<String> {
         let cells: Vec<_> = line.split('|').map(str::trim).collect();
         assert!(cells.len() == 4 && cells[0].is_empty() && cells[3].is_empty(), "invalid capture row: {line}");
         let path = Path::new(cells[2]);
-        assert!((path.is_absolute() || cells[2].starts_with("~/") || cells[2].as_bytes().get(1..3) == Some(b":/")) && path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("png")), "invalid capture path: {line}");
+        assert_eq!(cells[2], format!("orchestrate/r6-ui2/captures/after/{}", cells[1]), "invalid capture path: {line}");
+        assert!(path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("png")), "invalid capture path: {line}");
         assert_eq!(path.file_name().unwrap().to_str().unwrap(), cells[1], "capture name mismatch: {line}");
         cells[2].to_owned()
     }).collect();
@@ -280,7 +281,7 @@ fn w4_and_w10_verdicts_are_rewritten_and_reference_captures() {
 fn after_captures_are_newer_than_all_before_captures() {
     let files = capture_files(&ui_after_doc());
     assert!(!newer_than(SystemTime::UNIX_EPOCH, SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1)));
-    let before = captures::expand("~/.axiom/orchestrate/r6-app/captures/before/");
+    let before = captures::expand("orchestrate/r6-app/captures/before/");
     let mut folders = vec![before.clone()];
     folders.extend(files.iter().map(|file| captures::expand(file).and_then(|p| p.parent().map(Path::to_path_buf))));
     if !captures::folders_exist(&folders) { return; }

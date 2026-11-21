@@ -1,8 +1,7 @@
 # README workflow artwork
 
-The README workflow diagrams retain Axiom's ivory, midnight and antique-gold
-palette. The existing portrait and compact logo have not been replaced.
-The diagrams explain the documented workflow; they are not a new capability.
+The README workflow diagrams use Axiom's ivory, midnight and antique-gold
+palette. They show the same wish stages in each language.
 
 ## Edit and regenerate
 

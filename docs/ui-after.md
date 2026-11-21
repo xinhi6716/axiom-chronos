@@ -1,40 +1,42 @@
 # UI after
 
+Capture paths are relative to the Chronos data folder and describe the earlier UI review.
+
 ## Captures
 
 | name | file |
 | --- | --- |
-| run-dark-1100x700.png | ~/.axiom/orchestrate/r6-ui2/captures/after/run-dark-1100x700.png |
-| run-dark-1920x1080.png | ~/.axiom/orchestrate/r6-ui2/captures/after/run-dark-1920x1080.png |
-| run-light-1100x700.png | ~/.axiom/orchestrate/r6-ui2/captures/after/run-light-1100x700.png |
-| run-light-1920x1080.png | ~/.axiom/orchestrate/r6-ui2/captures/after/run-light-1920x1080.png |
-| wishes-dark-1100x700.png | ~/.axiom/orchestrate/r6-ui2/captures/after/wishes-dark-1100x700.png |
-| wishes-dark-1920x1080.png | ~/.axiom/orchestrate/r6-ui2/captures/after/wishes-dark-1920x1080.png |
-| wishes-light-1100x700.png | ~/.axiom/orchestrate/r6-ui2/captures/after/wishes-light-1100x700.png |
-| wishes-light-1920x1080.png | ~/.axiom/orchestrate/r6-ui2/captures/after/wishes-light-1920x1080.png |
-| memory-dark-1100x700.png | ~/.axiom/orchestrate/r6-ui2/captures/after/memory-dark-1100x700.png |
-| memory-dark-1920x1080.png | ~/.axiom/orchestrate/r6-ui2/captures/after/memory-dark-1920x1080.png |
-| memory-light-1100x700.png | ~/.axiom/orchestrate/r6-ui2/captures/after/memory-light-1100x700.png |
-| memory-light-1920x1080.png | ~/.axiom/orchestrate/r6-ui2/captures/after/memory-light-1920x1080.png |
-| usage-dark-1100x700.png | ~/.axiom/orchestrate/r6-ui2/captures/after/usage-dark-1100x700.png |
-| usage-dark-1920x1080.png | ~/.axiom/orchestrate/r6-ui2/captures/after/usage-dark-1920x1080.png |
-| usage-light-1100x700.png | ~/.axiom/orchestrate/r6-ui2/captures/after/usage-light-1100x700.png |
-| usage-light-1920x1080.png | ~/.axiom/orchestrate/r6-ui2/captures/after/usage-light-1920x1080.png |
-| settings-dark-1100x700.png | ~/.axiom/orchestrate/r6-ui2/captures/after/settings-dark-1100x700.png |
-| settings-dark-1920x1080.png | ~/.axiom/orchestrate/r6-ui2/captures/after/settings-dark-1920x1080.png |
-| settings-light-1100x700.png | ~/.axiom/orchestrate/r6-ui2/captures/after/settings-light-1100x700.png |
-| settings-light-1920x1080.png | ~/.axiom/orchestrate/r6-ui2/captures/after/settings-light-1920x1080.png |
-| blocked-1100x700.png | ~/.axiom/orchestrate/r6-ui2/captures/after/blocked-1100x700.png |
-| focus-graph.png | ~/.axiom/orchestrate/r6-ui2/captures/after/focus-graph.png |
-| focus-checklist.png | ~/.axiom/orchestrate/r6-ui2/captures/after/focus-checklist.png |
-| mini-top-off.png | ~/.axiom/orchestrate/r6-ui2/captures/after/mini-top-off.png |
-| dense.png | ~/.axiom/orchestrate/r6-ui2/captures/after/dense.png |
-| at-rest.png | ~/.axiom/orchestrate/r6-ui2/captures/after/at-rest.png |
-| feed-error.png | ~/.axiom/orchestrate/r6-ui2/captures/after/feed-error.png |
-| stale.png | ~/.axiom/orchestrate/r6-ui2/captures/after/stale.png |
-| quota-low.png | ~/.axiom/orchestrate/r6-ui2/captures/after/quota-low.png |
-| quota-out.png | ~/.axiom/orchestrate/r6-ui2/captures/after/quota-out.png |
-| quota-unknown.png | ~/.axiom/orchestrate/r6-ui2/captures/after/quota-unknown.png |
+| run-dark-1100x700.png | orchestrate/r6-ui2/captures/after/run-dark-1100x700.png |
+| run-dark-1920x1080.png | orchestrate/r6-ui2/captures/after/run-dark-1920x1080.png |
+| run-light-1100x700.png | orchestrate/r6-ui2/captures/after/run-light-1100x700.png |
+| run-light-1920x1080.png | orchestrate/r6-ui2/captures/after/run-light-1920x1080.png |
+| wishes-dark-1100x700.png | orchestrate/r6-ui2/captures/after/wishes-dark-1100x700.png |
+| wishes-dark-1920x1080.png | orchestrate/r6-ui2/captures/after/wishes-dark-1920x1080.png |
+| wishes-light-1100x700.png | orchestrate/r6-ui2/captures/after/wishes-light-1100x700.png |
+| wishes-light-1920x1080.png | orchestrate/r6-ui2/captures/after/wishes-light-1920x1080.png |
+| memory-dark-1100x700.png | orchestrate/r6-ui2/captures/after/memory-dark-1100x700.png |
+| memory-dark-1920x1080.png | orchestrate/r6-ui2/captures/after/memory-dark-1920x1080.png |
+| memory-light-1100x700.png | orchestrate/r6-ui2/captures/after/memory-light-1100x700.png |
+| memory-light-1920x1080.png | orchestrate/r6-ui2/captures/after/memory-light-1920x1080.png |
+| usage-dark-1100x700.png | orchestrate/r6-ui2/captures/after/usage-dark-1100x700.png |
+| usage-dark-1920x1080.png | orchestrate/r6-ui2/captures/after/usage-dark-1920x1080.png |
+| usage-light-1100x700.png | orchestrate/r6-ui2/captures/after/usage-light-1100x700.png |
+| usage-light-1920x1080.png | orchestrate/r6-ui2/captures/after/usage-light-1920x1080.png |
+| settings-dark-1100x700.png | orchestrate/r6-ui2/captures/after/settings-dark-1100x700.png |
+| settings-dark-1920x1080.png | orchestrate/r6-ui2/captures/after/settings-dark-1920x1080.png |
+| settings-light-1100x700.png | orchestrate/r6-ui2/captures/after/settings-light-1100x700.png |
+| settings-light-1920x1080.png | orchestrate/r6-ui2/captures/after/settings-light-1920x1080.png |
+| blocked-1100x700.png | orchestrate/r6-ui2/captures/after/blocked-1100x700.png |
+| focus-graph.png | orchestrate/r6-ui2/captures/after/focus-graph.png |
+| focus-checklist.png | orchestrate/r6-ui2/captures/after/focus-checklist.png |
+| mini-top-off.png | orchestrate/r6-ui2/captures/after/mini-top-off.png |
+| dense.png | orchestrate/r6-ui2/captures/after/dense.png |
+| at-rest.png | orchestrate/r6-ui2/captures/after/at-rest.png |
+| feed-error.png | orchestrate/r6-ui2/captures/after/feed-error.png |
+| stale.png | orchestrate/r6-ui2/captures/after/stale.png |
+| quota-low.png | orchestrate/r6-ui2/captures/after/quota-low.png |
+| quota-out.png | orchestrate/r6-ui2/captures/after/quota-out.png |
+| quota-unknown.png | orchestrate/r6-ui2/captures/after/quota-unknown.png |
 
 ## Verdicts
 
