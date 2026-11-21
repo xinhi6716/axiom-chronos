@@ -1,0 +1,213 @@
+[[entry]]
+id = "PM-05"
+module = "design-arms"
+today = "partial"
+state = "planned"
+adds_change = true
+owner = "briefs + design-arms"
+remaining = "Connect the scoped arena record to map lint and the recorded single-change exemption."
+code = ["src/engine/arena.rs"]
+tests = [
+  { fn = "tests/design_arms.rs::architect_arena_takes_architect_runners_not_arena_runners", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/design_arms.rs::identical_candidates_do_not_count_as_two", first = "beta1-red", platforms = ["windows", "linux"] },
+]
+
+[[entry]]
+id = "PL-099"
+module = "design-arms"
+today = "absent"
+state = "planned"
+adds_change = true
+owner = "briefs + scheduler + design-arms"
+remaining = "Enforce prototype scope in briefs and keep prototype units out of the scheduler merge path."
+code = ["src/engine/arena.rs"]
+tests = [
+  { fn = "tests/design_arms.rs::prototype_question_decision_must_cite_artifact", first = "beta1-red", platforms = ["windows", "linux"] },
+]
+
+[[entry]]
+id = "PL-100"
+module = "design-arms"
+today = "absent"
+state = "planned"
+adds_change = true
+owner = "briefs + design-arms"
+remaining = "Consume the recorded prototype decision and artifact digest in the actual ruling or parked gate."
+code = ["src/engine/arena.rs"]
+tests = [
+  { fn = "tests/design_arms.rs::prototype_question_decision_must_cite_artifact", first = "beta1-red", platforms = ["windows", "linux"] },
+]
+
+[[entry]]
+id = "PL-156"
+module = "design-arms"
+today = "absent"
+state = "planned"
+adds_change = true
+owner = "playbook-router + briefs + design-arms"
+remaining = "Require the scoped map record in the multi-module feature route."
+code = ["src/engine/arena.rs"]
+tests = [
+  { fn = "tests/design_arms.rs::architect_arena_takes_architect_runners_not_arena_runners", first = "beta1-red", platforms = ["windows", "linux"] },
+]
+
+[[entry]]
+id = "PL-165"
+module = "design-arms"
+today = "absent"
+state = "planned"
+adds_change = true
+owner = "design-arms"
+remaining = "Validate reference entries as path or URL plus theme. The arena currently requires and records a nonempty references file before open-space launch."
+code = ["src/engine/arena.rs"]
+tests = [
+  { fn = "tests/arena.rs::open_space_prototype_requires_references_before_arms", first = "beta1-red", platforms = ["windows", "linux"] },
+]
+
+[[entry]]
+id = "PL-166"
+module = "design-arms"
+today = "absent"
+state = "planned"
+adds_change = true
+owner = "capture-harness + design-arms"
+remaining = "Bind labelled observation files to the production capture or timing run and its switcher."
+code = ["src/engine/arena.rs"]
+tests = [
+  { fn = "tests/design_arms.rs::prototype_question_decision_must_cite_artifact", first = "beta1-red", platforms = ["windows", "linux"] },
+]
+
+[[entry]]
+id = "PR-05"
+module = "design-arms"
+today = "absent"
+state = "planned"
+adds_change = true
+owner = "scheduler + accept-gate + design-arms"
+remaining = "Require the arena record before building and verifying the novel unit. Verify the structural diversity of non-map prototype sketches."
+code = ["src/engine/arena.rs"]
+tests = [
+  { fn = "tests/design_arms.rs::novel_module_needs_two_arm_records_before_verified", first = "beta1-red", platforms = ["windows", "linux"] },
+]
+
+[[entry]]
+id = "SK-02"
+module = "design-arms"
+today = "absent"
+state = "planned"
+adds_change = true
+owner = "briefs + pstack-gates + design-arms"
+remaining = "Wire production map lint and model-policy persistence. Arena already screens and compares maps using architect_runners."
+code = ["src/engine/arena.rs"]
+tests = [
+  { fn = "tests/design_arms.rs::architect_arena_takes_architect_runners_not_arena_runners", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/design_arms.rs::identical_candidates_do_not_count_as_two", first = "beta1-red", platforms = ["windows", "linux"] },
+]
+
+[[entry]]
+id = "SK-07"
+module = "design-arms"
+today = "absent"
+state = "planned"
+adds_change = true
+owner = "design-arms + council"
+remaining = "Arena snapshots the frame, runs independent candidates, records same-family default substitutions and checks close. Reuse provider-reported replacement slugs and finish named Gemini model support."
+code = ["src/engine/arena.rs"]
+tests = [
+  { fn = "tests/design_arms.rs::runners_get_separate_outputs", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/design_arms.rs::dropout_recorded_and_n_minus_1_proceeds", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/design_arms.rs::refused_seat_runs_on_family_default_and_is_recorded", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/arena.rs::close_without_synthesis_refused", first = "beta1-red", platforms = ["windows", "linux"] },
+]
+
+[[entry]]
+id = "SK-08"
+module = "design-arms"
+today = "absent"
+state = "mechanism"
+adds_change = true
+code = ["src/engine/arena.rs"]
+tests = [
+  { fn = "tests/design_arms.rs::alias_seat_never_judges", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/design_arms.rs::dropout_recorded_and_n_minus_1_proceeds", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/design_arms.rs::architect_arena_takes_architect_runners_not_arena_runners", first = "beta1-red", platforms = ["windows", "linux"] },
+]
+
+[[entry]]
+id = "GD-25"
+module = "design-arms"
+today = "absent"
+state = "planned"
+adds_change = true
+owner = "briefs + design-arms"
+remaining = "Connect recorded base and grafts to the production before-build gate and exercise the one-way-door arm count."
+code = ["src/engine/arena.rs"]
+tests = [
+  { fn = "tests/design_arms.rs::alias_seat_never_judges", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/design_arms.rs::novel_module_needs_two_arm_records_before_verified", first = "beta1-red", platforms = ["windows", "linux"] },
+]
+
+[[entry]]
+id = "GD-28"
+module = "design-arms"
+today = "absent"
+state = "planned"
+adds_change = true
+owner = "capture-harness + design-arms"
+remaining = "Connect real observation production to validated prototype evidence and its decision citation."
+code = ["src/engine/arena.rs"]
+tests = [
+  { fn = "tests/design_arms.rs::prototype_question_decision_must_cite_artifact", first = "beta1-red", platforms = ["windows", "linux"] },
+]
+
+[[entry]]
+id = "GD-85"
+module = "design-arms"
+today = "partial"
+state = "planned"
+adds_change = true
+owner = "pstack-gates + design-arms"
+remaining = "Persist aliases and pool settings through the authoritative model policy. Arena records resolved runner aliases and excludes aliases from judging."
+code = ["src/engine/arena.rs"]
+tests = [
+  { fn = "tests/design_arms.rs::alias_seat_never_judges", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/design_arms.rs::architect_arena_takes_architect_runners_not_arena_runners", first = "beta1-red", platforms = ["windows", "linux"] },
+]
+
+[[entry]]
+id = "GD-89"
+module = "design-arms"
+today = "absent"
+state = "mechanism"
+adds_change = true
+code = ["src/engine/arena.rs"]
+tests = [
+  { fn = "tests/design_arms.rs::incumbent_design_enters_as_candidate_and_synthesis_says_kept_or_replaced", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/design_arms.rs::alias_seat_never_judges", first = "beta1-red", platforms = ["windows", "linux"] },
+]
+
+[[entry]]
+id = "GD-90"
+module = "design-arms"
+today = "absent"
+state = "planned"
+adds_change = true
+owner = "design-arms"
+remaining = "Partition rejection is tested. Add direct production coverage of rejecting rubric-graft close for RACE briefs."
+code = ["src/engine/arena.rs"]
+tests = [
+  { fn = "tests/arena.rs::partitioned_task_refused_with_swarm_route", first = "beta1-red", platforms = ["windows", "linux"] },
+]
+
+[[entry]]
+id = "PO-11"
+module = "design-arms"
+today = "partial"
+state = "planned"
+adds_change = true
+owner = "briefs + design-arms"
+remaining = "Deliver the dependent plan-schema premise gate and production prototype evidence. The arena supplies parallel isolated outputs."
+code = ["src/engine/arena.rs"]
+tests = [
+  { fn = "tests/design_arms.rs::runners_get_separate_outputs", first = "beta1-red", platforms = ["windows", "linux"] },
+]

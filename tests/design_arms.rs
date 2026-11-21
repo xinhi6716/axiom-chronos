@@ -1,9 +1,15 @@
 use axiom::{base::proc, engine::arena};
 use serde_json::{json, Value};
-use std::{fs, path::Path, process::{Command, Output}};
+use std::{
+    fs,
+    path::Path,
+    process::{Command, Output},
+};
+
+mod common;
 
 const FAKE: &str = r#"
-import json, os, sys, time
+import json, sys, time
 from pathlib import Path
 root = Path(sys.argv[1])
 if '--version' in sys.argv:
@@ -11,10 +17,7 @@ if '--version' in sys.argv:
     sys.exit()
 model = sys.argv[sys.argv.index('--model') + 1]
 cwd = Path.cwd()
-message = json.loads(sys.stdin.readline())
-prompt = message['message']['content']
-if not isinstance(prompt, str):
-    prompt = ''.join(item.get('text', '') for item in prompt)
+prompt = sys.stdin.buffer.read().decode('utf-8')
 with (cwd / 'invocations').open('a') as log:
     log.write(model + '\n')
 (cwd / 'prompt.txt').write_text(prompt, encoding='utf-8')
@@ -42,37 +45,58 @@ struct Case {
 
 impl Case {
     fn new(task: Value, replies: Value, picker: &str, pool: Value) -> Self {
-        let case = Self { root: tempfile::tempdir().unwrap() };
+        let case = Self {
+            root: tempfile::tempdir().unwrap(),
+        };
         fs::create_dir(case.path().join("store")).unwrap();
         fs::create_dir(case.path().join("settings")).unwrap();
         fs::write(case.path().join("provider.py"), FAKE).unwrap();
-        case.write("settings/models.json", json!({"models": {
+        case.write(
+            "settings/models.json",
+            json!({"models": {
             "core": {"planning": picker},
             "arena_runners": ["claude-unavailable"],
             "architect_runners": ["claude-fable-5-2", "inherit-parent"],
             "cross_judge_pool": pool,
-        }, "version": 1}));
+        }, "version": 1}),
+        );
         case.write("task.json", task);
         case.write("rubric.json", json!(["correctness"]));
         case.write("replies.json", replies);
         case
     }
 
-    fn path(&self) -> &Path { self.root.path() }
-    fn store(&self) -> std::path::PathBuf { self.path().join("store") }
-    fn run_dir(&self) -> std::path::PathBuf { self.store().join("arena/case") }
+    fn path(&self) -> &Path {
+        self.root.path()
+    }
+    fn store(&self) -> std::path::PathBuf {
+        self.path().join("store")
+    }
+    fn run_dir(&self) -> std::path::PathBuf {
+        self.store().join("arena/case")
+    }
 
     fn write(&self, path: &str, value: Value) {
         fs::write(self.path().join(path), value.to_string()).unwrap();
     }
 
-    fn bin(&self, args: &[&str]) -> Command {
-        let python = std::env::var("AXIOM_TEST_PYTHON").expect("set test Python");
+    fn command(&self) -> Command {
+        let python = common::python();
         let provider = self.path().join("provider.py").to_str().unwrap().to_owned();
         let invocation = json!([python, "-I", provider, self.path()]);
         let missing = json!([self.path().join("absent-binary")]);
+        let codex_script = self.path().join("codex.json");
+        let codex = if codex_script.is_file() {
+            json!(common::fake_codex(&[
+                &common::tested_codex_flag(),
+                &format!("--fake-script={}", codex_script.display()),
+                &format!("--fake-log={}", self.path().join("codex.log").display()),
+            ]))
+        } else {
+            missing.clone()
+        };
         let mut cmd = proc::cmd(env!("CARGO_BIN_EXE_axiom"));
-        cmd.args(["orch", "arena"]).args(args)
+        cmd.arg("orch")
             .current_dir(self.path())
             .env("ORCH_STORE", self.store())
             .env("AXIOM_HOME", self.path())
@@ -81,14 +105,29 @@ impl Case {
             .env_remove("AXIOM_CONFIG_HOME")
             .env_remove("CLAUDE_PLUGIN_DATA")
             .env("AXIOM_CLAUDE_CMD", invocation.to_string())
-            .env("AXIOM_CODEX_CMD", missing.to_string())
+            .env("AXIOM_CODEX_CMD", codex.to_string())
             .env("AXIOM_AGY_CMD", missing.to_string());
         cmd
     }
 
+    fn bin(&self, args: &[&str]) -> Command {
+        let mut cmd = self.command();
+        cmd.arg("arena").args(args);
+        cmd
+    }
+
     fn start_args<'a>(kind: &'a str, extras: &[&'a str]) -> Vec<&'a str> {
-        let mut args = vec!["start", "--id", "case", "--kind", kind,
-            "--task", "task.json", "--rubric", "rubric.json"];
+        let mut args = vec![
+            "start",
+            "--id",
+            "case",
+            "--kind",
+            kind,
+            "--task",
+            "task.json",
+            "--rubric",
+            "rubric.json",
+        ];
         args.extend_from_slice(extras);
         args
     }
@@ -99,7 +138,9 @@ impl Case {
 
     fn close(&self, synthesis: Value) -> Output {
         self.write("synthesis.json", synthesis);
-        self.bin(&["close", "--id", "case", "--synthesis", "synthesis.json"]).output().unwrap()
+        self.bin(&["close", "--id", "case", "--synthesis", "synthesis.json"])
+            .output()
+            .unwrap()
     }
 
     fn record(&self) -> Option<Value> {
@@ -108,7 +149,11 @@ impl Case {
 }
 
 fn detail(out: &Output) -> String {
-    format!("stdout={} stderr={}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr))
+    format!(
+        "stdout={} stderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    )
 }
 
 fn answer(artifact: &str) -> Value {
@@ -137,26 +182,102 @@ fn runners_get_separate_outputs() {
     replies["barrier"] = json!(true);
     let case = Case::new(json!({"brief":"Same task"}), replies, "opus", json!([]));
     let args = Case::start_args("design", &["--runners", "opus,claude-fable-5-2"]);
-    let mut concurrent = case.bin(&args).spawn().unwrap();
+    let mut explicit = case.command();
+    explicit
+        .arg("--store")
+        .arg(case.store())
+        .arg("arena")
+        .args(&args)
+        .env("ORCH_STORE", case.path().join("wrong-store"));
+    let concurrent = explicit
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
     let out = case.bin(&args).output().unwrap();
-    let second = concurrent.wait().unwrap();
-    assert!(out.status.success() && second.success(), "concurrent CLI starts reuse one parallel run: {}", detail(&out));
-    for (seat, artifact) in [("candidate-0", "First design"), ("candidate-1", "Second design")] {
+    let second = concurrent.wait_with_output().unwrap();
+    assert!(
+        out.status.success() && second.status.success(),
+        "concurrent CLI starts reuse one parallel run: {} / {}",
+        detail(&out),
+        detail(&second)
+    );
+    for (seat, artifact) in [
+        ("candidate-0", "First design"),
+        ("candidate-1", "Second design"),
+    ] {
         let work = case.run_dir().join(seat);
-        assert_eq!(fs::read_to_string(work.join("artifact.md")).unwrap(), artifact);
-        assert_eq!(fs::read_to_string(work.join("invocations")).unwrap().lines().count(), 1);
-        assert!(fs::read_to_string(work.join("prompt.txt")).unwrap().contains("Same task"));
+        assert!(
+            work.join("artifact.md").is_file(),
+            "materialized candidate {seat}: {:?}",
+            fs::read_to_string(work.join("attempt-0.json"))
+        );
+        assert_eq!(
+            fs::read_to_string(work.join("artifact.md")).unwrap(),
+            artifact
+        );
+        assert_eq!(
+            fs::read_to_string(work.join("invocations"))
+                .unwrap()
+                .lines()
+                .count(),
+            1
+        );
+        assert!(fs::read_to_string(work.join("prompt.txt"))
+            .unwrap()
+            .contains("Same task"));
     }
-    assert!(case.record().is_none(), "an open arena does not count as verified");
+    assert!(
+        case.record().is_none(),
+        "an open arena does not count as verified"
+    );
+
+    fs::remove_file(case.run_dir().join("ready.json")).unwrap();
+    let work = case.run_dir().join("candidate-1");
+    fs::remove_file(work.join("artifact.md")).unwrap();
+    fs::create_dir(work.join("artifact.md")).unwrap();
+    let failed = case.bin(&args).output().unwrap();
+    assert!(
+        !failed.status.success(),
+        "a failed publication must surface an error"
+    );
+    fs::remove_dir(work.join("artifact.md")).unwrap();
+    let retry = case.bin(&args).output().unwrap();
+    assert!(
+        retry.status.success(),
+        "restart republishes cached attempts: {}",
+        detail(&retry)
+    );
+    assert_eq!(
+        fs::read_to_string(work.join("invocations"))
+            .unwrap()
+            .lines()
+            .count(),
+        1,
+        "restart does not invoke a completed paid seat again"
+    );
 }
 
 #[test]
 fn dropout_recorded_and_n_minus_1_proceeds() {
-    let case = Case::new(json!({"brief":"Explore"}), two(), "opus", json!(["auto","claude-fable-5-2"]));
+    let case = Case::new(
+        json!({"brief":"Explore"}),
+        two(),
+        "opus",
+        json!(["auto", "claude-fable-5-2"]),
+    );
     let out = case.start("design", &["--runners", "opus,claude-fable-5-2,sonnet"]);
-    assert!(out.status.success(), "one runner failure preserves two submissions: {}", detail(&out));
-    let out = case.close(synthesis("candidate-0", &["candidate-0","candidate-1"]));
-    assert!(out.status.success(), "close accepts two remaining candidates: {}", detail(&out));
+    assert!(
+        out.status.success(),
+        "one runner failure preserves two submissions: {}",
+        detail(&out)
+    );
+    let out = case.close(synthesis("candidate-0", &["candidate-0", "candidate-1"]));
+    assert!(
+        out.status.success(),
+        "close accepts two remaining candidates: {}",
+        detail(&out)
+    );
     let record = case.record().unwrap();
     assert_eq!(record["candidates"][2]["status"], "dropout");
     assert!(record["candidates"][2]["error"].is_object());
@@ -167,12 +288,26 @@ fn dropout_recorded_and_n_minus_1_proceeds() {
 #[test]
 fn refused_seat_runs_on_family_default_and_is_recorded() {
     let case = Case::new(json!({"brief":"Explore"}), two(), "opus", json!([]));
-    let out = case.start("design", &["--runners", "claude-unavailable,claude-fable-5-2"]);
-    assert!(out.status.success(), "rejected model retries on same-family default: {}", detail(&out));
-    let out = case.close(synthesis("candidate-0", &["candidate-0","candidate-1"]));
-    assert!(out.status.success(), "substituted candidate is usable: {}", detail(&out));
+    let out = case.start(
+        "design",
+        &["--runners", "claude-unavailable,claude-fable-5-2"],
+    );
+    assert!(
+        out.status.success(),
+        "rejected model retries on same-family default: {}",
+        detail(&out)
+    );
+    let out = case.close(synthesis("candidate-0", &["candidate-0", "candidate-1"]));
+    assert!(
+        out.status.success(),
+        "substituted candidate is usable: {}",
+        detail(&out)
+    );
     let record = case.record().unwrap();
-    assert_eq!(record["candidates"][0]["seat"]["requested"], "claude-unavailable");
+    assert_eq!(
+        record["candidates"][0]["seat"]["requested"],
+        "claude-unavailable"
+    );
     assert_eq!(record["candidates"][0]["seat"]["model"], "opus");
     assert_eq!(record["candidates"][0]["seat"]["family"], "claude");
 }
@@ -181,18 +316,33 @@ fn refused_seat_runs_on_family_default_and_is_recorded() {
 fn alias_seat_never_judges() {
     let mut replies = two();
     replies["judge"] = json!({"base":"candidate-1","scores":scores(&["candidate-0","candidate-1"]),
-        "reason":"fewer steps"});
-    let case = Case::new(json!({"brief":"Explore"}), replies, "gpt-6-astra",
-        json!(["auto","inherit-parent","gpt-6.2-sol","claude-fable-5-2"]));
+        "reason":"fewer steps","reframe":false});
+    let case = Case::new(
+        json!({"brief":"Explore"}),
+        replies,
+        "gpt-6-astra",
+        json!(["auto", "inherit-parent", "gpt-6.2-sol", "claude-fable-5-2"]),
+    );
     let out = case.start("design", &["--runners", "opus,claude-fable-5-2"]);
-    assert!(out.status.success(), "cross-vendor judge runs after submissions: {}", detail(&out));
+    assert!(
+        out.status.success(),
+        "cross-vendor judge runs after submissions: {}",
+        detail(&out)
+    );
     let prompt = fs::read_to_string(case.run_dir().join("judge/prompt.txt")).unwrap();
     assert!(prompt.contains("Second design") && prompt.contains("correctness"));
-    assert!(!prompt.contains("claude-fable") && !prompt.contains("opus"), "judge sees blind labels");
-    let mut note = synthesis("candidate-0", &["candidate-0","candidate-1"]);
+    assert!(
+        !prompt.contains("claude-fable") && !prompt.contains("opus"),
+        "judge sees blind labels"
+    );
+    let mut note = synthesis("candidate-0", &["candidate-0", "candidate-1"]);
     let out = case.close(note.clone());
-    assert!(detail(&out).contains("disagreement"), "base disagreement requires its own explanation");
-    note["disagreement"] = json!("The picker needs an extension point. The judge prioritized the initial path.");
+    assert!(
+        detail(&out).contains("disagreement"),
+        "base disagreement requires its own explanation"
+    );
+    note["disagreement"] =
+        json!("The picker needs an extension point. The judge prioritized the initial path.");
     assert!(case.close(note).status.success());
     let record = case.record().unwrap();
     assert_eq!(record["judge"]["model"], "claude-fable-5-2");
@@ -210,83 +360,212 @@ fn map(second: bool) -> String {
 
 #[test]
 fn architect_arena_takes_architect_runners_not_arena_runners() {
-    let case = Case::new(json!({"brief":"Plan A"}), json!({
-        "candidate-0":answer(&map(false)), "candidate-1":answer(&map(true))
-    }), "opus", json!([]));
+    let case = Case::new(
+        json!({"brief":"Plan A"}),
+        json!({
+            "candidate-0":answer(&map(false)), "candidate-1":answer(&map(true))
+        }),
+        "opus",
+        json!(["claude-fable-5-2", "gpt-6-astra"]),
+    );
+    case.write(
+        "codex.json",
+        json!([{"match":"Return base, reason", "reply":{
+            "base":"candidate-0","reason":"smaller graph", "reframe":false,
+            "scores":scores(&["candidate-0","candidate-1"])
+        }}]),
+    );
     let out = case.start("map", &[]);
-    assert!(out.status.success(), "map starts with architect runners: {}", detail(&out));
-    let out = case.close(synthesis("candidate-0", &["candidate-0","candidate-1"]));
-    assert!(out.status.success(), "structurally distinct maps qualify: {}", detail(&out));
+    assert!(
+        out.status.success(),
+        "map starts with architect runners: {}",
+        detail(&out)
+    );
+    let out = case.close(synthesis("candidate-0", &["candidate-0", "candidate-1"]));
+    assert!(
+        out.status.success(),
+        "structurally distinct maps qualify: {}",
+        detail(&out)
+    );
     let record = case.record().unwrap();
-    assert_eq!(record["candidates"][0]["seat"]["family"],"claude-fable");
-    assert_eq!(record["candidates"][1]["seat"]["model"],"opus");
-    assert_eq!(record["candidates"][1]["seat"]["alias"],true);
-    assert!(case.store().join("map-candidates/case/1/modules.md").is_file());
+    assert_eq!(record["candidates"][0]["seat"]["family"], "claude-fable");
+    assert_eq!(record["candidates"][1]["seat"]["model"], "opus");
+    assert_eq!(record["candidates"][1]["seat"]["alias"], true);
+    assert_eq!(record["judge"]["model"], "gpt-6-astra");
+    let log = fs::read_to_string(case.path().join("codex.log")).unwrap();
+    let calls: Vec<Value> = log
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert!(
+        calls.iter().any(|call| call["method"] == "turn/start"
+            && call["params"]["permissions"] == "axiom-evidence"),
+        "judge uses scoped reading"
+    );
+    assert!(case
+        .store()
+        .join("map-candidates/case/1/modules.md")
+        .is_file());
 }
 
 #[test]
 fn identical_candidates_do_not_count_as_two() {
     let same = map(false);
-    let case = Case::new(json!({"brief":"Plan"}), json!({
-        "candidate-0":answer(&same),"candidate-1":answer(&same.replace("PURPOSE A","PURPOSE Another wording"))
-    }), "opus", json!([]));
+    let case = Case::new(
+        json!({"brief":"Plan"}),
+        json!({
+            "candidate-0":answer(&same),"candidate-1":answer(&same.replace("PURPOSE A","PURPOSE Another wording"))
+        }),
+        "opus",
+        json!([]),
+    );
     let out = case.start("map", &[]);
-    assert!(out.status.success(), "identical maps remain available for diagnosis: {}", detail(&out));
-    let out = case.close(synthesis("candidate-0", &["candidate-0","candidate-1"]));
-    assert!(detail(&out).contains("structurally distinct"), "duplicate graphs cannot qualify: {}", detail(&out));
+    assert!(
+        out.status.success(),
+        "identical maps remain available for diagnosis: {}",
+        detail(&out)
+    );
+    let out = case.close(synthesis("candidate-0", &["candidate-0", "candidate-1"]));
+    assert!(
+        detail(&out).contains("structurally distinct"),
+        "duplicate graphs cannot qualify: {}",
+        detail(&out)
+    );
     assert!(case.record().is_none());
 }
 
 #[test]
 fn novel_module_needs_two_arm_records_before_verified() {
-    let case = Case::new(json!({"brief":"Novel approach","novel":true}),
-        json!({"candidate-0":answer("only survivor")}), "opus", json!([]));
-    let out = case.start("design", &["--runners","opus,claude-fable-5-2"]);
-    assert!(out.status.success(), "runner dropout is available for diagnosis: {}", detail(&out));
+    let case = Case::new(
+        json!({"brief":"Novel approach","novel":true}),
+        json!({"candidate-0":answer("only survivor")}),
+        "opus",
+        json!([]),
+    );
+    let out = case.start("design", &["--runners", "opus,claude-fable-5-2"]);
+    assert!(
+        out.status.success(),
+        "runner dropout is available for diagnosis: {}",
+        detail(&out)
+    );
     let out = case.close(synthesis("candidate-0", &["candidate-0"]));
-    assert!(detail(&out).contains("at least two"), "one surviving arm cannot qualify: {}", detail(&out));
+    assert!(
+        detail(&out).contains("at least two"),
+        "one surviving arm cannot qualify: {}",
+        detail(&out)
+    );
     assert!(case.record().is_none());
 }
 
 #[test]
 fn prototype_question_decision_must_cite_artifact() {
-    let case = Case::new(json!({"brief":"Choose interaction","variants":["a","b"]}),
-        two(), "opus", json!([]));
-    let out = case.start("prototype", &["--runners","opus,claude-fable-5-2"]);
-    assert!(out.status.success(), "prototype starts in scratch: {}", detail(&out));
-    let scratch = case.path().join("scratch/arena/case");
-    for (file, text) in [("app.html","one switcher"), ("a.txt","sample a"), ("b.txt","sample b")] {
+    let case = Case::new(
+        json!({"brief":"Choose interaction","variants":["a","b"]}),
+        two(),
+        "opus",
+        json!([]),
+    );
+    let out = case.start("prototype", &["--runners", "opus,claude-fable-5-2"]);
+    assert!(
+        out.status.success(),
+        "prototype starts in scratch: {}",
+        detail(&out)
+    );
+    let frame: Value =
+        serde_json::from_slice(&fs::read(case.run_dir().join("frame.json")).unwrap()).unwrap();
+    let scratch = std::path::PathBuf::from(frame["scratch"].as_str().unwrap());
+    assert!(scratch.starts_with(fs::canonicalize(case.path().join("scratch")).unwrap()));
+    let other = case.path().join("other-store");
+    fs::create_dir(&other).unwrap();
+    let out = case
+        .bin(&Case::start_args(
+            "prototype",
+            &["--runners", "opus,claude-fable-5-2"],
+        ))
+        .env("ORCH_STORE", &other)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "parallel stores accept the same scope name: {}",
+        detail(&out)
+    );
+    let other_frame: Value =
+        serde_json::from_slice(&fs::read(other.join("arena/case/frame.json")).unwrap()).unwrap();
+    assert_ne!(
+        frame["scratch"], other_frame["scratch"],
+        "scratch is isolated between wish stores"
+    );
+    for (file, text) in [
+        ("app.html", "one switcher"),
+        ("a.txt", "sample a"),
+        ("b.txt", "sample b"),
+    ] {
         fs::write(scratch.join(file), text).unwrap();
     }
-    let mut note = synthesis("candidate-0", &["candidate-0","candidate-1"]);
+    let mut note = synthesis("candidate-0", &["candidate-0", "candidate-1"]);
     note["prototype"] = json!({"switcher":"app.html","variants":[
         {"label":"a","artifact":"a.txt","kind":"timing"},
         {"label":"b","artifact":"b.txt","kind":"timing"}],
         "decision":{"text":"Use A","artifact":"missing.txt"}});
-    assert!(detail(&case.close(note.clone())).contains("cite"), "requires a recorded artifact citation");
+    let mut missing_switcher = note.clone();
+    missing_switcher["prototype"]["switcher"] = Value::Null;
+    assert!(
+        detail(&case.close(missing_switcher)).contains("switcher"),
+        "variants require one shared switcher"
+    );
+    assert!(
+        detail(&case.close(note.clone())).contains("cite"),
+        "requires a recorded artifact citation"
+    );
     note["prototype"]["decision"]["artifact"] = json!("a.txt");
     note["prototype"]["variants"][1]["artifact"] = json!("../outside.txt");
     fs::write(scratch.parent().unwrap().join("outside.txt"), "outside").unwrap();
-    assert!(detail(&case.close(note.clone())).contains("scratch"), "observations stay in scratch");
+    assert!(
+        detail(&case.close(note.clone())).contains("scratch"),
+        "observations stay in scratch"
+    );
     note["prototype"]["variants"][1]["artifact"] = json!("b.txt");
     assert!(case.close(note).status.success());
     let record = case.record().unwrap();
-    assert_eq!(record["synthesis"]["prototype"]["decision"]["artifact"],"a.txt");
-    assert_eq!(record["merge_eligible"],false);
+    assert_eq!(
+        record["synthesis"]["prototype"]["decision"]["artifact"],
+        "a.txt"
+    );
+    assert_eq!(record["merge_eligible"], false);
 }
 
 #[test]
 fn incumbent_design_enters_as_candidate_and_synthesis_says_kept_or_replaced() {
     let case = Case::new(json!({"brief":"Second opinion"}), two(), "opus", json!([]));
     fs::write(case.path().join("incumbent.md"), "Current design").unwrap();
-    let out = case.start("design", &["--runners","opus","--incumbent","incumbent.md"]);
-    assert!(out.status.success(), "incumbent is admitted: {}", detail(&out));
-    let mut note = synthesis("candidate-0", &["candidate-0","candidate-1"]);
-    assert!(detail(&case.close(note.clone())).contains("kept"), "requires incumbent disposition");
+    let out = case.start(
+        "design",
+        &["--runners", "opus", "--incumbent", "incumbent.md"],
+    );
+    assert!(
+        out.status.success(),
+        "incumbent is admitted: {}",
+        detail(&out)
+    );
+    let mut note = synthesis("candidate-0", &["candidate-0", "candidate-1"]);
+    assert!(
+        detail(&case.close(note.clone())).contains("kept"),
+        "requires incumbent disposition"
+    );
     note["incumbent"] = json!("kept");
     assert!(case.close(note.clone()).status.success());
-    assert!(case.close(note.clone()).status.success(), "same close is idempotent");
+    assert!(
+        case.close(note.clone()).status.success(),
+        "same close is idempotent"
+    );
     note["reason"] = json!("different result");
-    assert!(!case.close(note).status.success(), "already published decision is immutable");
-    assert_eq!(case.record().unwrap()["candidates"][0]["artifact"], "Current design");
+    assert!(
+        !case.close(note).status.success(),
+        "already published decision is immutable"
+    );
+    assert_eq!(
+        case.record().unwrap()["candidates"][0]["artifact"],
+        "Current design"
+    );
 }
