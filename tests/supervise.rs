@@ -1507,6 +1507,56 @@ fn successful_accept_schedules_review_for_returned_units() {
     );
 }
 
+#[cfg(windows)]
+#[test]
+fn supervised_selfcheck_and_review_use_confined_app_server() {
+    let f = PoolFixture::new(1, 1, "review");
+    let repo = f.writer("u0").path;
+    let outside = f.temp.path().join("outside-review.txt");
+    fs::write(&outside, "untouched").unwrap();
+    let exe = std::env::current_exe().unwrap();
+    let verify = format!(
+        "set \"AXIOM_SUPERVISOR_QUALITY={}\" && \"{}\" --exact record_supervisor_quality_fixture --quiet",
+        f.store.display(), exe.display(),
+    );
+    fs::write(f.store.join("u0.brief"), format!(
+        "GOAL build\nRISK trivial\nSCOPE u0.txt tests/seed.py\nVERIFY {verify}\nCONTRACT result must match\n  FAKE_MATRIX_STUB tests/seed.py u0.txt\nTEST_MATRIX seed | failure | tests/seed.py::test_seed_result | requires implementation | \"{}\" tests/seed.py\nCONTEXT\nFAKE_WRITE u0.txt\nFAKE_SELFCHECK {{\"status\":\"pass\",\"changed\":false,\"fixed\":0,\"findings\":[]}}\nFAKE_SELFCHECK_READ u0.txt\nFAKE_SELFCHECK_EXPECT_DENIED yes\nFAKE_SELFCHECK_WRITE {}\nFAKE_REVIEW {{\"verdict\":\"pass\",\"findings\":[]}}\n",
+        common::python(), outside.display(),
+    )).unwrap();
+    axiom::engine::policy::set(&f.store, "reviewer", "astra-max").unwrap();
+    assert!(repo.is_dir());
+    let (_, result) = f.run_until(|status| {
+        status["steps"]["u0"]["stage"] == "failed" ||
+            axiom::orch::events::read_events(&f.store, 0).unwrap().iter().any(|event|
+                event.kind == "supervisor_decision" && event.data["role"] == "reviewer"
+                    && event.data["status"] != "STARTED")
+    });
+    result.unwrap();
+    let events = axiom::orch::events::read_events(&f.store, 0).unwrap();
+    let evidence = axiom::orch::evidence(&f.store, "u0").unwrap();
+    assert!(evidence.iter().any(|row| row.kind == "selfcheck" && row.exit_code == 0),
+        "supervisor must record a real passing self-check: {events:?}");
+    assert!(evidence.iter().any(|row| row.kind == "review" && row.exit_code == 0),
+        "supervisor must record a real passing review: {events:?}");
+    assert_eq!(fs::read_to_string(outside).unwrap(), "untouched",
+        "the confined supervisor role must be denied an outside overwrite");
+}
+
+#[cfg(windows)]
+#[test]
+fn record_supervisor_quality_fixture() {
+    let Some(store) = std::env::var_os("AXIOM_SUPERVISOR_QUALITY").map(PathBuf::from) else { return };
+    let brief = axiom::orch::unit_brief(&store, "u0").unwrap();
+    let tree = axiom::orch::snapshot(&std::env::current_dir().unwrap(), &brief.scope);
+    assert!(!tree.is_empty());
+    for (kind, command) in [("types", "echo types"), ("lint", "axiom lint --code")] {
+        axiom::orch::append_evidence(&store, "u0", &axiom::orch::Evidence {
+            kind: kind.into(), command: command.into(), exit_code: 0,
+            commit: tree.clone(), ts: axiom::base::now_iso(),
+        }).unwrap();
+    }
+}
+
 #[test]
 fn killed_launcher_leaves_real_units_progressing() {
     use std::{io::Write, process::Stdio};

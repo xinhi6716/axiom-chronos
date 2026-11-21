@@ -170,6 +170,52 @@ fn run(host: &Host, name: &str) -> Res<i32> {
         thread::sleep(Duration::from_millis(200));
     }
 }
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+    use crate::workshop::permissions::Provider;
+
+    #[test]
+    fn workshop_role_refuses_to_start_when_sandbox_unavailable() {
+        const CHILD: &str = "AXIOM_WORKSHOP_SANDBOX_FIXTURE";
+        if let Some(home) = std::env::var_os(CHILD).map(std::path::PathBuf::from) {
+            super::super::compose::compose();
+            let _probe = crate::council::sandbox_guard::install_test_hook(Arc::new(|_, _| {
+                Err(Failure::new("sandbox_unavailable", "Workshop fixture disabled confinement"))
+            }));
+            let role = LazyBackend { codex: true, backend: Mutex::new(None) };
+            let result = role.call(&ModelCall {
+                provider: Provider::Codex,
+                model: "gpt-6-astra".into(),
+                prompt: "fixture packet".into(),
+                timeout_s: 15,
+                cwd: home.clone(),
+            }, &AtomicBool::new(false));
+            assert_eq!(result.err().map(|err| err.kind).as_deref(), Some("sandbox_unavailable"),
+                "Workshop must surface a sandbox refusal at its real CLI backend");
+            assert!(!home.join("fake-cli-ran").exists(), "Workshop must start no CLI after sandbox refusal");
+            return;
+        }
+        let home = tempfile::tempdir().unwrap();
+        let script = home.path().join("fake.py");
+        std::fs::write(&script, "import pathlib,sys\npathlib.Path(sys.argv[1]).touch()\n").unwrap();
+        crate::council::sandbox_guard::set_opt_out(home.path(), true).unwrap();
+        let args = serde_json::json!([std::env::var("AXIOM_TEST_PYTHON").unwrap(),
+            script, home.path().join("fake-cli-ran")]);
+        let test = std::thread::current();
+        let output = base::proc::cmd(std::env::current_exe().unwrap())
+            .args(["--exact", test.name().unwrap(), "--nocapture"])
+            .env(CHILD, home.path())
+            .env("AXIOM_HOME", home.path())
+            .env_remove("AXIOM_DATA_HOME")
+            .env("AXIOM_CODEX_CMD", args.to_string())
+            .output().unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success() && stdout.contains("1 passed"), "{stdout}{}",
+            String::from_utf8_lossy(&output.stderr));
+    }
+}
+
 pub(super) fn command(args: &[String]) -> i32 {
     let valid = match args {
         [action] => action == "list",
