@@ -574,14 +574,25 @@ fn claim_opens_attempt_and_dead_owner_reconciles_exactly_once() {
         Ok(orch::Begin::Reused) => panic!("a crashed attempt cannot stand in for completed work"),
         Err(error) => panic!("the dead claim must permit one new attempt: {error}"),
     };
-    assert_ne!(id, next, "retry must use a new fenced attempt identity");
+    let records = rows(&journal);
+    let opened: Vec<_> = records
+        .iter()
+        .filter(|row| row["kind"] == "open" && row["unit"] == "one")
+        .collect();
     assert_eq!(
-        rows(&journal)
-            .iter()
-            .filter(|row| row["kind"] == "open" && row["attempt_id"] == next)
-            .count(),
-        1,
+        opened.len(),
+        2,
         "retry must durably open exactly one new receipt"
+    );
+    assert_eq!(
+        opened[0]["attempt_id"], id,
+        "retry must preserve the crashed receipt's identity"
+    );
+    assert!(
+        opened[1]["attempt_id"]
+            .as_str()
+            .is_some_and(|receipt| receipt != id),
+        "retry must use a fresh accounting identity even when it resumes a checkpoint"
     );
     assert!(
         orch::abort_unit(&f.store, "one", &next),
