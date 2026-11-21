@@ -344,6 +344,7 @@ struct Calls {
     accepts: Vec<String>,
     releases: Vec<String>,
     settlements: Vec<(String, AttemptEnd)>,
+    failed_messages: Vec<Value>,
     usage: Vec<Usage>,
     briefs: Vec<String>,
     writers: Vec<(String, Instant)>,
@@ -543,7 +544,7 @@ impl Neighbours for PoolFixture {
         if self.fault == "no_ready" {
             return Ok(vec![]);
         }
-        if self.fault == "real_ready" {
+        if matches!(self.fault, "real_ready" | "reported_transport") {
             return axiom::orch::dag::ready_units(&self.store, free);
         }
         let calls = self.calls.lock().unwrap();
@@ -560,6 +561,9 @@ impl Neighbours for PoolFixture {
     }
     fn brief(&self, _: &Path, unit: &str) -> Res<String> {
         self.calls.lock().unwrap().briefs.push(unit.into());
+        if self.fault == "unreadable_brief" && unit == "u0" {
+            return Err(axiom::base::Failure::new("io", "fixture could not read brief"));
+        }
         Ok(fs::read_to_string(self.store.join(format!("{unit}.brief"))).unwrap())
     }
     fn check_brief(&self, _: &Path, _: &str, _: &str) -> Res<()> {
@@ -638,6 +642,9 @@ impl Neighbours for PoolFixture {
     }
     fn settle(&self, _: &Path, attempt: &str, end: AttemptEnd, usage: &Usage) -> Res<()> {
         let mut calls = self.calls.lock().unwrap();
+        if self.fault == "reported_transport" && end == AttemptEnd::Failed {
+            calls.failed_messages.push(supervise::status(&self.store)?["steps"]["u0"]["message"].clone());
+        }
         calls.settlements.push((attempt.into(), end));
         calls.usage.push(usage.clone());
         Ok(())
@@ -748,7 +755,7 @@ fn deterministic_worker_failure_is_not_retried_as_verify_failure() {
 
 #[test]
 fn reported_transport_failure_retries_with_a_new_lease() {
-    let f = PoolFixture::new(1, 1, "real_ready");
+    let f = PoolFixture::new(1, 1, "reported_transport");
     f.respond_to_first_implementation_rpc(json!({
         "completed_error":{"message":"fixture disconnected transport","codexErrorInfo":"transport"}
     }));
@@ -757,6 +764,9 @@ fn reported_transport_failure_retries_with_a_new_lease() {
     assert_eq!(last["steps"]["u0"]["stage"], "done", "a known transport failure must retry: {last}");
     assert_eq!(last["steps"]["u0"]["lease"]["fence"], 2);
     assert!(pending_adjudications(&f).is_empty());
+    let calls = f.calls.lock().unwrap();
+    assert_eq!(calls.failed_messages, [json!("fixture disconnected transport")],
+        "settlement must retain the transport cause when VERIFY was never run");
 }
 
 fn pending_adjudications(f: &PoolFixture) -> Vec<axiom::orch::events::Event> {
@@ -825,6 +835,41 @@ fn rejected_brief_requires_adjudication_before_any_rpc() {
     let f = PoolFixture::new(1, 1, "reject_brief");
     assert_deterministic_failure(&f, "invalid_brief", 0, 1);
     assert_eq!(f.calls.lock().unwrap().releases, ["u0"]);
+}
+
+#[test]
+fn a_brief_read_failure_escalates_without_stopping_other_ready_units() {
+    let f = PoolFixture::new(2, 1, "unreadable_brief");
+    let (last, result) = f.run_until(|s| {
+        s["steps"]["u1"]["stage"] == "done" && !pending_adjudications(&f).is_empty()
+    });
+    assert!(result.is_ok() && last["steps"]["u1"]["stage"] == "done",
+        "a failed brief read must leave the unrelated ready unit able to complete: {result:?} {last}");
+    let pending = pending_adjudications(&f);
+    let lease = &last["steps"]["u0"]["lease"];
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].data["attempt"], lease["attempt_id"]);
+    assert_eq!(pending[0].data["fence"], lease["fence"]);
+    assert_eq!(lease["fence"], 1);
+    let calls = f.calls.lock().unwrap();
+    assert_eq!(calls.accepts, ["u1"]);
+    assert_eq!(calls.writers.len(), 1);
+}
+
+#[test]
+fn legacy_failed_entry_escalates_when_no_retry_reason_was_recorded() {
+    let f = PoolFixture::new(1, 1, "real_ready");
+    f.expired("failed");
+    let (last, result) = f.run_until(|s| {
+        s["steps"]["u0"]["lease"]["fence"] == 2 || !pending_adjudications(&f).is_empty()
+    });
+    result.unwrap();
+    let pending = pending_adjudications(&f);
+    assert_eq!(pending.len(), 1, "an unclassified failure from a previous run must fail closed: {last}");
+    assert_eq!(pending[0].data["attempt"], "original");
+    assert_eq!(pending[0].data["fence"], 1);
+    assert_eq!(last["steps"]["u0"]["lease"]["attempt_id"], "original");
+    assert!(f.calls.lock().unwrap().starts.is_empty());
 }
 
 #[test]
