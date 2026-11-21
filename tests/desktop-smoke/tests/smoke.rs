@@ -69,33 +69,51 @@ fn research_rail_opens_and_tracks_the_page(cx: &mut TestAppContext) {
 fn mini_capture_requires_placement(cx: &mut TestAppContext) {
     use axiom::desktop::{
         settings::WindowMode,
-        targets::{self, CaptureState},
+        targets::{self, CaptureState, Opening, Unregistered},
     };
+    let state = cx.new(|_| demo::state());
+    let shell_state = state.clone();
     let (window, shell) = cx.update(|cx| {
         gpui_kit::init(cx);
         theme::apply(ThemeMode::Dark, None, cx);
         i18n::set(i18n::Lang::En, cx);
         cx.set_global(Store::open(true).expect("open temporary settings"));
-        let state = cx.new(|_| demo::state());
         gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-            cx.new(|cx| Shell::new(state, true, window, cx))
+            cx.new(|cx| Shell::new(shell_state, true, window, cx))
         })
         .expect("open the headless shell")
     });
     let target = targets::find("mini").expect("Mini target is registered");
-    let opened = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let mut dispatch_probe = targets::find("storage").expect("Storage target is registered");
+    dispatch_probe.opening = Opening::Window("mini");
+    let open = |cx: &mut TestAppContext, target: &targets::Target| {
         cx.update_window(window, |_, window, cx| {
             shell.update(cx, |shell, cx| {
-                shell.open_target(&target, CaptureState::Live, window, cx)
+                shell.open_target(target, CaptureState::Live, window, cx)
             })
-        })
-    }));
-    assert!(
-        matches!(opened, Ok(Ok(Err(_)))),
+        }).expect("invoke capture from the live shell")
+    };
+    assert_eq!(
+        open(cx, &target),
+        Err(Unregistered { target: "mini".into(), state: CaptureState::Live }),
         "Mini capture refuses missing placement before opening a window",
+    );
+    let _ = open(cx, &dispatch_probe);
+    assert_eq!(
+        state.read_with(cx, |state, _| state.ux.page.clone()),
+        None,
+        "missing Mini placement prevents dispatch to the target opener",
     );
     assert_eq!(cx.windows().len(), 1, "Mini capture leaves only the original window");
     cx.update(|cx| assert_eq!(Store::current(cx).mode, WindowMode::Full));
+
+    cx.update(|cx| targets::place::install(targets::place::Place::Offscreen, cx));
+    let _ = open(cx, &dispatch_probe);
+    assert_eq!(
+        state.read_with(cx, |state, _| state.ux.page.clone()),
+        Some(Page::Storage),
+        "installed Mini placement allows dispatch to the target opener",
+    );
 }
 
 #[gpui_kit::test]
