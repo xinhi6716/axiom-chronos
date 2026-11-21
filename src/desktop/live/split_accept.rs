@@ -1,5 +1,6 @@
 use super::*;
 use crate::desktop;
+use gpui_kit::AppContext;
 use std::fs;
 
 fn rust_files(root: &Path) -> Vec<PathBuf> {
@@ -84,6 +85,11 @@ fn connect_service_uses_the_installed_background() {
             background.detached(),
             ["connected-wish"],
             "connect_service preserves the background selected by wiring"
+        );
+        assert_eq!(
+            state.backend.as_ref().unwrap().quit_service(true).unwrap_err().kind,
+            "unsupported",
+            "the backend routes quit through the same installed background"
         );
         assert!(desktop::shell::service_backed(state));
     });
