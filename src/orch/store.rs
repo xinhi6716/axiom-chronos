@@ -451,6 +451,7 @@ pub(crate) fn save_unit_state(store: &Path, unit: &str, state: &str) -> Res<()> 
     save_units(store, &rows)
 }
 mod changes;
+pub(crate) use changes::fix_rounds_exhausted;
 pub use changes::append_inbox;
 pub(crate) use changes::push as push_inbox_locked;
 use changes::{fix_readiness_scan, plan_fix, push, supersede, FixPlan};

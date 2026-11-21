@@ -169,6 +169,10 @@ impl RouteInputs {
     }
 }
 
+pub(crate) fn fix_rounds_exhausted(store: &Path, unit: &str) -> Res<bool> {
+    Ok(RouteInputs::read(store, unit, &read_units(store)?)?.round >= 2)
+}
+
 pub(super) fn plan_fix(
     store: &Path,
     mut rows: Vec<Unit>,

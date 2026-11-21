@@ -429,15 +429,16 @@ pub fn dispatch(b: &Bridge, n: &str, a: &Value) -> Res<Value> {
             if let Some(v) = dual_result {
                 result["dual_core"] = v;
             }
-            if r.exit_code != 0
-                && r.stderr.lines().any(|line| line.starts_with("error: fix_rounds:"))
-            {
-                if let (Some(cwd), Some(unit)) = (
-                    cwd,
-                    args.iter()
-                        .position(|x| x == "--fixes")
-                        .and_then(|i| args.get(i + 1)),
-                ) {
+            let fix_unit = args.iter()
+                .position(|x| x == "--fixes")
+                .and_then(|i| args.get(i + 1));
+            if let (Some(cwd), Some(unit)) = (cwd, fix_unit) {
+                let exhausted = r.exit_code != 0 && (
+                    r.stderr.lines().any(|line| line.starts_with("error: fix_rounds:"))
+                    || (r.stderr.starts_with("error: rebrief:")
+                        && policy::load(&path)?.adjudicator.enabled
+                        && orch::store::fix_rounds_exhausted(&path, unit)?));
+                if exhausted {
                     if let Some(v) = dual(
                         b,
                         &path,

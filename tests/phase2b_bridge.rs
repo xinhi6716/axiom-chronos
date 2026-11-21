@@ -692,6 +692,15 @@ fn tool_fix_rounds_failure_is_adjudicated_and_applied() {
         )
         .unwrap();
     }
+    let repo = f._temp.path().join("repo");
+    let tree = orch::snapshot(&repo, &["evidence.txt".into()]);
+    for (kind, command) in [("run", "gpt-6-sol"), ("verify", "test")] {
+        orch::append_evidence(&f.store, "u2", &orch::Evidence {
+            kind: kind.into(), command: command.into(), exit_code: 0,
+            commit: tree.clone(), ts: "2025-01-01".into(),
+        }).unwrap();
+    }
+    proof_fixture::proof_for_verify(&f.store, "u2", &proof_fixture::git_head(&repo));
     orch::append_evidence(
         &f.store,
         "u2",
@@ -699,19 +708,27 @@ fn tool_fix_rounds_failure_is_adjudicated_and_applied() {
             kind: "review".into(),
             command: "chronos:reviewer".into(),
             exit_code: 1,
-            commit: "tree".into(),
+            commit: tree.clone(),
             ts: "2025-01-01".into(),
         },
     )
     .unwrap();
-    fs::write(f.store.join("reports/u2.verdict.json"), json!({"unit":"u2","tree":"tree","verdict":"fail","findings":[{"severity":"major","check":"contract","evidence":"evidence.txt"}]}).to_string()).unwrap();
+    fs::write(f.store.join("reports/u2.verdict.json"), json!({"unit":"u2","tree":tree,"verdict":"fail","findings":[{"severity":"major","check":"contract","evidence":"evidence.txt"}]}).to_string()).unwrap();
     fs::write(f._temp.path().join("codex.json"), json!([
         {"match":"AXIOM-ENGINE verifier","reply":{"findings":[{"finding":1,"status":"confirmed","reason":"still present"}]}},
         {"match":"AXIOM-ENGINE adjudicator fix_rounds","reply":{"decision":"waive","reason":"bounded risk","evidence":["E1"]}}
     ]).to_string()).unwrap();
     axiom::engine::policy::set(&f.store, "adjudicator", "on").unwrap();
-    let result = f.invoke("orch", json!({"project":"demo","args":["unit","add","u3","--track","m","--brief",brief,"--fixes","u2"]}));
+    let request = || f.invoke("orch", json!({"project":"demo","args":["unit","add","u3","--track","m","--brief",brief,"--fixes","u2"]}));
+    let pending = request();
+    assert!(pending["stderr"].as_str().unwrap().starts_with("error: premise_check:"), "{pending}");
+    assert!(orch::waivers(&orch::evidence(&f.store, "u2").unwrap()).is_empty());
+    orch::brief_gate::pre_review_lint(&f.store, "u2", &repo).unwrap();
+    let receipt = orch::premise::record(&f.store, "u2", "The candidate contains the recorded evidence.", "git hash-object evidence.txt").unwrap();
+    assert_eq!(receipt["engine_run"], true);
+    let result = request();
     assert_eq!(result["status"], "failed", "{result}");
+    assert!(result["stderr"].as_str().unwrap().starts_with("error: rebrief:"), "{result}");
     assert_eq!(result["adjudication"]["decision"], "waive", "{result}");
     assert!(orch::waivers(&orch::evidence(&f.store, "u2").unwrap())
         .iter()
