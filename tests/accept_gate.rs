@@ -226,6 +226,37 @@ fn integration_gate_refuses_windows_only_and_red_linux() {
 }
 
 #[test]
+fn review_round_requires_an_independent_verdict_for_the_merge_candidate() {
+    let work = tempfile::tempdir().unwrap();
+    let store = tempfile::tempdir().unwrap();
+    let tree = repo(work.path());
+    record_full_rows(
+        store.path(),
+        &[full_row(&tree, "windows", 0), full_row(&tree, "linux", 0)],
+    );
+    let gate = || validation::integration_gate(store.path(), work.path(), &tree);
+    let verdict = store.path().join("evidence/candidate-verdict.json");
+    let write = |tree: &str, reviewer: &str| {
+        fs::write(
+            &verdict,
+            json!({"tree": tree, "verdict": "pass", "reviewer": reviewer, "worker": "gpt-worker"})
+                .to_string(),
+        )
+        .unwrap();
+    };
+    assert!(
+        gate().is_err_and(|e| e.message.contains("candidate verdict")),
+        "both suite passes without a candidate verdict must refuse merge"
+    );
+    write("tree:old", "claude-review");
+    assert!(gate().is_err(), "an older verdict must refuse merge");
+    write(&tree, "gpt-review");
+    assert!(gate().is_err(), "a same-family verdict must refuse merge");
+    write(&tree, "claude-review");
+    assert!(gate().is_ok(), "an independent verdict on this exact tree permits merge");
+}
+
+#[test]
 fn integration_gate_refuses_pass_on_different_tree() {
     let work = tempfile::tempdir().unwrap();
     let store = tempfile::tempdir().unwrap();
@@ -1632,6 +1663,67 @@ fn fulltest_fixture(work: &Path, store: &Path) {
     fs::write(store.join("modules.md"), format!("FULL TEST {FULL_CT}\n")).unwrap();
 }
 
+#[test]
+fn review_round_fulltest_setup_failure_revokes_an_earlier_pass() {
+    let work = tempfile::tempdir().unwrap();
+    let store = tempfile::tempdir().unwrap();
+    fulltest_fixture(work.path(), store.path());
+    let tree = orch::snapshot(work.path(), &[".".into()]);
+    let platform = std::env::consts::OS;
+    record_full_rows(store.path(), &[full_row(&tree, platform, 0)]);
+    fs::write(store.path().join("scratch"), "cannot create a scratch home here").unwrap();
+    let outcome = validation::fulltest(store.path(), work.path(), Some(platform));
+    let log = fs::read_to_string(store.path().join("evidence/full.jsonl")).unwrap();
+    let row: Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
+    assert!(
+        outcome.is_err_and(|error| error.kind == "io")
+            && log.lines().count() == 2
+            && row["tree"] == tree
+            && row["platform"] == platform
+            && row["status"] == "missing"
+            && row["exit"].is_null()
+            && row["cause"] == "io",
+        "local setup failure must replace an earlier platform pass with missing evidence: {log}"
+    );
+}
+
+#[test]
+fn review_round_fulltest_retries_infra_once_on_the_same_tree() {
+    let work = tempfile::tempdir().unwrap();
+    let store = tempfile::tempdir().unwrap();
+    fulltest_fixture(work.path(), store.path());
+    let tree = orch::snapshot(work.path(), &[".".into()]);
+    let attempts = std::cell::Cell::new(0);
+    let result = validation::fulltest_with_linux_runner(
+        store.path(),
+        work.path(),
+        Some("linux"),
+        &|_, command, _| {
+            if command == "cargo build --locked --offline" {
+                attempts.set(attempts.get() + 1);
+                return Ok(axiom::base::proc::ShellRun {
+                    exit_code: 1,
+                    output: "internal compiler error".into(),
+                    timed_out: false,
+                });
+            }
+            Ok(linux_output())
+        },
+    );
+    let rows: Vec<Value> = fs::read_to_string(store.path().join("evidence/full.jsonl"))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert!(
+        result.is_err() && attempts.get() == 2 && rows.len() == 2
+            && rows.iter().all(|row| row["tree"] == tree && row["platform"] == "linux")
+            && rows[0]["class"] == "infra"
+            && rows[1]["class"] == "real" && rows[1]["status"] == "fail",
+        "FULL TEST must record one same-tree retry and classify the repeated failure as real: {rows:?}"
+    );
+}
+
 fn linux_output() -> axiom::base::proc::ShellRun {
     axiom::base::proc::ShellRun {
         exit_code: 0,
@@ -1797,6 +1889,137 @@ fn unit_with_run(store: &Path, scope: &str, command: &str, base: &str) {
         },
     )
     .unwrap();
+}
+
+#[test]
+fn review_round_verify_refuses_an_unavailable_git_tree() {
+    let root = tempfile::tempdir().unwrap();
+    let store = report_store(root.path());
+    let work = root.path().join("not-a-git-worktree");
+    fs::create_dir(&work).unwrap();
+    fs::write(work.join("candidate.txt"), "outside Git").unwrap();
+    unit_with_run(&store, "candidate.txt", "echo verify-ran", "tree:base");
+    let outcome = orch::record_verify(&store, "u", &work);
+    assert!(
+        outcome.as_ref().is_err_and(|error| error.message.contains("snapshot candidate tree"))
+            && !store.join("reports/u.verify.txt").exists()
+            && orch::evidence(&store, "u").unwrap().iter().all(|row| row.kind != "verify"),
+        "VERIFY must refuse Git snapshot failure before writing evidence: {:?}",
+        outcome.as_ref().map(|run| (run.exit_code, &run.output))
+    );
+}
+
+fn wait_for_accept_marker(path: &Path) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    while !path.is_file() {
+        assert!(std::time::Instant::now() < deadline, "ACCEPT fixture did not reach {path:?}");
+        std::thread::sleep(Duration::from_millis(15));
+    }
+}
+
+#[test]
+fn review_round_accept_checks_the_tree_after_waiting_for_publication() {
+    let root = tempfile::tempdir().unwrap();
+    let work = root.path().join("repo");
+    fs::create_dir(&work).unwrap();
+    let tree = repo(&work);
+    let store = report_store(root.path());
+    unit_with_run(&store, "candidate.txt", "echo ok", &tree);
+    let python = common::python().replace('\\', "/");
+    fs::write(work.join(".gitattributes"), "candidate.txt filter=accept-fence\n").unwrap();
+    let config = axiom::base::proc::cmd("git")
+        .current_dir(&work)
+        .args(["config", "filter.accept-fence.clean", &format!("\"{python}\" filter.py")])
+        .output()
+        .unwrap();
+    assert!(config.status.success(), "fixture config: {:?}", config);
+    fs::write(
+        work.join("filter.py"),
+        "from pathlib import Path\nimport sys\ncontent = sys.stdin.buffer.read()\nif Path('release').exists():\n    Path('snapshotted').touch()\nsys.stdout.buffer.write(content)\n",
+    )
+    .unwrap();
+    fs::write(
+        work.join("accept.py"),
+        "from pathlib import Path\nimport time\nPath('running').touch()\nend = time.monotonic() + 15\nwhile not Path('release').exists():\n    assert time.monotonic() < end\n    time.sleep(.015)\n",
+    )
+    .unwrap();
+    fs::write(
+        store.join("modules.md"),
+        format!("## m\nPURPOSE p\nPATHS candidate.txt\nDEPENDS none\nCONTRACT c\nACCEPT t `\x22{python}\x22 accept.py`\n"),
+    )
+    .unwrap();
+    std::thread::scope(|scope| {
+        let publisher = scope.spawn(|| orch::record_accept(&store, "m", &work));
+        wait_for_accept_marker(&work.join("running"));
+        let lock = orch::lock_store(&store).unwrap();
+        fs::write(work.join("release"), "").unwrap();
+        wait_for_accept_marker(&work.join("snapshotted"));
+        fs::write(work.join("candidate.txt"), "edited during publication wait").unwrap();
+        drop(lock);
+        let result = publisher.join().unwrap();
+        assert!(
+            result.as_ref().is_err_and(|error| error.kind == "validation_key_stale")
+                && !store.join("reports/m.accept.txt").exists()
+                && orch::evidence(&store, "u").unwrap().iter().all(|row| row.kind != "accept"),
+            "ACCEPT must refuse a changed candidate after the publication wait without writing evidence: {:?}",
+            result.as_ref().map(|run| (run.exit_code, &run.output))
+        );
+    });
+}
+
+fn cli_accept_failure(stale: bool) -> (String, i32, Vec<Value>) {
+    let root = tempfile::tempdir().unwrap();
+    let work = root.path().join("repo");
+    fs::create_dir(&work).unwrap();
+    repo(&work);
+    let store = report_store(root.path());
+    fs::write(store.join("units.tsv"), "id\ttrack\tstate\tbranch\tpr\tsha\tbrief\n").unwrap();
+    let python = common::python().replace('\\', "/");
+    fs::write(
+        work.join("accept.py"),
+        "from pathlib import Path\nimport sys\nif Path('stale').exists():\n    print('  --> other/file.rs:8:1')\nelse:\n    print('internal compiler error')\nsys.exit(1)\n",
+    )
+    .unwrap();
+    fs::write(
+        store.join("modules.md"),
+        format!("## m\nPURPOSE p\nPATHS candidate.txt\nDEPENDS none\nCONTRACT c\nACCEPT t `\x22{python}\x22 accept.py`\n"),
+    )
+    .unwrap();
+    if stale {
+        fs::write(work.join("stale"), "").unwrap();
+    }
+    let result = orch::run(
+        &store,
+        &["accept".into(), "m".into(), "--repo".into(), work.to_string_lossy().into_owned()],
+        false,
+        false,
+    );
+    let rows: Vec<Value> = fs::read_to_string(store.join("evidence/accept.jsonl"))
+        .unwrap_or_default()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    (format!("{} {}", result.stderr, result.stdout), result.exit_code, rows)
+}
+
+#[test]
+fn review_round_cli_accept_records_infra_retry() {
+    let (output, exit, rows) = cli_accept_failure(false);
+    assert!(
+        exit != 0 && rows.len() == 2
+            && rows[0]["key"] == rows[1]["key"]
+            && rows[0]["result"] == "infra" && rows[1]["result"] == "fail",
+        "CLI ACCEPT must record exactly one same-key retry for a non-timeout infra failure: {rows:?}, {output}",
+    );
+}
+
+#[test]
+fn review_round_cli_accept_reports_stale_base() {
+    let (output, exit, _) = cli_accept_failure(true);
+    assert!(
+        exit != 0 && output.contains("stale_base"),
+        "CLI ACCEPT outside module PATHS must request a rebase: {output}",
+    );
 }
 
 #[test]
