@@ -317,7 +317,7 @@ sys.stdin.readline()
 print(json.dumps({'type':'result','subtype':'success','result':'finished'}))
 "#,
     )
-    .args(["resume", session, "continue the new wish"])
+    .args(["wish", "--resume", session, "continue the new wish"])
     .output()
     .unwrap();
     assert!(

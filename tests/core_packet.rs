@@ -363,9 +363,10 @@ fn packet_rechecks_durable_review_when_unit_write_was_interrupted() {
     git(&["add", "api/item"]);
     git(&["-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-qm", "verified"]);
     fs::write(store.join("modules.md"), "## api\nPURPOSE api\nPATHS api/\nDEPENDS none\nCONTRACT api\nACCEPT test `check`\n\n## client\nPURPOSE client\nPATHS ui/\nDEPENDS api\nCONTRACT ui\nACCEPT test `check`\n").unwrap();
-    fs::write(store.join("units.tsv"), "id\ttrack\tstate\tbranch\tpr\tsha\tbrief\na\tapi\tbuilt\t\t\t\tbriefs/a.md\nc\tclient\tpending\t\t\t\t\n").unwrap();
     fs::create_dir(store.join("briefs")).unwrap();
-    fs::write(store.join("briefs/a.md"), "GOAL fix api\nSCOPE api/\nVERIFY check\n").unwrap();
+    let brief = store.join("briefs/a.md");
+    fs::write(&brief, "GOAL fix api\nSCOPE api/\nVERIFY check\n").unwrap();
+    fs::write(store.join("units.tsv"), format!("id\ttrack\tstate\tbranch\tpr\tsha\tbrief\na\tapi\tbuilt\t\t\t\t{}\nc\tclient\tpending\t\t\t\t\n", brief.display())).unwrap();
     assert_eq!(orch::unit_brief(&store, "a").unwrap().scope, ["api/"]);
     let tree = orch::snapshot(&repo, &["api/".into()]);
     assert!(!tree.is_empty());
