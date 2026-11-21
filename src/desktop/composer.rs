@@ -40,8 +40,13 @@ pub(super) use inputs::{
 
 const T: Table = &[
     ("Fix the Codex parallel limit in Settings.", "請到設定修正 Codex 並行上限。"),
+    ("{} rounds per phase · Every member is metered", "每階段 {} 輪 · 每位成員皆計量"),
+    ("Rounds must be positive whole numbers.", "輪數必須是大於 0 的整數。"),
+    #[cfg(test)]
     ("Fable ${} · Astra {} · Argon {} tokens · {} rounds/phase", "Fable ${} · Astra {} · Argon {} tokens · 每階段 {} 輪"),
+    #[cfg(test)]
     ("Change budgets in Settings", "到設定調整預算"),
+    #[cfg(test)]
     ("Fix advanced research budgets in Settings.", "請到設定修正進階研究預算。"),
     ("Choose folder…", "選擇資料夾…"),
     ("Choose the project folder", "選擇專案資料夾"),
@@ -79,8 +84,8 @@ const T: Table = &[
     ("Not connected to a session, so this wish cannot start.", "目前沒有連上工作階段，無法開始這個願望。"),
     ("Advanced research", "高級研究"),
     (
-        "Astra and Fable discuss the plan, then Argon reviews once. Objections get a reply before the core rules.",
-        "Astra 與 Fable 討論計畫，Argon 接著審查一次；有異議先答辯，再由核心裁決。",
+        "Astra and Fable discuss the plan. Argon reviews in every round. Objections get a reply before the core rules.",
+        "Astra 與 Fable 討論計畫。Argon 每輪都會審查。有異議時先答辯，再由核心裁決。",
     ),
     ("agy is not installed, so the council will run with fewer members: without Argon.", "沒有安裝 agy，議會會少一位成員：沒有 Argon。"),
     ("claude is not installed, so the council will run with fewer members: without Fable.", "沒有安裝 claude，議會會少一位成員：沒有 Fable。"),
@@ -149,7 +154,6 @@ pub struct Composer {
     probe: Option<Task<()>>,
     creative: bool,
     research: Activation,
-    preserve_for_settings: bool,
     /// Which council members this machine can run; `None` until the background look finishes.
     members: Option<Members>,
     members_probe: Option<Task<()>>,
@@ -222,7 +226,6 @@ impl Composer {
             probe: None,
             creative: false,
             research: Activation::default(),
-            preserve_for_settings:false,
             members: None,
             members_probe: None,
             advanced: false,
@@ -260,7 +263,6 @@ impl Composer {
     fn reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Every new wish starts with the council off; it is never carried over or remembered.
         self.research = Activation::default();
-        if std::mem::take(&mut self.preserve_for_settings) { self.look_for_members(cx); return; }
         self.creative = false;
         self.look_for_members(cx);
         self.advanced = false;
@@ -496,10 +498,24 @@ impl Composer {
         .detach();
     }
 
-    fn verdict(&self, cx: &App) -> Result<Ready, Blocked> {
-        if Store::current(cx).codex_limit().is_err() { return Err(Blocked::BadCodexLimit); }
-        if self.research.is_on() && Store::current(cx).council_budgets.validate().is_err() { return Err(Blocked::BadBudgets); }
+    fn research_rounds(cx: &App) -> Result<u64, &'static str> {
+        Store::current(cx)
+            .council_budgets
+            .rounds
+            .parse::<std::num::NonZeroU64>()
+            .map(std::num::NonZeroU64::get)
+            .map_err(|_| "Rounds must be positive whole numbers.")
+    }
+
+    fn verdict(&self, cx: &App) -> Result<Ready, &'static str> {
+        if Store::current(cx).codex_limit().is_err() {
+            return Err(Blocked::BadCodexLimit.reason());
+        }
+        if self.research.is_on() {
+            Self::research_rounds(cx)?;
+        }
         validate(self.folder.is_some(), &self.check, &self.wish.read(cx).value(), &self.turns.read(cx).value())
+            .map_err(Blocked::reason)
     }
 
     fn start(&mut self, cx: &mut Context<Self>) {
@@ -510,9 +526,15 @@ impl Composer {
             cx.notify();
             return;
         }
-        let budgets=Store::current(cx).council_budgets.validate().unwrap_or_default();
-        let mut request = request(cwd, ready, self.creative, &self.research, budgets);
-        request.codex_max_parallel = Store::current(cx).codex_limit().ok();
+        let request = WishRequest {
+            cwd,
+            wish: ready.wish,
+            creative: self.creative,
+            max_turns: ready.max_turns,
+            advanced_research: self.research.is_on(),
+            council_budgets: None,
+            codex_max_parallel: Store::current(cx).codex_limit().ok(),
+        };
         self.state.update(cx, |s, cx| {
             s.set_view(Screen::Run, cx);
             s.start_wish(request, cx);

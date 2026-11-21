@@ -13,7 +13,14 @@ impl Composer {
             })
             .entrance(motion::DIALOG_ENTRANCE)
             .title(tr(cx, T, "New wish"))
-            .child(motion::settle_in("composer-form", self.form(cx)))
+            .child(motion::settle_in(
+                "composer-form",
+                div()
+                    .id("dialog.composer.form")
+                    .p_1()
+                    .child(self.form(cx))
+                    .test_support(),
+            ))
             .footer(self.footer(cx))
     }
 
@@ -23,7 +30,9 @@ impl Composer {
 
     fn form(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         v_flex()
+            .id("composer.form")
             .w_full()
+            .p_1()
             .gap_4()
             .capture_action(cx.listener(|this, action: &Enter, window, cx| {
                 if action.secondary {
@@ -78,6 +87,7 @@ impl Composer {
             .child(self.creative_row(cx))
             .child(self.research_card(cx))
             .child(self.advanced_section(cx))
+            .test_support()
     }
 
     fn folder_section(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -415,11 +425,14 @@ impl Composer {
     fn research_card(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = cx.tokens();
         let look = self.research.look(motion::now(cx), self.state.read(cx).reduce_motion);
-        let budgets=super::super::settings::Store::current(cx).council_budgets.validate();
-        let summary=match budgets {
-            Ok(b)=>fill(tr(cx,T,"Fable ${} · Astra {} · Argon {} tokens · {} rounds/phase"),&[&format!("{:.2}",b.fable_cap_usd),&crate::council::budgets::tokens(b.astra_token_cap),&crate::council::budgets::tokens(b.argon_token_cap),&b.rounds.to_string()]),
-            Err(_)=>tr(cx,T,"Fix advanced research budgets in Settings.").to_owned(),
-        };
+        let summary = self.research.is_on().then(|| match Self::research_rounds(cx) {
+            Ok(rounds) => fill(
+                tr(cx, T, "{} rounds per phase · Every member is metered"),
+                &[&rounds.to_string()],
+            ),
+            Err(reason) => tr(cx, T, reason).to_owned(),
+        });
+        let review = tr(cx, T, "Astra and Fable discuss the plan. Argon reviews in every round. Objections get a reply before the core rules.");
         let shortfall = self.members.and_then(Members::shortfall).map(|text| tr(cx, T, text));
         div()
             .id("composer-research")
@@ -445,18 +458,17 @@ impl Composer {
                             .min_w_0()
                             .gap_1()
                             .child(div().text_size(theme::font(theme::density(cx), TypeSize::Body)).font_weight(FontWeight::MEDIUM).child(tr(cx, T, "Advanced research")))
-                            .child(div().text_size(theme::font(theme::density(cx), TypeSize::Caption)).text_color(t.muted).child(tr(
-                                cx,
-                                T,
-                                "Astra and Fable discuss the plan, then Argon reviews once. Objections get a reply before the core rules.",
-                            )))
-                            .when(self.research.is_on(),|this|this
-                                .child(div().id("composer-budget-summary").text_size(theme::font(theme::density(cx),TypeSize::Caption)).text_color(t.muted).child(summary.clone().test_text(summary)).test_support())
-                                .child(Button::new("composer-budget-settings").ghost().small().label(tr(cx,T,"Change budgets in Settings")).tooltip(tr(cx,T,"Change budgets in Settings"))
-                                    .on_click(cx.listener(|this,_,_,cx| {
-                                        this.preserve_for_settings=true;
-                                        this.state.update(cx,|state,cx| {state.composing=false;state.set_view(Screen::Doctor,cx);});
-                                    }))))
+                            .child(div()
+                                .text_size(theme::font(theme::density(cx), TypeSize::Caption))
+                                .text_color(t.muted)
+                                .child(review.test_text(review)))
+                            .children(summary.map(|summary| {
+                                div().id("composer-research-summary")
+                                    .text_size(theme::font(theme::density(cx), TypeSize::Caption))
+                                    .text_color(t.muted)
+                                    .child(summary.clone().test_text(summary))
+                                    .test_support()
+                            }))
                             .children(shortfall.map(|text| {
                                 h_flex()
                                     .gap_1p5()
@@ -533,7 +545,7 @@ impl Composer {
                 .text_size(theme::font(theme::density(cx), TypeSize::Caption))
                 .text_color(t.muted)
                 .child(Icon::new(IconName::Info).size(px(ICON_MEDIUM)))
-                .child(tr(cx, T, blocked.reason()))
+                .child(tr(cx, T, blocked))
                 .into_any_element()
         } else {
             h_flex()
@@ -552,18 +564,26 @@ impl Composer {
                 h_flex()
                     .gap_2()
                     .child(
-                        Button::new("composer-cancel")
-                            .label(tr(cx, T, "Cancel"))
-                            .tooltip(tr(cx, T, "Cancel"))
-                            .on_click(cx.listener(|this, _, window, cx| this.cancel(window, cx))),
+                        div().id("action:composer.cancel").child(
+                            div().id("action:dialog.composer.cancel").child(
+                                Button::new("composer-cancel")
+                                    .label(tr(cx, T, "Cancel"))
+                                    .tooltip(tr(cx, T, "Cancel"))
+                                    .on_click(cx.listener(|this, _, window, cx| this.cancel(window, cx))),
+                            ).test_support(),
+                        ).test_support(),
                     )
                     .child(
-                        Button::new("composer-start")
-                            .map(|b| theme::gold_leaf(b, &cx.tokens()))
-                            .label(tr(cx, T, "Start"))
-                            .tooltip(tr(cx, T, "Start"))
-                            .disabled(blocked.is_some())
-                            .on_click(cx.listener(|this, _, _, cx| this.start(cx))),
+                        div().id("action:composer.start").child(
+                            div().id("action:dialog.composer.start").child(
+                                Button::new("composer-start")
+                                    .map(|b| theme::gold_leaf(b, &cx.tokens()))
+                                    .label(tr(cx, T, "Start"))
+                                    .tooltip(tr(cx, T, "Start"))
+                                    .disabled(blocked.is_some())
+                                    .on_click(cx.listener(|this, _, _, cx| this.start(cx))),
+                            ).test_support(),
+                        ).test_support(),
                     ),
             )
     }
