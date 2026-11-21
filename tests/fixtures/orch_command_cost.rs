@@ -1,5 +1,7 @@
 use axiom::base;
 
+#[path = "../common/mod.rs"]
+mod common;
 #[path = "../../src/orch/lifecycle/core/command_cost_fixture.rs"]
 mod command_cost_fixture;
 
@@ -24,7 +26,7 @@ pub fn p95_on_150_units(accept_only: bool) {
                 continue;
             }
             let mut cli = Command::new(env!("CARGO_BIN_EXE_axiom"));
-            crate::common::set_home(&mut cli, &home).current_dir(&fixture.repo)
+            common::set_home(&mut cli, &home).current_dir(&fixture.repo)
                 .env_remove("ORCH_STORE").args(["orch", "--store"]).arg(&fixture.store).arg("--json").args(&args);
             let start = Instant::now();
             let out = cli.output().unwrap();
