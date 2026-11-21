@@ -29,7 +29,14 @@ pub struct CleanupPlan {
     pub id: String,
     pub version: u64,
     pub items: Vec<StorageItem>,
-    pub bytes: u64,
+    pub bytes: CleanupBytes,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CleanupBytes {
+    Exact(u64),
+    Incomplete { measured: Option<u64> },
+    Overflow,
 }
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CleanupProgress {
@@ -138,7 +145,7 @@ impl StorageService for FakeStorage {
         let plan = CleanupPlan {
             id: format!("plan-{}", s.next),
             version: s.revision,
-            bytes: items.iter().filter(|i| i.measured).map(|i| i.bytes).sum(),
+            bytes: CleanupBytes::Exact(items.iter().filter(|i| i.measured).map(|i| i.bytes).sum()),
             items,
         };
         s.plans.insert(plan.id.clone(), plan.clone());

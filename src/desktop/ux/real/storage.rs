@@ -5,7 +5,7 @@ use crate::{
     desktop::{
         data::io,
         ux::seams::{
-            CleanupPlan, CleanupProgress, DiskSpace, StorageItem, StorageReport, StorageService,
+            CleanupBytes, CleanupPlan, CleanupProgress, DiskSpace, StorageItem, StorageReport, StorageService,
         },
     },
     storage::{
@@ -152,10 +152,10 @@ impl StorageService for LedgerStorage {
         let paths: Vec<String> = items.iter().map(|i| i.id.clone()).collect();
         let id = plan_id(&paths);
         let version = revision(&entries);
-        let bytes = items
+        let bytes = CleanupBytes::Exact(items
             .iter()
             .filter(|i| i.measured)
-            .fold(0u64, |sum, i| sum.saturating_add(i.bytes));
+            .fold(0u64, |sum, i| sum.saturating_add(i.bytes)));
         self.plans.lock().unwrap().insert(
             id.clone(),
             StoredPlan {

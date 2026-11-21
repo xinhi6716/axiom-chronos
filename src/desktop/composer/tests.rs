@@ -68,6 +68,13 @@ fn maximum_turns_must_be_a_positive_whole_number() {
 }
 
 #[test]
+fn legacy_budget_request_hooks_are_absent() {
+    let inputs = include_str!("inputs.rs");
+    assert!(!inputs.contains("BadBudgets"), "the composer must omit the retired BadBudgets state");
+    assert!(!inputs.contains("fn request("), "the composer must omit the retired budget-bearing builder");
+}
+
+#[test]
 fn the_request_carries_the_research_switch_only_when_it_was_turned_on() {
     let ready = || Ready { wish: "wish".into(), max_turns: Some(9) };
     let off = request(PathBuf::from("C:\\p"), ready(), true, &Activation::default(), crate::council::Budgets::default());
