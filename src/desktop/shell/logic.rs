@@ -279,7 +279,12 @@ impl Shell {
         }
         if plan.close_mini || plan.reopen_mini {
             if let Some(handle) = self.mini.take() {
-                let _ = handle.update(cx, |_, window, _| window.remove_window());
+                cx.spawn(async move |_, cx| {
+                    let _ = cx.update(|cx| {
+                        let _ = handle.update(cx, |_, window, _| window.remove_window());
+                    });
+                })
+                .detach();
             }
         }
         if plan.open_mini || plan.reopen_mini {
@@ -289,7 +294,7 @@ impl Shell {
                     self.applied_mode = WindowMode::Full;
                     settings::set_mode(WindowMode::Full, cx);
                     // gpui's Windows activate() restores minimized windows with SW_RESTORE.
-                    if self.can_control_main_window() {
+                    if self.can_control_main_window(cx) {
                         window.activate_window();
                     }
                     self.state.update(cx, |state, cx| {
@@ -304,10 +309,10 @@ impl Shell {
                 }
             }
         }
-        if plan.minimize_main && self.can_control_main_window() {
+        if plan.minimize_main && self.can_control_main_window(cx) {
             window.minimize_window();
         }
-        if plan.restore_main && self.can_control_main_window() {
+        if plan.restore_main && self.can_control_main_window(cx) {
             // gpui's Windows activate() restores minimized windows with SW_RESTORE.
             window.activate_window();
         }
@@ -320,8 +325,8 @@ impl Shell {
         cx.notify();
     }
 
-    fn can_control_main_window(&self) -> bool {
-        if !self.may_flash {
+    fn can_control_main_window(&self, cx: &App) -> bool {
+        if !self.may_flash || crate::desktop::targets::place::installed(cx).is_some() {
             return false;
         }
         #[cfg(windows)]
