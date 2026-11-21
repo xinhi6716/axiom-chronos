@@ -1,4 +1,18 @@
 use super::*;
+
+#[cfg(debug_assertions)]
+thread_local! {
+    static BUILT_EVENT_ROWS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(debug_assertions)]
+impl crate::desktop::Shell {
+    #[doc(hidden)]
+    pub fn take_built_detail_event_rows() -> usize {
+        BUILT_EVENT_ROWS.replace(0)
+    }
+}
+
 impl Detail {
     pub(super) fn back_button(&self, cx: &App) -> Button {
         Button::new("detail-back", tr(cx, TABLE, "Overview"), &cx.tokens())
@@ -28,7 +42,7 @@ impl Detail {
     pub(super) fn overview(&mut self, run: &Run, cx: &Context<Self>) -> AnyElement {
         let density = theme::density(cx);
         let row_height = theme::row_height(density) + theme::space(density, Step::Sm);
-        self.event_viewport.sync(&run.session, run.log.len(), row_height);
+        self.event_viewport.sync(&run.session, &run.log, row_height);
         let session = run.session.clone();
         let render_row = cx.processor(move |this, index, _, cx| {
             let Some(run) = this.state.read(cx).run().filter(|run| run.session == session) else {
@@ -204,6 +218,8 @@ impl Detail {
         let Some(line) = event_viewport::event_at(&run.log, index) else {
             return div().into_any_element();
         };
+        #[cfg(debug_assertions)]
+        BUILT_EVENT_ROWS.with(|count| count.set(count.get() + 1));
         let tokens = cx.tokens();
         let density = theme::density(cx);
         let spacing = theme::space(density, Step::Sm);

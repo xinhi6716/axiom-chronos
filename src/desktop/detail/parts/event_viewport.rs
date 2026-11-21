@@ -13,8 +13,8 @@ impl EventViewport {
         }
     }
 
-    pub(super) fn sync(&mut self, session: &SharedString, event_count: usize, row_height: Pixels) {
-        let count = event_count + 1;
+    pub(super) fn sync(&mut self, session: &SharedString, lines: &[LogLine], row_height: Pixels) {
+        let count = lines.len() + 1;
         let previous = self.list.item_count();
         if self.session.as_ref() != Some(session) || count < previous {
             self.session = Some(session.clone());
@@ -90,7 +90,7 @@ mod accept {
     fn detail_event_viewport_exposes_all_sixty_thousand_events_newest_first() {
         let rows: Vec<_> = (0..60_000).map(|index| row(index.to_string())).collect();
         let mut viewport = EventViewport::new();
-        viewport.sync(&"wish".into(), rows.len(), components::LOG_HEIGHT);
+        viewport.sync(&"wish".into(), &rows, components::LOG_HEIGHT);
         assert_eq!(
             viewport.list.item_count(),
             60_001,
@@ -106,22 +106,44 @@ mod accept {
     fn detail_event_viewport_keeps_anchor_when_events_arrive_and_resets_for_another_wish() {
         let wish = "wish".into();
         let mut viewport = EventViewport::new();
-        viewport.sync(&wish, 30, components::LOG_HEIGHT);
+        let rows: Vec<_> = (0..33).map(|index| row(index.to_string())).collect();
+        viewport.sync(&wish, &rows[..30], components::LOG_HEIGHT);
         let offset_in_item = theme::space(theme::Density::Comfortable, Step::Sm);
         viewport.list.scroll_to(ListOffset { item_ix: 12, offset_in_item });
-        viewport.sync(&wish, 33, components::LOG_HEIGHT);
+        viewport.sync(&wish, &rows, components::LOG_HEIGHT);
         assert_eq!(
             viewport.list.logical_scroll_top(),
             ListOffset { item_ix: 15, offset_in_item },
             "newer events must not displace the reader's current row"
         );
-        viewport.sync(&"other".into(), 33, components::LOG_HEIGHT);
+        viewport.sync(&"other".into(), &rows, components::LOG_HEIGHT);
         assert_eq!(
             viewport.list.logical_scroll_top(),
             ListOffset::default(),
             "another wish must start at its Overview"
         );
-        viewport.sync(&"other".into(), 0, components::LOG_HEIGHT);
+        viewport.sync(&"other".into(), &[], components::LOG_HEIGHT);
         assert_eq!(viewport.list.item_count(), 1, "an empty log still has an Overview");
+    }
+
+    #[test]
+    fn detail_event_viewport_keeps_anchor_when_the_retained_log_rotates() {
+        let wish = "wish".into();
+        let rows: Vec<_> = (0..2_003).map(|index| row(index.to_string())).collect();
+        let mut viewport = EventViewport::new();
+        viewport.sync(&wish, &rows[..2_000], components::LOG_HEIGHT);
+        let offset_in_item = theme::space(theme::Density::Comfortable, Step::Sm);
+        viewport.list.scroll_to(ListOffset { item_ix: 15, offset_in_item });
+        let anchor = event_at(&rows[..2_000], 15);
+
+        let rotated = &rows[3..];
+        viewport.sync(&wish, rotated, components::LOG_HEIGHT);
+        let current = viewport.list.logical_scroll_top();
+        assert_eq!(
+            (event_at(rotated, current.item_ix), current.offset_in_item),
+            (anchor, offset_in_item),
+            "rotating a full log must keep the same event and its intra-row offset"
+        );
+        assert_eq!(viewport.list.item_count(), 2_001);
     }
 }

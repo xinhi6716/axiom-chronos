@@ -3,7 +3,7 @@ mod tests {
     use axiom::desktop::{
         demo,
         i18n::{self, Lang},
-        model::{LogLevel, LogLine, Screen, Selection},
+        model::{AppState, LogLevel, LogLine, Screen, Selection},
         theme, Shell, Store,
     };
     use gpui_kit::base::test_support::{texts, TextSnapshot};
@@ -16,6 +16,7 @@ mod tests {
     };
 
     const ROWS: usize = 60_000;
+    const LAST_UNIT: &str = "last-module-unit-fixture";
 
     fn event_rows(window: &Window) -> Vec<(usize, TextSnapshot)> {
         texts(window)
@@ -43,8 +44,7 @@ mod tests {
         window.render_frame(cx);
     }
 
-    #[gpui_kit::test]
-    fn detail_scroll_uses_the_actual_pane_for_sixty_thousand_events(cx: &mut TestAppContext) {
+    fn run_state() -> AppState {
         let mut state = demo::state();
         state.view = Screen::Run;
         state.selection = Selection::None;
@@ -60,15 +60,11 @@ mod tests {
         run.warnings.clear();
         run.notes.clear();
         run.decisions.clear();
-        run.log = (0..ROWS)
-            .map(|i| LogLine {
-                time: "10:00".into(),
-                source: "chronos".into(),
-                text: format!("viewport-fixture-{i}").into(),
-                level: LogLevel::Info,
-            })
-            .collect();
+        run.log.clear();
+        state
+    }
 
+    fn open_run(cx: &mut TestAppContext, state: AppState) -> gpui_kit::AnyWindowHandle {
         let (window, _) = cx
             .update(|cx| {
                 gpui_kit::init(cx);
@@ -91,9 +87,38 @@ mod tests {
 
         cx.run_until_parked();
         window
+    }
+
+    #[cfg(debug_assertions)]
+    fn check_event_construction() -> usize {
+        let built = Shell::take_built_detail_event_rows();
+        assert!(
+            built <= 40,
+            "a Detail frame must construct at most 40 event rows, built {built}"
+        );
+        built
+    }
+
+    #[gpui_kit::test]
+    fn detail_scroll_uses_the_actual_pane_for_sixty_thousand_events(cx: &mut TestAppContext) {
+        let mut state = run_state();
+        state.runs[0].log = (0..ROWS)
+            .map(|i| LogLine {
+                time: "10:00".into(),
+                source: "chronos".into(),
+                text: format!("viewport-fixture-{i}").into(),
+                level: LogLevel::Info,
+            })
+            .collect();
+        let window = open_run(cx, state);
+        window
             .update(cx, |_, window, cx| {
+                #[cfg(debug_assertions)]
+                Shell::take_built_detail_event_rows();
                 window.refresh();
                 window.render_frame(cx);
+                #[cfg(debug_assertions)]
+                let mut constructed = check_event_construction() > 0;
                 let before = event_rows(window);
                 assert!(
                     before.iter().any(|(index, _)| *index == ROWS - 1),
@@ -112,6 +137,8 @@ mod tests {
                 let position = before[0].1.bounds().center();
                 for _ in 0..12 {
                     scroll(window, cx, position, 195.);
+                    #[cfg(debug_assertions)]
+                    { constructed |= check_event_construction() > 0; }
                 }
                 let after = event_rows(window);
                 assert!(
@@ -120,6 +147,8 @@ mod tests {
                 );
                 for _ in 0..4 {
                     scroll(window, cx, position, 6_000_000.);
+                    #[cfg(debug_assertions)]
+                    { constructed |= check_event_construction() > 0; }
                 }
                 let end = event_rows(window);
                 assert!(
@@ -130,7 +159,44 @@ mod tests {
                     before.len() <= 40 && after.len() <= 40 && end.len() <= 40,
                     "only events intersecting the 900px run viewport should be painted"
                 );
+                #[cfg(debug_assertions)]
+                assert!(constructed, "the frame counter must observe actual Detail event construction");
             })
             .expect("inspect displayed events");
+    }
+
+    #[gpui_kit::test]
+    fn detail_module_page_scroll_reaches_its_last_unit(cx: &mut TestAppContext) {
+        let mut state = run_state();
+        state.selection = Selection::Module(0);
+        let run = &mut state.runs[0];
+        let template = run.units[0].clone();
+        let start = run.units.len();
+        run.units.extend((0..80).map(|i| {
+            let mut unit = template.clone();
+            unit.id = format!("extra-unit-{i}").into();
+            unit.title = if i == 79 { LAST_UNIT.into() } else { unit.id.clone() };
+            unit
+        }));
+        run.modules[0].units.extend(start..run.units.len());
+
+        let window = open_run(cx, state);
+        window
+            .update(cx, |_, window, cx| {
+                window.refresh();
+                window.render_frame(cx);
+                let last_visible = |window: &Window| {
+                    texts(window).iter().any(|text| text.visible() && text.text() == LAST_UNIT)
+                };
+                assert!(!last_visible(window), "the last unit must start below the module viewport");
+                let panel = window.try_find("run.overview").expect("Run overview panel");
+                let position = panel.bounds().center();
+                scroll(window, cx, position, 12_000.);
+                assert!(
+                    last_visible(window),
+                    "scrolling the module page must reach its last unit"
+                );
+            })
+            .expect("inspect module units");
     }
 }
