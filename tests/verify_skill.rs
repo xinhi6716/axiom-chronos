@@ -62,10 +62,10 @@ elif stage == 'cleanup':
 
     fn cli_setup(&self) -> Output {
         proc::cmd(env!("CARGO_BIN_EXE_axiom"))
-            .args(["orch", "setup", "start", "--repo"])
-            .arg(&self.repo)
-            .arg("--store")
+            .args(["orch", "--store"])
             .arg(&self.store)
+            .args(["setup", "start", "--repo"])
+            .arg(&self.repo)
             .env("AXIOM_HOME", self.temp.path())
             .output().unwrap()
     }
