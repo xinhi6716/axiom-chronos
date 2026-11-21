@@ -10,6 +10,7 @@ pub struct Policy {
     pub pm_qa: bool,
     pub reviewer: ReviewerMode,
     pub dual_core: bool,
+    pub dual_core_all: bool,
     pub budgets: BTreeMap<Role, f64>,
     #[serde(default)]
     pub models: Option<Models>,
@@ -47,7 +48,8 @@ impl Default for Policy {
             adjudicator: AdjudicatorPolicy::default(),
             pm_qa: false,
             reviewer: ReviewerMode::Claude,
-            dual_core: false,
+            dual_core: true,
+            dual_core_all: false,
             budgets: BTreeMap::new(),
             models: None,
             version: 0,
@@ -75,6 +77,9 @@ pub fn load(store: &Path) -> Res<Policy> {
     let mut p: Policy = serde_json::from_slice(&bytes).map_err(|e| invalid(e.to_string()))?;
     let fields: serde_json::Value =
         serde_json::from_slice(&bytes).map_err(|e| invalid(e.to_string()))?;
+    if fields.get("dual_core").is_some() && fields.get("dual_core_all").is_none() {
+        p.dual_core_all = p.dual_core;
+    }
     if fields.get("reviewer").is_none()
         && crate::codex::routing::routed_store(store)?
     {
@@ -101,7 +106,10 @@ pub fn set(store: &Path, key: &str, value: &str) -> Res<Policy> {
     match key {
         "adjudicator" => p.adjudicator.enabled = boolean()?,
         "pm_qa" => p.pm_qa = boolean()?,
-        "dual_core" => p.dual_core = boolean()?,
+        "dual_core" => {
+            p.dual_core = boolean()?;
+            p.dual_core_all = p.dual_core;
+        }
         "reviewer" => {
             p.reviewer = match value {
                 "claude" => ReviewerMode::Claude,

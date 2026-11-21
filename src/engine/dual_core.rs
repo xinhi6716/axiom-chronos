@@ -4,10 +4,8 @@ use super::{
     kinds, policy,
 };
 use crate::{
-    base::{Failure, Res},
+    base::{events, Failure, Res, FABLE_MODEL},
     codex::AppServer,
-    council,
-    orch::events,
 };
 use serde_json::{json, Value};
 use std::{
@@ -71,7 +69,8 @@ fn field<'a>(value: &'a Value, key: &str) -> Res<&'a str> {
         .ok_or_else(|| Failure::new("invalid_response", format!("missing or invalid {key}")))
 }
 pub fn judge(codex: &AppServer, store: &Path, cwd: &Path, d: &Decision) -> Res<Verdict> {
-    if !policy::load(store)?.dual_core {
+    let policy = policy::load(store)?;
+    if !policy.dual_core || (!policy.dual_core_all && !matches!(d.kind, Kind::ModuleMap | Kind::ScopeReduction)) {
         return Ok(Verdict::Off);
     }
     if d.reserved {
@@ -124,7 +123,7 @@ pub fn judge(codex: &AppServer, store: &Path, cwd: &Path, d: &Decision) -> Res<V
         timeout_s: 600,
     };
     let before = budgets::spent(store, Role::Arbiter)?;
-    let result = calls::claude_quick(store, &arbiter_call, council::FABLE_MODEL)?;
+    let result = calls::claude_quick(store, &arbiter_call, FABLE_MODEL)?;
     let after = budgets::spent(store, Role::Arbiter)?;
     let upheld = field(&result, "uphold")?;
     if !matches!(upheld, "core" | "co_core") {

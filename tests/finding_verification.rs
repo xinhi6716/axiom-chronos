@@ -26,6 +26,7 @@ impl Fixture {
         let temp = common::temp();
         let store = temp.path().join("store");
         fs::create_dir_all(store.join("reports")).unwrap();
+        fs::write(store.join("units.tsv"), "id\ttrack\tstate\tbranch\tpr\tsha\tbrief\n").unwrap();
         let script = temp.path().join("script.json");
         let log = temp.path().join("codex.jsonl");
         fs::write(
@@ -125,8 +126,8 @@ fn confirmed_and_non_failing_findings() {
     let _lock = CLAUDE_ENV.lock().unwrap_or_else(|e| e.into_inner());
     let f = Fixture::new(reply("confirmed"));
     f.review("a", "chronos:reviewer", findings("blocker"));
-    assert!(f.gate().is_ok());
-    assert_eq!(f.check()[0].status, Status::Confirmed);
+    assert_eq!(f.gate().unwrap_err().kind, "findings_rejected");
+    assert_eq!(f.check()[0].status, Status::Rejected);
     assert_eq!(f.turns().len(), 1);
     let f = Fixture::new(reply("rejected"));
     f.review("a", "chronos:reviewer", json!([{"severity":"minor","check":"contract"},{"severity":"major","check":"untested","needs":"manual"}]));
@@ -219,7 +220,7 @@ fn claude_calls_by_severity() {
         Some(ref v) => std::env::set_var("AXIOM_CLAUDE_CMD", v),
         None => std::env::remove_var("AXIOM_CLAUDE_CMD"),
     }
-    assert_eq!(check[0].status, Status::Confirmed);
+    assert_eq!(check[0].status, Status::Rejected);
     assert_eq!(check[0].verifier_model, "sonnet");
     assert_eq!(lines(&log).len(), 1);
     assert!(lines(&log)[0]["prompt"]
@@ -285,9 +286,8 @@ fn minor_findings_get_no_check() {
         assert_eq!(checks[0].finding, 2);
         assert_eq!(checks[0].severity, "major");
         assert_eq!(fv::checks(&f.store, "u1").unwrap(), checks);
-        assert_eq!(fv::rejection_rate(&f.store).unwrap(), (u64::from(status == "rejected"), 1));
-        if status == "rejected" { assert_eq!(f.gate().unwrap_err().kind, "findings_rejected"); }
-        else { assert!(f.gate().is_ok()); }
+        assert_eq!(fv::rejection_rate(&f.store).unwrap(), (1, 1));
+        assert_eq!(f.gate().unwrap_err().kind, "findings_rejected");
         assert_eq!(f.turns().len(), 1);
     }
     let f = Fixture::new(reply("confirmed"));

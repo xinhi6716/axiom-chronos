@@ -1,7 +1,8 @@
 use super::{
+    adjudicator::{self, Case, Outcome},
     budgets::Role,
     calls::{self, EngineCall},
-    kinds,
+    kinds, lanes,
 };
 use crate::{
     base::{self, Failure, Family, Res},
@@ -36,6 +37,8 @@ pub struct Check {
     pub failed: bool,
     pub reviewer: String,
     pub verifier_model: String,
+    #[serde(default)]
+    proof_checked: bool,
 }
 
 type Key = (String, String, usize);
@@ -46,9 +49,9 @@ fn all_checks(store: &Path) -> Res<BTreeMap<Key, Check>> {
     let mut latest = BTreeMap::new();
     for event in events::read_events(store, 0)? {
         if event.kind == kinds::FINDING_VERIFIED {
-            if let Ok(check) = serde_json::from_value::<Check>(event.data) {
-                latest.insert(key(&check), check);
-            }
+            let check = serde_json::from_value::<Check>(event.data)
+                .map_err(|err| Failure::new("invalid_finding_record", err.to_string()))?;
+            latest.insert(key(&check), check);
         }
     }
     Ok(latest)
@@ -79,6 +82,7 @@ struct Review {
     findings: Vec<Finding>,
     waived: BTreeSet<usize>,
     has_verdict: bool,
+    metadata: Vec<Value>,
 }
 fn current_reviews(store: &Path, unit: &str, rows: &[Evidence]) -> Res<Vec<Review>> {
     let Some(last) = rows.iter().rev().find(|r| r.kind == "review") else {
@@ -100,11 +104,12 @@ fn current_reviews(store: &Path, unit: &str, rows: &[Evidence]) -> Res<Vec<Revie
             .map_or(row.command.as_str(), |(s, _)| s);
         let path = orch::review_verdict_path(store, unit, reviewer);
         let verdict = match std::fs::read_to_string(path) {
-            Ok(text) => Some(orch::parse_verdict(&text)?),
+            Ok(text) => Some((orch::parse_verdict(&text)?, serde_json::from_str::<Value>(&text)
+                .map_err(|e| Failure::new("invalid_argument", e.to_string()))?)),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
             Err(e) => return Err(Failure::new("io", e.to_string())),
         }
-        .filter(|v| v.tree == row.commit);
+        .filter(|(v, _)| v.tree == row.commit);
         let end = rows[i + 1..]
             .iter()
             .position(|r| r.kind == "review")
@@ -118,10 +123,11 @@ fn current_reviews(store: &Path, unit: &str, rows: &[Evidence]) -> Res<Vec<Revie
             row: row.clone(),
             findings: verdict
                 .as_ref()
-                .map(|v| v.findings.iter().filter(|f| f.fails()).cloned().collect())
+                .map(|(v, _)| v.findings.iter().filter(|f| f.fails()).cloned().collect())
                 .unwrap_or_default(),
             waived,
             has_verdict: verdict.is_some(),
+            metadata: verdict.and_then(|(_, metadata)| metadata["findings"].as_array().cloned()).unwrap_or_default(),
         });
     }
     Ok(reviews)
@@ -155,7 +161,49 @@ fn answer_for(value: &Value, number: usize) -> Option<(Status, String)> {
     Some((status, reason.to_owned()))
 }
 
+fn protected(value: Option<&str>) -> bool {
+    matches!(value, Some("security" | "privacy" | "migration" | "data_loss" | "data-loss"))
+}
+
+fn unit_risk(store: &Path, unit: &str) -> Res<Option<String>> {
+    match orch::unit_brief(store, unit) {
+        Ok(brief) => Ok(brief.risk),
+        Err(err) if matches!(err.kind.as_str(), "not_found" | "no_brief") => Ok(None),
+        Err(err) => Err(err),
+    }
+}
+
+fn reproduce(store: &Path, repo: &Path, unit: &str, tree: &str, f: &Finding, data: &Value) -> Res<Option<&'static str>> {
+    let field = |name| data.get(name).and_then(Value::as_str).filter(|text| !text.trim().is_empty()).map(str::to_owned);
+    let command = data.get("command").and_then(|value| {
+        if value.is_array() { Some(value.to_string()) } else { value.as_str().map(str::to_owned) }
+    }).filter(|value| !value.trim().is_empty());
+    let Some(command) = command else { return Ok(Some("no_command")); };
+    let (Some(output), Some(expected)) = (field("output"), field("expected")) else {
+        return Ok(Some("missing_proof_evidence"));
+    };
+    let verified = orch::evidence(store, unit)?.into_iter().rev().find(|row| row.kind == "verify");
+    let brief = orch::unit_brief(store, unit)?;
+    if !verified.is_some_and(|row| row.exit_code == 0 && row.commit == tree)
+        || !tree.starts_with("tree:")
+        || orch::snapshot(repo, &brief.scope) != tree
+    {
+        return Err(Failure::new("no_review_tree", "reproducer requires the verified review tree"));
+    }
+    lanes::rerun_proof(store, repo, &lanes::LaneFinding {
+        lane: lanes::Lane::Adversary,
+        severity: severity(f).into(),
+        location: Some(f.location.clone()),
+        command: Some(command),
+        output: Some(output),
+        expected: Some(expected),
+        confidence: lanes::Confidence::Inferred,
+        text: f.evidence.clone(),
+    }).map(|reproduced| (!reproduced).then_some("not_reproduced"))
+}
+
 pub fn verify_review(codex: &AppServer, store: &Path, unit: &str, repo: &Path) -> Res<Vec<Check>> {
+    base::require_slug("unit", unit)?;
     let rows = orch::evidence(store, unit)?;
     let reviews = current_reviews(store, unit, &rows)?;
     let mut latest = all_checks(store)?;
@@ -168,7 +216,7 @@ pub fn verify_review(codex: &AppServer, store: &Path, unit: &str, repo: &Path) -
             .filter(|f| {
                 !latest
                     .get(&(review.id.clone(), review.row.commit.clone(), f.number))
-                    .is_some_and(|c| !c.failed)
+                    .is_some_and(|c| !c.failed && c.proof_checked)
             })
             .collect();
         if !missing.is_empty() {
@@ -223,8 +271,9 @@ pub fn verify_review(codex: &AppServer, store: &Path, unit: &str, repo: &Path) -
                     String::new(),
                 ),
             };
+            let risk = unit_risk(store, unit)?;
             for f in missing {
-                let (status, reason, failed) = match &reply {
+                let (mut status, mut reason, mut failed) = match &reply {
                     Ok(value) => match answer_for(value, f.number) {
                         Some((status, reason)) => (status, reason, false),
                         None => (
@@ -239,6 +288,44 @@ pub fn verify_review(codex: &AppServer, store: &Path, unit: &str, repo: &Path) -
                         true,
                     ),
                 };
+                let metadata = f.number.checked_sub(1).and_then(|index| review.metadata.get(index)).unwrap_or(&Value::Null);
+                let requires_adjudication = protected(risk.as_deref())
+                    || protected(metadata["risk_class"].as_str())
+                    || protected(metadata["check_class"].as_str());
+                if !failed && status == Status::Confirmed {
+                    match reproduce(store, repo, unit, &review.row.commit, f, metadata) {
+                        Ok(Some(drop_reason)) => {
+                            status = Status::Rejected;
+                            reason = drop_reason.into();
+                        }
+                        Ok(None) => (),
+                        Err(err) => {
+                            status = Status::Inconclusive;
+                            reason = format!("{}: {}", err.kind, err.message);
+                            failed = true;
+                        }
+                    }
+                }
+                if requires_adjudication {
+                    let case = Case::NeedsCheck {
+                        unit: unit.into(),
+                        finding: f.number,
+                        needs: format!("protected review finding: {}", f.check),
+                    };
+                    let mut evidence = adjudicator::evidence_for(store, repo, &case)?;
+                    evidence.push(adjudicator::Evidence {
+                        id: "review-finding".into(), path: None, text: f.evidence.clone(),
+                    });
+                    let outcome = adjudicator::adjudicate_from(codex, store, repo, &case, evidence, false, family)?;
+                    if status == Status::Rejected {
+                        status = Status::Inconclusive;
+                    }
+                    let ruling = match outcome {
+                        Outcome::Ruled(ruling) => ruling.id,
+                        Outcome::Person { reason } => reason,
+                    };
+                    reason = format!("protected finding sent to adjudication ({ruling}): {reason}");
+                }
                 let check = Check {
                     review_id: review.id.clone(),
                     unit: unit.into(),
@@ -251,6 +338,7 @@ pub fn verify_review(codex: &AppServer, store: &Path, unit: &str, repo: &Path) -
                     failed,
                     reviewer: reviewer.into(),
                     verifier_model: model.clone(),
+                    proof_checked: true,
                 };
                 events::append_event(
                     store,
@@ -308,7 +396,7 @@ pub fn verify_review(codex: &AppServer, store: &Path, unit: &str, repo: &Path) -
                     command,
                     exit_code: code,
                     commit: check.tree.clone(),
-                    ts: base::now_iso(),
+                    ts: base::iso_ms(base::clock::now_ms(Some(store))?),
                 },
             )?;
         }

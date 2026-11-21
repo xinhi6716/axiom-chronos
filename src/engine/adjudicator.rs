@@ -145,6 +145,19 @@ pub fn adjudicate(
     evidence: Vec<Evidence>,
     reserved: bool,
 ) -> Res<Outcome> {
+    let family = base::family_of(&policy::effective_models(None, store)?.models.core.model);
+    adjudicate_from(codex, store, repo, case, evidence, reserved, family)
+}
+
+pub(crate) fn adjudicate_from(
+    codex: &AppServer,
+    store: &Path,
+    repo: &Path,
+    case: &Case,
+    evidence: Vec<Evidence>,
+    reserved: bool,
+    author: base::Family,
+) -> Res<Outcome> {
     if reserved
         || match case {
             Case::CloseAsk { question } => is_reserved(question),
@@ -178,7 +191,12 @@ pub fn adjudicate(
         schema,
         timeout_s: 600,
     };
-    let value = match calls::astra_max(codex, store, &call) {
+    let response = match author {
+        base::Family::Anthropic | base::Family::Google => calls::astra_max(codex, store, &call),
+        base::Family::OpenAi => calls::claude_quick(store, &call, "sonnet"),
+        base::Family::Unknown => Err(Failure::new("unknown_family", "cannot select an independent adjudicator")),
+    };
+    let value = match response {
         Ok(v) => v,
         Err(e) => return failed(store, case, e),
     };
