@@ -69,8 +69,7 @@ impl State {
         for wish in &snapshot.wishes {
             let Some(id) = &wish.session else { continue };
             let previous = old.remove(id);
-            let closed = wish.state == "ended"
-                || (wish.ended_at.is_some() && wish.state != "waiting_for_space");
+            let closed = wish.state == "ended";
             let (mut frames, previous_log, mut gap, ticket) = previous
                 .map(|entry| {
                     let ticket = if changed || closed || entry.session.run != wish.handle {
@@ -357,17 +356,26 @@ impl SessionStream for ServiceSessions {
             (state.instance.clone(), entry.session.run.clone())
         };
         self.steer(SteerRequest::AttachSteer { wish: id.into() })?;
-        let mut state = self.state.lock().unwrap();
-        let changed = || Failure::new("session_changed", "The session changed during take-over");
-        if state.instance != instance {
-            return Err(changed());
+        {
+            let mut state = self.state.lock().unwrap();
+            if state.instance == instance && state.connection == Some(Connection::Live) {
+                if let Some(entry) = state.entries.get_mut(id)
+                    .filter(|entry| !entry.closed && entry.session.run == handle)
+                {
+                    let ticket = base::unique();
+                    entry.ticket = Some(ticket.clone());
+                    return Ok(ticket);
+                }
+            }
         }
-        let entry = state.entries.get_mut(id)
-            .filter(|entry| !entry.closed && entry.session.run == handle)
-            .ok_or_else(changed)?;
-        let ticket = base::unique();
-        entry.ticket = Some(ticket.clone());
-        Ok(ticket)
+        let message = match self.steer(SteerRequest::ReleaseToDaemon { wish: id.into() }) {
+            Ok(_) => "The session changed during take-over".into(),
+            Err(error) => format!(
+                "The session changed during take-over. Could not release control: {}",
+                error.message
+            ),
+        };
+        Err(Failure::new("session_changed", message))
     }
     fn send_input(&self, id: &str, ticket: &str, text: &str) -> Res<()> {
         let _operation = self.steer_operation.lock().unwrap();

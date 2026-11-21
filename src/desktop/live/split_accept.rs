@@ -101,6 +101,30 @@ fn connect_service_uses_the_installed_background() {
     }
 
     let home = tempfile::tempdir().unwrap();
+    let cli = home.path().join("doctor_cli.py");
+    fs::write(
+        &cli,
+        r#"from pathlib import Path
+import sys
+
+tool, *args = sys.argv[1:]
+record = Path(__file__).parent
+if tool == "claude" and args == ["plugin", "list", "--json"]:
+    (record / "claude-plugins").touch()
+    print("[]")
+elif args == ["--version"]:
+    (record / f"{tool}-version").touch()
+    print({"claude": "2.1.281 (Claude Code)", "codex": "codex-cli 0.128.0"}.get(tool, "test"))
+else:
+    sys.exit(2)
+"#,
+    )
+    .unwrap();
+    let python = std::env::var("AXIOM_TEST_PYTHON")
+        .unwrap_or_else(|_| if cfg!(windows) { "python" } else { "python3" }.into());
+    let fake_cli = |tool: &str| {
+        serde_json::json!([python, "-I", cli, tool]).to_string()
+    };
     let test = format!("{}::connect_service_uses_the_installed_background", module_path!())
         .split_once("::")
         .unwrap()
@@ -112,6 +136,11 @@ fn connect_service_uses_the_installed_background() {
         .env("AXIOM_HOME", home.path())
         .env("AXIOM_TEST_FORBID_DEFAULT_HOME", "1")
         .env("CLAUDE_CONFIG_DIR", home.path().join("claude"))
+        .env("AXIOM_CLAUDE_CMD", fake_cli("claude"))
+        .env("AXIOM_CODEX_CMD", fake_cli("codex"))
+        .env("AXIOM_AGY_CMD", fake_cli("agy"))
+        .env("AXIOM_PWSH_CMD", fake_cli("pwsh"))
+        .env("AXIOM_WSL_CMD", fake_cli("wsl"))
         .env_remove("AXIOM_DATA_HOME")
         .output()
         .unwrap();
@@ -132,6 +161,7 @@ fn connect_service_uses_the_installed_background() {
 fn background_connection_probe(home: PathBuf) {
     use desktop::ux::{real::wiring, seams::FakeBackground};
 
+    let probe_home = home.clone();
     with_app(move |cx| {
         cx.set_global(desktop::settings::Store::at(None));
         let background = Arc::new(FakeBackground::new(true));
@@ -140,11 +170,6 @@ fn background_connection_probe(home: PathBuf) {
         state.ux.seams.background = Some(background.clone());
         let state = cx.new(|_| state);
         connect_service(state.clone(), home.clone(), None, cx);
-
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        while std::time::Instant::now() < deadline && !home.join("claude-plugins").is_file() {
-            std::thread::sleep(Duration::from_millis(20));
-        }
 
         let state = state.read(cx);
         state
@@ -172,6 +197,10 @@ fn background_connection_probe(home: PathBuf) {
         );
         assert!(desktop::shell::service_backed(state));
     });
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while std::time::Instant::now() < deadline && !probe_home.join("claude-plugins").is_file() {
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 fn projected_usage(logs: &[Vec<serde_json::Value>]) -> Option<Usage> {

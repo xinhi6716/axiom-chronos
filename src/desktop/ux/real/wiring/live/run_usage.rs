@@ -282,9 +282,9 @@ pub(super) fn roles_of(ledger: &Ledger) -> Vec<RoleCost> {
             output: row.tally.output,
         })
     });
-    let codex = ledger.codex.iter().map(|row| RoleCost {
-        role: format!("codex {}", row.model).into(),
-        usd: if row.tokens.missing.iter().any(|missing| *missing)
+    let codex = ledger.codex.iter().filter_map(|row| {
+        let input = row.tokens.input.checked_sub(row.tokens.cached_input)?;
+        let usd = if row.tokens.missing.iter().any(|missing| *missing)
             || ledger.codex_missing_models.contains(&row.model)
         {
             None
@@ -297,10 +297,14 @@ pub(super) fn roles_of(ledger: &Ledger) -> Vec<RoleCost> {
                     output: row.tokens.output,
                 },
             )
-        },
-        input: row.tokens.input.saturating_sub(row.tokens.cached_input),
-        cached: row.tokens.cached_input,
-        output: row.tokens.output,
+        };
+        Some(RoleCost {
+            role: format!("codex {}", row.model).into(),
+            usd,
+            input,
+            cached: row.tokens.cached_input,
+            output: row.tokens.output,
+        })
     });
     claude.chain(codex).collect()
 }
@@ -344,12 +348,12 @@ pub(super) fn usage_of(wish: &app::Wish, ledger: Option<&Ledger>) -> Usage {
     };
     let mut models = claude_models(wish, ledger);
     let codex = codex_models(wish, ledger);
-    let codex_usd: f64 = codex.iter().filter_map(|m| m.usd).sum();
+    let codex_usd = codex.iter().try_fold(0.0, |sum, model| add_known(Some(sum), model.usd));
     models.extend(codex);
     Usage {
         total_usd: reported
             .or_else(|| ledger.and_then(|l| l.totals.usd))
-            .and_then(|usd| add_known(Some(usd), Some(codex_usd))),
+            .and_then(|usd| add_known(Some(usd), codex_usd)),
         models,
         roles: ledger.map(roles_of).unwrap_or_default(),
         contexts: contexts_of(wish, ledger),

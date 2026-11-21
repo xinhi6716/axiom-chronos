@@ -539,7 +539,10 @@ fn resumed_wish_with_historical_end_can_be_taken_over() {
         })
     });
     desktop.reconnect(&session).unwrap();
-    wait(|| desktop.frames(&session, 0).unwrap().len() > old_frames.len());
+    wait(|| {
+        desktop.frames(&session, 0).unwrap().len() > old_frames.len()
+            && matches!(desktop.connection(&session), Connection::Live | Connection::Closed)
+    });
     let takeover = desktop.request_takeover(&session);
     assert!(takeover.is_ok(), "the production seam can take over a resumed wish: {takeover:?}");
     desktop.hand_back(&session, &takeover.unwrap()).unwrap();
