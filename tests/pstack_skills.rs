@@ -531,18 +531,26 @@ fn state_machine_unit_gets_adversary_lane() {
 
 #[test]
 fn chat_mode_can_load_teach() {
+    let (_home, plugin) = installed();
     let mut unit = attrs();
     unit.mode = "chat".into();
     let selected = pstack::select(&unit);
-    for name in ["teach", "how", "why"] {
-        assert!(
-            selected
-                .iter()
-                .any(|x| x.skill == name && !x.text.is_empty()),
-            "chat loads {name}"
-        );
+    for (name, source) in [
+        ("teach", "engine/pstack/skills/teach/SKILL.md"),
+        ("how", "engine/pstack/skills/how/SKILL.md"),
+        ("why", "engine/pstack/skills/why/SKILL.md"),
+    ] {
+        let path = plugin.join(source.strip_prefix("engine/").unwrap());
+        let installed = fs::read_to_string(path).unwrap_or_else(|e| panic!("missing installed {name}: {e}"));
+        assert!(!installed.trim().is_empty(), "empty installed {name}");
+        let loaded: Vec<_> = selected.iter().filter(|skill| skill.skill == name)
+            .map(|skill| skill.text.as_str()).collect();
+        assert_eq!(loaded, [installed.as_str()], "chat loads the installed {name} once");
     }
-    assert!(!pstack::select(&attrs()).iter().any(|x| x.skill == "teach"));
+    for mode in ["change", "review", "answer"] {
+        unit.mode = mode.into();
+        assert!(!pstack::select(&unit).iter().any(|x| x.skill == "teach"), "{mode} must exclude teach");
+    }
 }
 
 fn frontmatter(text: &str) -> Option<&str> {
