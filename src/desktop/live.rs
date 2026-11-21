@@ -28,6 +28,8 @@ mod ux_accept;
 // ux: end
 #[cfg(test)]
 mod accept;
+#[cfg(test)]
+mod split_accept;
 use crate::usage::quota::{Provider, ProviderQuota, Quotas};
 use gpui_kit::{App, Entity, SharedString};
 use serde_json::Value;
@@ -3536,7 +3538,7 @@ mod pools_refresh {
     use crate::usage::pools::{self, Pool, PoolStrip};
     use std::panic::{catch_unwind, AssertUnwindSafe};
 
-    fn with_app(test: impl FnOnce(&mut App) + Send + 'static) {
+    pub(super) fn with_app(test: impl FnOnce(&mut App) + Send + 'static) {
         static APP_LOCK: Mutex<()> = Mutex::new(());
         let _lock = APP_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         // The Windows platform must run and quit on its creating thread, even on failure.
