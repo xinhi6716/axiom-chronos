@@ -300,7 +300,24 @@ fn switched_wish_resumes_with_its_own_linked_worktree() {
     fs::write(tree.join("uncommitted.txt"), "keep this with the old wish").unwrap();
     let interjections = axiom::engine::interjections::submit(&home, session, "a separate wish");
     assert!(interjections.unwrap().is_some());
-    let switched = axiom::engine::interjections::classify(&home, session, "new_task").unwrap();
+    let switch = || axiom::engine::interjections::classify(&home, session, "new_task");
+    let ledger = Ledger::open(&home).unwrap();
+    #[cfg(windows)]
+    let staged = {
+        use std::os::windows::fs::OpenOptionsExt;
+        let held = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1 | 2)
+            .open(home.join("goals").join(format!("{session}.json")))
+            .unwrap();
+        assert!(switch().is_err(), "Windows prevents publication while the goal is locked");
+        let staged = ledger.entries().unwrap().into_iter().find(|entry| {
+            entry.class == Class::Worktree && entry.owner.wish != old_owner.wish
+        });
+        drop(held);
+        staged
+    };
+    let switched = switch().unwrap();
     let out = cli(
         &home,
         &tree,
@@ -328,14 +345,29 @@ print(json.dumps({'type':'result','subtype':'success','result':'finished'}))
     let observed: serde_json::Value =
         serde_json::from_slice(&fs::read(home.join("switched.json")).unwrap()).unwrap();
     let next = Path::new(observed[0].as_str().unwrap());
-    assert_eq!(storage::ledger::normalize(next), storage::ledger::normalize(Path::new(switched.cwd.as_deref().unwrap())));
+    assert_eq!(
+        storage::ledger::normalize(next),
+        storage::ledger::normalize(Path::new(switched.cwd.as_deref().unwrap()))
+    );
     assert_ne!(next, tree);
     assert!(!next.join("uncommitted.txt").exists());
-    assert_eq!(fs::read_to_string(tree.join("uncommitted.txt")).unwrap(), "keep this with the old wish");
-    let expected = Owner { project: old_owner.project.clone(), wish: switched.wish_id.clone() };
-    let ledger = Ledger::open(&home).unwrap();
+    assert_eq!(
+        fs::read_to_string(tree.join("uncommitted.txt")).unwrap(),
+        "keep this with the old wish"
+    );
+    let expected = Owner {
+        project: old_owner.project.clone(),
+        wish: switched.wish_id.clone(),
+    };
     assert_eq!(ledger.get(&tree).unwrap().unwrap().owner, old_owner);
-    assert_eq!(ledger.get(next).unwrap().unwrap().owner, expected);
+    let new_entry = ledger.get(next).unwrap().unwrap();
+    assert_eq!(new_entry.owner, expected);
+    #[cfg(windows)]
+    assert_eq!(
+        staged.map(|entry| entry.id),
+        Some(new_entry.id),
+        "retry reuses the checkout registered before the failed publication"
+    );
     assert!(observed[1].as_array().unwrap().contains(&serde_json::json!([switched.wish_id])));
 }
 

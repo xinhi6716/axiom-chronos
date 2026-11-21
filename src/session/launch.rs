@@ -14,6 +14,7 @@ use std::{
     path::{Path, PathBuf},
     process::Stdio,
 };
+pub(super) use crate::goal::worktree_root;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LaunchSpec {
@@ -35,23 +36,6 @@ pub enum Launched {
 
 fn io(e: impl std::fmt::Display) -> Failure {
     Failure::new("io", e.to_string())
-}
-
-pub(super) fn worktree_root(cwd: &Path) -> Res<Option<&Path>> {
-    for dir in cwd.ancestors() {
-        match fs::metadata(dir.join(".git")) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(e) => return Err(io(e)),
-            Ok(meta) if meta.is_dir() => return Ok(None),
-            Ok(_) => {
-                if storage::worktree::common_dir(dir)?.is_none() {
-                    return Err(Failure::new("git", format!("cannot resolve {}", dir.display())));
-                }
-                return Ok(storage::worktree::is_linked_worktree(dir)?.then_some(dir));
-            }
-        }
-    }
-    Ok(None)
 }
 
 pub(super) fn worktree_owner(goal: Option<&goal::Goal>) -> Owner {

@@ -11,7 +11,7 @@ pub(crate) mod progress;
 pub use batch::{sleep_unless_stopped, wait_for_batch, Batch, BatchEnd, Waited, BATCH_POLL};
 
 pub use crate::base::goal::{accept_hold, load, Goal, Interjection};
-pub(crate) use new_task::switch_task;
+pub(crate) use new_task::{switch_task, worktree_root};
 
 fn io_error(e: impl std::fmt::Display) -> Failure {
     Failure::new("io", e.to_string())
@@ -37,11 +37,21 @@ fn required(home: &Path, session: &str) -> Res<Goal> {
     load(home, session)?
         .ok_or_else(|| Failure::new("not_found", format!("no goal for session {session}")))
 }
+fn load_for_update(home: &Path, session: &str) -> Res<Option<Goal>> {
+    let goal = load(home, session)?;
+    if let Some(current) = &goal {
+        new_task::check_pending(home, session, current)?;
+    }
+    Ok(goal)
+}
+fn required_for_update(home: &Path, session: &str) -> Res<Goal> {
+    let goal = required(home, session)?;
+    new_task::check_pending(home, session, &goal)?;
+    Ok(goal)
+}
 pub fn open(home: &Path, session: &str, wish: &str, cwd: Option<&str>) -> Res<Goal> {
     let _lock = lock(home)?;
-    if let Some(current) = load(home, session)? {
-        new_task::check_pending(home, session, &current)?;
-    }
+    load_for_update(home, session)?;
     let goal = fresh(home, wish, cwd);
     save(home, session, &goal)?;
     progress::clear(home, session)?;
@@ -134,7 +144,7 @@ fn leave_waiting(goal: &mut Goal, end: Option<BatchEnd>) {
 }
 pub fn interrupt(home: &Path, session: &str, cause: &str) -> Res<Option<Goal>> {
     let _lock = lock(home)?;
-    let Some(mut goal) = load(home, session)? else {
+    let Some(mut goal) = load_for_update(home, session)? else {
         return Ok(None);
     };
     if goal.status != "active" {
@@ -151,7 +161,7 @@ pub fn interrupt(home: &Path, session: &str, cause: &str) -> Res<Option<Goal>> {
 }
 pub fn disk_pause(home: &Path, session: &str, line: &str) -> Res<Option<Goal>> {
     let _lock = lock(home)?;
-    let Some(mut goal) = load(home, session)? else {
+    let Some(mut goal) = load_for_update(home, session)? else {
         return Ok(None);
     };
     if goal.status == "blocked" && goal.reason.as_deref() == Some(crate::storage::preflight::REASON)
@@ -175,7 +185,7 @@ pub fn disk_pause(home: &Path, session: &str, line: &str) -> Res<Option<Goal>> {
 
 pub fn record_need(home: &Path, session: &str, bytes: u64) -> Res<Option<Goal>> {
     let _lock = lock(home)?;
-    let Some(mut goal) = load(home, session)? else {
+    let Some(mut goal) = load_for_update(home, session)? else {
         return Ok(None);
     };
     if goal.need_bytes.is_none() {
@@ -193,7 +203,7 @@ pub fn resume_disk_space(
     use crate::storage::{preflight, Policy};
 
     let _lock = lock(home)?;
-    let Some(mut goal) = load(home, session)? else {
+    let Some(mut goal) = load_for_update(home, session)? else {
         return Ok(());
     };
     if goal.status != "blocked" || goal.reason.as_deref() != Some(preflight::REASON) {
@@ -234,7 +244,7 @@ pub fn resume_disk_space(
 
 pub fn set_other(home: &Path, session: &str, key: &str, value: Value) -> Res<Goal> {
     let _lock = lock(home)?;
-    let mut goal = required(home, session)?;
+    let mut goal = required_for_update(home, session)?;
     if value.is_null() {
         goal.other.remove(key);
     } else {
@@ -245,7 +255,7 @@ pub fn set_other(home: &Path, session: &str, key: &str, value: Value) -> Res<Goa
 }
 pub fn cut_off(home: &Path, session: &str, turn_limit: u32) -> Res<Option<Goal>> {
     let _lock = lock(home)?;
-    let Some(mut goal) = load(home, session)? else {
+    let Some(mut goal) = load_for_update(home, session)? else {
         return Ok(None);
     };
     if goal.status != "active" {
@@ -263,7 +273,7 @@ pub fn cut_off(home: &Path, session: &str, turn_limit: u32) -> Res<Option<Goal>>
 }
 pub fn reopen(home: &Path, session: &str) -> Res<Goal> {
     let _lock = lock(home)?;
-    let mut goal = required(home, session)?;
+    let mut goal = required_for_update(home, session)?;
     if goal.status == "done" {
         return Err(Failure::new(
             "invalid_argument",
@@ -286,10 +296,9 @@ pub fn interject(home: &Path, session: &str, prompt: &str) -> Res<Option<Goal>> 
         return Ok(None);
     }
     let _lock = lock(home)?;
-    let Some(mut goal) = load(home, session)? else {
+    let Some(mut goal) = load_for_update(home, session)? else {
         return Ok(None);
     };
-    new_task::check_pending(home, session, &goal)?;
     let (prior_status, prior_note) = match &goal.interjection {
         Some(pending) => {
             let oldest = goal.queued.first().unwrap_or(pending);
@@ -324,8 +333,7 @@ pub fn classify(home: &Path, session: &str, kind: &str) -> Res<Goal> {
         return switch_task(home, session, None);
     }
     let _lock = lock(home)?;
-    let mut goal = required(home, session)?;
-    new_task::check_pending(home, session, &goal)?;
+    let mut goal = required_for_update(home, session)?;
     let pending = goal
         .interjection
         .take()
@@ -384,7 +392,7 @@ pub fn set_mode(home: &Path, session: &str, mode: &str) -> Res<Goal> {
         ));
     }
     let _lock = lock(home)?;
-    let mut goal = required(home, session)?;
+    let mut goal = required_for_update(home, session)?;
     if goal.mode_locked {
         return Err(Failure::new("mode_locked", "goal mode is locked"));
     }
@@ -399,7 +407,7 @@ pub fn set_mode(home: &Path, session: &str, mode: &str) -> Res<Goal> {
 /// Spends the goal's one round of questions; false when it is gone or work was dispatched.
 pub fn mark_asked(home: &Path, session: &str) -> Res<bool> {
     let _lock = lock(home)?;
-    let mut goal = required(home, session)?;
+    let mut goal = required_for_update(home, session)?;
     if goal.asked || goal.dispatched {
         return Ok(false);
     }
@@ -409,14 +417,14 @@ pub fn mark_asked(home: &Path, session: &str) -> Res<bool> {
 }
 pub fn mark_dispatched(home: &Path, session: &str) -> Res<()> {
     let _lock = lock(home)?;
-    let mut goal = required(home, session)?;
+    let mut goal = required_for_update(home, session)?;
     goal.dispatched = true;
     save(home, session, &goal)
 }
 /// A resumed run that matches the last record adds nothing; one that differs is a new entry.
 pub fn add_provenance(home: &Path, session: &str, block: Value) -> Res<()> {
     let _lock = lock(home)?;
-    let mut goal = required(home, session)?;
+    let mut goal = required_for_update(home, session)?;
     if goal.provenance.last() == Some(&block) {
         return Ok(());
     }
@@ -472,7 +480,7 @@ fn transition(
         batch.validate()?;
     }
     let _lock = lock(home)?;
-    let mut goal = required(home, session)?;
+    let mut goal = required_for_update(home, session)?;
     if goal.status == "done" && status != "done" {
         return Err(Failure::new(
             "invalid_argument",
@@ -529,7 +537,7 @@ fn transition(
 /// False when the goal no longer waits on that batch, so the caller must not resume it.
 pub fn batch_ended(home: &Path, session: &str, batch: &Batch, end: BatchEnd) -> Res<bool> {
     let _lock = lock(home)?;
-    let mut goal = required(home, session)?;
+    let mut goal = required_for_update(home, session)?;
     if goal.status != "waiting" || goal.batch.as_ref() != Some(batch) {
         return Ok(false);
     }
