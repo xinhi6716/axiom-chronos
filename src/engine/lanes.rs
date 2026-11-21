@@ -1,6 +1,6 @@
 use super::{
     budgets::{self, Role},
-    calls::{self, EngineCall},
+    calls::EngineCall,
     policy,
 };
 use crate::{
@@ -16,7 +16,9 @@ use std::{
     fs,
     io::{self, Read},
     path::{Path, PathBuf},
+    process::Stdio,
     thread,
+    time::{Duration, Instant},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -64,60 +66,62 @@ pub struct LaneFinding {
     pub text: String,
 }
 
-pub fn run(store: &Path, repo: &Path, unit: &str, lanes: &[Lane]) -> Res<Vec<LaneFinding>> {
-    run_with_probe(store, repo, unit, lanes, sandbox::available)
+pub struct ReviewPacket<'a> {
+    pub intent: &'a str,
+    pub contract: &'a [String],
+    pub scope: &'a [String],
+    pub base_tree: &'a str,
+    pub verified_tree: &'a str,
+}
+
+pub struct ReviewInput<'a> {
+    pub home: &'a Path,
+    pub store: &'a Path,
+    pub repo: &'a Path,
+    pub unit: &'a str,
+    pub author: Family,
+    pub core_model: &'a str,
+    pub models: &'a policy::Models,
+    pub packet: ReviewPacket<'a>,
+}
+
+pub fn run(input: &ReviewInput<'_>, lanes: &[Lane]) -> Res<Vec<LaneFinding>> {
+    run_with_probe(input, lanes, sandbox::available)
 }
 
 #[doc(hidden)]
 pub fn run_with_probe(
-    store: &Path,
-    repo: &Path,
-    unit: &str,
+    input: &ReviewInput<'_>,
     lanes: &[Lane],
     probe: impl FnOnce() -> Result<String, String>,
 ) -> Res<Vec<LaneFinding>> {
     if lanes.is_empty() {
         return Ok(vec![]);
     }
+    let ReviewInput { home, store, repo, unit, author, core_model, models, packet } = input;
     base::require_slug("unit", unit)?;
-    let intent = read_optional(&store.join("astra/plan.json"))?
-        .map(|text| serde_json::from_str::<Value>(&text).map_err(invalid))
-        .transpose()?
-        .and_then(|plan| plan["restated_goal"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned));
-    let Some(intent) = intent else {
+    let intent = packet.intent.trim();
+    if intent.is_empty() {
         return unavailable_lanes(store, unit, lanes, Failure::new("missing_intent", "intent missing"));
-    };
+    }
     if let Err(reason) = probe() {
         return unavailable_lanes(store, unit, lanes, Failure::new("sandbox_unavailable", reason));
     }
-    let home = base::axiom_home()?;
-    if sandbox::opt_out_enabled(&home)? {
-        return unavailable_lanes(store, unit, lanes, Failure::new(
-            "sandbox_unavailable", "review lanes require sandbox confinement",
-        ));
-    }
-    let brief = orch::unit_brief(store, unit)?;
-    let tree = orch::evidence(store, unit)?
-        .into_iter()
-        .rev()
-        .find(|r| r.kind == "verify")
-        .filter(|r| r.exit_code == 0 && r.commit.starts_with("tree:"))
-        .map(|r| r.commit)
-        .ok_or_else(|| Failure::new("no_review_tree", "review lanes require a verified tree"))?;
-    if orch::snapshot(repo, &brief.scope) != tree {
+    let tree = packet.verified_tree;
+    if !tree.starts_with("tree:") || orch::snapshot(repo, packet.scope) != tree {
         return Err(Failure::new("no_review_tree", "verified tree differs from the worktree"));
     }
-    let mut scope = proc::ReadScope::new(&home, repo);
-    scope.tree = orch::report::verified_files(repo, &tree)?;
+    models.validate()?;
+    let mut scope = proc::ReadScope::new(home, repo);
+    scope.tree = orch::report::verified_files(repo, tree)?;
     let plan = json!({
         "intent": intent,
         "unit": unit,
-        "contract": brief.contract,
-        "scope": brief.scope,
+        "contract": packet.contract,
+        "scope": packet.scope,
         "tree": tree,
         "paths": scope.tree.keys().collect::<Vec<_>>(),
     });
-    let models = policy::effective_models(Some(&home), store)?.models;
     let mut findings = Vec::new();
     let mut signatures = BTreeMap::<String, usize>::new();
     let mut first_error = None;
@@ -126,24 +130,30 @@ pub fn run_with_probe(
         let mut families = BTreeSet::new();
         let mut ran = false;
         for seat in seats {
-            let Some(model) = policy::model_switch(seat) else { continue };
+            let alias = policy::model_switch(seat).is_none();
+            if alias && matches!(lane, Lane::Judge | Lane::TrailAudit) {
+                continue;
+            }
+            let model = if alias { *core_model } else { seat.as_str() };
+            let effort = if alias { &models.core.effort } else { &models.reviewer.effort };
             let family = base::family_of(model);
             if family == Family::Unknown
-                || (!matches!(lane, Lane::Adversary) && family == base::family_of(&models.core.planning))
-                || !families.insert(format!("{family:?}"))
+                || (lane != Lane::Adversary && family == *author)
+                || (!alias && families.contains(&format!("{family:?}")))
             {
                 continue;
             }
-            let mut result = run_seat(store, repo, &scope, lane, model, &plan)
-                .and_then(|findings| validate_lane(repo, &brief.scope, lane, findings));
+            if !alias {
+                families.insert(format!("{family:?}"));
+            }
+            let mut result = run_seat(store, &scope, lane, model, effort, &plan, packet.scope);
             if lane == Lane::CommentSicko {
                 if let Err(error) = &result {
                     if matches!(error.kind.as_str(), "invalid_comment" | "invalid_response") {
                         let mut retry = plan.clone();
                         retry["rejected_report"] = json!(error.message);
                         lane_event(store, unit, lane, "retry", json!({"model":model,"reason":error.message}))?;
-                        result = run_seat(store, repo, &scope, lane, model, &retry)
-                            .and_then(|findings| validate_lane(repo, &brief.scope, lane, findings));
+                        result = run_seat(store, &scope, lane, model, effort, &retry, packet.scope);
                     }
                 }
             }
@@ -179,7 +189,9 @@ pub fn run_with_probe(
                     findings.push(f);
                 }
             }
-            lane_event(store, unit, lane, "completed", json!({"model":model,"pack":plan,"kept":kept,"dropped":dropped}))?;
+            lane_event(store, unit, lane, "completed", json!({
+                "model":model,"alias":alias.then_some(seat),"effort":effort,"pack":plan,"kept":kept,"dropped":dropped
+            }))?;
             if lane != Lane::Adversary {
                 break;
             }
@@ -215,22 +227,18 @@ fn invalid(err: impl ToString) -> Failure {
     Failure::new("invalid_response", err.to_string())
 }
 
-fn read_optional(path: &Path) -> Res<Option<String>> {
-    match fs::read_to_string(path) {
-        Ok(text) => Ok(Some(text)),
-        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(err) => Err(io_failure(err)),
-    }
-}
-
 fn git(repo: &Path, args: &[&str]) -> Res<Vec<u8>> {
-    let output = proc::checked_cmd("git")?
+    let output = proc::spawn_group(proc::checked_cmd("git")?
         .current_dir(repo)
         .env("GIT_OPTIONAL_LOCKS", "0")
         .args(args)
-        .output()
+        .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()))
         .map_err(io_failure)?;
-    if !output.status.success() {
+    let output = proc::capture(output, Duration::from_secs(120))?;
+    if output.timed_out || output.holders_ended {
+        return Err(Failure::new("git_timeout", format!("git {} exceeded its deadline", args.join(" "))));
+    }
+    if output.exit_code != 0 {
         return Err(Failure::new("git", format!("git {}: {}", args.join(" "), String::from_utf8_lossy(&output.stderr))));
     }
     Ok(output.stdout)
@@ -274,26 +282,28 @@ fn checked_tree<T>(repo: &Path, call: impl FnOnce() -> Res<T>) -> Res<T> {
     result
 }
 
-fn run_seat(store: &Path, repo: &Path, scope: &proc::ReadScope, lane: Lane, model: &str, plan: &Value) -> Res<Vec<LaneFinding>> {
-    let schema = json!({"type":"object","required":["findings"],"properties":{"findings":{"type":"array","items":{
+fn run_seat(store: &Path, scope: &proc::ReadScope, lane: Lane, model: &str, effort: &str, plan: &Value, paths: &[String]) -> Res<Vec<LaneFinding>> {
+    let repo = &scope.cwd;
+    let (schema, fields) = if lane == Lane::CommentSicko {
+        (comment_schema(), "Return comments with file, line, exact snippet, verdict, directive, and encoding when required.")
+    } else {
+        (json!({"type":"object","required":["findings"],"properties":{"findings":{"type":"array","items":{
         "type":"object","required":["lane","severity","location","command","output","expected","confidence","text"],
         "properties":{
             "lane":{"type":"string"},"severity":{"type":"string"},"location":{"type":["string","null"]},
             "command":{"type":["string","null"]},"output":{"type":["string","null"]},"expected":{"type":["string","null"]},
             "confidence":{"enum":["direct","inferred","unknown"]},"text":{"type":"string"}
         },"additionalProperties":false
-    }}},"additionalProperties":false});
+        }}},"additionalProperties":false}), "Return findings with lane, severity, location, command (JSON argv), output, expected, confidence and text.")
+    };
     let instructions = super::pstack::role(lane.role())
         .or_else(|_| super::pstack::skill(lane.role()))?;
-    let pack = format!("{instructions}\n{plan}\nReturn findings with lane, severity, location, command (JSON argv), output, expected, confidence and text.");
+    let pack = format!("{instructions}\n{plan}\n{fields}");
     let call = EngineCall { role: Role::Reviewer, case: lane.role(), pack, cwd: repo, schema, timeout_s: 900 };
-    let answer = checked_tree(repo, || {
-        match base::family_of(model) {
-            Family::OpenAi => codex_seat(store, scope, model, &call),
-            Family::Anthropic => calls::claude_quick(store, &call, model),
-            _ => Err(Failure::new("not_installed", "no confined launcher for this reviewer model")),
-        }
-    })?;
+    let answer = checked_tree(repo, || confined_seat(store, scope, model, effort, &call))?;
+    if lane == Lane::CommentSicko {
+        return comment_findings(repo, paths, &answer["comments"]);
+    }
     let mut findings: Vec<LaneFinding> = serde_json::from_value(answer["findings"].clone()).map_err(invalid)?;
     for f in &mut findings {
         if f.lane != lane || f.text.trim().is_empty() {
@@ -316,9 +326,14 @@ pub(crate) fn resolving_quote(text: &str, repo: &Path) -> bool {
         && crate::memory::lint::check_quotes(text, repo, "finding").is_empty()
 }
 
-pub(crate) fn codex_seat(store: &Path, scope: &proc::ReadScope, model: &str, call: &EngineCall<'_>) -> Res<Value> {
+pub(crate) fn confined_seat(store: &Path, scope: &proc::ReadScope, model: &str, effort: &str, call: &EngineCall<'_>) -> Res<Value> {
+    if base::family_of(model) != Family::OpenAi {
+        return Err(Failure::new("not_installed", "no confined launcher for this reviewer model"));
+    }
+    let private = ProofHome::create()?;
     let argv = base::resolve_command("AXIOM_CODEX_CMD", "codex")?;
-    let packet = scope.clone();
+    let mut packet = scope.clone();
+    packet.home = private.0.clone();
     let server = AppServer::in_home(argv, scope.home.clone()).confined(Box::new(move |argv, args| {
         sandbox::provider::launch(sandbox::provider::Provider::Codex, argv, args, &packet, None)
             .map(sandbox::provider::Child::app)
@@ -329,7 +344,7 @@ pub(crate) fn codex_seat(store: &Path, scope: &proc::ReadScope, model: &str, cal
     }
     let report = server.run(&RunRequest {
         model: model.into(),
-        effort: None,
+        effort: Some(effort.into()),
         sandbox: "read-only".into(),
         developer_instructions: None,
         lean: true,
@@ -353,36 +368,107 @@ pub(crate) fn codex_seat(store: &Path, scope: &proc::ReadScope, model: &str, cal
         "unpriced_tokens":if usd.is_none() { input.zip(output).and_then(|(i,o)| i.checked_add(o)) } else { Some(0) },
     }), call.case)?;
     if report["status"] != "completed" {
-        return Err(Failure::new("lane_call_failed", report["error"].to_string()));
+        let kind = report["error"]["kind"].as_str().unwrap_or("lane_call_failed");
+        let kind = if kind == "invalid_structured_output" { "invalid_response" } else { kind };
+        return Err(Failure::new(kind, report["error"].to_string()));
     }
     Ok(report["structured_output"].clone())
 }
 
 pub fn rerun_proof(store: &Path, repo: &Path, f: &LaneFinding) -> Res<bool> {
-    let _ = store;
-    proof(repo, f).map(|signature| signature.is_some())
+    rerun_proof_with_timeout(store, repo, f, PROOF_DEADLINE)
 }
 
 #[doc(hidden)]
-pub fn rerun_proof_with_timeout(store: &Path, repo: &Path, f: &LaneFinding, _timeout: std::time::Duration) -> Res<bool> {
-    rerun_proof(store, repo, f)
+pub fn rerun_proof_with_timeout(_store: &Path, repo: &Path, f: &LaneFinding, timeout: Duration) -> Res<bool> {
+    proof_with_timeout(repo, f, timeout).map(|signature| signature.is_some())
 }
 
-fn validate_lane(repo: &Path, scope: &[String], lane: Lane, findings: Vec<LaneFinding>) -> Res<Vec<LaneFinding>> {
-    if lane != Lane::CommentSicko {
-        return Ok(findings);
-    }
-    let mut deletions = Vec::new();
-    for mut finding in findings {
-        let (Some(location), Some(snippet)) = (&finding.location, &finding.output) else {
-            return Err(Failure::new("invalid_comment", "comment finding requires location and snippet"));
-        };
-        if !validate_comment_finding(repo, scope, location, snippet)? {
-            finding.severity = "held_comment".into();
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CommentRow {
+    file: String,
+    line: usize,
+    snippet: String,
+    verdict: CommentVerdict,
+    directive: String,
+    encoding: Option<Encoding>,
+}
+
+#[derive(Deserialize)]
+enum CommentVerdict {
+    #[serde(rename = "MUST KILL")]
+    Kill,
+    #[serde(rename = "KEEP (VERIFIED)")]
+    Keep,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Encoding {
+    kind: EncodingKind,
+    target: String,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum EncodingKind { Type, RuntimeCheck, Test, Lint }
+
+fn comment_schema() -> Value {
+    json!({"type":"object","required":["comments"],"additionalProperties":false,"properties":{
+        "comments":{"type":"array","items":{
+            "type":"object","additionalProperties":false,"required":["file","line","snippet","verdict","directive"],
+            "properties":{
+                "file":{"type":"string"},"line":{"type":"integer"},"snippet":{"type":"string"},
+                "verdict":{"enum":["MUST KILL","KEEP (VERIFIED)"]},"directive":{"type":"string"},
+                "encoding":{"type":["object","null"],"required":["kind","target"],"additionalProperties":false,
+                    "properties":{"kind":{"enum":["type","runtime_check","test","lint"]},"target":{"type":"string"}}}
+            }
+        }}
+    }})
+}
+
+fn comment_findings(repo: &Path, scope: &[String], rows: &Value) -> Res<Vec<LaneFinding>> {
+    let rows: Vec<CommentRow> = serde_json::from_value(rows.clone()).map_err(invalid)?;
+    let mut findings = Vec::new();
+    for row in rows {
+        let location = format!("{}:{}", row.file, row.line);
+        if row.directive.trim().is_empty() {
+            return Err(Failure::new("invalid_comment", "comment row requires a directive"));
         }
-        deletions.push(finding);
+        let deletable = validate_comment_finding(repo, scope, &location, &row.snippet)?;
+        let constraint = constraint_comment(&row.snippet);
+        if constraint && !row.encoding.as_ref().is_some_and(|encoding| in_scope(Path::new(&encoding.target), scope)) {
+            return Err(Failure::new("invalid_comment", "constraint comment requires an in-scope encoding"));
+        }
+        if !constraint && (!deletable || matches!(row.verdict, CommentVerdict::Keep) && resolving_quote(&row.directive, repo)) {
+            continue;
+        }
+        findings.push(LaneFinding {
+            lane: Lane::CommentSicko,
+            severity: if constraint { "held_comment" } else { "minor" }.into(),
+            location: Some(location),
+            command: None,
+            output: Some(row.snippet),
+            expected: row.encoding.map(|encoding| json!(encoding).to_string()),
+            confidence: Confidence::Inferred,
+            text: row.directive,
+        });
     }
-    Ok(deletions)
+    Ok(findings)
+}
+
+fn in_scope(path: &Path, scope: &[String]) -> bool {
+    !path.as_os_str().is_empty()
+        && path.components().all(|part| matches!(part, std::path::Component::Normal(_)))
+        && scope.iter().any(|prefix| path.starts_with(Path::new(prefix)))
+}
+
+fn constraint_comment(snippet: &str) -> bool {
+    let lower = snippet.to_ascii_lowercase();
+    ["do not remove", "do not change wording", "too risky", "fine for now"]
+        .iter().any(|phrase| lower.contains(phrase))
+        || (lower.contains("talk to ") && lower.contains(" before changing"))
 }
 
 #[doc(hidden)]
@@ -390,10 +476,7 @@ pub fn validate_comment_finding(repo: &Path, scope: &[String], location: &str, s
     let reject = |message| Failure::new("invalid_comment", message);
     let (name, row) = location.rsplit_once(':').ok_or_else(|| reject("expected file and line"))?;
     let path = Path::new(name);
-    if path.as_os_str().is_empty()
-        || !path.components().all(|component| matches!(component, std::path::Component::Normal(_)))
-        || !scope.iter().any(|prefix| path.starts_with(Path::new(prefix)))
-    {
+    if !in_scope(path, scope) {
         return Err(reject("comment is outside the unit scope"));
     }
     let root = repo.canonicalize().map_err(io_failure)?;
@@ -411,11 +494,11 @@ pub fn validate_comment_finding(repo: &Path, scope: &[String], location: &str, s
         return Err(reject("deletion must name a full comment line"));
     }
     let lower = trimmed.to_ascii_lowercase();
-    if trimmed.starts_with("///") || trimmed.starts_with("//!")
-        || ["copyright", "spdx-", "license", "prettier-ignore", "http://", "https://", "rfc", "important", "do not remove", "do not change wording", "too risky", "fine for now"]
+    let exception = trimmed.starts_with("///") || trimmed.starts_with("//!")
+        || ["copyright", "spdx-", "license", "rustfmt", "prettier-ignore", "http://", "https://", "rfc", "safety:"]
             .iter().any(|text| lower.contains(text))
-        || (lower.contains("talk to ") && lower.contains(" before changing"))
-    {
+        || constraint_comment(line);
+    if trimmed.starts_with("///") || trimmed.starts_with("//!") {
         return Ok(false);
     }
     lines.remove(index);
@@ -424,10 +507,16 @@ pub fn validate_comment_finding(repo: &Path, scope: &[String], location: &str, s
     if tokens(&original)? != tokens(&lines.concat())? {
         return Err(reject("proposed deletion changes code tokens"));
     }
-    Ok(true)
+    Ok(!exception)
 }
 
+const PROOF_DEADLINE: Duration = Duration::from_secs(120);
+
 fn proof(repo: &Path, f: &LaneFinding) -> Res<Option<String>> {
+    proof_with_timeout(repo, f, PROOF_DEADLINE)
+}
+
+fn proof_with_timeout(repo: &Path, f: &LaneFinding, timeout: Duration) -> Res<Option<String>> {
     let (Some(command), Some(observed), Some(expected)) = (&f.command, &f.output, &f.expected) else {
         return Ok(None);
     };
@@ -445,16 +534,25 @@ fn proof(repo: &Path, f: &LaneFinding) -> Res<Option<String>> {
     } else {
         repo.join(program)
     }.canonicalize().map_err(io_failure)?;
-    let run = checked_tree(repo, || capture_proof(repo, &executable, &args[1..]))?;
-    let output = crate::memory::lint::normalize(&run.1);
-    let signature = crate::memory::lint::normalize(observed);
-    if !run.0 || !output.contains(&signature) {
+    let run = checked_tree(repo, || capture_proof(repo, &executable, &args[1..], timeout))?;
+    let normalize = crate::memory::lint::normalize;
+    if !run.0 || !normalize(&run.1).contains(&normalize(observed)) {
         return Ok(None);
     }
-    Ok(Some(format!("{}|{signature}", f.location.as_deref().unwrap_or_default())))
+    let first = observed.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or(observed);
+    let location = run.1.lines().find(|line| line.contains(first))
+        .and_then(|line| {
+            static LOCATION: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+            LOCATION.get_or_init(|| regex::Regex::new(r"[\w./\\-]+\.[\w]+:\d+").expect("file and line pattern"))
+                .find(line).map(|m| m.as_str())
+        });
+    Ok(Some(match location {
+        Some(location) => format!("{location}|{}", normalize(first)),
+        None => normalize(first),
+    }))
 }
 
-fn capture_proof(repo: &Path, executable: &Path, args: &[String]) -> Res<(bool, String)> {
+fn capture_proof(repo: &Path, executable: &Path, args: &[String], timeout: Duration) -> Res<(bool, String)> {
     let private = ProofHome::create()?;
     let output = private.0.join("output");
     fs::create_dir(&output).map_err(io_failure)?;
@@ -468,6 +566,7 @@ fn capture_proof(repo: &Path, executable: &Path, args: &[String]) -> Res<(bool, 
     cmd.args(args).current_dir(&repo).env_clear()
         .env("TMP", &output).env("TEMP", &output).env("TMPDIR", &output);
     let (mut child, _guard) = sandbox::spawn_in(cmd, &policy, &private.0)?;
+    child.stdin.take();
     let stdout = child.stdout.take().ok_or_else(|| invalid("sandbox did not pipe stdout"))?;
     let stderr = child.stderr.take().ok_or_else(|| invalid("sandbox did not pipe stderr"))?;
     thread::scope(|scope| {
@@ -478,10 +577,22 @@ fn capture_proof(repo: &Path, executable: &Path, args: &[String]) -> Res<(bool, 
         };
         let out = scope.spawn(move || drain(stdout));
         let err = scope.spawn(move || drain(stderr));
-        let status = child.wait().map_err(|err| {
-            let _ = child.kill();
-            io_failure(err)
-        })?;
+        let start = Instant::now();
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break status,
+                Ok(None) if start.elapsed() < timeout => thread::sleep(Duration::from_millis(10)),
+                Ok(None) => {
+                    let _ = proc::kill_pid_tree(child.id());
+                    child.kill().map_err(io_failure)?;
+                    return Err(Failure::new("proof_timeout", "sandboxed reproducer exceeded its deadline"));
+                }
+                Err(err) => {
+                    let _ = child.kill();
+                    return Err(io_failure(err));
+                }
+            }
+        };
         let out = out.join().map_err(|_| invalid("stdout capture failed"))??;
         let err = err.join().map_err(|_| invalid("stderr capture failed"))??;
         Ok((status.code().is_some_and(|code| code != 0),

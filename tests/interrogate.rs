@@ -1,13 +1,19 @@
 mod common;
 
-use axiom::{base::{events, proc}, engine::lanes::{self, Confidence, Lane, LaneFinding}, orch};
+use axiom::{base::{self, events, proc}, engine::{lanes::{self, Confidence, Lane, LaneFinding, ReviewInput, ReviewPacket}, policy}, orch};
 use serde_json::{json, Value};
 use std::{fs, path::Path};
 
 #[test]
 fn review_without_restated_intent_records_the_skipped_lane() {
     let root = common::temp();
-    let result = lanes::run(root.path(), root.path(), "unit", &[Lane::Adversary]);
+    let models = policy::Models::default();
+    let input = ReviewInput {
+        home: root.path(), repo: root.path(), store: root.path(), unit: "unit",
+        author: base::Family::Anthropic, core_model: "opus", models: &models,
+        packet: ReviewPacket { intent:"", contract:&[], scope:&[], base_tree:"", verified_tree:"" },
+    };
+    let result = lanes::run(&input, &[Lane::Adversary]);
     assert!(result.is_err(), "missing intent must prevent the review gate from passing");
     let recorded = events::read_events(root.path(), 0).unwrap();
     assert!(recorded.iter().any(|e| {
@@ -37,11 +43,15 @@ fn finding_without_command_dropped() {
 #[test]
 fn unavailable_sandbox_leaves_all_requested_lanes_unpassed() {
     let home = common::temp();
-    fs::create_dir(home.path().join("astra")).unwrap();
-    fs::write(home.path().join("astra/plan.json"), r#"{"restated_goal":"verify boundaries"}"#).unwrap();
     let absent_repo = home.path().join("repo-must-not-be-opened");
+    let models = policy::Models::default();
+    let input = ReviewInput {
+        home: home.path(), repo: &absent_repo, store: home.path(), unit: "unit",
+        author: base::Family::Anthropic, core_model: "opus", models: &models,
+        packet: ReviewPacket { intent:"verify boundaries", contract:&[], scope:&[], base_tree:"", verified_tree:"" },
+    };
     let result = lanes::run_with_probe(
-        home.path(), &absent_repo, "unit", &[Lane::Adversary, Lane::CommentSicko],
+        &input, &[Lane::Adversary, Lane::CommentSicko],
         || Err("fake sandbox failure".into()),
     );
     assert!(matches!(result, Err(error) if error.kind == "sandbox_unavailable"));
@@ -155,12 +165,27 @@ fn committed_review(root: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
     (store, repo)
 }
 
+fn configured_lanes(root: &Path, store: &Path, repo: &Path, lane: Lane) -> base::Res<Vec<LaneFinding>> {
+    let home = root.join("home");
+    let models = policy::effective_models(Some(&home), store).unwrap().models;
+    let rows = orch::evidence(store, "unit").unwrap();
+    let brief = orch::unit_brief(store, "unit").unwrap();
+    lanes::run(&ReviewInput {
+        home: &home, store, repo, unit: "unit",
+        author: base::family_of(&models.core.planning), core_model: &models.core.planning, models: &models,
+        packet: ReviewPacket {
+            intent: "verify boundaries", contract: &brief.contract, scope: &brief.scope,
+            base_tree: "HEAD", verified_tree: &rows.last().unwrap().commit,
+        },
+    }, &[lane])
+}
+
 #[test]
 fn anthropic_seat_without_confined_launcher_is_not_run() {
     with_fake_seats("anthropic_seat_without_confined_launcher_is_not_run",
         json!({"adversaries":["opus"]}), json!({"findings":[]}), |root| {
             let (store, repo) = committed_review(root);
-            let result = lanes::run(&store, &repo, "unit", &[Lane::Adversary]);
+            let result = configured_lanes(root, &store, &repo, Lane::Adversary);
             assert!(result.is_err());
             let rows = events::read_events(&store, 0).unwrap();
             assert!(rows.iter().any(|event| event.kind == "review_lane"
@@ -176,7 +201,7 @@ fn panel_alias_entry_counts_toward_fan_out() {
         json!({"core":{"planning":"gpt-6.2-sol"},"reviewer":{"model":"sonnet"},
             "adversaries":["auto","gpt-6.2-sol"]}), json!({"findings":[]}), |root| {
             let (store, repo) = committed_review(root);
-            let result = lanes::run(&store, &repo, "unit", &[Lane::Adversary]);
+            let result = configured_lanes(root, &store, &repo, Lane::Adversary);
             assert!(result.is_ok(), "the explicit and inherited seats must run: {result:?}");
             let completed: Vec<_> = events::read_events(&store, 0).unwrap().into_iter()
                 .filter(|event| event.kind == "review_lane" && event.data["status"] == "completed")
@@ -199,7 +224,7 @@ fn findings_merged_by_failure_signature() {
         json!({"adversaries":["gpt-6.2-astra"]}), json!({"findings":[first, second]}), |root| {
             let (store, repo) = committed_review(root);
             fs::write(repo.join("proof-case.txt"), "read-only fixture").unwrap();
-            let result = lanes::run(&store, &repo, "unit", &[Lane::Adversary]);
+            let result = configured_lanes(root, &store, &repo, Lane::Adversary);
             assert!(matches!(result, Ok(ref findings) if findings.len() == 1),
                 "confirmed reports of one failure must share one merged entry: {result:?}");
             let rows = events::read_events(&store, 0).unwrap();
@@ -215,7 +240,7 @@ fn comment_lane_runs_read_only_and_flags_become_findings() {
     with_fake_seats("comment_lane_runs_read_only_and_flags_become_findings",
         json!({"cross_judge_pool":["gpt-6.2-astra"]}), json!({"comments":[row]}), |root| {
             let (store, repo) = committed_review(root);
-            let result = lanes::run(&store, &repo, "unit", &[Lane::CommentSicko]);
+            let result = configured_lanes(root, &store, &repo, Lane::CommentSicko);
             assert!(matches!(result, Ok(ref findings) if findings.len() == 1
                 && findings[0].location.as_deref() == Some("lib.rs:1")),
                 "a verified comment flag must become a finding: {result:?}");
@@ -225,14 +250,11 @@ fn comment_lane_runs_read_only_and_flags_become_findings() {
 
 #[test]
 fn constraint_comment_finding_without_in_scope_encoding_refused() {
-    let finding = json!({"lane":"comment_sicko","location":"lib.rs:1","severity":"minor",
-        "command":null,"output":"// do not remove this constraint","expected":null,
-        "confidence":"inferred","text":"remove the constraint"});
     let row = json!({"file":"lib.rs","line":1,"snippet":"// do not remove this constraint",
         "verdict":"MUST KILL","directive":"remove the constraint"});
     with_fake_seats("constraint_comment_finding_without_in_scope_encoding_refused",
         json!({"cross_judge_pool":["gpt-6.2-astra"]}),
-        json!({"findings":[finding],"comments":[row]}), |root| {
+        json!({"comments":[row]}), |root| {
             let (store, repo) = committed_review(root);
             fs::write(repo.join("lib.rs"), "// do not remove this constraint\nfn a() {}\n").unwrap();
             let tree = orch::snapshot(&repo, &["lib.rs".into()]);
@@ -240,7 +262,7 @@ fn constraint_comment_finding_without_in_scope_encoding_refused() {
                 kind:"verify".into(), command:"fixture check".into(), exit_code:0,
                 commit:tree, ts:axiom::base::now_iso(),
             }).unwrap();
-            let result = lanes::run(&store, &repo, "unit", &[Lane::CommentSicko]);
+            let result = configured_lanes(root, &store, &repo, Lane::CommentSicko);
             assert!(matches!(result, Err(ref error) if error.kind == "invalid_comment"
                 && error.message.contains("encoding")),
                 "a constraint comment requires an in-scope encoding: {result:?}");

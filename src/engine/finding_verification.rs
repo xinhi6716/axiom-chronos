@@ -558,10 +558,15 @@ fn run_close_audit(store: &Path, home: &Path, models: &policy::Models, pack: &Va
             },"additionalProperties":false
         }}},"additionalProperties":false}),
     };
-    let answer = if base::family_of(model) == Family::OpenAi {
-        lanes::codex_seat(store, &ReadScope::new(home, store), model, &call)?
-    } else {
-        calls::claude_quick(store, &call, model)?
+    let answer = match lanes::confined_seat(store, &ReadScope::new(home, store), model, &models.reviewer.effort, &call) {
+        Ok(answer) => answer,
+        Err(error) => {
+            events::append_event(store, "review_lane", None, None, json!({
+                "lane":"trail_audit", "model":model, "reason":error.message,
+                "status":if matches!(error.kind.as_str(), "not_installed" | "sandbox_unavailable") { "not_run" } else { "failed" },
+            }))?;
+            return Err(error);
+        }
     };
     Ok(json!({"reviewed_by":model,"core_model":core,"flags":answer["flags"]}))
 }
