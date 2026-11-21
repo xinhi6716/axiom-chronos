@@ -768,7 +768,10 @@ fn assert_deterministic_failure(f: &PoolFixture, reason: &str, turns: usize, wri
 #[test]
 fn oversized_supervised_brief_requires_adjudication_before_any_rpc() {
     let f = PoolFixture::new(1, 1, "real_ready");
-    fs::write(f.store.join("u0.brief"), "a".repeat(axiom::seams::contracts::CODEX_INPUT_LIMIT + 1)).unwrap();
+    let path = f.store.join("u0.brief");
+    let brief = fs::read_to_string(&path).unwrap();
+    let padding = "a".repeat(axiom::seams::contracts::CODEX_INPUT_LIMIT);
+    fs::write(path, format!("{brief}CONTEXT\n{padding}\n")).unwrap();
     assert_deterministic_failure(&f, "input_too_large", 0, 0);
 }
 
