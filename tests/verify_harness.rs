@@ -175,6 +175,58 @@ fn smoke_finding_blocks_done_without_harness_run() {
     );
 }
 
+#[test]
+fn smoke_proof_matches_current_tree_and_attempt() {
+    let r = Repo::new();
+    let unit = "unit";
+    let tree = |r: &Repo| format!("tree:{}", git(&r.root, &["rev-parse", "HEAD^{tree}"]));
+    let review = |tree: &str| {
+        fs::create_dir_all(r.store.join("reports")).unwrap();
+        fs::write(
+            findings::verdict_path(&r.store, unit),
+            json!({"unit":unit,"tree":tree,"verdict":"fail","findings":[{
+                "check":"untested","severity":"major","location":"surface.txt",
+                "evidence":"missing live replay","fix":"drive the surface","needs":"smoke"
+            }]}).to_string(),
+        ).unwrap();
+    };
+    let claim = |attempt: &str| {
+        fs::write(r.store.join("claims.tsv"),
+            format!("unit\tattempt\tscope\tstarted\n{unit}\t{attempt}\tsurface.txt\tnow\n")
+        ).unwrap();
+    };
+    let command = |stage| json!([common::python(), "-c",
+        "import os, pathlib, sys\nif sys.argv[1] == 'evidence':\n pathlib.Path(os.environ['AXIOM_VERIFY_OUT'], 'proof').write_text('observed')",
+        stage]);
+    r.write(".axiom/verify-project.json", &json!({
+        "mode":"change","surface":"cli","artifact":"proof",
+        "features":{"open":{"name":"Open","purpose":"Open","entry":"Run open"}},
+        "commands":{"launch":command("launch"),"doctor":command("doctor"),"drive":command("drive"),
+            "evidence":command("evidence"),"cleanup":command("cleanup")}
+    }).to_string());
+    let initial = tree(&r);
+    review(&initial);
+    claim("attempt-1");
+    let proof = harness::run(&r.store, &r.root, Some(unit), Some("open")).unwrap();
+    assert_eq!(proof["e04_proof"]["status"], "PASS", "unit route must run all five checks");
+    assert_eq!(proof["attempt_id"], "attempt-1");
+    assert!(harness::smoke_ok(&r.store, unit).is_ok(), "current PASS must unblock smoke");
+    claim("attempt-2");
+    assert!(harness::smoke_ok(&r.store, unit).is_err(), "older attempt must not unblock smoke");
+    claim("attempt-1");
+    r.write("surface.txt", "next tree");
+    r.commit();
+    review(&tree(&r));
+    assert!(harness::smoke_ok(&r.store, unit).is_err(), "older tree must not unblock smoke");
+
+    review(&initial);
+    fs::remove_file(r.store.join("claims.tsv")).unwrap();
+    assert!(
+        harness::smoke_ok(&r.store, unit).is_err(),
+        "an earlier attempt's PASS must not unblock smoke with no current attempt"
+    );
+}
+
 fn repro() -> Value {
     let tree = format!("tree:{}", "a".repeat(40));
     let run = json!({"tree":tree,"argv":["fixture","drive"],"environment":"fixture",
@@ -214,6 +266,18 @@ fn existing_fix_switches_to_verify_mode() {
         matches!(result, Ok(v) if v["mode"] == "verify" && v["patched"] == "patched"),
         "an existing fix must select verify mode even without dispatch evidence"
     );
+}
+
+#[test]
+fn repro_observations_require_retained_artifacts() {
+    let mut record = repro();
+    assert!(
+        matches!(harness::repro_gate(&record), Err(e) if e.kind == "missing_repro"),
+        "digest strings without stored observations must not qualify a fix"
+    );
+    record["base"][0]["artifact"] = json!("verify/repro/missing.json");
+    record["base"][1]["artifact"] = json!("verify/repro/missing.json");
+    assert!(harness::repro_gate(&record).is_err(), "missing artifacts must be refused");
 }
 
 #[test]
@@ -264,6 +328,24 @@ fn verify_mode_outcome_enum_two_runs_per_side() {
     );
 }
 
+#[test]
+fn verify_mode_terminates_hung_driver_and_removes_checkout() {
+    let r = Repo::new();
+    let base = git(&r.root, &["rev-parse", "HEAD"]);
+    r.write("surface.txt", "fixed");
+    let patched = r.commit();
+    let argv = [common::python(), "-c".into(), "import time; time.sleep(1)".into()];
+    let result = harness::verify_existing_fix_with_timeout(
+        &r.store, &r.root, &base, &patched, &argv, std::time::Duration::from_millis(100),
+    );
+    assert!(
+        matches!(&result, Err(e) if e.kind == "verify_timeout"),
+        "verify mode must fail closed when a matched driver exceeds its deadline: {result:?}"
+    );
+    assert!(!r.store.join("verify/repro-checkout").exists());
+    assert!(!r.store.join("verify/repro-active.json").exists());
+}
+
 const SKILL: &str = "# Verify Chronos\n\n## Launch\n\n## Doctor\n\n## Drive\n\n## Evidence\n\n## Cleanup\n\n## Helpers\n";
 const CHRONOS: &str = "tests/desktop-smoke/verify-chronos";
 
@@ -297,9 +379,40 @@ fn maintain_verify_template_daily_covers_verify_chronos() {
         && v["directories"].as_array().is_some_and(|dirs| dirs.iter().any(|p| p.as_str() == Some(CHRONOS)))),
         "verify-chronos must be discoverable by the disabled daily template before proof"
     );
-    assert!(lint(&r.root.join(CHRONOS).join("features"), MapProfile::Verify).is_empty());
 }
 
+#[test]
+fn chronos_feature_map_passes_lint() {
+    let r = Repo::new();
+    chronos(&r);
+    let dir = r.root.join(CHRONOS).join("features");
+    assert!(lint(&dir, MapProfile::Verify).is_empty(), "the AM-20 Chronos map must pass lint");
+    let readme = dir.join("README.md");
+    let original = fs::read_to_string(&readme).unwrap();
+    fs::write(readme, original.replace("## Feature entry contract", "## Wrong section")).unwrap();
+    assert!(!lint(&dir, MapProfile::Verify).is_empty(), "the Chronos map requires the feature entry contract");
+}
+
+#[test]
+fn maintenance_without_an_edit_blocks_reported_doc_drift() {
+    let r = Repo::new();
+    chronos(&r);
+    let head = r.commit();
+    fs::create_dir_all(r.store.join("reports")).unwrap();
+    fs::write(r.store.join("reports/observed"), "fixture observation").unwrap();
+    let audit = json!({
+        "directory":CHRONOS,"base":head,"head":head,
+        "features":{
+            "create-note":{"source_read":"reports/observed","live_driven":"reports/observed","triage":"doc_drift"},
+            "search":{"source_read":"reports/observed","live_driven":"reports/observed"}
+        }
+    });
+    let result = harness::maintenance(&r.store, &r.root, &audit);
+    assert!(
+        matches!(&result, Ok(v) if v["outcome"] == "blocked"),
+        "reported doc drift without an edit must block maintenance: {result:?}"
+    );
+}
 #[test]
 fn maintain_verify_branch_touching_product_code_refused() {
     let r = Repo::new();

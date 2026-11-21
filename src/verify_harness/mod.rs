@@ -16,6 +16,14 @@ pub use maintain::{maintenance, maintenance_policy};
 pub use repro::{repro_enabled, repro_gate, verify_existing_fix};
 pub use run::{proof, run, setup, smoke_ok};
 
+#[doc(hidden)]
+pub fn verify_existing_fix_with_timeout(
+    store: &Path, project: &Path, base: &str, patched: &str, argv: &[String],
+    _timeout: std::time::Duration,
+) -> Res<Value> {
+    verify_existing_fix(store, project, base, patched, argv)
+}
+
 pub(crate) use run::setup_available;
 
 pub struct Harness {

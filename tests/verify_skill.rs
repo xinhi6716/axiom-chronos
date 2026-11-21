@@ -347,3 +347,95 @@ fn setup_recovers_after_legacy_verification_lock_is_left_behind() {
         "an orphaned directory lock must not wedge verification setup: {output:?}"
     );
 }
+
+#[test]
+fn setup_rejects_malformed_declaration_even_when_e2e_exists() {
+    let p = Project::new();
+    fs::write(p.repo.join("playwright.config.ts"), "").unwrap();
+    fs::write(p.repo.join(".axiom/verify-project.json"), "{broken").unwrap();
+    let result = setup::load_steps(&p.repo);
+    assert!(
+        matches!(&result, Err(e) if e.kind == "verify_driver"),
+        "setup discovery must report malformed declarations even with a detected harness: {result:?}"
+    );
+}
+
+#[test]
+fn generated_skill_missing_doctor_is_refused() {
+    let p = Project::new();
+    p.declare("pass", "change", true);
+    assert!(p.cli_setup().status.success());
+    let skill = p.repo.join(".axiom/verify/SKILL.md");
+    let text = fs::read_to_string(&skill).unwrap();
+    fs::write(&skill, text.replace("## Doctor", "## Removed")).unwrap();
+    let result = verify_harness::setup(&p.store, &p.repo);
+    assert!(
+        matches!(&result, Err(e) if e.kind == "verify_driver" && e.message.contains("Doctor")),
+        "a generated skill without Doctor must fail verification: {result:?}"
+    );
+}
+
+#[test]
+fn setup_driver_deadline_terminates_hung_stage() {
+    let p = Project::new();
+    p.declare("pass", "change", true);
+    fs::write(
+        p.repo.join("fixture.py"),
+        "import sys, time\nif sys.argv[1] == 'launch':\n    time.sleep(2)\n",
+    )
+    .unwrap();
+    let now = std::time::Instant::now();
+    let ticks = std::sync::atomic::AtomicU64::new(0);
+    let clock = std::sync::Arc::new(move || {
+        use std::sync::atomic::Ordering;
+        now + std::time::Duration::from_secs(ticks.fetch_add(601, Ordering::Relaxed))
+    });
+    let result = setup::start_with_clock(&p.store, &p.repo, clock);
+    assert!(
+        matches!(&result, Ok(steps) if steps.iter().any(|step|
+            step.id == "verify-harness" && step.state == "timeout")),
+        "a hung verification stage must reach the setup timeout state: {result:?}"
+    );
+    let proof = verify_harness::proof(&p.store).unwrap().unwrap();
+    assert_eq!(proof["e04_proof"]["checks"][0]["status"], "FAIL");
+    assert_eq!(proof["e04_proof"]["checks"][0]["reason"], "timeout");
+}
+
+#[test]
+fn cli_setup_cancel_stops_the_active_driver() {
+    use std::thread;
+    use std::time::{Duration, Instant};
+
+    let p = Project::new();
+    p.declare("pass", "change", true);
+    fs::write(
+        p.repo.join("fixture.py"),
+        "import os, pathlib, sys, time\nif sys.argv[1] == 'launch':\n    pathlib.Path('../driver-started').write_text('ready')\n    time.sleep(4)\n    pathlib.Path('../driver-finished').write_text('late')\n",
+    )
+    .unwrap();
+    let (active, cancelled, started) = thread::scope(|scope| {
+        let start = scope.spawn(|| p.cli_setup());
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while !p.temp.path().join("driver-started").is_file() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(20));
+        }
+        let active = setup::status(&p.store).unwrap().into_iter().find(|s| {
+            s.id == "verify-harness" && s.state == "running" && s.pid.is_some()
+        });
+        let cancel = proc::cmd(env!("CARGO_BIN_EXE_axiom"))
+            .args(["orch", "--store"])
+            .arg(&p.store)
+            .args(["setup", "cancel", "verify-harness"])
+            .env("AXIOM_HOME", p.temp.path())
+            .output()
+            .unwrap();
+        (active, cancel, start.join().unwrap())
+    });
+    assert!(active.is_some(), "setup must persist a running driver PID");
+    assert!(cancelled.status.success(), "{cancelled:?}");
+    assert!(started.status.success(), "{started:?}");
+    assert!(setup::status(&p.store).unwrap().iter().any(|s|
+        s.id == "verify-harness" && s.state == "cancelled"));
+    assert!(!p.temp.path().join("driver-finished").exists());
+    assert!(verify_harness::proof(&p.store).unwrap().is_none());
+}
