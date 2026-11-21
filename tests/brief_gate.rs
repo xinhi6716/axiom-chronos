@@ -260,12 +260,21 @@ fn seed_bridge_review_proof(store: &std::path::Path) {
 
 #[test]
 fn fresh_and_resumed_bridge_do_not_dispatch_lint_failures() {
-    use axiom::{bridge::{call, Bridge, Config}, engine::policy, orch};
-    use serde_json::json;
     if let Some(store) = std::env::var_os("AXIOM_TEST_BRIEFS_PROOF_STORE") {
         seed_bridge_review_proof(std::path::Path::new(&store));
         return;
     }
+    bridge_lint_with_pending_unit(false);
+}
+
+#[test]
+fn fresh_bridge_preserves_lint_with_a_pending_module_unit() {
+    bridge_lint_with_pending_unit(true);
+}
+
+fn bridge_lint_with_pending_unit(pending: bool) {
+    use axiom::{bridge::{call, Bridge, Config}, engine::policy, orch};
+    use serde_json::json;
     axiom::cli::compose::compose();
     let home = tempfile::tempdir().unwrap();
     let repo = home.path().join("repo");
@@ -275,6 +284,13 @@ fn fresh_and_resumed_bridge_do_not_dispatch_lint_failures() {
     fs::create_dir_all(&store).unwrap();
     assert_eq!(orch::run(&store, &["init".into()], false, false).exit_code, 0);
     write_lint_store(&store, "src/");
+    if pending {
+        let units = store.join("units.tsv");
+        let rows = fs::read_to_string(&units).unwrap();
+        let sibling = store.join("sibling.brief");
+        fs::write(&sibling, "GOAL sibling\nSCOPE tests/\nVERIFY echo ok\n").unwrap();
+        fs::write(units, format!("{rows}sibling\tcomponent\tpending\t\t\t\t{}\n", sibling.display())).unwrap();
+    }
     let exe = std::env::current_exe().unwrap();
     let store_arg = store.to_str().unwrap();
     let exe = exe.to_str().unwrap();
@@ -284,8 +300,9 @@ fn fresh_and_resumed_bridge_do_not_dispatch_lint_failures() {
     } else {
         format!("AXIOM_TEST_BRIEFS_PROOF_STORE=\"{store_arg}\" {command}")
     };
+    let second_finding = if pending { "FAKE_WRITE src/unlisted-second-document.md\n" } else { "" };
     fs::write(store.join("unit.brief"), format!(
-        "GOAL lint fixture\nRISK trivial\nSCOPE src/\nVERIFY {verify}\nCONTEXT\nFAKE_WRITE src/unlisted.md\n"
+        "GOAL lint fixture\nRISK trivial\nSCOPE src/\nVERIFY {verify}\nCONTEXT\nFAKE_WRITE src/unlisted.md\n{second_finding}"
     )).unwrap();
     let git = |args: &[&str]| {
         assert!(axiom::base::proc::cmd("git").args(args).current_dir(p).status().unwrap().success());
@@ -317,8 +334,32 @@ fn fresh_and_resumed_bridge_do_not_dispatch_lint_failures() {
         );
     };
     let fresh = cycle();
+    if pending {
+        assert!(
+            fresh["verify_exit"] == 0
+                && fresh["accept"]["ran"] == false
+                && orch::read_units(&store).unwrap().iter()
+                    .any(|u| u.id == "sibling" && u.state == "pending"),
+            "fixture must reach VERIFY with another module unit still pending: {fresh}"
+        );
+        assert!(
+            fresh["error"]["kind"] == "pre_review_lint" && fresh["next"] == "fix",
+            "fresh bridge must send a typed lint failure to fix while another unit is pending: {fresh}"
+        );
+        let findings: Vec<serde_json::Value> =
+            serde_json::from_str(fresh["error"]["message"].as_str().unwrap()).unwrap();
+        let paths = findings.iter().map(|r| r["path"].as_str().unwrap())
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(paths, ["src/unlisted.md", "src/unlisted-second-document.md"].into());
+        assert!(findings.iter().all(|r| r["kind"] == "scope"
+            && r["message"] == "new Markdown file must be named explicitly in unit SCOPE"));
+        assert_eq!(fresh["changed"]["count"], 2);
+        assert!(fresh["usage"].is_object(), "fresh bridge must preserve worker usage: {fresh}");
+    }
     assert_blocked(&fresh, "fresh");
-    assert_eq!(fresh["changed"]["sample"], json!(["src/unlisted.md"]));
+    if !pending {
+        assert_eq!(fresh["changed"]["sample"], json!(["src/unlisted.md"]));
+    }
     assert!(fresh["pack"].is_null());
     let rows = orch::evidence(&store, "u").unwrap();
     let verify = rows.iter().rfind(|r| r.kind == "verify").unwrap();
@@ -326,6 +367,9 @@ fn fresh_and_resumed_bridge_do_not_dispatch_lint_failures() {
     orch::proof::gate(&store, "u").unwrap();
     let pack_path = orch::pack_path(&store, "u");
     assert!(!pack_path.exists(), "fresh lint failure must not publish a pack");
+    if pending {
+        return;
+    }
     orch::append_evidence(&store, "u", &orch::Evidence {
         kind: "accept".into(), command: "echo prior acceptance".into(), exit_code: 0,
         commit: verify.commit.clone(), ts: "fixture".into(),
