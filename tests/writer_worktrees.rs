@@ -1148,4 +1148,31 @@ fn stalled_merge_candidate_alerts_from_the_real_queue() {
     assert!(journal.iter().any(|e| {
         e.kind == "wait_finished" && e.data["id"] == start.data["id"]
     }), "successful landing must close the same wait");
+
+    f.queue("restart", "next", "interrupted candidate");
+    let interrupted = std::panic::catch_unwind(|| {
+        wt::merge_next_with(
+            &f.store,
+            &f.repo,
+            &|_, _| panic!("fixture interrupts validation after the wait is durable"),
+            &green,
+        )
+    });
+    assert!(interrupted.is_err(), "fixture must reach validation before interrupting");
+    let journal = events::read_events(&f.store, 0).unwrap();
+    let interrupted = journal.iter().rfind(|e| e.kind == "wait_started").unwrap();
+    let finish_count = |journal: &[events::Event]| {
+        journal.iter().filter(|e| {
+            e.kind == "wait_finished" && e.data["id"] == interrupted.data["id"]
+        }).count()
+    };
+    assert_ne!(interrupted.data["id"], start.data["id"]);
+    assert_eq!(finish_count(&journal), 0);
+    assert_eq!(f.step(&pass, &green)["state"], "merged");
+    assert_eq!(
+        finish_count(&events::read_events(&f.store, 0).unwrap()),
+        1,
+        "restart must close the interrupted attempt's wait exactly once"
+    );
+    assert!(wt::merge_next_with(&f.store, &f.repo, &pass, &green).unwrap().is_none());
 }

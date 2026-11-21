@@ -1,5 +1,8 @@
 use super::*;
-use crate::orch::{parse_map, read_units, validation, Map};
+use crate::{
+    base::events,
+    orch::{forensics, parse_map, read_units, validation, Map},
+};
 use std::{
     collections::HashMap,
     sync::atomic::{AtomicU64, Ordering},
@@ -31,6 +34,8 @@ struct Row {
     land_commit: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    wait_id: Option<String>,
 }
 
 fn rows(store: &Path) -> Res<Vec<Row>> {
@@ -67,6 +72,84 @@ fn record(store: &Path, row: &Row) -> Res<Value> {
     Ok(value)
 }
 
+fn wait_event(store: &Path, row: &Row, id: &str, kind: &str) -> Res<()> {
+    let pid = std::process::id();
+    events::append_event(
+        store,
+        kind,
+        Some(&row.module),
+        None,
+        json!({
+            "site": "merge_queue", "id": id, "attempt": id, "branch": row.branch,
+            "tip": row.tip, "pid": pid, "pid_start": forensics::process_start_token(pid),
+        }),
+    )?;
+    Ok(())
+}
+
+fn recover_wait(store: &Path, history: &[Row]) -> Res<()> {
+    let Some(row) = history.last() else {
+        return Ok(());
+    };
+    let Some(id) = row.wait_id.as_deref() else {
+        return Ok(());
+    };
+    let latest = events::read_events(store, 0)?
+        .into_iter()
+        .rev()
+        .find(|event| {
+            matches!(event.kind.as_str(), "wait_started" | "wait_finished")
+                && event.data["id"] == id
+                && event.data["attempt"] == id
+        });
+    if latest.is_some_and(|event| event.kind == "wait_started") {
+        wait_event(store, row, id, "wait_finished")?;
+    }
+    Ok(())
+}
+
+fn require_direct_ref(repo: &Path, reference: &str) -> Res<()> {
+    let query = ["symbolic-ref", "--quiet", reference].map(OsStr::new);
+    let out = run(repo, &query)?;
+    match out.status.code() {
+        Some(1) => Ok(()),
+        Some(0) => Err(Failure::new(
+            "integration_ref",
+            format!("symbolic branch {reference} is not eligible"),
+        )),
+        _ => checked(out).map(|_| ()),
+    }
+}
+
+fn candidate_ref(repo: &Path, branch: &str) -> Res<String> {
+    let reference = format!("refs/heads/{branch}");
+    git(repo, &["check-ref-format", &reference])?;
+    let namespace = if cfg!(windows) {
+        branch.to_ascii_lowercase()
+    } else {
+        branch.to_owned()
+    };
+    if namespace == "integration" || namespace.starts_with("integration/") {
+        return Err(Failure::new(
+            "integration_ref",
+            "integration cannot be queued as a writer branch",
+        ));
+    }
+    require_direct_ref(repo, &reference)?;
+    Ok(reference)
+}
+
+fn require_candidate_tip(repo: &Path, reference: &str, tip: &str) -> Res<()> {
+    if commit(repo, reference)? == tip {
+        Ok(())
+    } else {
+        Err(Failure::new(
+            "candidate_moved",
+            format!("{reference} changed after queueing; verify its current tip"),
+        ))
+    }
+}
+
 fn modules(store: &Path) -> Res<Map> {
     match fs::read_to_string(store.join("modules.md")) {
         Ok(text) => parse_map(&text).map_err(|e| Failure::new("invalid_map", e)),
@@ -97,14 +180,8 @@ pub fn enqueue(
     base::require_slug("module", module)?;
     let ctx = Context::new(store, repo)?;
     let _lock = lock(&ctx.lock_dir()?.join("merge.lock"), "merge_busy")?;
-    let reference = format!("refs/heads/{branch}");
-    git(repo, &["check-ref-format", &reference])?;
-    if reference == ctx.integration {
-        return Err(Failure::new(
-            "integration_ref",
-            "integration cannot be queued as a writer branch",
-        ));
-    }
+    let reference = candidate_ref(repo, branch)?;
+    require_direct_ref(repo, &ctx.integration)?;
     let tip = commit(repo, &reference)?;
     let units = read_units(store)?;
     if !units
@@ -136,7 +213,9 @@ pub fn enqueue(
             format!("module {module} is not in the map"),
         ));
     }
-    if let Some(existing) = rows(store)?
+    let history = rows(store)?;
+    recover_wait(store, &history)?;
+    if let Some(existing) = history
         .into_iter()
         .rev()
         .find(|r| r.module == module && r.branch == branch && r.tip == tip)
@@ -157,6 +236,7 @@ pub fn enqueue(
             pre_ref: ctx.head(repo)?,
             land_commit: None,
             reason: None,
+            wait_id: None,
         },
     )
 }
@@ -165,7 +245,9 @@ pub fn withdraw(store: &Path, repo: &Path, module: &str, branch: &str) -> Res<Va
     base::require_slug("module", module)?;
     let ctx = Context::new(store, repo)?;
     let _lock = lock(&ctx.lock_dir()?.join("merge.lock"), "merge_busy")?;
-    let mut row = rows(store)?
+    let history = rows(store)?;
+    recover_wait(store, &history)?;
+    let mut row = history
         .into_iter()
         .rev()
         .find(|r| r.module == module && r.branch == branch)
@@ -182,6 +264,7 @@ pub fn withdraw(store: &Path, repo: &Path, module: &str, branch: &str) -> Res<Va
     }
     row.state = State::Withdrawn;
     row.reason = Some("withdrawn".into());
+    row.wait_id = None;
     record(store, &row)
 }
 
@@ -292,14 +375,15 @@ pub fn merge_next(store: &Path, repo: &Path) -> Res<Option<Value>> {
 }
 
 struct Checkout<'a> {
+    ctx: &'a Context,
     repo: &'a Path,
-    home: PathBuf,
     path: PathBuf,
 }
 
 impl<'a> Checkout<'a> {
-    fn new(ctx: &Context, store: &Path, repo: &'a Path, current: &str) -> Res<Self> {
+    fn new(ctx: &'a Context, store: &Path, repo: &'a Path, current: &str) -> Res<Self> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
+        let store = ledger::normalize(store);
         let parent = loop {
             let n = NEXT.fetch_add(1, Ordering::Relaxed);
             let path = store.join(format!("merge-{}-{n}", std::process::id()));
@@ -310,49 +394,29 @@ impl<'a> Checkout<'a> {
             }
         };
         let path = parent.join("checkout");
-        let created = worktree_cmd(
+        Ledger::open(&ctx.home)?.register(
+            &path,
+            crate::storage::Class::Worktree,
+            &ctx.owner,
+            json!({"engine_created": true}),
+        )?;
+        worktree_cmd(
             repo,
             &["worktree", "add", "--detach", "--"],
             &path,
             &[current],
-        )
-        .and_then(|_| {
-            worktree::register_engine(&ctx.home, &path, &ctx.owner)?
-                .ok_or_else(|| Failure::new("git", "validation checkout is not a linked worktree"))
-        });
-        let checkout = Self {
-            repo,
-            home: ctx.home.clone(),
-            path,
-        };
-        match created {
-            Ok(_) => Ok(checkout),
-            Err(e) => {
-                drop(checkout);
-                let _ = fs::remove_dir(parent);
-                Err(e)
-            }
-        }
+        )?;
+        let checkout = Self { ctx, repo, path };
+        worktree::register_engine(&ctx.home, &checkout.path, &ctx.owner)?
+            .ok_or_else(|| Failure::new("git", "validation checkout is not a linked worktree"))?;
+        Ok(checkout)
     }
 }
 
 impl Drop for Checkout<'_> {
     fn drop(&mut self) {
-        let removed = worktree_cmd(
-            self.repo,
-            &["worktree", "remove", "--force", "--"],
-            &self.path,
-            &[],
-        );
-        if let Err(e) = removed {
-            eprintln!("merge checkout {}: {e}", self.path.display());
-            return;
-        }
-        if let Some(parent) = self.path.parent() {
-            let _ = fs::remove_dir(parent);
-        }
-        if let Err(e) =
-            Ledger::open(&self.home).and_then(|l| l.mark_deleted(&self.path, ledger::now()))
+        if let Err(e) = Ledger::open(&self.ctx.home)
+            .and_then(|storage| remove_checkout(self.ctx, &storage, self.repo, &self.path))
         {
             eprintln!("merge checkout {}: {e}", self.path.display());
         }
@@ -360,35 +424,82 @@ impl Drop for Checkout<'_> {
 }
 
 fn stale_name(name: &str) -> bool {
-    name.strip_prefix("merge-").is_some_and(|rest| {
-        rest.split('-')
-            .all(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))
-    })
+    name.strip_prefix("merge-")
+        .and_then(|rest| rest.split_once('-'))
+        .is_some_and(|(pid, n)| {
+            [pid, n]
+                .into_iter()
+                .all(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))
+        })
+}
+
+fn remove_checkout(ctx: &Context, storage: &Ledger, repo: &Path, path: &Path) -> Res<()> {
+    if storage.kept(path)? || storage.in_use(path)? {
+        return Err(Failure::new(
+            "worktree_busy",
+            format!("{} is kept or in use", path.display()),
+        ));
+    }
+    if ledger::normalize(path) != path {
+        return Err(Failure::new(
+            "ownership_conflict",
+            format!("{} aliases another checkout", path.display()),
+        ));
+    }
+    let exists = path.try_exists().map_err(io)?;
+    let listed = git(repo, &["worktree", "list", "--porcelain", "-z"])?;
+    let registered = listed
+        .split('\0')
+        .filter_map(|field| field.strip_prefix("worktree "))
+        .any(|entry| ledger::normalize(Path::new(entry)) == path);
+    if exists && (!registered || worktree::common_dir(path)?.as_ref() != Some(&ctx.common)) {
+        return Err(Failure::new(
+            "ownership_conflict",
+            format!("{} is no longer a validation checkout", path.display()),
+        ));
+    }
+    if registered {
+        worktree_cmd(repo, &["worktree", "remove", "--force", "--"], path, &[])?;
+    }
+    storage.mark_deleted(path, ledger::now())?;
+    let parent = path
+        .parent()
+        .ok_or_else(|| io("validation checkout has no parent"))?;
+    match fs::remove_dir(parent) {
+        Ok(()) => Ok(()),
+        Err(err)
+            if matches!(
+                err.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::DirectoryNotEmpty
+            ) =>
+        {
+            Ok(())
+        }
+        Err(err) => Err(io(err)),
+    }
 }
 
 fn sweep_checkouts(ctx: &Context, store: &Path, repo: &Path) -> Res<()> {
     let storage = Ledger::open(&ctx.home)?;
-    for entry in fs::read_dir(store).map_err(io)? {
-        let dir = entry.map_err(io)?.path();
-        if !dir.is_dir()
-            || !dir
-                .file_name()
-                .and_then(OsStr::to_str)
-                .is_some_and(stale_name)
+    for entry in fs::read_dir(ledger::normalize(store)).map_err(io)? {
+        let entry = entry.map_err(io)?;
+        if !entry.file_type().map_err(io)?.is_dir()
+            || !entry.file_name().to_str().is_some_and(stale_name)
         {
             continue;
         }
-        let checkout = dir.join("checkout");
-        let _ = worktree_cmd(
-            repo,
-            &["worktree", "remove", "--force", "--"],
-            &checkout,
-            &[],
-        );
-        fs::remove_dir_all(&dir).map_err(io)?;
-        storage.mark_deleted(&checkout, ledger::now())?;
+        let path = entry.path().join("checkout");
+        if ledger::normalize(&path) == path
+            && storage.get(&path)?.is_some_and(|row| {
+                row.owner == ctx.owner
+                    && row.class == crate::storage::Class::Worktree
+                    && row.state == EntryState::Present
+                    && row.meta["engine_created"] == true
+            })
+        {
+            remove_checkout(ctx, &storage, repo, &path)?;
+        }
     }
-    git(repo, &["worktree", "prune"])?;
     Ok(())
 }
 
@@ -415,78 +526,120 @@ pub fn merge_next_space(
     if history.is_empty() {
         return Ok(None);
     }
+    recover_wait(store, &history)?;
+    require_direct_ref(repo, &ctx.integration)?;
     let current = ctx.head(repo)?;
     let land = land_enabled(store)?;
     let Some(mut row) = next_row(store, repo, &current, &history, land)? else {
         return Ok(None);
     };
-    if row.state == State::Gated && row.land_commit.as_deref() == Some(&current) {
+    if row.state == State::Gated
+        && row.land_commit.as_deref() == Some(&current)
+        && row.pre_ref != current
+    {
         row.state = State::Merged;
+        row.wait_id = None;
         return record(store, &row).map(Some);
     }
+    let reference = candidate_ref(repo, &row.branch)?;
+    require_candidate_tip(repo, &reference, &row.tip)?;
     disk(space, store)?;
-    let checkout = Checkout::new(&ctx, store, repo, &current)?;
+    static NEXT_WAIT: AtomicU64 = AtomicU64::new(0);
+    let id = format!(
+        "merge-{}-{}-{}",
+        std::process::id(),
+        base::locks::process_start_id(),
+        NEXT_WAIT.fetch_add(1, Ordering::Relaxed)
+    );
     row.state = State::Building;
     row.pre_ref = current;
     row.reason = None;
     row.land_commit = None;
+    row.wait_id = Some(id.clone());
     record(store, &row)?;
+    wait_event(store, &row, &id, "wait_started")?;
 
-    let result: Res<String> = (|| {
-        merge(&checkout.path, &row.tip)?;
-        let head = commit(&checkout.path, "HEAD")?;
-        row.candidate_tree = git(&checkout.path, &["rev-parse", "HEAD^{tree}"])?;
-        disk(space, &checkout.path)?;
-        build(&checkout.path, &row.candidate_tree)?;
-        clean_checkout(&checkout.path, &head)?;
-        gate(store, &checkout.path, &row.candidate_tree)?;
-        clean_checkout(&checkout.path, &head)?;
-        Ok(head)
-    })();
-    let head = match result {
-        Ok(head) => head,
-        Err(e) => {
-            row.state = match e.kind.as_str() {
-                "merge_conflict" => State::Conflict,
-                "build_red" | "gate_red" => State::Red,
-                _ => return Err(e),
-            };
-            row.reason = Some(format!("{}: {}", e.kind, e.message));
-            return record(store, &row).map(Some);
+    let result: Res<()> = (|| {
+        let checkout = Checkout::new(&ctx, store, repo, &row.pre_ref)?;
+        let result: Res<String> = (|| {
+            merge(&checkout.path, &row.tip)?;
+            let head = commit(&checkout.path, "HEAD")?;
+            row.candidate_tree = git(&checkout.path, &["rev-parse", "HEAD^{tree}"])?;
+            disk(space, &checkout.path)?;
+            build(&checkout.path, &row.candidate_tree)?;
+            clean_checkout(&checkout.path, &head)?;
+            gate(store, &checkout.path, &row.candidate_tree)?;
+            clean_checkout(&checkout.path, &head)?;
+            Ok(head)
+        })();
+        let head = match result {
+            Ok(head) => head,
+            Err(e) => {
+                row.state = match e.kind.as_str() {
+                    "merge_conflict" => State::Conflict,
+                    "build_red" | "gate_red" => State::Red,
+                    _ => return Err(e),
+                };
+                row.reason = Some(format!("{}: {}", e.kind, e.message));
+                return Ok(());
+            }
+        };
+        row.state = State::Gated;
+        if !land {
+            require_candidate_tip(repo, &reference, &row.tip)?;
+            return Ok(());
         }
-    };
-    row.state = State::Gated;
-    if !land {
-        return record(store, &row).map(Some);
-    }
-    let listed = git(repo, &["worktree", "list", "--porcelain"])?;
-    if listed
-        .lines()
-        .any(|line| line.strip_prefix("branch ") == Some(&ctx.integration))
-    {
-        return Err(Failure::new(
-            "integration_checked_out",
-            "integration ref is checked out; refusing to move it",
-        ));
-    }
-    row.land_commit = Some(head.clone());
-    record(store, &row)?;
-    git(
-        repo,
-        &[
-            "update-ref",
-            "--no-deref",
-            &ctx.integration,
-            &head,
-            &row.pre_ref,
-        ],
-    )?;
-    if commit(repo, &ctx.integration)? != head {
-        return Err(Failure::new(
-            "integration_moved",
-            "integration changed after landing",
-        ));
-    }
-    row.state = State::Merged;
+        let listed = git(repo, &["worktree", "list", "--porcelain"])?;
+        if listed
+            .lines()
+            .any(|line| line.strip_prefix("branch ") == Some(&ctx.integration))
+        {
+            return Err(Failure::new(
+                "integration_checked_out",
+                "integration ref is checked out; refusing to move it",
+            ));
+        }
+        row.land_commit = Some(head.clone());
+        record(store, &row)?;
+        advance(repo, &ctx.integration, &reference, &row, &head)?;
+        if commit(repo, &ctx.integration)? != head {
+            return Err(Failure::new(
+                "integration_moved",
+                "integration changed after landing",
+            ));
+        }
+        row.state = State::Merged;
+        Ok(())
+    })();
+    wait_event(store, &row, &id, "wait_finished")?;
+    result?;
+    row.wait_id = None;
     record(store, &row).map(Some)
+}
+
+fn advance(repo: &Path, integration: &str, reference: &str, row: &Row, head: &str) -> Res<()> {
+    require_direct_ref(repo, integration)?;
+    require_direct_ref(repo, reference)?;
+    let mut git = base::proc::cmd("git")
+        .args(["update-ref", "--stdin"])
+        .current_dir(repo)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(io)?;
+    let commands = format!(
+        "option no-deref\nverify {reference} {}\noption no-deref\nupdate {integration} {head} {}\n",
+        row.tip, row.pre_ref
+    );
+    let sent = git
+        .stdin
+        .take()
+        .ok_or_else(|| io("git update-ref stdin is unavailable"))
+        .and_then(|mut pipe| pipe.write_all(commands.as_bytes()).map_err(io));
+    if let Err(error) = checked(git.wait_with_output().map_err(io)?) {
+        require_candidate_tip(repo, reference, &row.tip)?;
+        return Err(error);
+    }
+    sent
 }
