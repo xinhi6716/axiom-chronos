@@ -613,21 +613,35 @@ fn proof_with_timeout(repo: &Path, f: &LaneFinding, timeout: Duration) -> Res<Op
         return Ok(None);
     }
     let Some((code, output)) = execute_proof(repo, command, timeout)? else { return Ok(None); };
-    let normalize = crate::memory::lint::normalize;
-    if code == 0 || !normalize(&output).contains(&normalize(observed)) {
+    if code == 0 || !normalize_failure(&output).contains(&normalize_failure(observed)) {
         return Ok(None);
     }
     let first = observed.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or(observed);
-    let location = output.lines().find(|line| line.contains(first))
-        .and_then(|line| {
-            static LOCATION: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-            LOCATION.get_or_init(|| regex::Regex::new(r"[\w./\\-]+\.[\w]+:\d+").expect("file and line pattern"))
-                .find(line).map(|m| m.as_str())
-        });
+    let signature = normalize_failure(first);
+    let reported_location = failure_location(first);
+    let Some(line) = output.lines().find(|line| {
+        normalize_failure(line).contains(&signature)
+            && reported_location.is_none_or(|location| failure_location(line) == Some(location))
+    }) else { return Ok(None); };
+    let location = failure_location(line);
     Ok(Some(match location {
-        Some(location) => format!("{location}|{}", normalize(first)),
-        None => normalize(first),
+        Some(location) => format!("{location}|{signature}"),
+        None => signature,
     }))
+}
+
+fn failure_location(line: &str) -> Option<&str> {
+    static LOCATION: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    LOCATION.get_or_init(|| regex::Regex::new(r"[\w./\\-]+\.[\w]+:\d+").expect("file and line pattern"))
+        .find(line).map(|matched| matched.as_str())
+}
+
+fn normalize_failure(text: &str) -> String {
+    static VOLATILE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let pattern = VOLATILE.get_or_init(|| regex::Regex::new(
+        r#"(?i)(?:[a-z]:)?(?:[/\\][^ \t\r\n"'/:\\]+)*[/\\](?:tmp|temp)[/\\][^\s"']+|\b0x[0-9a-f]+\b|\b[0-9a-f]{12,64}\b|\b[0-9]+\b"#,
+    ).expect("volatile failure evidence pattern"));
+    crate::memory::lint::normalize(&pattern.replace_all(text, "<value>"))
 }
 
 fn safety_proof(repo: &Path, finding: &LaneFinding) -> Res<bool> {
