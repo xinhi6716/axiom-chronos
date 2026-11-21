@@ -9,6 +9,8 @@ tests = [
   { fn = "tests/verify_skill.rs::setup_without_verify_path_generates_and_proves_once", first = "4f650a31" },
   { fn = "tests/verify_skill.rs::existing_e2e_is_detected_without_generating_a_skill", first = "29ec684b" },
   { fn = "tests/verify_skill.rs::investigation_setup_never_generates_a_skill", first = "29ec684b" },
+  { fn = "tests/verify_skill.rs::setup_replays_after_an_untracked_driver_changes", first = "6b4d533a" },
+  { fn = "tests/verify_skill.rs::setup_recovers_after_legacy_verification_lock_is_left_behind", first = "6b4d533a" },
 ]
 
 [[entry]]
@@ -113,6 +115,7 @@ code = ["src/verify_harness/maintain.rs::maintenance"]
 tests = [
   { fn = "tests/verify_harness.rs::maintain_verify_branch_touching_product_code_refused", first = "29ec684b" },
   { fn = "tests/verify_harness.rs::maintain_verify_records_source_and_live_per_feature", first = "29ec684b" },
+  { fn = "tests/verify_harness.rs::maintenance_branch_cannot_create_its_own_edit_scope", first = "6b4d533a" },
 ]
 
 [[entry]]

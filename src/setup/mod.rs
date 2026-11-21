@@ -188,23 +188,23 @@ fn remove_file(path: &Path) -> Res<()> {
         Err(e) => Err(failure(e)),
     }
 }
-// A per-step filesystem lock serializes start, completion and cancellation across processes.
-struct Lock(PathBuf);
-impl Drop for Lock {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir(&self.0);
-    }
-}
-fn lock(store: &Path, id: &str) -> Res<Lock> {
-    let path = store.join("setup").join(format!(".{id}.lock"));
+fn lock(store: &Path, id: &str) -> Res<fs::File> {
+    let path = store.join("setup").join(format!(".{id}.lck"));
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&path)
+        .map_err(failure)?;
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
-        match fs::create_dir(&path) {
-            Ok(()) => return Ok(Lock(path)),
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists && Instant::now() < deadline => {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
                 thread::sleep(Duration::from_millis(10))
             }
-            Err(e) => return Err(failure(e)),
+            Err(err) => return Err(failure(format!("{}: {err}", path.display()))),
         }
     }
 }

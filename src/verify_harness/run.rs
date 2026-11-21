@@ -7,8 +7,10 @@ use crate::{
     orch::{self, findings},
 };
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::{
     fs,
+    io::Read,
     path::{Path, PathBuf},
     process::Stdio,
 };
@@ -51,14 +53,76 @@ impl Candidate {
                 .find(|claim| claim.unit == unit)
                 .map(|claim| claim.attempt);
         }
-        let changes = git(repo, &["diff", "--binary", "--no-ext-diff", "HEAD", "--"])?;
-        let workspace = format!("{head}:{}", hash(&changes));
+        let changes = git(
+            repo,
+            &[
+                "diff",
+                "--binary",
+                "--no-ext-diff",
+                "--no-textconv",
+                "HEAD",
+                "--",
+            ],
+        )?;
+        let workspace = format!("{head}:{}:{}", hash(&changes), untracked_digest(repo)?);
         Ok(Self {
             tree,
             workspace,
             attempt,
         })
     }
+}
+
+fn untracked_digest(repo: &Path) -> Res<String> {
+    let listed = git(
+        repo,
+        &["ls-files", "--others", "--exclude-standard", "-z", "--"],
+    )?;
+    let listed = String::from_utf8(listed).map_err(io)?;
+    let mut workspace = Sha256::new();
+    for name in listed.split('\0').filter(|name| !name.is_empty()) {
+        let relative = Path::new(name);
+        if !relative
+            .components()
+            .all(|part| matches!(part, std::path::Component::Normal(_)))
+        {
+            return Err(error(
+                "verify_scope",
+                format!("invalid path from Git: {name:?}"),
+            ));
+        }
+        let path = repo.join(relative);
+        let kind = fs::symlink_metadata(&path).map_err(io)?.file_type();
+        workspace.update(Sha256::digest(name.as_bytes()));
+        if kind.is_symlink() {
+            workspace.update([0]);
+            workspace.update(Sha256::digest(
+                fs::read_link(path)
+                    .map_err(io)?
+                    .as_os_str()
+                    .as_encoded_bytes(),
+            ));
+        } else if kind.is_file() {
+            workspace.update([1]);
+            let mut file = fs::File::open(path).map_err(io)?;
+            let mut digest = Sha256::new();
+            let mut buffer = [0; 8192];
+            loop {
+                let count = file.read(&mut buffer).map_err(io)?;
+                if count == 0 {
+                    break;
+                }
+                digest.update(&buffer[..count]);
+            }
+            workspace.update(digest.finalize());
+        } else {
+            return Err(error(
+                "verify_scope",
+                format!("unsupported untracked file: {name:?}"),
+            ));
+        }
+    }
+    Ok(format!("{:x}", workspace.finalize()))
 }
 
 fn unit_record(store: &Path, unit: &str) -> PathBuf {

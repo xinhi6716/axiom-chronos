@@ -207,7 +207,11 @@ pub(super) fn check_skill(root: &Path, dir: &Path) -> Res<()> {
         .filter(|path| path.starts_with(dir))
         .ok_or_else(|| error("verify_driver", "missing SKILL.md"))?;
     let text = fs::read_to_string(path).map_err(io)?;
-    let sections = super::feature_map::headings(&text)
+    check_skill_contents(&text)
+}
+
+pub(super) fn check_skill_contents(text: &str) -> Res<()> {
+    let sections = super::feature_map::headings(text)
         .filter(|(_, level, _)| *level == 2)
         .map(|(_, _, name)| name);
     let mut next = SECTIONS.into_iter();

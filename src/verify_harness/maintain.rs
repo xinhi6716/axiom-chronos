@@ -138,6 +138,28 @@ pub fn maintenance(store: &Path, repo: &Path, args: &Value) -> Res<Value> {
             ));
         }
     }
+    let skill = format!("{}/SKILL.md", audit.directory);
+    let baseline = git(
+        &repo,
+        &["--literal-pathspecs", "ls-tree", "-z", &base, "--", &skill],
+    )?;
+    if !(baseline.starts_with(b"100644 blob ") || baseline.starts_with(b"100755 blob ")) {
+        return Err(error(
+            "verify_scope",
+            "verification directory must already be present at the base revision",
+        ));
+    }
+    let baseline =
+        String::from_utf8(git(&repo, &["show", &format!("{base}:{skill}")])?).map_err(io)?;
+    project::check_skill_contents(&baseline).map_err(|err| {
+        error(
+            "verify_scope",
+            format!(
+                "invalid verification skill at the base revision: {}",
+                err.message
+            ),
+        )
+    })?;
     if commit(&repo, "HEAD")? != head
         || !git(
             &repo,
