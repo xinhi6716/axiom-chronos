@@ -11,7 +11,7 @@ use syn::{
     parse::{Parse, ParseStream, Parser},
     punctuated::Punctuated,
     visit::{self, Visit},
-    Attribute, Expr, Ident, Item, LitStr, Meta, Token,
+    Attribute, Expr, Ident, LitStr, Meta, Token,
 };
 
 const MODULE_IDS: &[&str] = &[

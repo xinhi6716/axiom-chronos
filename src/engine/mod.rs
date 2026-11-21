@@ -77,6 +77,7 @@ const OWN_FILES: &[(&str, &str)] = &[
         include_str!("../../engine/agents/reviewer.md"),
     ),
     ("arch/baseline.json", include_str!("../../engine/arch/baseline.json")),
+    ("arch/ignored.toml", include_str!("../../engine/arch/ignored.toml")),
     (
         "hooks/hooks.json",
         include_str!("../../engine/hooks/hooks.json"),
