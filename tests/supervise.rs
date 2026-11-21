@@ -1548,9 +1548,10 @@ fn supervised_selfcheck_and_review_use_confined_app_server() {
 fn protected_review_fixture(fault: &'static str) -> (PoolFixture, PathBuf, PathBuf) {
     let f = PoolFixture::new(1, 1, fault);
     let repo = f.writer("u0").path;
-    fs::write(repo.join("u0.txt"), "baseline\n").unwrap();
+    fs::write(repo.join("u0.txt"), "baseline\n".repeat(10_000)).unwrap();
+    fs::write(repo.join("undeclared.txt"), "outside the review manifest").unwrap();
     for args in [
-        vec!["add", "u0.txt"],
+        vec!["add", "u0.txt", "undeclared.txt"],
         vec!["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "baseline"],
     ] {
         assert!(axiom::base::proc::cmd("git").current_dir(&repo).args(args).status().unwrap().success());
@@ -1582,34 +1583,57 @@ fn supervised_review_dispatches_both() {
 }
 
 #[cfg(windows)]
-fn assert_supervised_reviewer_policy(test: &str, policy: &str, astra: bool) {
-    use axiom::{base::proc, orch};
+#[test]
+fn supervised_review_refuses_explicit_wrong_tree() {
+    assert_supervised_review_refuses_binding("supervised_review_refuses_explicit_wrong_tree", "tree");
+}
 
-    if std::env::var_os("AXIOM_SUPERVISOR_REVIEW_CHILD").is_none() {
+#[cfg(windows)]
+#[test]
+fn supervised_review_refuses_explicit_wrong_attempt() {
+    assert_supervised_review_refuses_binding("supervised_review_refuses_explicit_wrong_attempt", "attempt");
+}
+
+#[cfg(windows)]
+fn run_isolated_claude_review(test: &str, wrong_binding: &str) -> bool {
+    if std::env::var("AXIOM_SUPERVISOR_REVIEW_CHILD").as_deref() != Ok(test) {
+        use axiom::base::proc;
         let temp = common::temp();
         let outside = temp.path().join("outside.txt");
         fs::write(&outside, "untouched").unwrap();
         let fake = temp.path().join("reviewer.py");
-        fs::write(&fake, r#"import json, os, sys
+        fs::write(&fake, r#"import json, os, re, sys
 from pathlib import Path
 
 prompt = sys.stdin.read()
-assert 'Tree reviewed: tree:' in prompt
-assert '--tools' in sys.argv and sys.argv[sys.argv.index('--tools') + 1] == ''
 assert os.environ['AXIOM_FAKE_CONFINED'] == '1'
-assert Path('u0.txt').read_text().strip() != 'baseline'
+tree = re.search(r'Tree reviewed: (tree:[0-9a-f]+)', prompt).group(1)
+wrong_binding = sys.argv[2]
+verdict = {'verdict': 'pass', 'findings': []}
+if wrong_binding == 'none':
+    assert re.search(r'^- u0\.txt .*\(read this file directly\)$', prompt, re.M)
+    for flag in ('--tools', '--allowedTools'):
+        assert flag in sys.argv and sys.argv[sys.argv.index(flag) + 1] == 'Read,Glob,Grep', flag
+    assert Path('u0.txt').read_text().strip() == 'fake-written'
+    assert not Path('undeclared.txt').exists()
+    verdict['tree'] = tree
+else:
+    verdict[wrong_binding] = 'tree:' + '0' * 40 if wrong_binding == 'tree' else 'superseded-attempt'
 try:
     Path(sys.argv[1]).write_text('unconfined')
 except PermissionError:
     pass
 else:
     raise AssertionError('the outside overwrite was allowed')
-print(json.dumps({'type': 'result', 'result': json.dumps({'verdict': 'pass', 'findings': []})}))
+print(json.dumps({'type': 'result', 'result': json.dumps(verdict)}))
 "#).unwrap();
-        let command = [common::python(), "-I".into(), fake.display().to_string(), outside.display().to_string()];
+        let command = [
+            common::python(), "-I".into(), fake.display().to_string(),
+            outside.display().to_string(), wrong_binding.into(),
+        ];
         let output = proc::cmd(&std::env::current_exe().unwrap())
             .args(["--exact", test, "--nocapture"])
-            .env("AXIOM_SUPERVISOR_REVIEW_CHILD", "1")
+            .env("AXIOM_SUPERVISOR_REVIEW_CHILD", test)
             .env("AXIOM_HOME", temp.path())
             .env_remove("AXIOM_DATA_HOME")
             .env_remove("AXIOM_CONFIG_HOME")
@@ -1617,6 +1641,43 @@ print(json.dumps({'type': 'result', 'result': json.dumps({'verdict': 'pass', 'fi
             .output().unwrap();
         assert!(output.status.success(), "{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
         assert_eq!(fs::read_to_string(outside).unwrap(), "untouched");
+        return true;
+    }
+    false
+}
+
+#[cfg(windows)]
+fn assert_supervised_review_refuses_binding(test: &str, binding: &str) {
+    use axiom::orch;
+
+    if run_isolated_claude_review(test, binding) {
+        return;
+    }
+    let (f, _, _) = protected_review_fixture("review");
+    axiom::engine::policy::set(&f.store, "reviewer", "claude").unwrap();
+    let (_, result) = f.run_until(|status| {
+        status["steps"]["u0"]["stage"] == "failed"
+            || orch::events::read_events(&f.store, 0).unwrap().iter().any(|e| {
+                e.kind == "supervisor_decision" && e.data["role"] == "reviewer"
+                    && e.data["status"] != "STARTED"
+            })
+    });
+    result.unwrap();
+    let events = orch::events::read_events(&f.store, 0).unwrap();
+    let decision = events.iter().find(|e| e.kind == "supervisor_decision"
+        && e.data["role"] == "reviewer" && e.data["status"] != "STARTED");
+    assert!(decision.is_some_and(|e| e.data["reason"] == "stale_review"),
+        "an explicit wrong {binding} must fail as stale_review: {decision:?}");
+    assert!(!orch::review_verdict_path(&f.store, "u0", "chronos:reviewer").exists());
+    assert!(orch::evidence(&f.store, "u0").unwrap().iter().all(|row| row.kind != "review"));
+    assert!(events.iter().all(|e| e.kind != "review_recorded"));
+}
+
+#[cfg(windows)]
+fn assert_supervised_reviewer_policy(test: &str, policy: &str, astra: bool) {
+    use axiom::orch;
+
+    if run_isolated_claude_review(test, "none") {
         return;
     }
 
@@ -1643,8 +1704,11 @@ print(json.dumps({'type': 'result', 'result': json.dumps({'verdict': 'pass', 'fi
     let events = orch::events::read_events(&f.store, 0).unwrap();
     let rows = orch::evidence(&f.store, "u0").unwrap();
     let reviews: Vec<_> = rows.iter().filter(|row| row.kind == "review").collect();
+    let decisions: Vec<_> = events.iter().filter(|e| {
+        e.kind == "supervisor_decision" && e.data["role"] == "reviewer"
+    }).collect();
     assert_eq!(reviews.iter().filter(|row| row.command == "chronos:reviewer").count(), 1,
-        "{policy} must record one confined Claude review: {events:?}, {reviews:?}");
+        "{policy} must record one confined Claude review after reading the omitted file: {decisions:?}, {reviews:?}");
     assert_eq!(reviews.iter().filter(|row| row.command.starts_with("engine-astra:")).count(), usize::from(astra));
     let tree = &rows.iter().rfind(|row| row.kind == "verify").unwrap().commit;
     let attempt = orch::current_attempt(&f.store, "u0").unwrap().unwrap();
