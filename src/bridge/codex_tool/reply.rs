@@ -3,6 +3,7 @@ use crate::{
     base::{Failure, Res},
     engine::policy::{self, ReviewerMode},
     goal, orch,
+    orch::ReviewPackError,
     orch::summary::{self, Next, Outcome, ReviewItem},
     review::roles as review_roles,
 };
@@ -45,32 +46,36 @@ pub(super) fn unit_reply(
     mut finished: orch::Finished,
     cycle: bool,
     reused: bool,
-    resumed_pack_failure: Option<Failure>,
 ) -> Res<Value> {
-    let mut review_block = None;
-    if let Some(error) = resumed_pack_failure {
-        finished.pack_error = Some(error.message.clone());
-        if error.kind == "pre_review_lint" {
-            review_block = Some(error);
+    let mut review_block = match &finished.pack_error {
+        Some(ReviewPackError::Failure { kind, message }) if kind == "pre_review_lint" => {
+            Some(Failure::new(kind, message.clone()))
         }
-    }
+        _ => None,
+    };
     let built = finished.state == "built" || reused;
-    if !reused && built && finished.verify_exit == Some(0) {
+    if !reused && built && finished.verify_exit == Some(0) && review_block.is_none() {
         if !orch::unit_brief(root, unit)?.test_matrix.is_empty() {
             let id = attempt_id.as_str().map(str::to_owned)
                 .or(orch::current_attempt(root, unit)?)
                 .ok_or_else(|| Failure::new("red_invalid", "matrix row has no attempt"))?;
-            crate::engine::self_check::finish_matrix(root, unit, repo, &id)?;
-            let pack = orch::pack_path(root, unit);
-            if pack.is_file() {
-                finished.pack = Some(pack);
-                finished.pack_error = None;
+            match crate::engine::self_check::finish_matrix(root, unit, repo, &id) {
+                Ok(()) => {
+                    let pack = orch::pack_path(root, unit);
+                    if pack.is_file() {
+                        finished.pack = Some(pack);
+                        finished.pack_error = None;
+                    }
+                }
+                Err(e) if e.kind == "pre_review_lint" => review_block = Some(e),
+                Err(e) => return Err(e),
             }
         }
     }
     if !reused
         && built
         && finished.verify_exit == Some(0)
+        && review_block.is_none()
         && !matches!(
             orch::selfcheck_state(root, unit)?,
             orch::SelfCheckState::NotRequired | orch::SelfCheckState::Passed
@@ -92,7 +97,7 @@ pub(super) fn unit_reply(
             return Err(crate::engine::self_check::block(root, unit, &id, &check.tree)?);
         }
     }
-    if built && finished.verify_exit.is_some() {
+    if built && finished.verify_exit.is_some() && review_block.is_none() {
         if let Some(id) = attempt_id.as_str() { orch::lifecycle::checkpoint_stage(root, unit, id, "selfchecked", repo)?; }
         crash_point("after_selfcheck");
     }
@@ -140,10 +145,7 @@ pub(super) fn unit_reply(
             orch::needs_accept(root, unit)?,
         )
     };
-    let mut error = if let Some(error) = &review_block {
-        finished.pack = None;
-        error.to_json()
-    } else if built {
+    let mut error = if built {
         Value::Null
     } else if report["status"] != "completed" {
         report["error"].clone()
@@ -154,10 +156,8 @@ pub(super) fn unit_reply(
     } else {
         json!({"kind":"unit_not_built","message":"unit was not built"})
     };
-    if review_block.is_none() {
-        if let Some(message) = error.get("message").and_then(Value::as_str) {
-            error["message"] = json!(summary::one_line(message));
-        }
+    if let Some(message) = error.get("message").and_then(Value::as_str) {
+        error["message"] = json!(summary::one_line(message));
     }
     let output = finished
         .verify_output
@@ -187,8 +187,10 @@ pub(super) fn unit_reply(
     if reused {
         result["reused"] = json!(true);
     }
-    if let Some(e) = finished.pack_error {
-        result["pack_error"] = json!(summary::one_line(&e));
+    if let Some(ReviewPackError::Failure { message, .. } | ReviewPackError::Legacy(message)) =
+        &finished.pack_error
+    {
+        result["pack_error"] = json!(summary::one_line(message));
     }
     if cycle {
         let mut next = if review_block.is_some() {
@@ -241,20 +243,34 @@ pub(super) fn unit_reply(
                 if summary::next_for(root, &u.id)? == Next::Review {
                     ensure_review_requirements(root, &u.id)?;
                     let policy = policy::load(root)?;
-                    let mut external_ready = false;
-                    if matches!(policy.reviewer, ReviewerMode::Claude | ReviewerMode::Both) || policy.pm_qa {
-                        let tree = orch::hooks::require_review_ready(root, &u.id, repo)?;
-                        let pack = orch::hooks::current_review_pack(root, &u.id, &tree).map(|_| ())
-                            .or_else(|_| orch::hooks::reviewer_start(root, &orch::hooks::UnitId::new(&u.id), repo).map(|_| ()));
-                        match pack {
-                            Ok(()) => external_ready = true,
-                            Err(e) if e.kind == "pre_review_lint" => return Err(e),
-                            Err(e) if u.id == unit => result["pack_error"] = json!(summary::one_line(&e.message)),
-                            Err(_) => {}
+                    let dispatch: Res<(bool, bool)> = (|| {
+                        let mut external_ready = false;
+                        if matches!(policy.reviewer, ReviewerMode::Claude | ReviewerMode::Both) || policy.pm_qa {
+                            let tree = orch::hooks::require_review_ready(root, &u.id, repo)?;
+                            let pack = orch::hooks::current_review_pack(root, &u.id, &tree).map(|_| ())
+                                .or_else(|_| orch::hooks::reviewer_start(root, &orch::hooks::UnitId::new(&u.id), repo).map(|_| ()));
+                            match pack {
+                                Ok(()) => external_ready = true,
+                                Err(e) if e.kind == "pre_review_lint" => return Err(e),
+                                Err(e) if u.id == unit => result["pack_error"] = json!(summary::one_line(&e.message)),
+                                Err(_) => {}
+                            }
                         }
-                    }
-                    if matches!(policy.reviewer, ReviewerMode::AstraMax | ReviewerMode::Both) {
-                        review_roles::engine_review_with_home(b.codex()?.as_ref(), b.home().ok(), root, &u.id, repo)?;
+                        let review_in_engine = matches!(policy.reviewer, ReviewerMode::AstraMax | ReviewerMode::Both);
+                        if review_in_engine {
+                            review_roles::engine_review_with_home(b.codex()?.as_ref(), b.home().ok(), root, &u.id, repo)?;
+                        }
+                        Ok((external_ready, review_in_engine))
+                    })();
+                    let (external_ready, reviewed) = match dispatch {
+                        Ok(ready) => ready,
+                        Err(e) if e.kind == "pre_review_lint" => {
+                            review_block = Some(e);
+                            break;
+                        }
+                        Err(e) => return Err(e),
+                    };
+                    if reviewed {
                         if u.id == unit {
                             if let Some(id) = attempt_id.as_str() { orch::lifecycle::checkpoint_stage(root, unit, id, "reviewed", repo)?; }
                         }
@@ -290,6 +306,10 @@ pub(super) fn unit_reply(
                 };
             }
         }
+        if review_block.is_some() {
+            next = Next::Fix;
+            finished.pack = None;
+        }
         let mut paths = std::collections::BTreeMap::new();
         paths.insert(
             "report".into(),
@@ -312,7 +332,7 @@ pub(super) fn unit_reply(
             unit: unit.into(),
             state,
             next,
-            reason: summary::one_line(&reason),
+            reason: summary::one_line(review_block.as_ref().map_or(&reason, |e| &e.message)),
             verdict: None,
             review,
             paths,
@@ -323,6 +343,10 @@ pub(super) fn unit_reply(
         }
         result["review"] = json!(review_reply);
 
+    }
+    if let Some(error) = review_block {
+        result["error"] = error.to_json();
+        result["pack"] = Value::Null;
     }
     // Preserve the ignored-scope sample when a cycle reply's additional paths would
     // otherwise force the shared reply limiter to trim both samples equally.

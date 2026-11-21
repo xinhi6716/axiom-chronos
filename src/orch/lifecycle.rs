@@ -46,7 +46,20 @@ pub struct Finished {
     pub unattributed: Vec<String>,
     pub changed: Vec<String>,
     pub pack: Option<PathBuf>,
-    pub pack_error: Option<String>,
+    pub pack_error: Option<ReviewPackError>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Clone)]
+#[serde(untagged)]
+pub enum ReviewPackError {
+    Failure { kind: String, message: String },
+    Legacy(String),
+}
+
+impl From<Failure> for ReviewPackError {
+    fn from(Failure { kind, message }: Failure) -> Self {
+        Self::Failure { kind, message }
+    }
 }
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Checkpoint {

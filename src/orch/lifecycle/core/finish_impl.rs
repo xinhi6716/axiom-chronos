@@ -171,7 +171,17 @@ fn finish_body(
     })?;
     if let Some(finished) = &cp.finished {
         if cp.finished_tree == snapshot(repo, &brief.scope) {
-            return Ok(finished.clone());
+            let mut finished = finished.clone();
+            if matches!(finished.pack_error, Some(ReviewPackError::Legacy(_))) {
+                match hooks::reviewer_start(store, &hooks::UnitId::new(unit), repo) {
+                    Ok(info) => {
+                        finished.pack = Some(info.path);
+                        finished.pack_error = None;
+                    }
+                    Err(e) => finished.pack_error = Some(e.into()),
+                }
+            }
+            return Ok(finished);
         }
     }
     let append_once = |row: Evidence| -> Res<()> {
@@ -412,7 +422,7 @@ fn finish_body(
         if code == 0 {
             match hooks::reviewer_start(store, &hooks::UnitId::new(unit), repo) {
                 Ok(info) => pack = Some(info.path),
-                Err(e) => pack_error = Some(e.message),
+                Err(e) => pack_error = Some(e.into()),
             }
         }
     }

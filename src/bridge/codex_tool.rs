@@ -401,7 +401,7 @@ fn run(b: &Bridge, a: &Value) -> Res<Value> {
                             paths
                         }),
                     pack,
-                    pack_error: None,
+                    pack_error: pack_failure.map(Into::into),
                 };
                 let model = rows
                     .iter()
@@ -423,7 +423,6 @@ fn run(b: &Bridge, a: &Value) -> Res<Value> {
                     finished,
                     cycle,
                     false,
-                    pack_failure,
                 );
             }
             Some(orch::Begin::Run {
@@ -741,7 +740,6 @@ fn run(b: &Bridge, a: &Value) -> Res<Value> {
             finished,
             cycle,
             false,
-            None,
         );
         if let Err(e) = &reply {
             if resumable_cut(&e.kind) {
