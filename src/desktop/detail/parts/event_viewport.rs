@@ -32,7 +32,7 @@ impl EventViewport {
         &self,
         row_height: Pixels,
         padding: Pixels,
-        render_row: impl FnMut(usize, &mut Window, &mut App) -> AnyElement + 'static,
+        mut render_row: impl FnMut(usize, &mut Window, &mut App) -> AnyElement + 'static,
     ) -> impl IntoElement {
         let state = self.list.clone();
         let previous_width = state.viewport_bounds().size.width;
@@ -51,10 +51,17 @@ impl EventViewport {
             .size_full()
             .relative()
             .child(
-                list(self.list.clone(), render_row)
-                    .with_sizing_behavior(ListSizingBehavior::Auto)
-                    .size_full()
-                    .p(padding),
+                list(self.list.clone(), move |index, window, cx| {
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .px(padding)
+                        .child(render_row(index, window, cx))
+                        .into_any_element()
+                })
+                .with_sizing_behavior(ListSizingBehavior::Auto)
+                .size_full()
+                .py(padding),
             )
             .child(size_hints)
             .vertical_scrollbar(&self.list)
