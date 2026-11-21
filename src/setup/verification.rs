@@ -130,8 +130,8 @@ pub(super) fn start(
         )?;
     }
     let result = (|| {
-        let (home, owner) = storage_context(store)?;
         let lease = |path: &Path| {
+            let (home, owner) = storage_context(store)?;
             storage::ensure_dir(&home, path, Class::Evidence, &owner)?;
             Ledger::open(&home)?.lease(path)
         };
@@ -151,7 +151,11 @@ pub(super) fn start(
     }
     match result {
         Ok(Some(_)) => return Ok(state),
-        Ok(None) => control.finish(state, "skipped", Some("missing verification check".into()))?,
+        Ok(None) => control.finish(
+            state,
+            "missing",
+            Some("no verification skill or end-to-end harness detected".into()),
+        )?,
         Err(err) => {
             control.finish(state, "failed", Some(err.message.clone()))?;
             return Err(err);

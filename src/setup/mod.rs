@@ -254,7 +254,10 @@ pub fn start_with_clock(
     repo: &Path,
     clock: Arc<dyn Fn() -> Instant + Send + Sync>,
 ) -> Res<Vec<StepStatus>> {
-    let (steps, _) = load_steps(repo)?;
+    let (mut steps, _) = load_steps(repo)?;
+    if !steps.iter().any(|step| step.id == verification::ID) {
+        steps.push(builtin_step(verification::ID, &[]));
+    }
     let repo = fs::canonicalize(repo).map_err(failure)?;
     let store = resolved_path(store)?;
     if store.starts_with(&repo) {

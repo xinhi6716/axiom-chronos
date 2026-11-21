@@ -38,8 +38,25 @@ pub fn detect(project: &Path) -> Option<Harness> {
     })
 }
 
-pub fn generation_module(_repo: &Path) -> Res<Option<String>> {
-    Err(error("not_implemented", "verification generation offer"))
+/// Offers a generation module for a caller planning a surface change.
+pub fn generation_module(repo: &Path) -> Res<Option<String>> {
+    let root = fs::canonicalize(repo).map_err(io)?;
+    if project::locate(&root)?.is_some() {
+        return Ok(None);
+    }
+    Ok(Some(
+        r#"## verify-harness
+PURPOSE    Create and prove the project's verification skill.
+PATHS      .axiom/verify/
+NEW_PATHS  .axiom/verify/
+DEPENDS    none
+CONTRACT   Use the shipped create-verification-skill to write SKILL.md (Launch, Doctor, Drive, Evidence, Cleanup, Helpers), driver.json and a feature map under .axiom/verify/.
+           With ORCH_STORE set to the wish store, run setup to launch the app, run Doctor, drive one mapped feature, capture evidence and clean up.
+           Require the verify-harness step to report succeeded and retain its PASS proof in the store after cleanup.
+ACCEPT     .axiom/verify/SKILL.md `axiom orch setup start --repo .`
+"#
+        .into(),
+    ))
 }
 
 pub fn proof(store: &Path) -> Res<Option<Value>> {

@@ -240,7 +240,13 @@ fn generation_module_offered_without_project_declaration() {
         matches!(&offer, Ok(Some(_))),
         "a project without a declaration or harness must get a generation module: {offer:?}"
     );
-    let map = axiom::orch::parse_map(&offer.unwrap().unwrap()).unwrap();
+    let offer = offer.unwrap().unwrap();
+    let problems = axiom::orch::lint_map(&offer, None, Some(&p.repo));
+    assert!(
+        problems.is_empty(),
+        "the offered module must pass map lint: {problems:?}"
+    );
+    let map = axiom::orch::parse_map(&offer).unwrap();
     assert_eq!(map.modules.len(), 1);
     let module = &map.modules[0];
     assert_eq!(module.paths, [".axiom/verify/"]);

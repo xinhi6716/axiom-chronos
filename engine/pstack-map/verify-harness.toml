@@ -4,8 +4,8 @@ module = "verify-harness"
 today = "partial"
 state = "planned"
 adds_change = true
-owner = "verify-harness + briefs + orch-core"
-code = ["src/setup/mod.rs::start", "src/setup/verification.rs::start", "src/verify_harness/run.rs::setup", "src/verify_harness/project.rs::generate"]
+owner = "verify-harness + briefs"
+code = ["src/setup/mod.rs::start", "src/setup/verification.rs::start", "src/verify_harness/run.rs::setup", "src/verify_harness/project.rs::generate", "src/verify_harness/mod.rs::generation_module"]
 tests = [
   { fn = "tests/verify_skill.rs::setup_without_verify_path_generates_and_proves_once", first = "4f650a31" },
   { fn = "tests/verify_skill.rs::existing_e2e_is_detected_without_generating_a_skill", first = "29ec684b" },
@@ -15,8 +15,11 @@ tests = [
   { fn = "tests/verify_skill.rs::setup_rejects_malformed_declaration_even_when_e2e_exists", first = "8688300b" },
   { fn = "tests/verify_skill.rs::setup_driver_deadline_terminates_hung_stage", first = "8688300b" },
   { fn = "tests/verify_skill.rs::cli_setup_cancel_stops_the_active_driver", first = "8688300b" },
+  { fn = "tests/verify_skill.rs::generation_module_offered_without_project_declaration", first = "e15a2ba0" },
+  { fn = "tests/verify_skill.rs::generation_module_fails_closed_on_discovery_errors", first = "e15a2ba0" },
+  { fn = "tests/verify_skill.rs::cli_setup_persists_missing_verification_without_project_declaration", first = "e15a2ba0" },
 ]
-remaining = "Carry the ruled plan surface and project discovery into the generation offer without requiring a handwritten declaration."
+remaining = "Use the generation offer in briefs' change-map lint for a declared surface with no detected harness."
 
 [[entry]]
 id = "GD-50"
@@ -38,14 +41,15 @@ module = "verify-harness"
 today = "partial"
 state = "planned"
 adds_change = true
-owner = "verify-harness + scheduler"
-code = ["src/setup/mod.rs::start", "src/verify_harness/run.rs::smoke_ok_for"]
+owner = "verify-harness + briefs + scheduler"
+code = ["src/setup/mod.rs::start", "src/verify_harness/mod.rs::generation_module", "src/verify_harness/run.rs::smoke_ok_for"]
 tests = [
   { fn = "tests/verify_skill.rs::generated_harness_must_have_launch_doctor_drive_evidence_cleanup", first = "29ec684b" },
   { fn = "tests/verify_harness.rs::smoke_finding_blocks_done_without_harness_run", first = "29ec684b" },
   { fn = "tests/verify_harness.rs::smoke_proof_matches_current_tree_and_attempt", first = "518e6e9b" },
+  { fn = "tests/verify_skill.rs::generation_module_offered_without_project_declaration", first = "e15a2ba0" },
 ]
-remaining = "Call the smoke gate before module_verified in the real scheduler."
+remaining = "Enforce generation in briefs' surface change-map lint and call the smoke gate before module_verified in the real scheduler."
 
 [[entry]]
 id = "SK-47"
