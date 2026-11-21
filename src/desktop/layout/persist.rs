@@ -88,8 +88,18 @@ pub(crate) fn sizes_of(state: &LayoutState, id: &str) -> Option<Vec<f32>> {
     state.data.panels.get(id).cloned()
 }
 
-pub(crate) fn flush_state(state: &LayoutState) {
+pub(crate) fn flush_state(state: &LayoutState) -> crate::base::Res<()> {
     flush_sender(&state.sender);
+    Ok(())
+}
+
+pub(super) fn remember_guarded_state(
+    _: &mut LayoutState,
+    _: &str,
+    _: Vec<f32>,
+    _: impl FnOnce(&Path) -> crate::base::Res<()> + Send + 'static,
+) -> crate::base::Res<mpsc::Receiver<crate::base::Res<()>>> {
+    Err(crate::base::Failure::new("not_implemented", "guarded layout write"))
 }
 
 pub(super) fn worker(home: PathBuf) -> Sender<Message> {

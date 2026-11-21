@@ -302,6 +302,62 @@ fn state_remember_validates_and_flushes() {
 }
 
 #[test]
+#[cfg(windows)]
+fn failed_layout_replace_reports_the_error_and_leaves_the_last_durable_widths() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let home = tempfile::tempdir().unwrap();
+    let mut state = persist::init_state(home.path(), None);
+    let path = home.path().join("desktop/layout.json");
+    let old = vec![250., 350.];
+    let new = vec![290., 390.];
+    assert!(persist::remember_state(&mut state, "run.columns", old.clone()));
+    persist::flush_state(&state).unwrap();
+    let locked = std::fs::OpenOptions::new().read(true).share_mode(0).open(&path).unwrap();
+    assert!(persist::remember_state(&mut state, "run.columns", new.clone()));
+    let failure = persist::flush_state(&state)
+        .expect_err("a failed layout.json replacement must reach the caller");
+    drop(locked);
+    assert_eq!(failure.kind, "layout_write");
+    assert_eq!(persist::load(home.path()).panels["run.columns"], old);
+    assert!(persist::remember_state(&mut state, "run.columns", new.clone()));
+    persist::flush_state(&state).unwrap();
+    assert_eq!(persist::load(home.path()).panels["run.columns"], new);
+}
+
+#[test]
+fn rejected_layout_change_stays_out_of_later_durable_snapshots() {
+    use std::sync::{atomic::{AtomicBool, Ordering}, mpsc, Arc};
+    use std::time::Duration;
+
+    let home = tempfile::tempdir().unwrap();
+    let mut state = persist::init_state(home.path(), None);
+    let path = home.path().join("desktop/layout.json");
+    let allowed = Arc::new(AtomicBool::new(true));
+    let (waiting, paused) = mpsc::channel();
+    let (resume, release) = mpsc::channel();
+    let read_allowed = allowed.clone();
+    let completion = persist::remember_guarded_state(
+        &mut state, "research.evidence", vec![180., 220.], move |destination| {
+            assert_eq!(destination, path);
+            waiting.send(()).unwrap();
+            release.recv().unwrap();
+            if read_allowed.load(Ordering::SeqCst) { Ok(()) }
+            else { Err(crate::base::Failure::new("protected_source", "the named source now owns the layout path")) }
+        },
+    ).expect("the layout worker must accept a per-change guard");
+    paused.recv_timeout(Duration::from_secs(3)).expect("the queued change must revalidate at the writer");
+    allowed.store(false, Ordering::SeqCst);
+    resume.send(()).unwrap();
+    let err = completion.recv_timeout(Duration::from_secs(3)).unwrap().unwrap_err();
+    assert_eq!(err.kind, "protected_source");
+    assert!(persist::remember_state(&mut state, "run.columns", vec![250., 350.]));
+    persist::flush_state(&state).unwrap();
+    assert!(!persist::load(home.path()).panels.contains_key("research.evidence"),
+        "a denied Research change cannot reappear in an unrelated snapshot");
+}
+
+#[test]
 fn state_remember_rewrites_corrupt_file() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("desktop/layout.json");
