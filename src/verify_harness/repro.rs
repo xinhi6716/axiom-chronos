@@ -15,6 +15,8 @@ use std::{
     process::Stdio,
 };
 
+const OBSERVATION_VERSION: u32 = 1;
+
 pub fn repro_enabled(store: &Path, project: &Path) -> Res<()> {
     let (repo, store) = project_and_store(project, store)?;
     let harness = project::locate(&repo)?;
@@ -65,6 +67,14 @@ struct Observation {
     output_sha256: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     artifact: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    symptom: Option<Symptom>,
+}
+
+#[derive(Debug, Deserialize, PartialEq, Serialize)]
+struct Symptom {
+    symptom_present: bool,
+    end_state: String,
 }
 
 fn observation(row: &Observation) -> bool {
@@ -79,7 +89,7 @@ fn same_recipe(a: &Observation, b: &Observation) -> bool {
     a.argv == b.argv && a.environment == b.environment
 }
 
-fn retained_observation(store: &Path, run: &Observation) -> Res<PathBuf> {
+fn retained_observation(store: &Path, run: &Observation) -> Res<(PathBuf, RecordedOutput)> {
     let path = run
         .artifact
         .as_deref()
@@ -94,7 +104,7 @@ fn retained_observation(store: &Path, run: &Observation) -> Res<PathBuf> {
             "retained output does not match the observed run",
         ));
     }
-    Ok(path)
+    Ok((path, output))
 }
 
 fn error_context(failure: &crate::base::Failure) -> crate::base::Failure {
@@ -117,7 +127,7 @@ fn two_runs(store: &Path, value: &Value, tree: &str) -> Res<[Observation; 2]> {
             "expected two runs using the same command, tree and environment",
         ));
     }
-    if retained_observation(store, &pair[0])? == retained_observation(store, &pair[1])? {
+    if retained_observation(store, &pair[0])?.0 == retained_observation(store, &pair[1])?.0 {
         return Err(error(
             "missing_repro",
             "the two observations must retain separate outputs",
@@ -395,6 +405,17 @@ struct RecordedOutput {
     stdout: Vec<u8>,
     stderr: Vec<u8>,
     exit: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    launch_error: Option<String>,
+}
+
+impl RecordedOutput {
+    fn symptom(&self) -> Option<Symptom> {
+        let exit = self.exit?;
+        let observed: Symptom = serde_json::from_slice(&self.stdout).ok()?;
+        (!observed.end_state.trim().is_empty() && observed.symptom_present == (exit != 0))
+            .then_some(observed)
+    }
 }
 
 impl Comparison<'_> {
@@ -442,15 +463,15 @@ impl Comparison<'_> {
                 .stdin(Stdio::null())
                 .stdout(fs::File::create(&stdout).map_err(io)?)
                 .stderr(fs::File::create(&stderr).map_err(io)?);
-            let exit = match execution.execute(&mut command)? {
-                Ok(DriverExit::Exited(status)) => status.code(),
+            let (exit, launch_error) = match execution.execute(&mut command)? {
+                Ok(DriverExit::Exited(status)) => (status.code(), None),
                 Ok(DriverExit::Timeout) => {
                     return Err(error(
                         "verify_timeout",
                         format!("{name}: driver exceeded its deadline"),
                     ));
                 }
-                Err(err) => return Err(error("verify_driver", format!("{}: {err}", self.argv[0]))),
+                Err(err) => (None, Some(err.to_string())),
             };
             if self.inputs.fingerprint(&self.checkout)? != inputs {
                 return Err(error(
@@ -463,6 +484,7 @@ impl Comparison<'_> {
                 stdout: fs::read(stdout).map_err(io)?,
                 stderr: fs::read(stderr).map_err(io)?,
                 exit,
+                launch_error,
             };
             let bytes = serde_json::to_vec(&body).map_err(io)?;
             let artifact = self.evidence.join(format!("{name}.json"));
@@ -474,6 +496,7 @@ impl Comparison<'_> {
                 exit,
                 output_sha256: hash(&bytes),
                 artifact: Some(portable(artifact.strip_prefix(self.store).map_err(io)?)?),
+                symptom: body.symptom(),
             })
         })();
         remove_checkout(self.repo, &self.checkout)?;
@@ -498,10 +521,14 @@ impl Comparison<'_> {
 }
 
 fn comparison_outcome(before: &[Observation; 2], after: &[Observation; 2]) -> &'static str {
-    let matching_red = before[0].exit.is_some_and(|exit| exit != 0)
+    let matching_red = before[0]
+        .symptom
+        .as_ref()
+        .is_some_and(|observed| observed.symptom_present)
+        && before[0].symptom == before[1].symptom
         && before[0].exit == before[1].exit
         && before[0].output_sha256 == before[1].output_sha256;
-    if !matching_red || after.iter().any(|run| run.exit.is_none()) {
+    if !matching_red || after.iter().any(|run| run.symptom.is_none()) {
         "inconclusive"
     } else if after.iter().all(|run| run.exit == Some(0)) {
         "confirmed"
@@ -525,11 +552,12 @@ fn recover_result(
         let runs: [Observation; 2] = serde_json::from_value(result[side].clone())
             .map_err(|err| error("missing_repro", err.to_string()))?;
         for (run, sample) in runs.iter().zip(["1", "2"]) {
+            let (path, output) = retained_observation(store, run)?;
             if !observation(run)
                 || run.tree != tree
                 || json!(run.argv) != binding["argv"]
-                || retained_observation(store, run)?
-                    != evidence.join(format!("{side}-{sample}.json"))
+                || path != evidence.join(format!("{side}-{sample}.json"))
+                || run.symptom != output.symptom()
             {
                 return Err(error(
                     "missing_repro",
@@ -542,6 +570,7 @@ fn recover_result(
     let before = validated("base", "base")?;
     let after = validated("patched", "patched")?;
     if result["mode"] != "verify"
+        || result["observation_version"] != binding["observation_version"]
         || result["base_revision"] != binding["base"]
         || result["patched_revision"] != binding["patched"]
         || result["product_paths"] != binding["product_paths"]
@@ -561,6 +590,10 @@ fn recover_result(
 
 /// `product_paths` must come from the trusted fix scope, frozen before comparing revisions.
 /// All other tracked paths, including the comparison driver and its fixtures, stay pinned.
+///
+/// The driver writes one JSON observation to stdout after driving the reported path.
+/// It reports `symptom_present` and a nonblank `end_state`. A nonzero exit accompanies
+/// an observed symptom. Exit zero accompanies the observed expected state.
 pub fn verify_existing_fix(
     store: &Path,
     project: &Path,
@@ -605,7 +638,8 @@ pub fn verify_existing_fix(
     let checkout = store.join("verify/repro-checkout");
     let recovery = store.join("verify/repro-active.json");
     let mut binding = json!({"project":hash(repo.as_os_str().as_encoded_bytes()),
-        "base":base, "patched":patched, "argv":argv, "product_paths":product_paths});
+        "base":base, "patched":patched, "argv":argv, "product_paths":product_paths,
+        "observation_version":OBSERVATION_VERSION});
     let mut pending_evidence = None;
     if let Some(active) = read_json(&recovery)? {
         if active["project"] != binding["project"] {
@@ -615,7 +649,7 @@ pub fn verify_existing_fix(
             ));
         }
         remove_checkout(&repo, &checkout)?;
-        if ["base", "patched", "argv", "product_paths"]
+        if ["base", "patched", "argv", "product_paths", "observation_version"]
             .iter()
             .all(|&field| active[field] == binding[field])
         {
@@ -667,7 +701,8 @@ pub fn verify_existing_fix(
         let before = comparison.side(&base, "base", execution)?;
         let after = comparison.side(&patched, "patched", execution)?;
         let outcome = comparison_outcome(&before, &after);
-        let result = json!({"mode":"verify","outcome":outcome,"base_revision":base,
+        let result = json!({"mode":"verify","observation_version":OBSERVATION_VERSION,
+            "outcome":outcome,"base_revision":base,
             "patched_revision":patched, "product_paths":product_paths,"base":before,"patched":after});
         write_json(&comparison.evidence.join("result.json"), &result)?;
         Ok(result)
