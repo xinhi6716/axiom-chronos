@@ -131,6 +131,13 @@ pub(crate) fn verify_and_show(chosen: &Chosen, selected_id: Option<DisplayId>, s
  Ok(())
 }
 
+#[cfg(all(test, windows))]
+fn verify_offscreen_bounds(
+ _window: std::io::Result<[i32; 4]>, _displays: std::io::Result<Vec<[i32; 4]>>,
+) -> Result<(), String> {
+ Err("not_implemented".into())
+}
+
 #[cfg(test)]
 mod tests {
  use super::*;
@@ -141,6 +148,21 @@ mod tests {
    DisplayInfo { id: 1, bounds: Bounds { origin: point(px(0.), px(0.)), size: size(px(2560.), px(1440.)) }, primary: true, refresh_hz: Some(170.) },
    DisplayInfo { id: 2, bounds: Bounds { origin: point(px(-1920.), px(0.)), size: size(px(1920.), px(1080.)) }, primary: false, refresh_hz: Some(60.) },
   ]
+ }
+ #[cfg(windows)]
+ #[test]
+ fn native_offscreen_requires_no_physical_display_overlap() {
+  let display = [0, 0, 2560, 1440];
+  for valid in [[-3000, -3000, -2200, -2400], [-800, 20, 0, 600]] {
+   assert!(verify_offscreen_bounds(Ok(valid), Ok(vec![display])).is_ok(),
+    "an offscreen window clear of the only display must be showable: {valid:?}");
+  }
+  let intersecting = [-800, 20, 1, 600];
+  assert!(verify_offscreen_bounds(Ok(intersecting), Ok(vec![display])).is_err(), "partial overlap must block show");
+  let secondary = [-1920, 0, 0, 1080];
+  assert!(verify_offscreen_bounds(Ok(intersecting), Ok(vec![secondary])).is_err(), "overlap on a secondary also blocks offscreen show");
+  assert!(verify_offscreen_bounds(Err(std::io::Error::other("window bounds unavailable")), Ok(vec![display])).is_err());
+  assert!(verify_offscreen_bounds(Ok(intersecting), Err(std::io::Error::other("displays unavailable"))).is_err());
  }
  #[test]
  fn secondary_window_inputs_select_display_and_start_hidden() {

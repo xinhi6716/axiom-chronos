@@ -101,7 +101,7 @@ fn harness_without_display_fails_fast_with_named_cause() {
 #[test]
 fn windows_only_tests_match_registry() {
     use std::collections::BTreeSet;
-    let expected: BTreeSet<_> = [
+    let mut expected: BTreeSet<_> = [
         ("isolation.rs", "sweep::own_creation_time_is_available"),
         ("isolation.rs", "cleanup::normal_drop"),
         ("isolation.rs", "cleanup::unwind_drop"),
@@ -110,9 +110,8 @@ fn windows_only_tests_match_registry() {
         ("isolation_support/mod.rs", "watch_tests::window_watch_native_wiring_and_poll_interval"),
         ("png_capture.rs", "capture_before"),
         ("png_capture.rs", "capture_after"),
-        ("desk_drive.rs", "six_groups_drive_isolated_instance"),
-        ("desk_drive.rs", "proving_run_keeps_evidence_after_cleanup"),
     ].into_iter().collect();
+    expected.extend(desk_drive_windows_test_declarations().map(|test| ("desk_drive.rs", test)));
     let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../engine/registry/gates.json");
     let registry: serde_json::Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
     assert_eq!(
@@ -120,6 +119,32 @@ fn windows_only_tests_match_registry() {
         Ok(expected),
         "the shipped registry must cover each native capture-harness test exactly once"
     );
+}
+
+fn desk_drive_windows_test_declarations() -> impl Iterator<Item = &'static str> {
+    let mut windows = false;
+    let mut test = false;
+    include_str!("desk_drive.rs").lines().filter_map(move |line| match line {
+        "#[cfg(windows)]" => {
+            windows = true;
+            None
+        }
+        "#[test]" => {
+            test = true;
+            None
+        }
+        attribute if attribute.starts_with("#[") => None,
+        item => {
+            let native_test = windows && test;
+            windows = false;
+            test = false;
+            if native_test {
+                item.strip_prefix("fn ").and_then(|decl| decl.split_once('(')).map(|(name, _)| name)
+            } else {
+                None
+            }
+        }
+    })
 }
 
 fn windows_only_roster(
