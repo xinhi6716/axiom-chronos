@@ -536,21 +536,34 @@ impl WishesView {
         let bounds = self.bounds.borrow().get(session).copied()?.intersect(&self.viewport.get());
         (bounds.size.width > Pixels::default() && bounds.size.height > Pixels::default()).then(|| bounds.center())
     }
-    fn dispatch_cursor_menu(&mut self, session: SharedString, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.focus.is_focused(window) || self.selected_session.as_ref() != Some(&session) { return; }
-        let Some(position) = self.cursor_menu_position(&session) else { return };
-        window.dispatch_event(PlatformInput::MouseDown(MouseDownEvent { button: MouseButton::Right, position, click_count: 1, ..Default::default() }), cx);
-        window.dispatch_event(PlatformInput::MouseUp(MouseUpEvent { button: MouseButton::Right, position, click_count: 1, ..Default::default() }), cx);
-    }
     fn open_cursor_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.focus.is_focused(window) { return; }
         let Some(session) = self.selected_session.clone() else { return };
         cx.stop_propagation();
-        if self.cursor_menu_position(&session).is_some() {
-            cx.defer_in(window, move |view, window, cx| view.dispatch_cursor_menu(session, window, cx));
+        let target_visible = self.cursor_menu_position(&session).is_some();
+        let view = cx.weak_entity();
+        let dispatch = move |window: &mut Window, cx: &mut App| {
+            let Some(view) = view.upgrade() else { return };
+            let Some(position) = ({
+                let view = view.read(cx);
+                if view.focus.is_focused(window) && view.selected_session.as_ref() == Some(&session) {
+                    view.cursor_menu_position(&session)
+                } else {
+                    None
+                }
+            }) else { return };
+            window.dispatch_event(PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Right, position, click_count: 1, ..Default::default()
+            }), cx);
+            window.dispatch_event(PlatformInput::MouseUp(MouseUpEvent {
+                button: MouseButton::Right, position, click_count: 1, ..Default::default()
+            }), cx);
+        };
+        if target_visible {
+            window.defer(cx, dispatch);
         } else {
             self.reveal_selected(cx);
-            cx.on_next_frame(window, move |_, window, cx| cx.on_next_frame(window, move |view, window, cx| view.dispatch_cursor_menu(session, window, cx)));
+            window.on_next_frame(move |window, _| window.on_next_frame(dispatch));
         }
     }
 }

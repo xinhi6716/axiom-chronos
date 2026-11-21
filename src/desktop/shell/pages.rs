@@ -184,7 +184,7 @@ impl Shell {
             Screen::Run => ("run.overview", FeedKind::Runs, div().id("run.overview").test_support().size_full().min_w_0().min_h_0().overflow_hidden().child(self.run.clone()).into_any_element()),
             Screen::Wishes => return self.wishes.clone().into_any_element(),
             Screen::Memory => ("memory.list", FeedKind::Memory, div().id("memory.list").test_support().size_full().min_w_0().min_h_0().overflow_hidden().child(self.memory.clone()).into_any_element()),
-            Screen::Usage => ("usage.summary", FeedKind::Usage, div().id("usage.summary").test_support().size_full().min_w_0().min_h_0().overflow_hidden().child(self.usage.clone()).into_any_element()),
+            Screen::Usage => ("usage.summary", FeedKind::Usage, div().size_full().min_w_0().min_h_0().overflow_hidden().child(self.usage.clone()).into_any_element()),
             Screen::Doctor => return self.doctor.clone().into_any_element(),
         };
         let fault = faults::active(id, cx);

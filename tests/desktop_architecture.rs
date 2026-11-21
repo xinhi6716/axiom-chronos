@@ -744,6 +744,8 @@ impl Scan<'_> {
     }
 }
 impl<'ast> Visit<'ast> for Scan<'_> {
+    fn visit_visibility(&mut self, _: &'ast syn::Visibility) {}
+
     fn visit_item(&mut self, i: &'ast Item) {
         if cfg_test(item_attrs(i)) {
             return;
