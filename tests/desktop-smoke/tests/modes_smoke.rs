@@ -56,7 +56,7 @@ fn routine_fixture(denied: bool) -> RoutineFixture {
     store.put(&Routine {
         id: "audit".into(),
         project_dir: home.path().into(),
-        wish: "Review changes".into(),
+        wish: "Investigate the audit fixture".into(),
         enabled: true,
         schedule: Some(Schedule { every_minutes: 10, start_ms: 0 }),
         triggers: vec![],
