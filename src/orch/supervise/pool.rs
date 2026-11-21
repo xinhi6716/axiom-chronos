@@ -736,21 +736,19 @@ fn worker(
         release.3 = false;
         return Err(Failure::new("interrupted", "Codex worker was interrupted"));
     }
-    if report["error"]["code"] == 403
-        || report["error"]["message"]
-            .as_str()
-            .is_some_and(|s| s.contains("403 Forbidden"))
+    let failure = (!report["error"].is_null() || report["status"] != "completed")
+        .then(|| cycle::reported_worker_failure(&report));
+    if let Some(error) = failure
+        .as_ref()
+        .filter(|error| matches!(error.kind.as_str(), "security_403" | "transport"))
     {
-        return Err(Failure::new(
-            "security_403",
-            "Codex reported security 403; supervisor stopped",
-        ));
+        return Err(error.clone());
     }
     lifecycle::checkpoint_worker(store, unit, &attempt, Some(&report))?;
     verifying()?;
     let finished = cycle::finish(store, unit, &attempt, repo, role, &req.model, &report)?;
-    if report["status"] != "completed" {
-        return Err(cycle::reported_worker_failure(&report));
+    if let Some(error) = failure {
+        return Err(error);
     }
     if !finished.outside_scope.is_empty() {
         return Err(Failure::new(
