@@ -154,7 +154,7 @@ fn feature_index_does_not_count_links_in_inline_code() {
         .map(|line| format!("- Example: `` ` {line} ``"))
         .collect::<Vec<_>>().join("\n");
     fs::write(
-        index,
+        &index,
         format!("{sections}## Features\n\n{examples}\n"),
     )
     .unwrap();
@@ -164,6 +164,12 @@ fn feature_index_does_not_count_links_in_inline_code() {
             && issue.rule.contains("listed exactly once")),
         "inline code must not satisfy the feature index: {problems:?}"
     );
+    fs::write(
+        index,
+        format!("{sections}## Features\n\n- [Create `[example](./search.md)`](./create-note.md)\n- [Search](./search.md)\n"),
+    ).unwrap();
+    let problems = lint(temp.path(), MapProfile::Verify);
+    assert!(problems.is_empty(), "a label can contain inline code: {problems:?}");
 }
 
 #[test]

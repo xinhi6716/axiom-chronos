@@ -115,6 +115,36 @@ fn after_code_span(text: &str) -> &str {
     literal
 }
 
+fn link_target(label: &str) -> Option<(&str, &str)> {
+    let mut text = label;
+    let mut depth = 1;
+    loop {
+        text = &text[text.find(['`', '[', ']', '\\'])?..];
+        match text.as_bytes()[0] {
+            0x60 => text = after_code_span(text),
+            b'\\' if text.as_bytes().get(1).is_some_and(u8::is_ascii_punctuation) => {
+                text = &text[2..];
+            }
+            b'[' => {
+                depth += 1;
+                text = &text[1..];
+            }
+            b']' if depth == 1 => {
+                if label[..label.len() - text.len()].trim().is_empty() {
+                    return None;
+                }
+                return text.strip_prefix("](")?.split_once(')');
+            }
+            b']' if text.starts_with("](") => return None,
+            b']' => {
+                depth -= 1;
+                text = &text[1..];
+            }
+            _ => text = &text[1..],
+        }
+    }
+}
+
 fn inline_links(mut text: &str) -> impl Iterator<Item = &str> {
     std::iter::from_fn(move || loop {
         text = &text[text.find(['`', '[', '!', '\\', '<'])?..];
@@ -129,13 +159,7 @@ fn inline_links(mut text: &str) -> impl Iterator<Item = &str> {
             }
             b'[' => {
                 text = &text[1..];
-                let Some((label, link)) = text.split_once("](") else {
-                    continue;
-                };
-                if label.trim().is_empty() || label.contains(['[', ']']) {
-                    continue;
-                }
-                let Some((target, rest)) = link.split_once(')') else {
+                let Some((target, rest)) = link_target(text) else {
                     continue;
                 };
                 text = rest;
