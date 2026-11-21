@@ -17,6 +17,7 @@ WAIT_KINDS = (START, FINISH, EXIT)
 U64_MAX = (1 << 64) - 1
 EVENT_DEPTH_LIMIT = 128
 NUMBER = re.compile(r"-?([0-9]+)(?:\.([0-9]+))?(?:[eE]([+-]?)([0-9]+))?")
+JSON_SPACE = re.compile(r"[ \t\r\n]*")
 
 
 @dataclass
@@ -36,7 +37,7 @@ class JsonNumber:
         whole, fraction, exponent_sign, exponent_digits = NUMBER.fullmatch(self.token).groups()
         digits = whole + (fraction or "")
         significant = digits.lstrip("0")
-        if not significant or exponent_sign == "-":
+        if not significant:
             return
 
         prefix = significant[:20]
@@ -47,11 +48,13 @@ class JsonNumber:
 
         shift = len(whole) - (len(digits) - len(significant)) - len(prefix)
         exponent_digits = (exponent_digits or "").lstrip("0")
-        if len(exponent_digits) > 10:
+        exponent = int(exponent_digits or "0") if len(exponent_digits) <= 10 else 2**31
+        if exponent > 2**31 - 1:
+            if exponent_sign == "-":
+                return
             raise ValueError("JSON number out of range")
-        exponent = int(exponent_digits or "0")
-        shift += exponent
-        if exponent > 2**31 - 1 or shift > 308:
+        shift += -exponent if exponent_sign == "-" else exponent
+        if shift > 308:
             raise ValueError("JSON number out of range")
         if shift > 0 and not math.isfinite(float(significand) * float(f"1e{shift}")):
             raise ValueError("JSON number out of range")
@@ -99,14 +102,75 @@ def record_wait(event, kind, at, waits):
 def unique_json_object(pairs):
     obj = {}
     for key, value in pairs:
-        if key in obj:
-            raise ValueError(f"duplicate JSON key {key!r}")
-        obj[key] = value
+        add_json_field(obj, key, value)
     return obj
+
+
+def add_json_field(obj, key, value):
+    if key in obj:
+        raise ValueError(f"duplicate JSON key {key!r}")
+    obj[key] = value
 
 
 def reject_json_constant(token):
     raise ValueError(f"invalid JSON constant {token}")
+
+
+EVENT_JSON = json.JSONDecoder(
+    object_pairs_hook=unique_json_object,
+    parse_constant=reject_json_constant,
+    parse_int=json_integer,
+    parse_float=JsonNumber,
+)
+
+
+def decode_nested_json(text):
+    """Use a stack when ignored fields can outnest the stdlib decoder."""
+    def skip_space(index):
+        return JSON_SPACE.match(text, index).end()
+
+    def consume(index, expected):
+        index = skip_space(index)
+        if text[index:index + 1] != expected:
+            raise ValueError("invalid JSON")
+        return index + 1
+
+    def read_value(index):
+        index = skip_space(index)
+        token = text[index:index + 1]
+        if token == "{":
+            return {}, index + 1
+        if token == "[":
+            return [], index + 1
+        return EVENT_JSON.raw_decode(text, index)
+
+    root, index = read_value(0)
+    stack = [root] if isinstance(root, (dict, list)) else []
+    while stack:
+        parent = stack[-1]
+        is_object = isinstance(parent, dict)
+        index = skip_space(index)
+        if text[index:index + 1] == ("}" if is_object else "]"):
+            stack.pop()
+            index += 1
+            continue
+        if parent:
+            index = skip_space(consume(index, ","))
+        if is_object:
+            if text[index:index + 1] != '"':
+                raise ValueError("invalid JSON")
+            key, index = EVENT_JSON.raw_decode(text, index)
+            index = consume(index, ":")
+        value, index = read_value(index)
+        if is_object:
+            add_json_field(parent, key, value)
+        else:
+            parent.append(value)
+        if isinstance(value, (dict, list)):
+            stack.append(value)
+    if skip_space(index) != len(text):
+        raise ValueError("invalid JSON")
+    return root
 
 
 def validate_json_string(value):
@@ -162,13 +226,11 @@ def replay(journal):
         for line_number, raw in enumerate(stream, start=1):
             digest.update(raw)
             try:
-                event = json.loads(
-                    raw.decode("utf-8"),
-                    object_pairs_hook=unique_json_object,
-                    parse_constant=reject_json_constant,
-                    parse_int=json_integer,
-                    parse_float=JsonNumber,
-                )
+                source = raw.decode("utf-8")
+                try:
+                    event = EVENT_JSON.decode(source)
+                except RecursionError:
+                    event = decode_nested_json(source)
                 if not raw.endswith(b"\n"):
                     raise ValueError("missing event newline")
                 validate_event_fields(event)
@@ -189,8 +251,6 @@ def replay(journal):
                 previous_timestamp = at
             except (UnicodeError, json.JSONDecodeError) as error:
                 raise ValueError(f"line {line_number}: invalid JSON") from error
-            except RecursionError as error:
-                raise ValueError(f"line {line_number}: JSON nesting exceeds the event decoder limit") from error
             except ValueError as error:
                 raise ValueError(f"line {line_number}: {error}") from error
 
