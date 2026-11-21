@@ -193,19 +193,14 @@ fn memory_keeper_background_requires_foreground_for_active_goal() {
         open(h);
         assert!(denial(call(h, &background)).contains("foreground"));
         assert!(denial(call(h, &sub(background.clone()))).contains("foreground"));
-        assert!(call(
-            h,
-            &tool(name, json!({"subagent_type":"chronos:memory-keeper"}))
-        )
-        .is_none());
-        assert!(call(
-            h,
-            &tool(
-                name,
-                json!({"subagent_type":"chronos:memory-keeper", "run_in_background":false})
-            )
-        )
-        .is_none());
+        for background in [None, Some(false)] {
+            let mut input = json!({"subagent_type":"chronos:memory-keeper", "prompt":"Distill verified units."});
+            if let Some(background) = background {
+                input["run_in_background"] = json!(background);
+            }
+            let reply = call(h, &tool(name, input)).unwrap_or_default();
+            assert_eq!(reply["hookSpecificOutput"]["permissionDecision"], "allow", "a foreground memory keeper with a prompt must receive its contract");
+        }
         goal::set_status(h, "s", "done", None).unwrap();
         assert!(call(h, &background).is_none());
     }
@@ -441,6 +436,59 @@ fn foreground_dispatch_validates_module_map_without_pending_handoffs() {
         assert_eq!(reply["hookSpecificOutput"]["permissionDecision"], "allow", "{reply}");
         assert!(goal::load(h, "s").unwrap().unwrap().dispatched);
     }
+}
+
+#[test]
+fn dispatcher_briefs_require_a_readable_valid_module_map_when_present() {
+    let home = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    let h = home.path();
+    let goal = goal::open(h, "s", "wish", repo.path().to_str()).unwrap();
+    goal::set_mode(h, "s", "change").unwrap();
+    let store = axiom::orch::store_for_goal(h, &goal).unwrap();
+    let map = store.join("modules.md");
+    let brief = store.join("briefs/unit.md");
+    std::fs::create_dir_all(brief.parent().unwrap()).unwrap();
+    let alpha = "GOAL Edit alpha\nSCOPE src/alpha/file.rs\nVERIFY echo ok\n";
+    let beta = alpha.replace("src/alpha/", "src/beta/");
+    let write = |content: &str| tool("Write", json!({"file_path":brief,"content":content}));
+    let edit = tool("Edit", json!({"file_path":brief,"old_string":"src/alpha/","new_string":"src/beta/"}));
+    let dispatch_write = |mut event: Value| {
+        event["agent_type"] = json!("chronos:dispatcher");
+        call(h, &sub(event))
+    };
+    let valid = "## alpha\nPURPOSE test\nPATHS src/alpha/\nDEPENDS none\nCONTRACT x\nACCEPT test `echo ok`\n\n## beta\nPURPOSE test\nPATHS src/beta/\nDEPENDS none\nCONTRACT x\nACCEPT test `echo ok`\n";
+    axiom::orch::parse_map(valid).expect("valid repair fixture");
+    axiom::orch::parse_brief(alpha).expect("valid brief fixture");
+    std::fs::write(store.join("units.tsv"), "id\ttrack\tstate\tbranch\tpr\tsha\tbrief\n").unwrap();
+    assert!(dispatch_write(write(alpha)).is_none(), "an unbuilt map preserves the compatibility path");
+    std::fs::write(&map, valid).unwrap();
+    assert_eq!(call(h, &dispatch("Agent")).unwrap()["hookSpecificOutput"]["permissionDecision"], "allow");
+    assert!(dispatch_write(write(alpha)).is_none());
+    let marker = store.join("agents/a");
+    assert_eq!(std::fs::read_to_string(&marker).unwrap(), "alpha");
+    std::fs::write(&brief, alpha).unwrap();
+
+    let parse_error = axiom::orch::parse_map("OUT OF SCOPE invalid").err().unwrap();
+    std::fs::remove_file(&map).unwrap();
+    std::fs::create_dir(&map).unwrap();
+    let unreadable = dispatch_write(write(&beta));
+    std::fs::remove_dir(&map).unwrap();
+    std::fs::write(&map, "OUT OF SCOPE invalid").unwrap();
+    let malformed = dispatch_write(edit.clone());
+    assert_eq!(
+        [&unreadable, &malformed].map(|reply| reply.as_ref().and_then(|out| out["hookSpecificOutput"]["permissionDecision"].as_str())),
+        [Some("deny"), Some("deny")],
+        "dispatcher Write and Edit must fail closed on unreadable and malformed maps"
+    );
+    assert!(denial(unreadable).contains("Could not read the dispatcher module map"));
+    assert!(denial(malformed).contains(&parse_error));
+    assert_eq!(std::fs::read_to_string(&marker).unwrap(), "alpha");
+
+    std::fs::write(&map, valid).unwrap();
+    assert!(denial(dispatch_write(write(&beta))).contains("belongs to beta"));
+    assert!(denial(dispatch_write(edit)).contains("belongs to beta"));
+    assert!(dispatch_write(write(alpha)).is_none(), "repair must restore same-module writes");
 }
 
 #[test]
@@ -786,6 +834,69 @@ fn dispatcher_agent_prompt_gets_selected_skill_text() {
         assert_eq!(updated["subagent_type"], input["subagent_type"]);
     }
 }
+
+#[test]
+fn wish_agents_receive_their_contract_even_when_close_precedes_the_narrator() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("data");
+    let plugin = plugin_at(dir.path(), None);
+    let startup = hook_process(&home, Some(&plugin), &prompt("/chronos:wish verify the contract"));
+    assert!(startup["hookSpecificOutput"]["additionalContext"].is_string(), "installed wish did not open: {startup}");
+    let installed = |path: &str| std::fs::read_to_string(plugin.join(path)).unwrap();
+    let dispatch = installed("DISPATCH.md");
+    let mode = installed("pstack/skills/poteto-mode/SKILL.md");
+    let verifier = installed("pstack/roles/verifier.md");
+    let gardener = installed("pstack/roles/gardener.md");
+    let unslop = installed("pstack/skills/unslop/SKILL.md");
+    let launch = |name, agent| {
+        hook_process(&home, Some(&plugin), &tool(name, json!({
+            "subagent_type":agent,"prompt":"Use the evidence.","description":"Read the evidence"
+        })))["hookSpecificOutput"].clone()
+    };
+    let critic = launch("Agent", "chronos:critic");
+    let memory = launch("Task", "chronos:memory-keeper");
+    let narrator = launch("Agent", "chronos:narrator");
+    goal::set_status(&home, "s", "done", None).unwrap();
+    let after_close = launch("Agent", "chronos:narrator");
+    let cases = [(critic, &verifier), (memory, &gardener), (narrator, &gardener), (after_close, &gardener)];
+    assert_eq!(
+        cases.each_ref().map(|(reply, _)| reply["permissionDecision"].as_str()),
+        [Some("allow"); 4],
+        "critic, memory keeper and narrator must receive the wish contract"
+    );
+    for (index, (reply, role)) in cases.iter().enumerate() {
+        let input = &reply["updatedInput"];
+        let text = input["prompt"].as_str().unwrap();
+        assert!(text.starts_with("<chronos-contract>\n"));
+        assert!(text.contains(&dispatch));
+        assert_eq!(text.matches(&mode).count(), 1);
+        assert!(text.contains(role.as_str()));
+        assert_eq!(text.contains(&unslop), index >= 2);
+        assert!(text.ends_with("</chronos-contract>\n\nUse the evidence."));
+        assert_eq!(input["description"], "Read the evidence");
+    }
+}
+
+#[test]
+fn wish_agents_are_denied_when_the_prompt_cannot_receive_the_contract() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("data");
+    let plugin = plugin_at(dir.path(), None);
+    let startup = hook_process(&home, Some(&plugin), &prompt("/chronos:wish verify the contract"));
+    assert!(startup["hookSpecificOutput"]["additionalContext"].is_string(), "installed wish did not open: {startup}");
+    for (name, agent, invalid) in [
+        ("Agent", "chronos:critic", json!({})),
+        ("Task", "chronos:memory-keeper", json!({"prompt":"  "})),
+        ("Agent", "chronos:narrator", json!({"prompt":17})),
+    ] {
+        let mut input = invalid;
+        input["subagent_type"] = json!(agent);
+        let reply = hook_process(&home, Some(&plugin), &tool(name, input));
+        assert_eq!(reply["hookSpecificOutput"]["permissionDecision"], "deny", "{agent} must be denied when its prompt cannot receive the contract");
+        assert!(denial(Some(reply)).contains("needs a prompt"));
+    }
+}
+
 #[test]
 fn plugin_of_another_version_stops_the_wish_before_a_goal_opens() {
     let d = tempfile::tempdir().unwrap();
