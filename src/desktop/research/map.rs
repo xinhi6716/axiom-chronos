@@ -65,6 +65,9 @@ impl MapPanel {
             .w_full()
             .gap(theme::space(Density::default(), Step::Xs));
         let load = &self.wb.read(cx).load;
+        if matches!(load, super::LoadState::NoResearch) {
+            return panel.child(super::empty_state(lang));
+        }
         if matches!(load, super::LoadState::Indexing { .. }) {
             return panel.child(super::marked(
                 "research-map-indexing",

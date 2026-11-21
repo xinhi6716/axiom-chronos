@@ -21,7 +21,6 @@ pub(crate) use super::adapter::dataset::load_page;
 const PAGE: usize = 200;
 const COLUMNS: [&str; 4] = ["variable", "entity", "condition_id", "paper_or_source"];
 const T: Table = &[
-    ("No research open", "尚未開啟研究"),
     ("Extracted", "擷取資料"),
     ("Raw", "原始資料"),
     ("variable", "變數"),
@@ -161,8 +160,7 @@ impl DatasetPanel {
             .gap(gap)
             .text_color(colors.text);
         if matches!(wb.load, LoadState::NoResearch) {
-            return panel
-                .child(tr(lang, "No research open").test_text(tr(lang, "No research open")));
+            return panel.child(super::empty_state(lang));
         }
         let mut layers = div().flex().gap(gap);
         for (key, label) in [("extracted", "Extracted"), ("raw", "Raw")] {

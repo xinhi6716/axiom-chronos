@@ -17,6 +17,59 @@ use std::{
 };
 
 const SESSION: &str = "paper-accept";
+
+fn hold_curl_for_test() -> crate::research_workspace::curl_env::CurlEnvGuard {
+    crate::research_workspace::curl_env::CurlEnvGuard::hold()
+}
+
+#[test]
+fn curl_research_and_paper_interleaving_is_serialized() {
+    use std::{
+        ffi::OsStr,
+        sync::{mpsc, Arc, Barrier},
+    };
+    let mut research = crate::desktop::research::hold_curl_for_test();
+    let previous = std::env::var_os("AXIOM_CURL_CMD");
+    research.replace(Some(OsStr::new("research-command")));
+    let barrier = Arc::new(Barrier::new(2));
+    let start = barrier.clone();
+    let (entered, observed) = mpsc::channel();
+    let (release, wait) = mpsc::channel();
+    let paper = std::thread::spawn(move || {
+        start.wait();
+        let mut guard = hold_curl_for_test();
+        guard.replace(Some(OsStr::new("paper-command")));
+        entered.send(std::env::var_os("AXIOM_CURL_CMD")).unwrap();
+        wait.recv_timeout(Duration::from_secs(5)).unwrap();
+    });
+    barrier.wait();
+    let early = observed.recv_timeout(Duration::from_millis(150));
+    let while_research = std::env::var_os("AXIOM_CURL_CMD");
+    drop(research);
+    let eventual = match &early {
+        Ok(value) => value.clone(),
+        Err(_) => observed.recv_timeout(Duration::from_secs(5)).unwrap(),
+    };
+    release.send(()).unwrap();
+    paper.join().unwrap();
+    let restore_check = crate::desktop::research::hold_curl_for_test();
+    let restored = std::env::var_os("AXIOM_CURL_CMD");
+    drop(restore_check);
+    assert!(
+        early.is_err(),
+        "paper must wait for research's CURL_ENV lock"
+    );
+    assert_eq!(
+        while_research.as_deref(),
+        Some(OsStr::new("research-command")),
+        "research command must survive the paper mutation attempt"
+    );
+    assert_eq!(eventual.as_deref(), Some(OsStr::new("paper-command")));
+    assert_eq!(
+        restored, previous,
+        "both guards must restore the original command"
+    );
+}
 struct Rig {
     home: tempfile::TempDir,
     slots: tempfile::TempDir,
@@ -35,7 +88,7 @@ impl Rig {
         )
         .unwrap();
         let store = crate::orch::store_for_goal(home.path(), &goal).unwrap();
-        let paper = SessionPaper::new(home.path());
+        let paper = SessionPaper::with_data_home(home.path(), home.path());
         Self {
             home,
             slots,
@@ -81,6 +134,23 @@ impl Rig {
         path
     }
 }
+
+#[test]
+fn paper_test_rig_reads_preferences_from_its_own_data_home() {
+    let rig = Rig::new();
+    let models = paper::models::PassModels {
+        astra_draft: "temp-fixture-model".into(),
+        ..Default::default()
+    };
+    paper::models::save(rig.home.path(), &models).unwrap();
+
+    assert_eq!(
+        rig.paper.models(SESSION).unwrap().astra_draft,
+        models.astra_draft,
+        "the paper service must read preferences from the rig's own temporary directory"
+    );
+}
+
 fn requirements() -> Requirements {
     serde_json::from_str(include_str!(
         "../../../../tests/fixtures/paper/journals/requirements.json"
@@ -272,26 +342,19 @@ fn gemini_pass_defaults_to_hydrogen() {
 }
 #[test]
 fn second_write_is_busy() {
-    let _guard = OPEN_ENV.lock().unwrap_or_else(|error| error.into_inner());
-    let old = std::env::var_os("AXIOM_CURL_CMD");
+    let mut curl = hold_curl_for_test();
     struct Cleanup {
-        old: Option<std::ffi::OsString>,
         release: PathBuf,
     }
     impl Drop for Cleanup {
         fn drop(&mut self) {
             let _ = fs::write(&self.release, b"release");
-            match self.old.take() {
-                Some(v) => std::env::set_var("AXIOM_CURL_CMD", v),
-                None => std::env::remove_var("AXIOM_CURL_CMD"),
-            }
         }
     }
     let r = Rig::new();
     let ready = r.home.path().join("curl-ready");
     let release = r.home.path().join("curl-release");
     let _cleanup = Cleanup {
-        old,
         release: release.clone(),
     };
     #[cfg(unix)]
@@ -340,7 +403,9 @@ fn second_write_is_busy() {
     }
     #[cfg(any(unix, windows))]
     {
-        std::env::set_var("AXIOM_CURL_CMD", serde_json::to_string(&argv).unwrap());
+        curl.replace(Some(std::ffi::OsStr::new(
+            &serde_json::to_string(&argv).unwrap(),
+        )));
         r.paper
             .request_shortlist(
                 SESSION,
@@ -473,6 +538,7 @@ fn preview_corrupt_pdf_is_unavailable() {
     }
 }
 static OPEN_ENV: Mutex<()> = Mutex::new(());
+const OPENER_CHILD: &str = "desktop::ux::real::paper_accept::configured_opener_child";
 struct RestoreEnv(Option<std::ffi::OsString>);
 impl Drop for RestoreEnv {
     fn drop(&mut self) {
@@ -482,61 +548,87 @@ impl Drop for RestoreEnv {
         }
     }
 }
+
+fn wait_for_opener_file(path: &Path) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !path.exists() {
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    true
+}
+
+#[test]
+#[ignore = "run only as the configured fake PDF opener"]
+fn configured_opener_child() {
+    let args: Vec<_> = std::env::args_os().collect();
+    let [_, exact, name, ignored, record_flag, record, pdf_flag, pdf] = args.as_slice() else {
+        return;
+    };
+    if exact != "--exact"
+        || name != OPENER_CHILD
+        || ignored != "--ignored"
+        || record_flag != "--skip"
+        || pdf_flag != "--skip"
+    {
+        return;
+    }
+    let record = Path::new(record);
+    let pdf = Path::new(pdf);
+    let pending = record.with_extension("pending");
+    let staged = record.with_extension("staged");
+    fs::write(&pending, pdf.to_str().unwrap()).unwrap();
+    fs::rename(pending, &staged).unwrap();
+    assert!(
+        wait_for_opener_file(&record.with_extension("publish")),
+        "the test did not release the staged opener record"
+    );
+    fs::rename(staged, record).unwrap();
+}
+
 #[test]
 fn open_pdf_uses_configured_opener() {
     let _guard = OPEN_ENV.lock().unwrap_or_else(|error| error.into_inner());
     let _restore = RestoreEnv(std::env::var_os("AXIOM_OPEN_CMD"));
     let r = Rig::new();
     let record = r.home.path().join("open-argv.txt");
-    #[cfg(unix)]
-    let argv = {
-        let script = r.home.path().join("recorder.sh");
-        fs::write(&script, "printf '%s\\n' \"$2\" > \"$1.tmp\" && mv \"$1.tmp\" \"$1\"\n").unwrap();
-        vec![
-            "/bin/sh".to_owned(),
-            script.to_string_lossy().into_owned(),
-            record.to_string_lossy().into_owned(),
-        ]
-    };
-    #[cfg(windows)]
-    let argv = {
-        let Some(shell) = crate::base::on_path("powershell.exe") else {
-            eprintln!("skipping opener recorder: powershell.exe unavailable");
-            return;
-        };
-        let script = r.home.path().join("recorder.ps1");
-        fs::write(
-            &script,
-            "param($record, $pdf)\n$tmp = \"$record.tmp\"\nSet-Content -LiteralPath $tmp -Value $pdf -ErrorAction Stop\n[IO.File]::Move($tmp, $record)\n",
-        )
-        .unwrap();
-        vec![
-            shell,
-            "-NoProfile".into(),
-            "-NonInteractive".into(),
-            "-File".into(),
-            script.to_string_lossy().into_owned(),
-            record.to_string_lossy().into_owned(),
-        ]
-    };
-    #[cfg(not(any(unix, windows)))]
-    {
-        eprintln!("skipping opener recorder: no supported shell");
-        return;
-    }
-    #[cfg(any(unix, windows))]
-    {
-        std::env::set_var("AXIOM_OPEN_CMD", serde_json::to_string(&argv).unwrap());
-        assert_eq!(r.paper.open_pdf(SESSION).unwrap_err().kind, "no_pdf");
-        let pdf = r.pdf("pdf/sample.pdf");
-        r.paper.open_pdf(SESSION).unwrap();
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while !record.exists() && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        let recorded = fs::read_to_string(record).unwrap();
-        assert!(recorded.contains(pdf.to_str().unwrap()), "{recorded:?}");
-    }
+    let executable = std::env::current_exe().unwrap();
+    let argv = [
+        executable.to_str().unwrap(),
+        "--exact",
+        OPENER_CHILD,
+        "--ignored",
+        "--skip",
+        record.to_str().unwrap(),
+        "--skip",
+    ];
+    std::env::set_var("AXIOM_OPEN_CMD", serde_json::to_string(&argv).unwrap());
+    assert_eq!(r.paper.open_pdf(SESSION).unwrap_err().kind, "no_pdf");
+    let pdf = r.pdf("pdf/sample.pdf");
+    r.paper.open_pdf(SESSION).unwrap();
+
+    let staged = wait_for_opener_file(&record.with_extension("staged"));
+    let unpublished = !record.exists();
+    fs::write(record.with_extension("publish"), []).unwrap();
+    assert!(
+        staged,
+        "the configured opener must stage its argument record"
+    );
+    assert!(
+        unpublished,
+        "the opener record must stay unpublished until the staged write is released"
+    );
+    assert!(
+        wait_for_opener_file(&record),
+        "the configured opener must publish its argument record"
+    );
+    assert_eq!(
+        fs::read_to_string(record).unwrap(),
+        pdf.to_str().unwrap(),
+        "the published opener record must contain the complete PDF path"
+    );
 }
 #[test]
 fn production_has_paper() {
@@ -591,7 +683,7 @@ fn evidence_question_is_loaded_separately_from_status_hash() {
         hash: "evidence-hash".into(),
     };
     evidence::save(&store, &bundle).unwrap();
-    let service = SessionPaper::new(home.path());
+    let service = SessionPaper::with_data_home(home.path(), home.path());
     assert_eq!(
         service.status(session).unwrap().evidence.as_deref(),
         Some("evidence-hash")
