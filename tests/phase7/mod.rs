@@ -200,6 +200,7 @@ impl Workload {
         }
         let current = brief.to_path_buf();
         for n in 0..=self.rules["max_fix_attempts"].as_u64().unwrap() {
+            crate::common::refresh_brief_receipts(&self.store, &current);
             let input=json!({"project":self.project,"unit":unit,"role":"sol","cwd":self.repo,"cycle":true,"track":unit,"brief_file":current});
             let mut result = self.invoke("codex_run", input.clone());
             if result["error"]["kind"] == "selfcheck_required" {
@@ -215,6 +216,7 @@ impl Workload {
                 fs::write(&current, answered + "\n").unwrap();
                 let retried = self.orch(json!(["selfcheck", unit, "--repo", self.repo]));
                 assert_eq!(retried["selfcheck"], "pass", "{retried}");
+                crate::common::refresh_brief_receipts(&self.store, &current);
                 result = self.invoke("codex_run", input);
             }
             assert!(
