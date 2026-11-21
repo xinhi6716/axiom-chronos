@@ -124,16 +124,10 @@ fn raw_event(lines: &[CaptureLine]) -> bool {
 
 #[gpui_kit::test]
 fn record_and_check_after_captures(cx: &mut TestAppContext) {
-    let after_dir = capture_dir("after");
+    let after = tempfile::tempdir().expect("create temporary after directory");
+    let after_dir = after.path();
     assert!(!after_dir.starts_with(env!("CARGO_MANIFEST_DIR")),
         "generated UX captures must be written outside the checkout");
-    std::fs::create_dir_all(&after_dir).expect("create after directory");
-    for entry in std::fs::read_dir(&after_dir).expect("read after directory") {
-        let entry = entry.expect("after directory entry");
-        if entry.file_type().expect("entry type").is_file() {
-            std::fs::remove_file(entry.path()).expect("remove stray capture");
-        }
-    }
     let rows = checklist();
     let scenarios = scenarios();
     assert_eq!(rows.len(), 12);
@@ -181,7 +175,7 @@ fn record_and_check_after_captures(cx: &mut TestAppContext) {
                 }
             })
             .expect("capture element labels");
-            write_capture(&after_dir, scenario.id, lang, &lines);
+            write_capture(after_dir, scenario.id, lang, &lines);
             if lines.is_empty() {
                 failures.push(format!("{} {code}: empty after capture", row.id));
             }
@@ -227,7 +221,7 @@ fn record_and_check_after_captures(cx: &mut TestAppContext) {
             }
         }
     }
-    let actual: BTreeSet<_> = std::fs::read_dir(&after_dir)
+    let actual: BTreeSet<_> = std::fs::read_dir(after_dir)
         .expect("read after directory")
         .map(|entry| {
             entry
