@@ -253,6 +253,105 @@ fn preferences_leave_overlapping_research_source_unchanged(cx: &mut TestAppConte
     );
 }
 
+#[cfg(windows)]
+fn open_with_retargeted_source(
+    cx: &mut TestAppContext,
+    home: &Path,
+) -> (gpui_kit::AnyWindowHandle, std::path::PathBuf) {
+    let root = fixture_copy("rawonly");
+    let named = root.join("named");
+    std::fs::create_dir(&named).unwrap();
+    let manifest = root.join("research-manifest.json");
+    let mut content: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap();
+    content["roots"] = serde_json::json!({"external": "named"});
+    std::fs::write(&manifest, serde_json::to_vec(&content).unwrap()).unwrap();
+    let (window, _) = open_research(
+        cx,
+        Lang::En,
+        ThemeMode::Dark,
+        (1920., 1200.),
+        &root,
+        seams(home),
+    );
+    assert!(shows(&capture(cx, window), "research-load", "Ready"));
+    click(cx, window, "research-tab-dataset");
+    wait_saved_tab(home, "dataset");
+    std::fs::remove_dir(&named).unwrap();
+    let result = axiom::base::proc::cmd("cmd")
+        .args(["/c", "mklink", "/J"])
+        .arg(&named)
+        .arg(home)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "fixture must redirect the named source: {:?}",
+        result
+    );
+    assert_eq!(std::fs::canonicalize(&named).unwrap(), std::fs::canonicalize(home).unwrap());
+    (window, named)
+}
+
+#[cfg(windows)]
+#[gpui_kit::test]
+fn preferences_recheck_a_retargeted_source(cx: &mut TestAppContext) {
+    let home = tempfile::tempdir().unwrap();
+    let (window, named) = open_with_retargeted_source(cx, home.path());
+    let settings = named.join("session.json");
+    let before = std::fs::read(&settings).unwrap();
+    click(cx, window, "research-tab-evidence");
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let after = loop {
+        cx.executor().advance_clock(Duration::from_millis(100));
+        let after = std::fs::read(&settings).unwrap();
+        if after != before
+            || shows(
+                &capture(cx, window),
+                "research-notice",
+                "Could not save research preferences",
+            )
+        {
+            break after;
+        }
+        assert!(std::time::Instant::now() < deadline, "preference write must finish");
+        std::thread::sleep(Duration::from_millis(2));
+    };
+    std::fs::remove_dir(named).unwrap();
+    assert_eq!(after, before, "a retargeted source must not receive a session write");
+    assert!(shows(&capture(cx, window), "research-load", "Ready"));
+}
+
+#[cfg(windows)]
+#[gpui_kit::test]
+fn layout_rechecks_a_retargeted_source(cx: &mut TestAppContext) {
+    use axiom::desktop::layout::persist;
+    use gpui_kit::{point, px};
+    let home = tempfile::tempdir().unwrap();
+    let (window, named) = open_with_retargeted_source(cx, home.path());
+    let before = tree_hash(home.path());
+    let moved = cx
+        .update_window(window, |_, window, cx| {
+            let bounds = window.find("research-dataset-split-frame").bounds();
+            let start = bounds.origin + point(bounds.size.width / 2., px(10.));
+            window.drag(start, start + point(px(4.), px(0.)), cx);
+            bounds.origin.x
+        })
+        .unwrap();
+    frame(cx, window);
+    cx.update_window(window, |_, window, _| {
+        assert!(window.find("research-dataset-split-frame").bounds().origin.x > moved);
+    })
+    .unwrap();
+    cx.update(|cx| persist::flush(cx));
+    std::fs::remove_dir(named).unwrap();
+    assert_eq!(
+        tree_hash(home.path()),
+        before,
+        "a retargeted source must not receive a layout write"
+    );
+}
+
 #[gpui_kit::test]
 fn research_navigation_is_selected(cx: &mut TestAppContext) {
     let (window, _) = open_shell(

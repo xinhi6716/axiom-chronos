@@ -1,4 +1,13 @@
 use super::*;
+
+#[cfg(test)]
+pub(super) type IndexProbe = Box<dyn FnOnce()>;
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static BEFORE_INDEX: std::cell::RefCell<Option<IndexProbe>> = Default::default();
+}
+
 pub(super) struct Worker {
     seams: ResearchSeams,
     interjections: Option<Arc<dyn crate::desktop::ux::seams::Interjections>>,
@@ -185,6 +194,12 @@ impl Worker {
             }
             let progress = self.outputs.clone();
             let events = observer.as_ref().map(|(events, _)| events.clone());
+            #[cfg(test)]
+            BEFORE_INDEX.with(|slot| {
+                if let Some(probe) = slot.take() {
+                    probe();
+                }
+            });
             let index = Index::build(located, Limits::default(), &move |done, total| {
                 *progress.load.lock().unwrap_or_else(|e| e.into_inner()) =
                     dto::LoadState::Indexing { done, total };

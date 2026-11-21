@@ -474,6 +474,53 @@ fn real_tree(root: &Path) -> BTreeMap<PathBuf, (u64, SystemTime, bool, String)> 
     walk(root, &mut result);
     result
 }
+
+#[test]
+fn real_store_runner_requires_inputs_and_preserves_staged_sources() {
+    let temp = tempfile::tempdir().unwrap();
+    let staged = temp.path().join("rram");
+    fixture("rram", &staged);
+    let project = staged.join("project");
+    let store = staged.join("store");
+    set_readonly(&staged, true);
+    let _readonly = ReadOnlyCopy(staged);
+    let run = |project: Option<&Path>, store: Option<&Path>| {
+        let mut command = axiom::base::proc::cmd(std::env::current_exe().unwrap());
+        command
+            .args(["--exact", "real_store_read_only", "--ignored"])
+            .env("USERPROFILE", temp.path())
+            .env("HOME", temp.path())
+            .env_remove("AXIOM_RESEARCH_STAGED_PROJECT")
+            .env_remove("AXIOM_RESEARCH_STAGED_STORE");
+        if let Some(project) = project {
+            command.env("AXIOM_RESEARCH_STAGED_PROJECT", project);
+        }
+        if let Some(store) = store {
+            command.env("AXIOM_RESEARCH_STAGED_STORE", store);
+        }
+        command.output().unwrap()
+    };
+    for (project, store, missing) in [
+        (None, Some(store.as_path()), "AXIOM_RESEARCH_STAGED_PROJECT"),
+        (Some(project.as_path()), None, "AXIOM_RESEARCH_STAGED_STORE"),
+    ] {
+        let output = run(project, store);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            !output.status.success() && stdout.contains(missing),
+            "the manual read-only check must fail with the name of the missing input ({missing}): {output:?}"
+        );
+    }
+    let before = (tree(&project), tree(&store));
+    let output = run(Some(&project), Some(&store));
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        (tree(&project), tree(&store)),
+        before,
+        "the manual runner must preserve both staged source trees"
+    );
+}
+
 #[test]
 #[ignore]
 fn real_store_read_only() {

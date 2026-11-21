@@ -1,6 +1,71 @@
 use super::*;
 use std::prelude::v1::test;
 
+#[gpui_kit::test]
+fn switching_projects_keeps_indexing_preferences(cx: &mut TestAppContext) {
+    let temp = Temp::new();
+    let home = temp.0.join("home");
+    let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/research");
+    let first = temp.0.join("first");
+    copy_tree(&fixtures.join("rawonly"), &first);
+    let second = temp.0.join("second");
+    copy_tree(&fixtures.join("rawonly"), &second);
+    let manifest = second.join("research-manifest.json");
+    let json = std::fs::read_to_string(&manifest).unwrap();
+    std::fs::write(&manifest, json.replace("\"rawonly\"", "\"second\"")).unwrap();
+    let wb = cx.new(|cx| {
+        Workbench::new(
+            ResearchSeams {
+                research_home: Some(home.clone()),
+                ..Default::default()
+            },
+            None,
+            Arc::new(crate::seams::SystemClock),
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    let (reached, started) = mpsc::channel();
+    let (release, resume) = mpsc::channel();
+    wb.update(cx, |wb, cx| {
+        wb.map_adapter.before_index(move || {
+            reached.send(()).unwrap();
+            resume.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
+        });
+        wb.open_paths(first, None, cx);
+    });
+    started.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !wb.read_with(cx, |wb, _| matches!(wb.load, LoadState::Indexing { .. })) {
+        assert!(std::time::Instant::now() < deadline, "first project must reach Indexing");
+        cx.executor().tick();
+    }
+    wb.update(cx, |wb, cx| {
+        wb.set_tab(Tab::Evidence, cx);
+        wb.set_view(Tab::Dataset, |view| view.offset = 42, cx);
+        wb.set_tab(Tab::Dataset, cx);
+        wb.open_paths(second, None, cx);
+    });
+    release.send(()).unwrap();
+    wb.read_with(cx, |wb, _| wb.map_adapter.clone()).flush();
+    cx.run_until_parked();
+    wb.read_with(cx, |wb, _| {
+        assert!(matches!(wb.load, LoadState::Ready));
+        assert_eq!(wb.located.as_ref().unwrap().id, "second");
+        assert_eq!(wb.tab, Tab::Map);
+    });
+    let (reply, loaded) = mpsc::channel();
+    assert!(session_queue(&home).send(SessionCommand::Load(reply)).is_ok());
+    let saved = loaded.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
+    assert_eq!(
+        saved.views.get("rawonly").map(|view| view.tab.as_str()),
+        Some("dataset"),
+        "switching projects during indexing must save the first project's latest tab"
+    );
+    assert_eq!(saved.views["rawonly"].tabs["dataset"].offset, 42);
+    assert!(!saved.views.contains_key("second"));
+}
+
 #[test]
 fn restored_view_text_localizes_and_omits_default_parts() {
     use crate::desktop::ux::seams::research::{Filter, FilterOp as Op, TabView};

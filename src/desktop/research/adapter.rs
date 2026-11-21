@@ -449,6 +449,12 @@ impl ResearchAdapter {
         rx.recv_timeout(Duration::from_secs(30))
             .expect("research worker stopped");
     }
+    #[cfg(test)]
+    pub(super) fn before_index(&self, probe: impl FnOnce() + Send + 'static) {
+        self.send(Command::Probe(Box::new(move || {
+            worker::BEFORE_INDEX.with(|slot| slot.replace(Some(Box::new(probe))));
+        })));
+    }
 }
 impl dto::ResearchPort for ResearchAdapter {
     fn open(&self, root: PathBuf, store: Option<PathBuf>) {
