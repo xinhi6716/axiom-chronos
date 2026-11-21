@@ -9,6 +9,7 @@ use axiom::{
     },
 };
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -280,6 +281,81 @@ fn repro_observations_require_retained_artifacts() {
     record["base"][0]["artifact"] = json!("verify/repro/missing.json");
     record["base"][1]["artifact"] = json!("verify/repro/missing.json");
     assert!(harness::repro_gate(&record).is_err(), "missing artifacts must be refused");
+}
+
+fn retained_repro(r: &Repo) -> Value {
+    let mut record = repro();
+    fs::create_dir_all(r.store.join("verify/repro")).unwrap();
+    fs::create_dir_all(r.store.join("reports")).unwrap();
+    fs::write(r.store.join("reports/broken.png"), "fixture captured state").unwrap();
+    let fixed = format!("tree:{}", "b".repeat(40));
+    record["fixed_tree"] = json!(fixed);
+    record["fixed"] = record["base"].clone();
+    for (side, exit) in [("base", 1), ("fixed", 0)] {
+        for trial in 0..2 {
+            let output = serde_json::to_vec(&json!({"stdout":[42],"stderr":[],"exit":exit})).unwrap();
+            let path = format!("verify/repro/{side}-{trial}.json");
+            fs::write(r.store.join(&path), &output).unwrap();
+            let row = &mut record[side][trial];
+            row["artifact"] = json!(path);
+            row["exit"] = json!(exit);
+            row["output_sha256"] = json!(format!("{:x}", Sha256::digest(output)));
+            if side == "fixed" {
+                row["tree"] = json!(fixed);
+            }
+        }
+    }
+    record["phase"] = json!("finish");
+    record["changed_paths"] = json!(["src/app.rs"]);
+    record
+}
+
+#[test]
+fn repro_finish_requires_two_matching_successes_and_bounded_patch() {
+    let r = Repo::new();
+    let record = retained_repro(&r);
+    assert!(
+        matches!(harness::repro_gate(&record), Ok(v) if v["mode"] == "fix"),
+        "two retained passing runs using the base recipe must qualify an in-scope fix"
+    );
+    let mut failing = record.clone();
+    failing["fixed"][1]["exit"] = json!(1);
+    assert!(harness::repro_gate(&failing).is_err(), "either failing fixed run must block finish");
+    let mut different = record.clone();
+    for run in different["fixed"].as_array_mut().unwrap() {
+        run["environment"] = json!("different");
+    }
+    assert!(harness::repro_gate(&different).is_err(), "changed recipe must block finish");
+    let mut escaped = record.clone();
+    escaped["changed_paths"] = json!(["src/app.rs.backup"]);
+    assert!(
+        matches!(harness::repro_gate(&escaped), Err(e) if e.kind == "verify_scope"),
+        "a sibling path outside the qualified scope must block finish"
+    );
+    fs::write(r.store.join("verify/repro/fixed-1.json"), "tampered").unwrap();
+    assert!(
+        matches!(harness::repro_gate(&record), Err(e) if e.kind == "missing_repro"),
+        "finish must reject a tampered retained output despite matching record metadata"
+    );
+}
+
+#[test]
+fn repro_dispatch_requires_captured_media_and_independent_outputs() {
+    let r = Repo::new();
+    let mut record = retained_repro(&r);
+    record["phase"] = json!("dispatch");
+    let first_artifact = record["base"][0]["artifact"].clone();
+    let separate_artifact = record["base"][1]["artifact"].clone();
+    record["base"][1]["artifact"] = first_artifact;
+    let duplicate = harness::repro_gate(&record);
+    record["base"][1]["artifact"] = separate_artifact;
+    fs::remove_file(r.store.join("reports/broken.png")).unwrap();
+    let missing_media = harness::repro_gate(&record);
+    assert!(
+        matches!(duplicate, Err(e) if e.kind == "missing_repro")
+            && matches!(missing_media, Err(e) if e.kind == "missing_qualification"),
+        "dispatch must reject reused output paths and missing broken-state evidence"
+    );
 }
 
 #[test]
