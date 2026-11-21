@@ -11,8 +11,7 @@ pub(crate) use background::{
     RunAlert, StopStep,
 };
 
-use super::components::panel::{Panel, PanelState as SurfaceState};
-use super::data::faults::{self, Fault};
+use super::components::panel::PanelState as SurfaceState;
 use super::i18n::{fill, tr, Table};
 use super::launch::{self, Launch, Square};
 use super::model::*;
@@ -38,7 +37,6 @@ use gpui_kit::*;
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
-use std::time::Duration;
 
 const T: Table = &[
     ("What the current wish is doing", "目前的願望進行到哪裡"),
@@ -249,63 +247,6 @@ impl Shell {
         self.launch.skip();
         cx.notify();
         true
-    }
-
-    fn screen(&mut self, screen: Screen, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let (id, kind, content) = match screen {
-            Screen::Run => ("run.overview", FeedKind::Runs, div().id("run.overview").test_support().size_full().min_w_0().min_h_0().overflow_hidden().child(self.run.clone()).into_any_element()),
-            Screen::Wishes => return self.wishes.clone().into_any_element(),
-            Screen::Memory => ("memory.list", FeedKind::Memory, div().id("memory.list").test_support().size_full().min_w_0().min_h_0().overflow_hidden().child(self.memory.clone()).into_any_element()),
-            Screen::Usage => ("usage.summary", FeedKind::Usage, div().id("usage.summary").test_support().size_full().min_w_0().min_h_0().overflow_hidden().child(self.usage.clone()).into_any_element()),
-            Screen::Doctor => return self.doctor.clone().into_any_element(),
-        };
-        let fault = faults::active(id, cx);
-        let slow_elapsed = if let Some(Fault::Slow { ms }) = fault.as_ref() {
-            if !self.panel_slow.get(id).is_some_and(|(delay, _, _)| delay == ms) {
-                self.panel_slow_generation = self.panel_slow_generation.wrapping_add(1);
-                let generation = self.panel_slow_generation;
-                self.panel_slow.insert(id, (*ms, generation, *ms == 0));
-                if *ms > 0 {
-                    let delay = Duration::from_millis(*ms);
-                    cx.spawn_in(window, async move |this, cx| {
-                        cx.background_executor().timer(delay).await;
-                        let _ = this.update_in(cx, |this, _, cx| {
-                            if let Some((_, current, elapsed)) = this.panel_slow.get_mut(id) {
-                                if *current == generation { *elapsed = true; cx.notify(); }
-                            }
-                        });
-                    }).detach();
-                }
-            }
-            self.panel_slow.get(id).is_some_and(|(_, _, elapsed)| *elapsed)
-        } else {
-            self.panel_slow.remove(id);
-            false
-        };
-        let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default().as_millis().min(i64::MAX as u128) as i64;
-        let mut state = logic::panel_state(self.state.read(cx).feeds.get(kind), fault.as_ref(), slow_elapsed, now_ms);
-        let panic_active = fault == Some(Fault::Panic);
-        match fault {
-            Some(Fault::Panic) => { self.panel_faults.remove(id); }
-            Some(Fault::Slow { .. }) if slow_elapsed => { self.panel_faults.remove(id); }
-            Some(_) => { self.panel_faults.insert(id, state.clone()); }
-            None => if let Some(pending) = self.panel_faults.get(id) { state = pending.clone(); },
-        }
-        if panic_active && state == SurfaceState::Ready { self.panel_panics.insert(id); }
-        if self.panel_panics.contains(id) && !panic_active {
-            state = SurfaceState::Failed { reason: "panel rendering failed".into() };
-        }
-        Panel::new(id, &state)
-            .retry(cx.listener(move |this, _, _, cx| {
-                this.panel_panics.remove(id);
-                this.panel_faults.remove(id);
-                this.panel_slow.remove(id);
-                this.state.update(cx, |state, cx| state.retry(kind, cx));
-                cx.notify();
-            }))
-            .content(move |_, _| content)
-            .into_any_element()
     }
 
     fn nav_item(
@@ -772,3 +713,6 @@ impl Render for Shell {
 mod accept;
 #[cfg(test)]
 mod ux_accept;
+#[cfg(test)]
+#[path = "shell/frame/split_accept.rs"]
+mod split_accept;
