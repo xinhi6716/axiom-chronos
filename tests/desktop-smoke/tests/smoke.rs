@@ -58,6 +58,39 @@ fn research_rail_opens_and_tracks_the_page(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn mini_capture_requires_placement(cx: &mut TestAppContext) {
+    use axiom::desktop::{
+        settings::WindowMode,
+        targets::{self, CaptureState},
+    };
+    let (window, shell) = cx.update(|cx| {
+        gpui_kit::init(cx);
+        theme::apply(ThemeMode::Dark, None, cx);
+        i18n::set(i18n::Lang::En, cx);
+        cx.set_global(Store::open(true).expect("open temporary settings"));
+        let state = cx.new(|_| demo::state());
+        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+            cx.new(|cx| Shell::new(state, true, window, cx))
+        })
+        .expect("open the headless shell")
+    });
+    let target = targets::find("mini").expect("Mini target is registered");
+    let opened = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        cx.update_window(window, |_, window, cx| {
+            shell.update(cx, |shell, cx| {
+                shell.open_target(&target, CaptureState::Live, window, cx)
+            })
+        })
+    }));
+    assert!(
+        matches!(opened, Ok(Ok(Err(_)))),
+        "Mini capture refuses missing placement before opening a window",
+    );
+    assert_eq!(cx.windows().len(), 1, "Mini capture leaves only the original window");
+    cx.update(|cx| assert_eq!(Store::current(cx).mode, WindowMode::Full));
+}
+
+#[gpui_kit::test]
 fn shell_startup_preserves_existing_focus(cx: &mut TestAppContext) {
     cx.update(|cx| {
         gpui_kit::init(cx);

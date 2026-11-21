@@ -39,11 +39,6 @@ fn click(cx: &mut TestAppContext, window: AnyWindowHandle, id: impl Into<gpui_ki
         .unwrap();
     ux_support::capture(cx, window);
 }
-fn click_input(cx: &mut TestAppContext, window: AnyWindowHandle, id: &'static str) {
-    cx.update_window(window, |_, window, cx| window.within(id).click("input-state", cx))
-        .unwrap();
-    ux_support::capture(cx, window);
-}
 fn press(cx: &mut TestAppContext, window: AnyWindowHandle, key: &str) {
     cx.update_window(window, |_, window, cx| window.press(key, cx))
         .unwrap();
@@ -149,6 +144,25 @@ fn palette_pages_and_escape(cx: &mut TestAppContext) {
         }
     }
     assert!(failures.is_empty(), "Escape did not close: {failures:?}");
+}
+
+#[gpui_kit::test]
+fn quick_task_receives_explicit_carry(cx: &mut TestAppContext) {
+    let fake = Arc::new(FakeModes::new());
+    let (window, state) = ux_support::open(cx, Lang::En, state_with(fake.clone()), Screen::Run);
+    state.update(cx, |state, cx| {
+        state.open_mode(ModeKind::QuickTask, Some("prior task context".into()), cx);
+    });
+    wait_for_mode(cx, "the Quick Task input", |cx| shown(cx, window, "quick-input"));
+    click_text_area(cx, window, "quick-input");
+    input(cx, window, "continue the prior task");
+    click(cx, window, "action:quick.start");
+    wait_for_mode(cx, "the submitted Quick Task", |_| fake.quick("quick-1").is_some());
+    assert_eq!(
+        fake.quick("quick-1").unwrap().request.context.as_deref(),
+        Some("prior task context"),
+        "the Quick Task request retains the carry passed to open_mode",
+    );
 }
 
 #[gpui_kit::test]
