@@ -534,10 +534,6 @@ fn settle(
                         || e.message.contains("403 Forbidden")))
         })
         .map(|e| Failure::new("security_403", e.message.clone()));
-    if let Some(error) = &security {
-        state::set_stopped(store, true)?;
-        orch::events::append_event(store, "supervisor_alert", None, Some(unit), error.to_json())?;
-    }
     let (target, end) = match &result {
         Ok(()) => (Stage::Done, AttemptEnd::Completed),
         Err(e) if e.kind == "worker_bootstrap_exited" => {
@@ -555,6 +551,10 @@ fn settle(
     };
     let message = result.as_ref().err().map(|e| e.message.clone());
     state::transition(store, unit, lease, stage, Stage::Settling, message.clone())?;
+    if let Some(error) = &security {
+        state::set_stopped(store, true)?;
+        orch::events::append_event(store, "supervisor_alert", None, Some(unit), error.to_json())?;
+    }
     if opened {
         n.settle(store, &lease.attempt_id, end, usage)?;
     }
