@@ -15,7 +15,7 @@ pub(crate) struct Services {
     pub tdd_skill: fn() -> Res<String>,
     pub finish_matrix: fn(&Path, &str, &Path, &str) -> Res<()>,
     pub run_selfcheck: fn(&AppServer, &Path, &Path, &str, &str, &Path) -> Res<()>,
-    pub run_review: fn(&AppServer, Option<&Path>, &Path, &str, &Path) -> Res<Option<Value>>,
+    pub run_review: fn(&AppServer, &Path, &Path, &str, &Path, (&str, &str)) -> Res<Option<Value>>,
     pub decision_model: fn(&Path, &Path, &str) -> Res<String>,
     pub model_settings_version: fn(&Path, &Path) -> Res<String>,
     pub worker_price: fn(&str, u64, u64, u64) -> Option<f64>,

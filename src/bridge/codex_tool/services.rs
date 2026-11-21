@@ -35,7 +35,7 @@ pub(crate) fn install_unit_services() {
             }
             Ok(())
         },
-        run_review: crate::review::roles::engine_review_with_home,
+        run_review: crate::review::roles::supervised_review,
         decision_model: |home, store, role| {
             let models = policy::effective_models(Some(home), store)?.models.core;
             Ok(match role {

@@ -233,15 +233,10 @@ pub(super) fn dispatch(
                     .map_or(repo, |writer| writer.path.as_path())
             };
             let pack = cycle::review_pack(store, unit, candidate)?;
-            if rows.iter().rev().take_while(|row| row.kind != "run").any(|row|
-                row.kind == "review" && row.commit == pack.tree && row.command.starts_with("engine-astra:")
-            ) {
-                return record("DONE", "already_recorded", Value::Null);
-            }
             let server = AppServer::in_home(cycle::worker_command(home)?, home.to_owned());
-            match (cycle::services()?.run_review)(&server, Some(home), store, unit, candidate) {
+            match (cycle::services()?.run_review)(&server, home, store, unit, candidate, (&attempt, &pack.tree)) {
                 Ok(Some(verdict)) => record("DONE", "review_recorded", verdict),
-                Ok(None) => record("NOT_APPLICABLE", "reviewer_policy", Value::Null),
+                Ok(None) => record("DONE", "already_recorded", Value::Null),
                 Err(error) if error.kind == "sandbox_unavailable" => {
                     Err(cycle::protected_unavailable(store, unit, &attempt, "review", &error.message)?)
                 }

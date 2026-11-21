@@ -1622,23 +1622,62 @@ print(json.dumps({'type': 'result', 'result': json.dumps({'verdict': 'pass', 'fi
 
     let (f, _, _) = protected_review_fixture("review");
     axiom::engine::policy::set(&f.store, "reviewer", policy).unwrap();
-    let completed = || orch::events::read_events(&f.store, 0).unwrap().into_iter().find(|e| {
-        e.kind == "supervisor_decision" && e.data["role"] == "reviewer" && e.data["status"] != "STARTED"
+    let replay = "review/replay/u0";
+    let mut queued = false;
+    let (_, result) = f.run_until(|status| {
+        let events = orch::events::read_events(&f.store, 0).unwrap();
+        if !queued && events.iter().any(|e| {
+            e.kind == "supervisor_decision" && e.data["role"] == "reviewer" && e.data["status"] == "DONE"
+        }) {
+            let attempt = orch::current_attempt(&f.store, "u0").unwrap().unwrap();
+            orch::events::append_event(&f.store, "review_pending", Some("mu0"), Some("u0"),
+                json!({"id":replay,"role":"reviewer","attempt":attempt})).unwrap();
+            queued = true;
+        }
+        status["steps"]["u0"]["stage"] == "failed" || events.iter().any(|e| {
+            e.kind == "supervisor_decision" && e.data["role"] == "reviewer" && e.data["status"] != "STARTED"
+                && (e.data["status"] != "DONE" || e.data["id"] == replay)
+        })
     });
-    let (_, result) = f.run_until(|status| status["steps"]["u0"]["stage"] == "failed" || completed().is_some());
     result.unwrap();
+    let events = orch::events::read_events(&f.store, 0).unwrap();
     let rows = orch::evidence(&f.store, "u0").unwrap();
-    let reviews: Vec<_> = rows.iter().filter(|row| row.kind == "review" && row.exit_code == 0).collect();
+    let reviews: Vec<_> = rows.iter().filter(|row| row.kind == "review").collect();
     assert_eq!(reviews.iter().filter(|row| row.command == "chronos:reviewer").count(), 1,
-        "{policy} must record one confined Claude review: {:?}, {reviews:?}", completed());
+        "{policy} must record one confined Claude review: {events:?}, {reviews:?}");
     assert_eq!(reviews.iter().filter(|row| row.command.starts_with("engine-astra:")).count(), usize::from(astra));
-    assert_eq!(completed().unwrap().data["status"], "DONE");
+    let tree = &rows.iter().rfind(|row| row.kind == "verify").unwrap().commit;
+    let attempt = orch::current_attempt(&f.store, "u0").unwrap().unwrap();
+    for row in &reviews {
+        assert_eq!(row.exit_code, 0);
+        assert_eq!(&row.commit, tree);
+        let path = orch::review_verdict_path(&f.store, "u0", &row.command);
+        let verdict: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        assert_eq!(verdict["attempt"], attempt);
+        assert_eq!(verdict["tree"], *tree);
+    }
+    assert!(events.iter().any(|e| e.kind == "supervisor_decision" && e.data["id"] == replay
+        && e.data["status"] == "DONE" && e.data["reason"] == "already_recorded"),
+        "replaying a ticket for the same candidate must preserve the existing review rows: {events:?}");
 }
 
 #[cfg(windows)]
 #[test]
 fn review_refuses_a_candidate_reverified_during_the_call() {
-    use axiom::{codex::AppServer, council::sandbox_guard, orch, review::roles};
+    assert_review_refuses_replacement(false,
+        "a verdict for the dispatched tree must be refused after a new tree passes VERIFY");
+}
+
+#[cfg(windows)]
+#[test]
+fn review_refuses_a_replacement_attempt_even_on_the_same_tree() {
+    assert_review_refuses_replacement(true,
+        "a verdict must be refused when a new attempt verifies the same tree");
+}
+
+#[cfg(windows)]
+fn assert_review_refuses_replacement(replace_attempt: bool, message: &str) {
+    use axiom::{codex::{routing, AppServer}, council::sandbox_guard, orch, review::roles};
 
     let (f, repo, _) = protected_review_fixture("");
     axiom::engine::policy::set(&f.store, "reviewer", "astra-max").unwrap();
@@ -1650,13 +1689,27 @@ fn review_refuses_a_candidate_reverified_during_the_call() {
     let writer = repo.clone();
     let old_tree = pack.tree.clone();
     let _hook = sandbox_guard::install_test_hook(std::sync::Arc::new(move |_, _| {
-        fs::write(writer.join("u0.txt"), "new candidate during review\n").unwrap();
-        let tree = orch::snapshot(&writer, &orch::unit_brief(&store, "u0").unwrap().scope);
-        assert_ne!(tree, old_tree);
         let rows = orch::evidence(&store, "u0").unwrap();
+        let mut replacement = None;
+        if replace_attempt {
+            let mut route = routing::read_snapshot(&store, "u0").unwrap().unwrap();
+            route.attempt_id = "2-replacement".into();
+            routing::write_snapshot(&store, &route).unwrap();
+            let run = rows.iter().rfind(|row| row.kind == "run").unwrap();
+            orch::append_evidence(&store, "u0", run).unwrap();
+            replacement = Some(route.attempt_id);
+        } else {
+            fs::write(writer.join("u0.txt"), "new candidate during review\n").unwrap();
+        }
+        let tree = orch::snapshot(&writer, &orch::unit_brief(&store, "u0").unwrap().scope);
+        assert_eq!(tree == old_tree, replace_attempt);
         for kind in ["verify", "selfcheck"] {
             let mut row = rows.iter().rfind(|row| row.kind == kind).unwrap().clone();
             row.commit.clone_from(&tree);
+            if let Some(attempt) = replacement.as_deref().filter(|_| kind == "selfcheck") {
+                let (_, command) = row.command.split_once('|').unwrap();
+                row.command = format!("{attempt}|{command}");
+            }
             orch::append_evidence(&store, "u0", &row).unwrap();
         }
         Ok(())
@@ -1664,7 +1717,7 @@ fn review_refuses_a_candidate_reverified_during_the_call() {
     let judge = AppServer::new(common::fake("fake_codex")).with_slots_home(f.temp.path().into());
     let result = roles::engine_review_with_home(&judge, Some(f.temp.path()), &f.store, "u0", &repo);
     assert!(result.as_ref().is_err_and(|error| error.kind == "stale_review"),
-        "a verdict for the dispatched tree must be refused after a new tree passes VERIFY: {result:?}");
+        "{message}: {result:?}");
     assert!(!orch::evidence(&f.store, "u0").unwrap().iter().any(|row| row.kind == "review"));
     assert!(fs::read_dir(f.store.join("reports")).unwrap().all(|entry|
         !entry.unwrap().file_name().to_string_lossy().contains("verdict")));
