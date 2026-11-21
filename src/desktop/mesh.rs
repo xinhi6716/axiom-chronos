@@ -2764,6 +2764,9 @@ fn large_run(mut run: Run, modules: usize, units: usize) -> Run {
 mod accept;
 
 #[cfg(test)]
+mod split_accept;
+
+#[cfg(test)]
 mod tests {
     use super::super::demo::sample_run;
     use super::*;
