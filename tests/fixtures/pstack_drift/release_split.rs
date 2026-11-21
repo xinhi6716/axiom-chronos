@@ -144,6 +144,44 @@ fn fixture_release_rejects_fenced_fail_first_evidence() {
 }
 
 #[test]
+fn fixture_release_stops_deferrals_at_setext_heading() {
+    let fixture = Fixture::new();
+    put(&fixture.maps, "ab-run.toml", &planned_pstack_row("PL-034", "ab-run"));
+    let baseline = fs::read_to_string(fixture.repo.join(READINESS)).unwrap();
+    let body = "## Planned (3.1)\n\nExamples\n--------\n\n| Row | Owner | Release | Ruling |\n| --- | --- | --- | --- |\n| PL-034 | ab-run | 3.1 | PB-51 |\n";
+    put(&fixture.repo, READINESS, &format!("{baseline}\n{body}"));
+    let evidence = fixture.evidence(&["windows"]);
+    let _env = EvidenceEnv::set(&evidence);
+    finding(&fixture.release(), &["PL-034", "readiness"]);
+}
+
+#[test]
+fn fixture_release_requires_readable_evidence_even_without_named_tests() {
+    let mut fixture = Fixture::new();
+    fixture.entry.state = "deviation".into();
+    fixture.entry.code.clear();
+    fixture.entry.tests.clear();
+    fixture.entry.deviation = Some((
+        "Fixture deviation".into(),
+        vec!["docs/fixture-evidence.md".into()],
+        "R13".into(),
+    ));
+    fixture.save_map();
+    put(
+        &fixture.repo,
+        READINESS,
+        &format!("## Fail-first evidence\n\n## Pstack adoption\n\n{ROW}: Fixture deviation (R13).\n"),
+    );
+    let evidence = fixture.evidence(&[]);
+    let _env = EvidenceEnv::set(&evidence);
+    assert_clean(&fixture.release(), "an empty evidence file suffices without any named test");
+    fs::remove_file(&evidence).unwrap();
+    finding(&fixture.release(), &["AXIOM_PSTACK_EVIDENCE"]);
+    fs::create_dir(&evidence).unwrap();
+    finding(&fixture.release(), &["AXIOM_PSTACK_EVIDENCE"]);
+}
+
+#[test]
 fn fixture_release_accepts_only_authorized_pstack_deferrals() {
     let mut fixture = Fixture::new();
     fixture

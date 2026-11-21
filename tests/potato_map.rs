@@ -157,6 +157,19 @@ fn fixture_potato_fails_closed_on_present_invalid_ignore_registry() {
 }
 
 #[test]
+fn fixture_potato_rejects_registry_statements_on_the_same_line() {
+    let temp = tempfile::tempdir().unwrap();
+    let registry = temp.path().join(IGNORE_REGISTRY);
+    fs::create_dir_all(registry.parent().unwrap()).unwrap();
+    fs::write(
+        registry,
+        r#"version = 1 [[ignore]] file = "tests/sample.rs" test = "sample" owner = "sample" reason = "sample" resolution = "remove""#,
+    )
+    .unwrap();
+    finding(&potato::check_adopted(temp.path(), &[]), IGNORE_REGISTRY);
+}
+
+#[test]
 fn fixture_potato_rows_require_coverage_and_reasons() {
     let mut fixture = rows(
         r#"
