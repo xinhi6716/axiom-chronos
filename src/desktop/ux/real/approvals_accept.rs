@@ -151,6 +151,7 @@ fn harmless() -> Action {
 
 impl Fixture {
     fn new() -> Self {
+        crate::compose_graph();
         let home = tempfile::tempdir().unwrap();
         let project = tempfile::tempdir().unwrap();
         let goal = crate::goal::open(
@@ -284,15 +285,15 @@ fn rejection_is_recorded_and_never_executes() {
     let f = Fixture::new();
     let svc = f.service();
     let card = svc.pending().remove(0);
-    let r = svc
-        .decide(&decision(
-            &card,
-            "k",
-            Verdict::Reject {
-                reason: "no".into(),
-            },
-        ))
-        .unwrap();
+    let result = svc.decide(&decision(
+        &card,
+        "k",
+        Verdict::Reject {
+            reason: "no".into(),
+        },
+    ));
+    assert!(result.is_ok(), "desktop must record the rejection: {result:?}");
+    let r = result.unwrap();
     assert_eq!(r.outcome, ApprovalOutcome::Rejected);
     assert_eq!(f.count(APPROVAL_DENIED), 1);
     assert_eq!(f.count(APPROVAL_EXECUTING), 0);
