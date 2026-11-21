@@ -28,9 +28,9 @@ class WaitP99Tests(unittest.TestCase):
             check=False, capture_output=True, text=True, encoding="utf-8",
         )
 
-    def write(self, rows):
+    def write(self, rows, *, newline="\n"):
         raw = "".join(
-            json.dumps({"seq": seq, **row}, ensure_ascii=False) + "\r\n"
+            json.dumps({"seq": seq, **row}, ensure_ascii=False, separators=(",", ":")) + newline
             for seq, row in enumerate(rows, start=1)
         ).encode("utf-8")
         self.journal.write_bytes(raw)
@@ -46,6 +46,20 @@ class WaitP99Tests(unittest.TestCase):
         self.assertIn(reason, result.stderr, "replay must explain why the input cannot support a p99")
         self.assertNotEqual(result.returncode, 0, "unusable evidence must fail the CLI")
         self.assertEqual(result.stdout, "", "unusable evidence must not publish a partial summary")
+
+    def test_replays_producer_event_envelope(self):
+        rows = [
+            {**event("wait_started", 100, site="codex"), "ts": "1970-01-01T00:00:00.100Z", "module": "codex"},
+            {**event("wait_finished", 130), "ts": "1970-01-01T00:00:00.130Z", "module": None},
+        ]
+        for newline in ("\n", "\r\n"):
+            with self.subTest(newline=newline):
+                self.write(rows, newline=newline)
+                self.assertEqual(
+                    self.summary()["sites"],
+                    {"codex": {"completed": 1, "exited": 0, "open": 0, "p99_ms": 30}},
+                    "replay must aggregate the producer's completed wait",
+                )
 
     def test_nearest_rank_uses_observed_durations(self):
         rows = []
@@ -132,7 +146,7 @@ class WaitP99Tests(unittest.TestCase):
             event("wait_started", 100, site="core"),
             event("wait_finished", 130),
         ])
-        self.journal.write_bytes(raw.rstrip(b"\r\n"))
+        self.journal.write_bytes(raw[:-1])
         self.rejected("line 2: missing event newline")
 
     def test_missing_event_sequence_is_refused(self):
@@ -172,7 +186,7 @@ class WaitP99Tests(unittest.TestCase):
                 self.write(rows)
                 self.rejected(reason)
         with self.subTest(case="non_object_event", reason="expected an event object with a kind"):
-            self.journal.write_bytes(b"[]\r\n")
+            self.journal.write_bytes(b"[]\n")
             self.rejected("line 1: expected an event object with a kind")
 
 
