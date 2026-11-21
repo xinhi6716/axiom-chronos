@@ -139,6 +139,43 @@ fn pass_records_ruling_and_uses_fresh_threads() {
         assert!(!input.contains("SECRET HANDOFF"));
     }
 }
+
+#[test]
+fn fix_rounds_invokes_adjudicator_by_default() {
+    let f = Fixture::new(json!({"decision":"block","reason":"failing check","evidence":["E1"]}));
+    let case = Case::FixRounds { unit: "u".into() };
+    assert!(
+        matches!(f.run(&case, item(), false), Outcome::Ruled(_)),
+        "fix rounds must reach the adjudicator without enabling it"
+    );
+}
+
+#[test]
+fn unpriced_spend_and_legacy_limits_do_not_cut_off_adjudication() {
+    let f = Fixture::new(json!({"decision":"pass","reason":"confirmed","evidence":["E1"]}));
+    f.enable();
+    budgets::record(&f.store, Role::Adjudicator, "unknown", None, 3, 2, "test").unwrap();
+    fs::write(
+        f.store.join("policy.json"),
+        r#"{"adjudicator":{"enabled":true,"max_adjudications":0,"max_usd":0}}"#,
+    )
+    .unwrap();
+    assert!(
+        matches!(f.run(&needs(), item(), false), Outcome::Ruled(_)),
+        "legacy caps and unknown spend must not suppress adjudication"
+    );
+    assert!(budgets::spent(&f.store, Role::Adjudicator).unwrap().unknown);
+}
+
+#[test]
+fn root_cause_ruling_without_an_artifact_is_refused() {
+    let f = Fixture::new(json!({"decision":"waive","reason":"root cause identified","evidence":["E1"]}));
+    f.enable();
+    assert!(
+        matches!(f.run(&Case::FixRounds { unit: "u".into() }, item(), false), Outcome::Person { .. }),
+        "a root-cause waiver requires a cited artifact from the reviewed repo or store"
+    );
+}
 #[test]
 fn missing_or_unknown_evidence_falls_back() {
     let f = Fixture::new(json!({"decision":"pass","reason":"x","evidence":["E99"]}));
