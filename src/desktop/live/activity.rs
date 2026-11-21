@@ -1,6 +1,6 @@
 #![allow(dead_code)]
 use crate::{
-    base::Res,
+    base::{events::{self, Event}, Res},
     desktop::{
         i18n::Lang,
         model::{Phase, Run, RunStatus, UnitState},
@@ -9,7 +9,6 @@ use crate::{
             celestial::{CouncilView, Member, Seat},
         },
     },
-    orch::events::{self, Event},
 };
 use gpui_kit::SharedString;
 use std::{

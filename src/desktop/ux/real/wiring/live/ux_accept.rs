@@ -57,7 +57,10 @@ fn feed_records_new_events_once_in_projection_order() {
         .join(WISH)
         .join("events.jsonl");
     let event = |seq| {
-        format!("{}\n", json!({"seq":seq,"ts":"","ts_ms":seq,"kind":"heartbeat","wish":WISH,"module":null,"unit":null,"data":{}}))
+        format!(
+            "{}\n",
+            json!({"seq":seq,"ts":"","ts_ms":seq,"kind":"heartbeat","wish":WISH,"module":null,"unit":null,"data":{}})
+        )
     };
     write(&path, &(event(1) + &event(2)));
     poll(&mut rig, &mut state);

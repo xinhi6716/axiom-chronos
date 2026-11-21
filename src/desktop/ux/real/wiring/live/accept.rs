@@ -135,7 +135,7 @@ fn quit_service_returns_connection_failure_synchronously() {
     let (_done, finished) = mpsc::channel();
     let backend = LiveBackend {
         commands,
-        home: home.path().to_path_buf(),
+        background: super::super::production_background(home.path()),
         finished: Mutex::new(finished),
     };
     assert!(backend.quit_service(true).is_err());
@@ -385,11 +385,11 @@ fn service_snapshot_rebuild_gap_resync_and_disk_pause() {
 #[test]
 fn confirm_quit_option_is_recognized() {
     assert!(
-        super::super::parse_options(&["--confirm-quit".into()])
+        crate::desktop::parse_options(&["--confirm-quit".into()])
             .unwrap()
             .confirm_quit
     );
-    assert!(!super::super::parse_options(&[]).unwrap().confirm_quit);
+    assert!(!crate::desktop::parse_options(&[]).unwrap().confirm_quit);
 }
 
 #[test]
@@ -527,8 +527,8 @@ fn service_backed_real_marker_closes_at_once_and_reattaches() {
         .expect("demo hosted active run");
     run.session = session.clone().into();
     let sessions = running_sessions(&state);
-    let background: Arc<dyn BackgroundService> = Arc::new(ServiceBackground { home: home.clone() });
-    install_service_background(&mut state, Box::new(Recording), background);
+    let background = super::super::production_background(&home);
+    install_service_background(&mut state, Box::new(Recording), background.clone());
     assert!(shell::service_backed(&state));
     assert_eq!(
         shell::close_plan_for(&state, &sessions),
@@ -543,10 +543,7 @@ fn service_backed_real_marker_closes_at_once_and_reattaches() {
             .any(|w| w.handle == handle && w.state != "ended"),
         "the service-owned wish keeps going while the service stays up"
     );
-    assert_eq!(
-        ServiceBackground { home }.reattach().unwrap(),
-        vec![session]
-    );
+    assert_eq!(background.reattach().unwrap(), vec![session]);
     server.quit(true).unwrap();
     server.wait();
 }
@@ -557,11 +554,9 @@ fn service_backed_fake_replaced_dead_and_missing_go_through_confirm() {
         shell::{self, ClosePlan},
         ux::seams::FakeBackground,
     };
-    let home = tempfile::tempdir().unwrap();
-    let real = || {
-        Arc::new(ServiceBackground {
-            home: home.path().to_path_buf(),
-        }) as Arc<dyn BackgroundService>
+    let available = || Arc::new(FakeBackground::new(true));
+    let install = |state: &mut AppState, background: Arc<dyn BackgroundService>| {
+        install_service_background(state, Box::new(Recording), background);
     };
     let mut state = crate::desktop::demo::state();
     let sessions = running_sessions(&state);
@@ -575,10 +570,10 @@ fn service_backed_fake_replaced_dead_and_missing_go_through_confirm() {
         }
     );
 
-    let original = real();
-    install_service_background(&mut state, Box::new(Recording), original.clone());
+    let original = available();
+    install(&mut state, original.clone());
     assert!(shell::service_backed(&state));
-    state.ux.seams.background = Some(real());
+    state.ux.seams.background = Some(available());
     assert!(state
         .service_background
         .as_ref()
@@ -594,7 +589,7 @@ fn service_backed_fake_replaced_dead_and_missing_go_through_confirm() {
     );
     drop(original);
 
-    install_service_background(&mut state, Box::new(Recording), real());
+    install(&mut state, available());
     state.ux.seams.background = None;
     assert!(state
         .service_background
@@ -610,7 +605,7 @@ fn service_backed_fake_replaced_dead_and_missing_go_through_confirm() {
         }
     );
 
-    install_service_background(&mut state, Box::new(Recording), real());
+    install(&mut state, available());
     state.backend = None;
     assert!(!shell::service_backed(&state));
     assert_eq!(

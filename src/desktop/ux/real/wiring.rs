@@ -1,4 +1,6 @@
 //! Production desktop seam adapters. Service connections are made on demand.
+pub(in crate::desktop) mod live;
+
 use super::{
     approvals::EngineApprovals,
     background::ServiceBackground,
@@ -34,6 +36,10 @@ impl StartPath for LazyStart {
     }
 }
 
+fn production_background(home: &Path) -> Arc<dyn crate::desktop::ux::seams::BackgroundService> {
+    Arc::new(ServiceBackground::new(home))
+}
+
 pub fn production(home: &Path, slots_home: &Path) -> Seams {
     let wish = Arc::new(ServiceLauncher {
         home: home.into(),
@@ -54,7 +60,7 @@ pub fn production(home: &Path, slots_home: &Path) -> Seams {
         interjection_outbox: Some(interjection_outbox_for(interjections)),
         unit_action_outbox: Some(unit_action_outbox_for(unit_actions.clone())),
         storage: Some(Arc::new(LedgerStorage::new(home))),
-        background: Some(Arc::new(ServiceBackground::new(home))),
+        background: Some(production_background(home)),
         modes: Some(Arc::new(ModesEngine::new(
             home,
             Arc::new(ModelProvider::new(home.into())),
@@ -72,6 +78,55 @@ pub fn production(home: &Path, slots_home: &Path) -> Seams {
 }
 
 #[cfg(test)]
-pub(super) fn unwired_seams(_seams: &Seams) -> Vec<(&'static str, &'static str, &'static str, &'static str)> {
-    Vec::new()
+type UnwiredSeam = (&'static str, &'static str, &'static str, &'static str);
+
+#[cfg(test)]
+pub(super) fn unwired_seams(seams: &Seams) -> Vec<UnwiredSeam> {
+    let Seams {
+        dual_core,
+        turn_policy,
+        interjections,
+        approvals,
+        approval_outbox,
+        interjection_outbox,
+        unit_action_outbox,
+        storage,
+        background,
+        modes,
+        sessions,
+        unit_actions,
+        optimizer,
+        github,
+        routines,
+        paper,
+    } = seams;
+    let registrations = [
+        ("dual_core", dual_core.is_some(), None),
+        ("turn_policy", turn_policy.is_some(), None),
+        ("interjections", interjections.is_some(), None),
+        ("approvals", approvals.is_some(), None),
+        ("approval_outbox", approval_outbox.is_some(), None),
+        ("interjection_outbox", interjection_outbox.is_some(), None),
+        ("unit_action_outbox", unit_action_outbox.is_some(), None),
+        ("storage", storage.is_some(), None),
+        ("background", background.is_some(), None),
+        ("modes", modes.is_some(), None),
+        ("sessions", sessions.is_some(), None),
+        ("unit_actions", unit_actions.is_some(), None),
+        ("optimizer", optimizer.is_some(), Some((
+            "ClaudeOptimizer", "desk-overlays", "Composer supplies the default optimizer on demand.",
+        ))),
+        ("github", github.is_some(), Some((
+            "RealGh", "desk-overlays", "Composer supplies the default GitHub runner on demand.",
+        ))),
+        ("routines", routines.is_some(), None),
+        ("paper", paper.is_some(), None),
+    ];
+    registrations.into_iter().filter_map(|(seam, wired, fallback)| {
+        if wired {
+            return None;
+        }
+        let (adapter, owner, reason) = fallback.unwrap_or_default();
+        Some((seam, adapter, owner, reason))
+    }).collect()
 }

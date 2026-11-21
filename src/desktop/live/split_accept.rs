@@ -1,7 +1,16 @@
 use super::*;
+use crate::base::Res;
 use crate::desktop;
+use crate::desktop::model::{AppState, Usage};
+use crate::desktop::ux::real::wiring::live::pools_refresh::with_app;
 use gpui_kit::AppContext;
+use gpui_kit::{App, Entity};
 use std::fs;
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 
 fn rust_files(root: &Path) -> Vec<PathBuf> {
     let mut files = Vec::new();
@@ -19,14 +28,31 @@ fn rust_files(root: &Path) -> Vec<PathBuf> {
 
 #[test]
 fn exactly_one_service_background() {
+    use syn::visit::Visit;
+
+    #[derive(Default)]
+    struct Definitions(usize);
+
+    impl<'ast> Visit<'ast> for Definitions {
+        fn visit_item_struct(&mut self, item: &'ast syn::ItemStruct) {
+            if item.ident == "ServiceBackground" {
+                self.0 += 1;
+            }
+            syn::visit::visit_item_struct(self, item);
+        }
+    }
+
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/desktop");
     let definitions: Vec<_> = rust_files(&root)
         .into_iter()
-        .filter(|file| {
-            fs::read_to_string(file).unwrap().lines().any(|line| {
-                let mut words = line.split_whitespace();
-                words.any(|word| word == "struct") && words.next() == Some("ServiceBackground")
-            })
+        .flat_map(|file| {
+            let source = fs::read_to_string(&file).unwrap();
+            let parsed = syn::parse_file(&source).unwrap_or_else(|err| {
+                panic!("{}: {err}", file.display());
+            });
+            let mut definitions = Definitions::default();
+            definitions.visit_file(&parsed);
+            std::iter::repeat_n(file, definitions.0)
         })
         .collect();
     assert_eq!(
@@ -53,7 +79,10 @@ fn split_files_fit_the_source_budget() {
             (lines > 800).then_some((path, lines))
         })
         .collect();
-    assert!(oversized.is_empty(), "desktop split exceeds 800 lines: {oversized:?}");
+    assert!(
+        oversized.is_empty(),
+        "desktop split exceeds 800 lines: {oversized:?}"
+    );
 }
 
 #[test]
@@ -68,7 +97,7 @@ fn connect_service_uses_the_installed_background() {
     use desktop::ux::{real::wiring, seams::FakeBackground};
 
     let home = tempfile::tempdir().unwrap();
-    pools_refresh::with_app(move |cx| {
+    with_app(move |cx| {
         cx.set_global(desktop::settings::Store::at(None));
         let background = Arc::new(FakeBackground::new(true));
         let mut state = desktop::demo::state();
@@ -78,7 +107,11 @@ fn connect_service_uses_the_installed_background() {
         connect_service(state.clone(), home.path().into(), None, cx);
 
         let state = state.read(cx);
-        state.backend.as_ref().unwrap().shutdown(Duration::from_secs(5));
+        state
+            .backend
+            .as_ref()
+            .unwrap()
+            .shutdown(Duration::from_secs(5));
         let installed = state.ux.seams.background.as_ref().unwrap();
         let _ = installed.detach(&["connected-wish".into()]);
         assert_eq!(
@@ -87,7 +120,13 @@ fn connect_service_uses_the_installed_background() {
             "connect_service preserves the background selected by wiring"
         );
         assert_eq!(
-            state.backend.as_ref().unwrap().quit_service(true).unwrap_err().kind,
+            state
+                .backend
+                .as_ref()
+                .unwrap()
+                .quit_service(true)
+                .unwrap_err()
+                .kind,
             "unsupported",
             "the backend routes quit through the same installed background"
         );
@@ -106,15 +145,17 @@ fn projected_usage(logs: &[Vec<serde_json::Value>]) -> Option<Usage> {
         "goals/session.json",
         serde_json::json!({
             "wish": "Inspect usage",
-            "status": "done",
+            "status": "active",
             "project": "fixture",
             "cwd": home.path(),
-        }).to_string(),
+        })
+        .to_string(),
     );
     for (i, rows) in logs.iter().enumerate() {
         let events = std::iter::once(
             serde_json::json!({"type":"system","subtype":"init","session_id":"session"}),
-        ).chain(rows.iter().cloned());
+        )
+        .chain(rows.iter().cloned());
         write(
             &format!("logs/20261109-1{i}0000-wish.jsonl"),
             events.map(|row| format!("{row}\n")).collect(),
@@ -123,8 +164,15 @@ fn projected_usage(logs: &[Vec<serde_json::Value>]) -> Option<Usage> {
     let mut state = desktop::demo::state();
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         smoke_read(home.path(), &mut state).unwrap();
-        state.runs.iter().find(|run| run.session.as_ref() == "session").unwrap().usage.clone()
-    })).ok()
+        state
+            .runs
+            .iter()
+            .find(|run| run.session.as_ref() == "session")
+            .unwrap()
+            .usage
+            .clone()
+    }))
+    .ok()
 }
 
 #[test]
@@ -133,7 +181,10 @@ fn claude_model_total_overflow_stays_unknown() {
         "claude-sonnet-5-5":{"inputTokens":u64::MAX,"cacheReadInputTokens":0,"cacheCreationInputTokens":0,"outputTokens":1}
     }});
     let fields = projected_usage(&[vec![report]]).and_then(|usage| {
-        usage.models.first().map(|row| (row.input, row.output, row.total))
+        usage
+            .models
+            .first()
+            .map(|row| (row.input, row.output, row.total))
     });
     assert_eq!(
         fields,
@@ -157,7 +208,10 @@ fn codex_model_rollup_overflow_stays_unknown() {
         ]
     };
     let fields = projected_usage(&[run(u64::MAX, 0), run(1, 1)]).and_then(|usage| {
-        usage.models.iter().find(|row| row.model.as_ref() == "gpt-6.1-terra")
+        usage
+            .models
+            .iter()
+            .find(|row| row.model.as_ref() == "gpt-6.1-terra")
             .map(|row| (row.input, row.cached, row.output, row.total, row.usd))
     });
     assert_eq!(
