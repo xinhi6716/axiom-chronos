@@ -8,6 +8,8 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
+const CANDIDATE_MOVED: &str = "candidate_moved";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum State {
@@ -108,13 +110,13 @@ fn recover_wait(store: &Path, history: &[Row]) -> Res<()> {
     Ok(())
 }
 
-fn require_direct_ref(repo: &Path, reference: &str) -> Res<()> {
+fn require_direct_ref(repo: &Path, reference: &str, symbolic_kind: &str) -> Res<()> {
     let query = ["symbolic-ref", "--quiet", reference].map(OsStr::new);
     let out = run(repo, &query)?;
     match out.status.code() {
         Some(1) => Ok(()),
         Some(0) => Err(Failure::new(
-            "integration_ref",
+            symbolic_kind,
             format!("symbolic branch {reference} is not eligible"),
         )),
         _ => checked(out).map(|_| ()),
@@ -135,18 +137,29 @@ fn candidate_ref(repo: &Path, branch: &str) -> Res<String> {
             "integration cannot be queued as a writer branch",
         ));
     }
-    require_direct_ref(repo, &reference)?;
     Ok(reference)
 }
 
 fn require_candidate_tip(repo: &Path, reference: &str, tip: &str) -> Res<()> {
-    if commit(repo, reference)? == tip {
-        Ok(())
-    } else {
-        Err(Failure::new(
-            "candidate_moved",
+    require_direct_ref(repo, reference, CANDIDATE_MOVED)?;
+    match git(repo, &["show-ref", "--verify", "--hash", "--", reference]) {
+        Ok(actual) if actual == tip => Ok(()),
+        Ok(_) => Err(Failure::new(
+            CANDIDATE_MOVED,
             format!("{reference} changed after queueing; verify its current tip"),
-        ))
+        )),
+        Err(error) if error.kind == "git" => {
+            let out = run(repo, &["show-ref", "--exists", reference].map(OsStr::new))?;
+            match out.status.code() {
+                Some(0) => Err(error),
+                Some(2) => Err(Failure::new(
+                    CANDIDATE_MOVED,
+                    format!("{reference} was deleted after queueing"),
+                )),
+                _ => checked(out).map(|_| ()),
+            }
+        }
+        Err(error) => Err(error),
     }
 }
 
@@ -161,13 +174,21 @@ fn modules(store: &Path) -> Res<Map> {
     }
 }
 
+fn red_kind(row: &Row) -> Option<&str> {
+    if row.state != State::Red {
+        return None;
+    }
+    row.reason
+        .as_deref()
+        .and_then(|reason| reason.split_once(": "))
+        .map(|(kind, _)| kind)
+}
+
 fn rejected(row: &Row) -> bool {
-    row.state == State::Red
-        && row
-            .reason
-            .as_deref()
-            .and_then(|reason| reason.split_once(": "))
-            .is_some_and(|(kind, _)| matches!(kind, "build_red" | "gate_red"))
+    matches!(
+        red_kind(row),
+        Some("build_red" | "gate_red" | CANDIDATE_MOVED)
+    )
 }
 
 pub fn enqueue(
@@ -181,7 +202,8 @@ pub fn enqueue(
     let ctx = Context::new(store, repo)?;
     let _lock = lock(&ctx.lock_dir()?.join("merge.lock"), "merge_busy")?;
     let reference = candidate_ref(repo, branch)?;
-    require_direct_ref(repo, &ctx.integration)?;
+    require_direct_ref(repo, &reference, "integration_ref")?;
+    require_direct_ref(repo, &ctx.integration, "integration_ref")?;
     let tip = commit(repo, &reference)?;
     let units = read_units(store)?;
     if !units
@@ -219,7 +241,7 @@ pub fn enqueue(
         .into_iter()
         .rev()
         .find(|r| r.module == module && r.branch == branch && r.tip == tip)
-        .filter(|r| r.state != State::Withdrawn)
+        .filter(|r| r.state != State::Withdrawn && red_kind(r) != Some(CANDIDATE_MOVED))
     {
         return serde_json::to_value(existing).map_err(io);
     }
@@ -527,7 +549,7 @@ pub fn merge_next_space(
         return Ok(None);
     }
     recover_wait(store, &history)?;
-    require_direct_ref(repo, &ctx.integration)?;
+    require_direct_ref(repo, &ctx.integration, "integration_ref")?;
     let current = ctx.head(repo)?;
     let land = land_enabled(store)?;
     let Some(mut row) = next_row(store, repo, &current, &history, land)? else {
@@ -542,7 +564,9 @@ pub fn merge_next_space(
         return record(store, &row).map(Some);
     }
     let reference = candidate_ref(repo, &row.branch)?;
-    require_candidate_tip(repo, &reference, &row.tip)?;
+    if let Err(error) = require_candidate_tip(repo, &reference, &row.tip) {
+        return finish_merge(store, row, Err(error));
+    }
     disk(space, store)?;
     static NEXT_WAIT: AtomicU64 = AtomicU64::new(0);
     let id = format!(
@@ -612,14 +636,27 @@ pub fn merge_next_space(
         Ok(())
     })();
     wait_event(store, &row, &id, "wait_finished")?;
-    result?;
+    finish_merge(store, row, result)
+}
+
+fn finish_merge(store: &Path, mut row: Row, result: Res<()>) -> Res<Option<Value>> {
     row.wait_id = None;
-    record(store, &row).map(Some)
+    match result {
+        Ok(()) => record(store, &row).map(Some),
+        Err(error) if error.kind == CANDIDATE_MOVED => {
+            row.state = State::Red;
+            row.land_commit = None;
+            row.reason = Some(format!("{}: {}", error.kind, error.message));
+            record(store, &row)?;
+            Err(error)
+        }
+        Err(error) => Err(error),
+    }
 }
 
 fn advance(repo: &Path, integration: &str, reference: &str, row: &Row, head: &str) -> Res<()> {
-    require_direct_ref(repo, integration)?;
-    require_direct_ref(repo, reference)?;
+    require_direct_ref(repo, integration, "integration_ref")?;
+    require_direct_ref(repo, reference, CANDIDATE_MOVED)?;
     let mut git = base::proc::cmd("git")
         .args(["update-ref", "--stdin"])
         .current_dir(repo)
