@@ -1,8 +1,9 @@
 use super::*;
 use std::prelude::v1::test;
 
-#[gpui_kit::test]
-fn switching_projects_keeps_indexing_preferences(cx: &mut TestAppContext) {
+#[test]
+fn switching_projects_keeps_indexing_preferences() {
+    let mut cx = HeadlessAppContext::new(Arc::new(NoopTextSystem::new()));
     let temp = Temp::new();
     let home = temp.0.join("home");
     let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/research");
@@ -27,7 +28,7 @@ fn switching_projects_keeps_indexing_preferences(cx: &mut TestAppContext) {
     cx.run_until_parked();
     let (reached, started) = mpsc::channel();
     let (release, resume) = mpsc::channel();
-    wb.update(cx, |wb, cx| {
+    wb.update(&mut cx, |wb, cx| {
         wb.map_adapter.before_index(move || {
             reached.send(()).unwrap();
             resume.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
@@ -36,20 +37,20 @@ fn switching_projects_keeps_indexing_preferences(cx: &mut TestAppContext) {
     });
     started.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-    while !wb.read_with(cx, |wb, _| matches!(wb.load, LoadState::Indexing { .. })) {
+    while !wb.read_with(&cx, |wb, _| matches!(wb.load, LoadState::Indexing { .. })) {
         assert!(std::time::Instant::now() < deadline, "first project must reach Indexing");
-        cx.executor().tick();
+        cx.background_executor.tick();
     }
-    wb.update(cx, |wb, cx| {
+    wb.update(&mut cx, |wb, cx| {
         wb.set_tab(Tab::Evidence, cx);
         wb.set_view(Tab::Dataset, |view| view.offset = 42, cx);
         wb.set_tab(Tab::Dataset, cx);
         wb.open_paths(second, None, cx);
     });
     release.send(()).unwrap();
-    wb.read_with(cx, |wb, _| wb.map_adapter.clone()).flush();
+    wb.read_with(&cx, |wb, _| wb.map_adapter.clone()).flush();
     cx.run_until_parked();
-    wb.read_with(cx, |wb, _| {
+    wb.read_with(&cx, |wb, _| {
         assert!(matches!(wb.load, LoadState::Ready));
         assert_eq!(wb.located.as_ref().unwrap().id, "second");
         assert_eq!(wb.tab, Tab::Map);
