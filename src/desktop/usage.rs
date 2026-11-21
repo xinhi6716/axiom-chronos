@@ -567,7 +567,7 @@ impl UsageView {
                             .text_color(t.muted)
                             .tooltip(tooltip_text(row.wish.clone()))
                             .child(row.wish.clone()), theme::density(cx)))
-                    .child(data_cell(3, RUN_COLS[3], div().text_color(t.text).child(fmt_dollars(Dollars { known: row.cost, missing: usize::from(row.cost_incomplete) })), theme::density(cx)))
+                    .child(data_cell(3, RUN_COLS[3], div().text_color(t.text).child(fmt_dollars(Dollars { known: row.cost, missing: usize::from(row.cost_incomplete), ..Default::default() })), theme::density(cx)))
                     .child(data_cell(4, RUN_COLS[4], div().text_color(t.muted).child(row.tokens.label()), theme::density(cx)))
                     .child(data_cell(
                         5,
@@ -615,7 +615,7 @@ impl Render for UsageView {
         let screen = logic::screen_state(&panel_state, !state.runs.is_empty());
         if screen == logic::ScreenState::Loading { return ornament::empty_state(&t, tr(cx, TEXT, "Loading usage").into(), "".into()).size_full().into_any_element(); }
         if let PanelState::Failed(message) = &panel_state { return v_flex().size_full().p(theme::space(theme::density(cx), Step::Xl)).child(self.retry_note(message.clone(), cx)).into_any_element(); }
-        if screen == logic::ScreenState::Empty { return self.render_empty(cx).into_any_element(); }
+        if screen == logic::ScreenState::Empty { return self.render_empty(cx).id("usage.summary").test_support().into_any_element(); }
         let mut clear_saved_selection = false;
         let mut session_present = self.selected.as_ref().map(|id| state.runs.iter().any(|run| run.session.as_ref() == id));
         if self.restore.pending() && !state.runs.is_empty() && matches!(panel_state, PanelState::Ready) && session_present == Some(false) {
@@ -636,7 +636,7 @@ impl Render for UsageView {
         }
         if state.runs.is_empty() {
             if clear_saved_selection && settings::view_memory(cx, "usage").selected.is_some() { settings::remember_view("usage", |v| v.selected = None, cx); }
-            let mut empty = v_flex().size_full();
+            let mut empty = v_flex().id("usage.summary").test_support().size_full();
             if let PanelState::Stale(message) = &panel_state { empty = empty.child(self.retry_note(message.clone(), cx)); }
             return empty.child(self.render_empty(cx)).into_any_element();
         }
@@ -657,7 +657,7 @@ impl Render for UsageView {
         }
         sort_costs(&mut summary.roles);
         summary.runs = aggregate.sessions;
-        summary.cost = Dollars { known: aggregate.total_usd, missing: selected_sessions.iter().filter(|s| wish_scope::is_incomplete(s)).count() };
+        summary.cost = Dollars { known: aggregate.total_usd, missing: selected_sessions.iter().filter(|s| wish_scope::is_incomplete(s)).count(), ..Default::default() };
         summary.unpriced |= selected_sessions.iter().any(|s| !s.usage.unpriced().is_empty());
         summary.incomplete |= aggregate.incomplete;
         for row in &mut summary.roles {
@@ -697,6 +697,8 @@ impl Render for UsageView {
             .on_prepaint(move |_, _, cx| { if ready.get() { let value = logic::scroll(-f32::from(handle.offset().y)); if (value - last.get()).abs() > 1. { last.set(value); settings::remember_view("usage", |v| v.scroll = value, cx); } } })
             .child(
                 v_flex()
+                    .id("usage.summary").test_support()
+                    .flex_none()
                     .w_full()
                     .max_w(logic::page_cap())
                     .mx_auto()
@@ -723,10 +725,14 @@ impl Render for UsageView {
                     .when_some(comparison, |view, (a, b, delta)| {
                         let cols = [grow(), right(140.)];
                         let label = if wish.is_none() { SharedString::from(tr(cx, TEXT, "All wishes")) } else { a.label.clone() };
+                        let difference = delta.map_or_else(|| UNKNOWN.to_owned(), |delta| {
+                            let amount = fmt_usd(delta.abs());
+                            if delta < 0. && amount != UNKNOWN { format!("−{amount}") } else { amount }
+                        });
                         let values = [
                             (label, fmt_cost(a.total_usd), a.incomplete),
                             (b.label.clone(), fmt_cost(b.total_usd), b.incomplete),
-                            (SharedString::from(tr(cx, TEXT, "Difference")), delta.map_or_else(|| UNKNOWN.to_owned(), |d| if d < 0. { format!("−{}", fmt_usd(-d)) } else { fmt_usd(d) }), false),
+                            (SharedString::from(tr(cx, TEXT, "Difference")), difference, false),
                         ];
                         view.child(panel(t, theme::density(cx)).child(
                             BaseTable::new("usage-compare-table").row_count(4).column_count(2)

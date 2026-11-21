@@ -30,11 +30,12 @@ pub fn unique<'a>(sessions: &'a [UsageSession], wish: Option<&str>) -> Vec<&'a U
 }
 
 pub(super) fn is_incomplete(s: &UsageSession) -> bool {
-    !s.complete || s.usage.total_usd.is_none() || s.usage.models.iter().any(|m| m.usd.is_none())
+    !s.complete || valid_cost(s.usage.total_usd).is_none()
+        || s.usage.models.iter().any(|m| valid_cost(m.usd).is_none())
 }
 
 fn sum_cost(a: Option<f64>, b: Option<f64>) -> Option<f64> {
-    Some(a? + b?)
+    valid_cost(Some(a? + b?))
 }
 
 fn sum_count(a: Option<u64>, b: Option<u64>) -> Option<u64> {
@@ -59,9 +60,10 @@ pub fn aggregate(sessions: &[UsageSession], wish: Option<&str>) -> WishUsage {
         incomplete |= missing;
         total = sum_cost(total, if missing { None } else { usage.total_usd });
         for m in &usage.models {
-            let usd = if s.complete { m.usd } else { None };
+            let usd = if s.complete { valid_cost(m.usd) } else { None };
             if let Some(row) = models.iter_mut().find(|r| r.model == m.model) {
                 row.usd = sum_cost(row.usd, usd);
+                incomplete |= row.usd.is_none();
                 row.input = sum_count(row.input, m.input);
                 row.cached = sum_count(row.cached, m.cached);
                 row.cache_write = sum_count(row.cache_write, m.cache_write);
@@ -86,7 +88,7 @@ pub fn aggregate(sessions: &[UsageSession], wish: Option<&str>) -> WishUsage {
         total_usd: total,
         models,
         sessions: selected.len(),
-        incomplete,
+        incomplete: incomplete || total.is_none(),
     }
 }
 

@@ -175,7 +175,7 @@ use super::super::model::*;
             run("b"),
         ];
         let summary = summarize(&runs);
-        assert_eq!(summary.cost, Dollars { known: Some(2.5), missing: 1 });
+        assert_eq!(summary.cost, Dollars { known: Some(2.5), missing: 1, ..Default::default() });
         assert_eq!(fmt_dollars(summary.cost), "$2.50+");
     }
 
@@ -227,7 +227,7 @@ use super::super::model::*;
         let summary = summarize(&runs);
         assert_eq!(summary.models.len(), 1);
         let row = &summary.models[0];
-        assert_eq!(row.usd, Dollars { known: Some(2.0), missing: 1 });
+        assert_eq!(row.usd, Dollars { known: Some(2.0), missing: 1, ..Default::default() });
         assert_eq!([row.input, row.cached, row.output].map(|count| count.value), [111, 222, 333].map(Some));
     }
 

@@ -28,12 +28,21 @@ pub(super) struct Dollars {
     pub(super) known: Option<f64>,
     /// Parts that reported nothing. With some known, the sum is a lower bound.
     pub(super) missing: usize,
+    pub(super) overflowed: bool,
+}
+
+pub(super) fn valid_cost(value: Option<f64>) -> Option<f64> {
+    value.filter(|amount| amount.is_finite() && *amount >= 0.0)
 }
 
 impl Dollars {
     pub(super) fn add(&mut self, value: Option<f64>) {
-        match value {
-            Some(value) => self.known = Some(self.known.unwrap_or(0.0) + value),
+        match valid_cost(value) {
+            Some(value) if !self.overflowed => {
+                self.known = valid_cost(Some(self.known.unwrap_or(0.0) + value));
+                self.overflowed = self.known.is_none();
+            }
+            Some(_) => {}
             None => self.missing += 1,
         }
     }
@@ -139,7 +148,7 @@ impl Summary {
 
 /// The run's reported total, or the dollars its models reported when it has none.
 pub(super) fn run_cost(usage: &Usage) -> Option<f64> {
-    usage.total_usd.or_else(|| {
+    valid_cost(usage.total_usd).or_else(|| {
         let mut sum = Dollars::default();
         usage.models.iter().filter(|m| m.usd.is_some()).for_each(|m| sum.add(m.usd));
         sum.known
@@ -199,7 +208,7 @@ pub(super) fn summarize(runs: &[Run]) -> Summary {
         summary.incomplete |= incomplete;
         let cost = run_cost(usage);
         summary.cost.add(cost);
-        if cost.is_some() && (usage.total_usd.is_none() || unpriced || incomplete) { summary.cost.missing += 1; }
+        if cost.is_some() && (valid_cost(usage.total_usd).is_none() || unpriced || incomplete) { summary.cost.missing += 1; }
         add_usage_details(&mut summary, usage);
         for model in &usage.models {
             add_cost(&mut summary.models, &model.model, model.usd, [model.input, model.cached, model.cache_write, model.output, model.total]);
@@ -298,7 +307,7 @@ pub(super) fn run_rows(runs: &[Run]) -> Vec<RunRow> {
             started: run.started.clone(),
             started_at: run.started_at,
             cost: run_cost(&run.usage),
-            cost_incomplete: !run.usage.unpriced().is_empty() || !run.usage.incomplete().is_empty() || run.usage.total_usd.is_none(),
+            cost_incomplete: !run.usage.unpriced().is_empty() || !run.usage.incomplete().is_empty() || valid_cost(run.usage.total_usd).is_none(),
             tokens: run.usage.models.iter().fold(TokenCount::default(), |mut total, model| {
                 total.add(model.total);
                 total
@@ -330,10 +339,17 @@ pub(super) fn with_commas(value: u64) -> String {
 }
 
 pub(super) fn fmt_usd(value: f64) -> String {
+    if valid_cost(Some(value)).is_none() {
+        return UNKNOWN.into();
+    }
     if value > 0.0 && value < 0.005 {
         return "<$0.01".into();
     }
-    let cents = (value * 100.0).round() as u64;
+    let cents = (value * 100.0).round();
+    if cents >= u64::MAX as f64 {
+        return UNKNOWN.into();
+    }
+    let cents = cents as u64;
     format!("${}.{:02}", with_commas(cents / 100), cents % 100)
 }
 
@@ -342,10 +358,11 @@ pub(super) fn fmt_cost(cost: Option<f64>) -> String {
 }
 
 pub(super) fn fmt_dollars(dollars: Dollars) -> String {
-    match dollars.known {
-        Some(known) if dollars.missing > 0 => format!("{}+", fmt_usd(known)),
-        known => fmt_cost(known),
+    let mut text = fmt_cost(dollars.known);
+    if dollars.missing > 0 && text != UNKNOWN {
+        text.push('+');
     }
+    text
 }
 
 /// A sum that is missing some parts is a lower bound, marked the way dollars are.
