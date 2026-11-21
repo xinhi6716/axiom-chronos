@@ -139,6 +139,38 @@ fn interrupted_fix_add_replays_each_persisted_step_once() {
 
 #[test]
 #[cfg(debug_assertions)]
+fn interrupted_fix_restores_a_relative_brief_from_another_directory() {
+    let (dir, brief) = setup();
+    let store = dir.path();
+    assert_eq!(add(store, "origin", &brief, None, false).exit_code, 0);
+    let before = fs::read(&brief).unwrap();
+    let cli = || {
+        let mut cmd = axiom::base::proc::cmd(env!("CARGO_BIN_EXE_axiom"));
+        common::set_home(&mut cmd, store);
+        cmd.env("ORCH_STORE", store);
+        cmd
+    };
+    let stopped = cli().current_dir(store)
+        .env("AXIOM_TEST_CRASH_AT", "fix_brief")
+        .args(["orch", "unit", "add", "fix", "--track", "core",
+            "--brief", "brief.md", "--fixes", "origin"])
+        .output().unwrap();
+    assert_eq!(stopped.status.code(), Some(86), "relative brief write must be reached");
+    assert_ne!(fs::read(&brief).unwrap(), before);
+
+    let other = tempfile::tempdir().unwrap();
+    let restarted = cli().current_dir(other.path())
+        .args(["orch", "unit", "add", "independent", "--track", "core"])
+        .output().unwrap();
+    assert!(restarted.status.success(), "{}", String::from_utf8_lossy(&restarted.stderr));
+    assert_eq!(fs::read_to_string(&brief).unwrap(), String::from_utf8(before).unwrap(),
+        "fix recovery must restore the original brief across working directories");
+    assert!(evidence(store, "fix").unwrap().is_empty());
+    assert!(routing::read_fix(store, "fix").unwrap().is_none());
+}
+
+#[test]
+#[cfg(debug_assertions)]
 fn final_brief_write_failure_rolls_back_all_files() {
     for existing in [false, true] {
         let (dir, brief) = setup();
