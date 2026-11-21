@@ -138,13 +138,33 @@ pub(super) fn claude_models(wish: &app::Wish, ledger: Option<&Ledger>) -> Vec<Mo
         .collect()
 }
 
+fn contradictory_codex_splits(wish: &app::Wish) -> HashSet<&str> {
+    wish.runs
+        .iter()
+        .filter_map(|run| run.scan.as_ref())
+        .flat_map(|scan| &scan.codex)
+        .filter(|(_, tokens)| {
+            !tokens.missing[0] && !tokens.missing[1] && tokens.cached > tokens.input
+        })
+        .map(|(model, _)| model.as_str())
+        .collect()
+}
+
 /// Codex rows. Codex's input count includes its cached tokens; the screens add the columns
 /// together, so the cached part is taken out of input here.
-pub(super) fn codex_models(wish: &app::Wish, ledger: Option<&Ledger>) -> Vec<ModelCost> {
+fn codex_models(
+    wish: &app::Wish,
+    ledger: Option<&Ledger>,
+    contradictory: &HashSet<&str>,
+) -> Vec<ModelCost> {
     let row = |model: &str, [input, cached, output]: [Option<u64>; 3]| {
-        let uncached = input
-            .zip(cached)
-            .and_then(|(all, cached)| all.checked_sub(cached));
+        let uncached = if contradictory.contains(model) {
+            None
+        } else {
+            input
+                .zip(cached)
+                .and_then(|(all, cached)| all.checked_sub(cached))
+        };
         let usd = match (input, cached, output) {
             (Some(input), Some(cached_input), Some(output)) if uncached.is_some() => {
                 crate::usage::price::codex_usd(
@@ -272,8 +292,11 @@ fn add_missing_codex_models(rows: &mut Vec<ModelCost>, ledger: &Ledger) {
     }
 }
 
-pub(super) fn roles_of(ledger: &Ledger) -> Vec<RoleCost> {
+fn roles_of(ledger: &Ledger, contradictory: &HashSet<&str>) -> Vec<RoleCost> {
     let claude = ledger.by_agent.iter().filter_map(|row| {
+        if row.tally.missing.iter().any(|missing| *missing) {
+            return None;
+        }
         Some(RoleCost {
             role: row.agent_type.clone().into(),
             usd: row.tally.usd,
@@ -283,21 +306,21 @@ pub(super) fn roles_of(ledger: &Ledger) -> Vec<RoleCost> {
         })
     });
     let codex = ledger.codex.iter().filter_map(|row| {
-        let input = row.tokens.input.checked_sub(row.tokens.cached_input)?;
-        let usd = if row.tokens.missing.iter().any(|missing| *missing)
+        if row.tokens.missing.iter().any(|missing| *missing)
             || ledger.codex_missing_models.contains(&row.model)
+            || contradictory.contains(row.model.as_str())
         {
-            None
-        } else {
-            crate::usage::price::codex_usd(
-                &row.model,
-                &crate::usage::price::CodexUsage {
-                    input: row.tokens.input,
-                    cached_input: row.tokens.cached_input,
-                    output: row.tokens.output,
-                },
-            )
-        };
+            return None;
+        }
+        let input = row.tokens.input.checked_sub(row.tokens.cached_input)?;
+        let usd = crate::usage::price::codex_usd(
+            &row.model,
+            &crate::usage::price::CodexUsage {
+                input: row.tokens.input,
+                cached_input: row.tokens.cached_input,
+                output: row.tokens.output,
+            },
+        );
         Some(RoleCost {
             role: format!("codex {}", row.model).into(),
             usd,
@@ -333,7 +356,7 @@ pub(super) fn contexts_of(wish: &app::Wish, ledger: Option<&Ledger>) -> Vec<Agen
     ledger
         .into_iter()
         .flat_map(|l| l.instances.iter())
-        .filter(|i| i.tally.peak_context > 0)
+        .filter(|i| i.tally.peak_context > 0 && !i.tally.overflowed.contains("peak_context"))
         .map(|i| AgentContext {
             agent: i.agent_type.clone().into(),
             peak_tokens: i.tally.peak_context,
@@ -347,15 +370,24 @@ pub(super) fn usage_of(wish: &app::Wish, ledger: Option<&Ledger>) -> Usage {
         _ => None,
     };
     let mut models = claude_models(wish, ledger);
-    let codex = codex_models(wish, ledger);
-    let codex_usd = codex.iter().try_fold(0.0, |sum, model| add_known(Some(sum), model.usd));
+    let contradictory = contradictory_codex_splits(wish);
+    let codex = codex_models(wish, ledger, &contradictory);
+    let codex_usd = if ledger.is_some_and(|ledger| ledger.codex_runs_without_usage > 0) {
+        None
+    } else {
+        codex
+            .iter()
+            .try_fold(0.0, |sum, model| add_known(Some(sum), model.usd))
+    };
     models.extend(codex);
     Usage {
         total_usd: reported
             .or_else(|| ledger.and_then(|l| l.totals.usd))
             .and_then(|usd| add_known(Some(usd), codex_usd)),
         models,
-        roles: ledger.map(roles_of).unwrap_or_default(),
+        roles: ledger
+            .map(|ledger| roles_of(ledger, &contradictory))
+            .unwrap_or_default(),
         contexts: contexts_of(wish, ledger),
     }
 }

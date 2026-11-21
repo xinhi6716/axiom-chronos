@@ -37,7 +37,10 @@ pub(super) fn execute(
         return (Err(Failure::new("cancelled", "request cancelled")), false);
     }
     let digest = match (&job.store, &job.repo) {
-        (Some(store), Some(repo)) => crate::orch::digest(store, repo, None).unwrap_or_default(),
+        (Some(store), Some(repo)) => match crate::orch::digest(store, repo, None) {
+            Ok(digest) => digest,
+            Err(error) => return (Err(error), false),
+        },
         _ => String::new(),
     };
     if job.cancel.load(Ordering::Acquire) {

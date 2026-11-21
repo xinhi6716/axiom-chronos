@@ -75,7 +75,7 @@ use board_state::board_revision;
 #[cfg(test)]
 use mapping::{elapsed_text, started_text};
 #[cfg(test)]
-use run_usage::{claude_models, codex_models, roles_of};
+use run_usage::claude_models;
 #[cfg(test)]
 use structure::{goal_items, goal_line, stage_of, status_of};
 
