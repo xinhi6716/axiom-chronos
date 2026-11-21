@@ -2,17 +2,34 @@
 //! (modules.md ## supervise CONTRACT; SK-35). Two runners compete for one unit with one side
 //! effect step. A runner may pause past its lease, die, or finish late; at most two attempts
 //! are issued, as the CONTRACT's "reclaimed once with a new attempt".
+//!
+//! Claim and Begin follow `state::claim`, `state::checkpoint`, and lifecycle's two
+//! `validate_attempt` checks around the writer preparation. Finish follows the
+//! journal's fenced transition out of an active step. Expire and RecordInterruption
+//! distinguish elapsed time from `state::maintain` recording a cut step. The pool
+//! keeps the journal entry out of dispatch until adjudication releases that lease.
 
 use crate::checker::{Model, Rule};
 use crate::statechart::{Vars, View};
 
-pub const COVERED: &[&str] = &["src/orch/supervise/mod.rs", "src/orch/lifecycle.rs", "src/orch/store.rs"];
+pub const COVERED: &[&str] = &[
+    "src/orch/supervise/mod.rs",
+    "src/orch/supervise/state.rs",
+    "src/orch/supervise/cycle.rs",
+    "src/orch/supervise/pool.rs",
+    "src/orch/supervise/decisions.rs",
+    "src/orch/lifecycle.rs",
+    "src/orch/lifecycle/core/claims_impl.rs",
+    "src/orch/lifecycle/core/finish_impl.rs",
+    "src/orch/lifecycle/core/reservation.rs",
+    "src/orch/store.rs",
+];
 
 pub const LEAVES_OUT: &[&str] = &[
     "Time: a lease runs out at any moment, so renewal every 10 s and the 30 s expiry are not modelled.",
     "More than one unit, more than two attempts, and units with more than one side effect step.",
     "What a decision does with an interrupted step; the model stops when the step is interrupted.",
-    "The worker's own work before the side effect, VERIFY, ACCEPT and review.",
+    "The worker's own work before the side effect, VERIFY, ACCEPT (including a new fence at ReadyAccept) and review.",
     "Process identity: a runner that dies never comes back, and pid reuse is not modelled.",
 ];
 

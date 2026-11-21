@@ -247,6 +247,12 @@ fn fix_all_t11_mutants_produce_witnesses() {
 #[test]
 fn fix_begin_requires_owner_and_token() {
     use unit_lease::{Phase, UnitLease, Variant};
+    let unfenced = check(&UnitLease { variant: Variant::NoBeginFence });
+    assert_eq!(
+        unfenced.actions("StaleBeginRefused"),
+        ["Claim", "Expire", "Begin"],
+        "an expired lease must be rejected before starting the side effect"
+    );
     let model = UnitLease {
         variant: Variant::Correct,
     };
@@ -287,6 +293,12 @@ fn fix_finish_requires_owner_and_token() {
 #[test]
 fn fix_final_attempt_crash_records_interruption() {
     use unit_lease::{Journal, Phase, UnitLease, Variant};
+    let budgeted = check(&UnitLease { variant: Variant::BudgetedRecovery });
+    assert_eq!(
+        budgeted.actions("InterruptionRecoverable").last().map(String::as_str),
+        Some("Expire"),
+        "interruption recovery must remain available after the final lease expires"
+    );
     let model = UnitLease {
         variant: Variant::Correct,
     };

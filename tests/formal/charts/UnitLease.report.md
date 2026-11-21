@@ -10,7 +10,7 @@ StaleFinishRefused, StaleBeginRefused, InterruptionRecoverable, DoneStepNeverRer
 - Time: a lease runs out at any moment, so renewal every 10 s and the 30 s expiry are not modelled.
 - More than one unit, more than two attempts, and units with more than one side effect step.
 - What a decision does with an interrupted step; the model stops when the step is interrupted.
-- The worker's own work before the side effect, VERIFY, ACCEPT and review.
+- The worker's own work before the side effect, VERIFY, ACCEPT (including a new fence at ReadyAccept) and review.
 - Process identity: a runner that dies never comes back, and pid reuse is not modelled.
 
 ## Rerun
