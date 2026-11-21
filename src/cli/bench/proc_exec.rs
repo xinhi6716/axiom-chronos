@@ -203,6 +203,9 @@ pub fn execute(
                                 let now = Instant::now();
                                 if now >= dl {
                                     status = "timeout".into();
+                                    let _ = kill_pid_tree(child.id());
+                                    let _ = child.kill();
+                                    let _ = child.wait();
                                     break;
                                 }
                                 let rem = dl.saturating_duration_since(now);
@@ -255,14 +258,19 @@ pub fn execute(
         "stdout": stdout,
         "stderr": stderr,
     });
-    {
+    let logged = (|| -> std::io::Result<()> {
         let _guard = CALL_LOG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(parent) = calls_log.parent() {
-            let _ = fs::create_dir_all(parent);
+            fs::create_dir_all(parent)?;
         }
-        if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(calls_log) {
-            let _ = writeln!(file, "{row}");
-        }
+        let mut file = OpenOptions::new().create(true).append(true).open(calls_log)?;
+        writeln!(file, "{row}")
+    })();
+    if let Err(e) = logged {
+        errors.lock().unwrap_or_else(|e| e.into_inner()).push(json!({
+            "command": label,
+            "error": format!("write {}: {e}", calls_log.display()),
+        }));
     }
     if code != 0 || status == "timeout" {
         errors.lock().unwrap_or_else(|e| e.into_inner()).push(row.clone());

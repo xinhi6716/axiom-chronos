@@ -104,10 +104,18 @@ pub fn parallel_builds(
     fs::create_dir_all(out).map_err(|e| format!("{}: {e}", out.display()))?;
     let out = fs::canonicalize(out).unwrap_or_else(|_| out.to_path_buf());
     let repo = out.join("coupled");
-    fs::create_dir_all(repo.join("src")).map_err(|e| format!("{}: {e}", repo.display()))?;
+    fs::create_dir(&repo).map_err(|e| format!("{}: {e}", repo.display()))?;
+    fs::create_dir(repo.join("src")).map_err(|e| format!("{}: {e}", repo.display()))?;
+    let compiler_events = out.join("compiler-events");
+    fs::create_dir(&compiler_events).map_err(|e| format!("{}: {e}", compiler_events.display()))?;
     fs::write(
         repo.join("Cargo.toml"),
         "[package]\nname=\"coupled\"\nversion=\"0.0.0\"\nedition=\"2021\"\n",
+    )
+    .map_err(|e| e.to_string())?;
+    fs::write(
+        repo.join("Cargo.lock"),
+        "version = 4\n\n[[package]]\nname = \"coupled\"\nversion = \"0.0.0\"\n",
     )
     .map_err(|e| e.to_string())?;
     let lib = (0..workers)
@@ -158,7 +166,7 @@ pub fn parallel_builds(
         .collect();
     let wrapper_json = json!(wrapper_argv).to_string();
     let launcher_str = strip_verbatim_prefix(&launcher);
-    let log_str = strip_verbatim_prefix(&log);
+    let log_str = strip_verbatim_prefix(&compiler_events.join("compilers.jsonl"));
 
     std::thread::scope(|scope| {
         let mut handles = Vec::with_capacity(workers);
@@ -198,7 +206,8 @@ pub fn parallel_builds(
     });
 
     let mut records: Vec<Value> = Vec::new();
-    let entries = fs::read_dir(&out).map_err(|e| format!("{}: {e}", out.display()))?;
+    let entries =
+        fs::read_dir(&compiler_events).map_err(|e| format!("{}: {e}", compiler_events.display()))?;
     for entry in entries {
         let entry = entry.map_err(|e| e.to_string())?;
         let name = entry.file_name().to_string_lossy().into_owned();

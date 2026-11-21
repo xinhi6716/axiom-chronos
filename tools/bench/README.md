@@ -11,6 +11,8 @@ passing reviewer verdicts against each unit's actual review-pack tree. These
 scripted reviews perform no Claude inference; a complete scripted-review marker
 therefore establishes known zero Claude tokens when no assistant logs exist.
 No cleanup of evidence is automatic. Use a fresh output directory for every run.
+The harness refuses to overwrite an existing registration and reports call-log
+write failures in the run's errors.
 
 ```text
 axiom bench --axiom <exe> --out <new-dir> --repeats 30 --method method.json
@@ -54,7 +56,8 @@ that load across processor groups is unavailable and returns inconclusive.
 Registration is written before calls. The fingerprint covers the running `axiom`
 binary and `tests/fakes/fake_codex.py`, checked again every run.
 
-Set `run_timeout_s` in `method.json` to freeze a positive deadline per repeat.
+Set `run_timeout_s` in `method.json` to freeze a positive, representable
+deadline per repeat.
 Omit it or set it to null for an unbounded repeat. The deadline covers the
 workload from setup through ACCEPT. On expiry the harness stops the active
 command tree, records a timeout and retains call output. It excludes the entire
@@ -93,12 +96,14 @@ or unvetted artifacts refuse done. A valid JSON response carries verdict and pas
 only `passed=true` exits 0.
 
 The optional `axiom bench --build-command '["cargo","build","--locked","--offline"]'`
-adds a coupled-crate concurrency probe. Cargo invocations, including rustup
-wrappers, must name the executable and both flags in separate arguments. The
-probe refuses Cargo embedded in shell command strings. Each worker gets its own
-target; `RUSTC_WRAPPER` invokes `axiom bench rustc-wrapper`, which records actual
-compiler PIDs, excluding version/metadata queries, and requires N simultaneous
-compilers and no unclosed intervals.
+adds a coupled-crate concurrency probe with a prewritten `Cargo.lock`. Cargo
+invocations, including rustup wrappers, must name the executable and both flags
+in separate arguments. The probe refuses Cargo embedded in shell command strings.
+The harness assigns its own target to each worker. `axiom bench rustc-wrapper` records compiler PIDs in
+the current probe's evidence directory. The probe requires N simultaneous
+compilers and all recorded compiler intervals to close. The ab-run engine
+benchmark owns verification of the integrated engine's worktree target
+assignment and compiler overlap.
 
 Validation:
 

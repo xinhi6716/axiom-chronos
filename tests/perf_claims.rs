@@ -1609,7 +1609,7 @@ from pathlib import Path
 manifest = tomllib.loads(Path("Cargo.toml").read_text(encoding="utf-8"))
 lock = tomllib.loads(Path("Cargo.lock").read_text(encoding="utf-8"))
 assert lock["version"] == 4
-assert lock["package"] == [manifest["package"]]
+assert lock["package"] == [{key: manifest["package"][key] for key in ("name", "version")}]
 sys.argv = sys.argv[1:]
 runpy.run_path(sys.argv[0], run_name="__main__")
 "#;

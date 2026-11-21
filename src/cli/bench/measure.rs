@@ -12,6 +12,7 @@ use serde_json::{json, Map, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
+    io::Write,
     path::{Path, PathBuf},
     sync::Mutex,
     time::{Duration, Instant},
@@ -71,20 +72,21 @@ pub fn measure(opts: &MeasureOptions) -> Result<Value, String> {
     for field in FRACTION_FIELDS {
         settings.remove(field);
     }
+    let timeout_error =
+        || "run_timeout_s must be null or a positive representable duration".to_owned();
     let timeout = match settings
         .entry("run_timeout_s".to_owned())
-        .or_insert(json!(60.0))
+        .or_insert(Value::Null)
     {
         Value::Null => None,
-        other => {
-            let Some(v) = finite_number(Some(other)) else {
-                return Err("run_timeout_s must be a positive finite number or null".into());
-            };
-            if v <= 0.0 {
-                return Err("run_timeout_s must be a positive finite number or null".into());
-            }
-            Some(v)
-        }
+        other => Some(
+            finite_number(Some(other))
+                .and_then(|seconds| Duration::try_from_secs_f64(seconds).ok())
+                .filter(|duration| {
+                    !duration.is_zero() && Instant::now().checked_add(*duration).is_some()
+                })
+                .ok_or_else(timeout_error)?,
+        ),
     };
 
     fs::create_dir_all(&opts.out).map_err(|e| format!("{}: {e}", opts.out.display()))?;
@@ -154,7 +156,18 @@ pub fn measure(opts: &MeasureOptions) -> Result<Value, String> {
         "checklist": checklist,
         "declared": declared,
     });
-    write_json(&out.join("registration.json"), &registration)?;
+    let registration_path = out.join("registration.json");
+    {
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&registration_path)
+            .map_err(|e| format!("{}: {e}", registration_path.display()))?;
+        serde_json::to_writer_pretty(&mut file, &registration)
+            .map_err(|e| format!("{}: {e}", registration_path.display()))?;
+        file.write_all(b"\n")
+            .map_err(|e| format!("{}: {e}", registration_path.display()))?;
+    }
 
     let errors = Mutex::new(Vec::<Value>::new());
     let scorer_file = opts
@@ -199,7 +212,7 @@ pub fn measure(opts: &MeasureOptions) -> Result<Value, String> {
 
     for index in 0..opts.repeats {
         let run_dir = out.join(format!("run-{index:03}"));
-        fs::create_dir_all(&run_dir).map_err(|e| format!("{}: {e}", run_dir.display()))?;
+        fs::create_dir(&run_dir).map_err(|e| format!("{}: {e}", run_dir.display()))?;
         let host = host_record();
         let current_hash = harness_script(repo_root.as_deref())?
             .get("sha256")
@@ -219,7 +232,13 @@ pub fn measure(opts: &MeasureOptions) -> Result<Value, String> {
             json!(to_posix(Path::new(&format!("run-{index:03}")))),
         );
 
-        let deadline = timeout.map(|s| Instant::now() + Duration::from_secs_f64(s));
+        let deadline = timeout
+            .map(|duration| {
+                Instant::now()
+                    .checked_add(duration)
+                    .ok_or_else(timeout_error)
+            })
+            .transpose()?;
         match measure_workload(
             &opts.axiom,
             &run_dir,
