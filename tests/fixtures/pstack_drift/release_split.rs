@@ -47,6 +47,8 @@ tests = [{{ fn = "tests/future.rs::enforces", first = "beta1-red" }}]
 #[test]
 fn fixture_release_rejects_deferral_rulings_as_deviations() {
     let mut fixture = Fixture::new();
+    let row = FULL_DEVIATION_ROW;
+    fixture.set_row_id(row);
     let evidence = fixture.evidence(&["windows"]);
     let _env = EvidenceEnv::set(&evidence);
     let reason = "Deliberate fixture difference";
@@ -64,14 +66,14 @@ fn fixture_release_rejects_deferral_rulings_as_deviations() {
         put(
             &fixture.repo,
             READINESS,
-            &format!("## Fail-first evidence\n\n## Pstack adoption\n\n| {ROW} | {reason} | {ruling} |\n"),
+            &format!("## Fail-first evidence\n\n## Pstack adoption\n\n| {row} | {reason} | {ruling} |\n"),
         );
         fixture.evidence(&[]);
         let findings = fixture.release();
         if ruling == "R13" {
             assert_clean(&findings, "a genuine deviation still passes F6");
         } else if !findings.iter().any(|message| {
-            message.contains(ROW) && message.contains("deviation") && message.contains(ruling)
+            message.contains(row) && message.contains("deviation") && message.contains(ruling)
         }) {
             accepted.push(ruling);
         }
@@ -79,6 +81,57 @@ fn fixture_release_rejects_deferral_rulings_as_deviations() {
     assert!(
         accepted.is_empty(),
         "deferral rulings cannot authorize a 3.0 deviation: {accepted:?}"
+    );
+}
+
+#[test]
+fn fixture_release_enforces_ruling_scope() {
+    let mut fixture = Fixture::new();
+    let baseline = fs::read_to_string(fixture.repo.join(READINESS)).unwrap();
+    let evidence = fixture.evidence(&["windows"]);
+    let _env = EvidenceEnv::set(&evidence);
+    let reason = "Deliberate fixture difference";
+    let mut accepted = Vec::new();
+    for (id, state, ruling, approved) in [
+        (ROW, "deviation", "R13", false),
+        (PARTIAL_DEVIATION_ROW, "deviation", "R13", false),
+        (FULL_DEVIATION_ROW, "mechanism", "R13", false),
+        ("PM-01", "mechanism", "R13", false),
+        ("SK-35", "deviation", "R14", false),
+        (FULL_DEVIATION_ROW, "deviation", "R13", true),
+        (PARTIAL_DEVIATION_ROW, "mechanism", "R13", true),
+        ("PM-27", "mechanism", "R13", true),
+    ] {
+        fixture.set_row_id(id);
+        fixture.entry = Entry {
+            id: id.into(),
+            state: state.into(),
+            deviation: Some((reason.into(), vec!["docs/fixture-evidence.md".into()], ruling.into())),
+            ..Entry::baseline()
+        };
+        let platforms: &[&str] = if state == "deviation" {
+            fixture.entry.code.clear();
+            fixture.entry.tests.clear();
+            &[]
+        } else {
+            &["windows"]
+        };
+        fixture.save_map();
+        put(&fixture.repo, READINESS, &format!("{baseline}\n| {id} | {reason} | {ruling} |\n"));
+        fixture.evidence(platforms);
+        let findings = fixture.release();
+        if approved {
+            assert_clean(&findings, id);
+        } else if !findings
+            .iter()
+            .any(|finding| finding.contains(id) && finding.contains("deviation") && finding.contains(ruling))
+        {
+            accepted.push((id, state, ruling));
+        }
+    }
+    assert!(
+        accepted.is_empty(),
+        "a deviation ruling must authorize the row and deviation kind: {accepted:?}"
     );
 }
 
@@ -97,6 +150,10 @@ fn fixture_release_requires_a_visible_four_column_deferral_table() {
         ("fenced table", format!("## Planned (3.1)\n\n   ~~~md\n{table}   ~~~\n")),
         ("indented code", format!("## Planned (3.1)\n\n    {row}\n")),
         ("commented table", format!("## Planned (3.1)\n\n<!--\n{table}-->\n")),
+        ("raw HTML block", format!("## Planned (3.1)\n\n<div>\n{table}</div>\n")),
+        ("hidden HTML container", format!("## Planned (3.1)\n\n<div hidden>\n\n{table}\n</div>\n")),
+        ("nested hidden HTML", format!("## Planned (3.1)\n\n<DIV hidden>\n<div>example</div>\n\n{table}\n</DIV>\n")),
+        ("hidden HTML heading", format!("<section hidden>\n\n## Planned (3.1)\n\n{table}\n</section>\n")),
         ("unsupported header", format!("## Planned (3.1)\n\n{}", table.replace("Owner", "Example"))),
         ("missing separator", format!("## Planned (3.1)\n\n| Row | Owner | Release | Ruling |\n{row}\n")),
         ("detached row", format!("## Planned (3.1)\n\n| Row | Owner | Release | Ruling |\n| --- | --- | --- | --- |\n\n{row}\n")),
@@ -113,7 +170,7 @@ fn fixture_release_requires_a_visible_four_column_deferral_table() {
         accepted.is_empty(),
         "F6 requires a visible four-column deferral table: {accepted:?}"
     );
-    put(&fixture.repo, READINESS, &format!("{baseline}\n  ##\tPlanned (3.1) ##\n\n{table}"));
+    put(&fixture.repo, READINESS, &format!("{baseline}\n  ##\tPlanned (3.1) ##\n\n<div hidden>\n\n{table}\n</div>\n\n{table}"));
     fixture.evidence(&["windows"]);
     assert_clean(&fixture.release(), "a visible table below a valid ATX heading");
 }
@@ -158,6 +215,7 @@ fn fixture_release_stops_deferrals_at_setext_heading() {
 #[test]
 fn fixture_release_requires_readable_evidence_even_without_named_tests() {
     let mut fixture = Fixture::new();
+    fixture.set_row_id(FULL_DEVIATION_ROW);
     fixture.entry.state = "deviation".into();
     fixture.entry.code.clear();
     fixture.entry.tests.clear();
@@ -170,7 +228,7 @@ fn fixture_release_requires_readable_evidence_even_without_named_tests() {
     put(
         &fixture.repo,
         READINESS,
-        &format!("## Fail-first evidence\n\n## Pstack adoption\n\n{ROW}: Fixture deviation (R13).\n"),
+        &format!("## Fail-first evidence\n\n## Pstack adoption\n\n{FULL_DEVIATION_ROW}: Fixture deviation (R13).\n"),
     );
     let evidence = fixture.evidence(&[]);
     let _env = EvidenceEnv::set(&evidence);

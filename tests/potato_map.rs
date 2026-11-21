@@ -124,6 +124,12 @@ runner = 'release CI'
         "the registered F6 test counts as a PO-113 manual runner",
     );
 
+    write_case(
+        IGNORE_REGISTRY,
+        &registry.replace("version = 1", "version = 1 # release"),
+    );
+    finding(&potato::check_adopted(repo, &fixture), IGNORE_REGISTRY);
+
     for invalid in [
         registry.replace("manual_runner", "remove"),
         registry.replace("version = 1", "version = 2"),

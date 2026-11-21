@@ -16,6 +16,8 @@ use std::{
 
 const VERSION: &str = "0.15.42";
 const ROW: &str = "XC-02";
+const FULL_DEVIATION_ROW: &str = "PL-072";
+const PARTIAL_DEVIATION_ROW: &str = "PK-11";
 const SKILL: &str = "# Demo\nEnforce this rule.";
 const README: &str = "# Fixture package\nA small package.";
 const LICENSE: &str = "Fixture MIT notice\n";
@@ -288,6 +290,15 @@ impl Fixture {
         fixture.save_map();
         fixture.save_potato_index("");
         fixture
+    }
+
+    fn set_row_id(&mut self, id: &str) {
+        for (rows, _) in self.crosswalk.values_mut() {
+            for row in rows.iter_mut().filter(|row| **row == self.entry.id) {
+                *row = id.into();
+            }
+        }
+        self.entry.id = id.into();
     }
 
     fn save_map(&self) {
@@ -866,6 +877,7 @@ fn fixture_missing_code_path_or_symbol_fails() {
 fn fixture_deviation_without_evidence_fails() {
     let mut fixture = Fixture::new();
     fixture.clean();
+    fixture.set_row_id(FULL_DEVIATION_ROW);
     fixture.entry.state = "deviation".into();
     fixture.entry.code.clear();
     fixture.entry.tests.clear();
@@ -888,18 +900,21 @@ fn fixture_deviation_without_evidence_fails() {
     ] {
         fixture.entry.deviation = Some((reason.into(), paths, "R13".into()));
         fixture.save_map();
-        finding(&fixture.check(), &[ROW]);
+        finding(&fixture.check(), &[FULL_DEVIATION_ROW, "deviation"]);
     }
     fixture.entry = Entry::baseline();
+    fixture.entry.id = FULL_DEVIATION_ROW.into();
+    fixture.set_row_id(PARTIAL_DEVIATION_ROW);
     fixture.entry.deviation = Some(("Partial difference".into(), vec![], "R13".into()));
     fixture.save_map();
-    finding(&fixture.check(), &[ROW]);
+    finding(&fixture.check(), &[PARTIAL_DEVIATION_ROW, "deviation"]);
 }
 
 #[test]
 fn fixture_deviation_without_approved_ruling_fails() {
     let mut fixture = Fixture::new();
     fixture.clean();
+    fixture.set_row_id(FULL_DEVIATION_ROW);
     fixture.entry.state = "deviation".into();
     fixture.entry.code.clear();
     fixture.entry.tests.clear();
@@ -909,7 +924,7 @@ fn fixture_deviation_without_approved_ruling_fails() {
         "R999".into(),
     ));
     fixture.save_map();
-    finding(&fixture.check(), &[ROW, "R999"]);
+    finding(&fixture.check(), &[FULL_DEVIATION_ROW, "R999"]);
     fixture.entry.deviation.as_mut().unwrap().2 = "R13".into();
     fixture.save_map();
     fixture.clean();
@@ -1158,6 +1173,7 @@ fn fixture_planned_entry_fails_release_mode() {
     .unwrap();
     finding(&fixture.release(), &["enforces_demo"]);
     fs::write(&readiness, &valid).unwrap();
+    fixture.set_row_id(PARTIAL_DEVIATION_ROW);
     fixture.entry.deviation = Some((
         "Deliberate fixture difference".into(),
         vec!["docs/fixture-evidence.md".into()],
@@ -1165,10 +1181,10 @@ fn fixture_planned_entry_fails_release_mode() {
     ));
     fixture.save_map();
     fixture.clean();
-    finding(&fixture.release(), &[ROW]);
+    finding(&fixture.release(), &[PARTIAL_DEVIATION_ROW]);
     fs::write(
         &readiness,
-        format!("{valid}\n{ROW}: Deliberate fixture difference; R13.\n"),
+        format!("{valid}\n{PARTIAL_DEVIATION_ROW}: Deliberate fixture difference; R13.\n"),
     )
     .unwrap();
     fixture.evidence(&["windows", "linux"]);
@@ -1177,12 +1193,12 @@ fn fixture_planned_entry_fails_release_mode() {
         "partial deviation listed with its reason and ruling",
     );
     for incomplete in [
-        format!("{valid}\n{ROW}: R13.\n"),
-        format!("{valid}\n{ROW}: Deliberate fixture difference.\n"),
-        format!("## Other section\n{ROW}: Deliberate fixture difference; R13.\n\n{valid}"),
+        format!("{valid}\n{PARTIAL_DEVIATION_ROW}: R13.\n"),
+        format!("{valid}\n{PARTIAL_DEVIATION_ROW}: Deliberate fixture difference.\n"),
+        format!("## Other section\n{PARTIAL_DEVIATION_ROW}: Deliberate fixture difference; R13.\n\n{valid}"),
     ] {
         fs::write(&readiness, incomplete).unwrap();
-        finding(&fixture.release(), &[ROW]);
+        finding(&fixture.release(), &[PARTIAL_DEVIATION_ROW]);
     }
 }
 
