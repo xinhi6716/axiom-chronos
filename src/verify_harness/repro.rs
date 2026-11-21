@@ -564,6 +564,7 @@ pub fn verify_existing_fix(
     project: &Path,
     base: &str,
     patched: &str,
+    _product_paths: &[&str],
     argv: &[String],
     execution: &Execution<'_, impl Sized>,
 ) -> Res<Value> {

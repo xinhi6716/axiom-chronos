@@ -39,6 +39,13 @@ pub struct ProofBinding {
 pub struct UnitProof<'a> {
     pub unit: &'a str,
     pub binding: &'a dyn Fn() -> Res<ProofBinding>,
+    pub surface: Option<Surface>,
+}
+
+#[derive(Clone, Copy)]
+pub enum Surface {
+    Desktop,
+    Cli,
 }
 
 fn validate_binding(binding: &ProofBinding) -> Res<()> {

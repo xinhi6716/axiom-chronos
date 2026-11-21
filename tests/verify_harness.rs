@@ -145,6 +145,25 @@ fn feature_index_does_not_count_links_in_fenced_examples() {
 }
 
 #[test]
+fn feature_index_does_not_count_links_in_inline_code() {
+    let (temp, _) = copy_map();
+    let index = temp.path().join("README.md");
+    let text = fs::read_to_string(&index).unwrap();
+    let (sections, features) = text.split_once("## Features").unwrap();
+    fs::write(
+        index,
+        format!("{sections}## Features\n\nExample: `` ` {} ``\n", features.trim()),
+    )
+    .unwrap();
+    let problems = lint(temp.path(), MapProfile::Verify);
+    assert!(
+        problems.iter().any(|issue| issue.file == "create-note.md"
+            && issue.rule.contains("listed exactly once")),
+        "inline code must not satisfy the feature index: {problems:?}"
+    );
+}
+
+#[test]
 fn vendored_benny_feature_map_example_passes_lint() {
     let source = common::repo_root().join("third_party/pstack/automations/benny/skills/reproduce-and-fix-issues/references/feature-map.example.md");
     assert!(lint(&source, MapProfile::Repro).is_empty());
@@ -177,6 +196,7 @@ fn harness_check_with_no_driver_recorded_not_run() {
     let unit = harness::UnitProof {
         unit: "unit",
         binding: &binding,
+        surface: None,
     };
     let result = harness::run(
         &r.store,
@@ -222,12 +242,13 @@ fn declare_journey(r: &Repo, observation: &Value, doctor: bool) {
     );
 }
 
-fn bound_journey(r: &Repo) -> Value {
+fn bound_journey_on(r: &Repo, surface: Option<harness::Surface>) -> Value {
     harness::run(
         &r.store,
         &r.root,
         Some(harness::UnitProof {
             unit: "unit",
+            surface,
             binding: &|| {
                 Ok(harness::ProofBinding {
                     tree: tree(r),
@@ -239,6 +260,32 @@ fn bound_journey(r: &Repo) -> Value {
         &execution(Duration::from_secs(30)),
     )
     .unwrap()
+}
+
+fn bound_journey(r: &Repo) -> Value {
+    bound_journey_on(r, None)
+}
+
+#[test]
+fn desktop_verify_refuses_cli_driver() {
+    let r = Repo::new();
+    declare_journey(&r, &json!({"end_state":"open","writes":false}), true);
+    let spec_path = r.root.join(".axiom/verify-project.json");
+    let mut spec: Value = serde_json::from_slice(&fs::read(&spec_path).unwrap()).unwrap();
+    spec["surface"] = json!("cli");
+    fs::write(spec_path, serde_json::to_vec(&spec).unwrap()).unwrap();
+    let row = bound_journey_on(&r, Some(harness::Surface::Desktop));
+    assert!(
+        row["e04_proof"]["status"] == "NOT_RUN"
+            && row["e05_limits"]["not_run"][0]["check"] == "journey"
+            && row["e05_limits"]["not_run"][0]["missing_tool"] == "desktop surface driver"
+            && row["e05_limits"]["not_run"][0]["reason"] == "missing check"
+            && !r.store.join("verify/runs").exists(),
+        "desktop VERIFY must record a named NOT_RUN without executing the CLI driver: {row:?}"
+    );
+    assert!(ui_gate(&r, row).is_err());
+    let cli = bound_journey_on(&r, Some(harness::Surface::Cli));
+    assert_eq!(cli["e04_proof"]["status"], "PASS");
 }
 
 fn ui_gate(r: &Repo, mut row: Value) -> axiom::base::Res<()> {
@@ -369,6 +416,7 @@ fn smoke_proof_matches_current_tree_and_attempt() {
     let target = harness::UnitProof {
         unit,
         binding: &binding,
+        surface: None,
     };
     let proof = harness::run(
         &r.store,
@@ -582,7 +630,7 @@ fn verify_mode_outcome_enum_two_runs_per_side() {
     let argv = [common::python(), runner.to_string_lossy().into_owned()];
     let execution = execution(Duration::from_secs(30));
     let result =
-        harness::verify_existing_fix(&r.store, &r.root, &base, &patched, &argv, &execution);
+        harness::verify_existing_fix(&r.store, &r.root, &base, &patched, &["surface.txt"], &argv, &execution);
     assert!(
         matches!(&result, Ok(v) if v["outcome"] == "confirmed"
         && v["base"].as_array().is_some_and(|a| a.len()==2)
@@ -604,7 +652,7 @@ fn verify_mode_outcome_enum_two_runs_per_side() {
         1
     );
     assert!(
-        matches!(harness::verify_existing_fix(&r.store, &r.root, &base, "missing-ref", &argv, &execution),
+        matches!(harness::verify_existing_fix(&r.store, &r.root, &base, "missing-ref", &["surface.txt"], &argv, &execution),
         Err(e) if e.kind == "git"),
         "failed git resolution must stop verification"
     );
@@ -626,6 +674,7 @@ fn verify_mode_terminates_hung_driver_and_removes_checkout() {
         &r.root,
         &base,
         &patched,
+        &["surface.txt"],
         &argv,
         &execution(Duration::from_millis(100)),
     );
@@ -661,6 +710,7 @@ sys.exit(pathlib.Path('surface.txt').read_text() != expected)
         &r.root,
         &base,
         &patched,
+        &["surface.txt"],
         &argv,
         &execution(Duration::from_secs(30)),
     );
@@ -678,6 +728,36 @@ fn verify_mode_refuses_driver_only_patch() {
 #[test]
 fn verify_mode_refuses_fixture_only_patch() {
     verify_mode_rejects_recipe_change("verification/expected.txt", "broken");
+}
+
+#[test]
+fn verify_mode_refuses_implicit_fixture_change() {
+    let r = Repo::new();
+    r.write(
+        "verification/check.py",
+        "import pathlib, sys\nexpected = pathlib.Path('data/expected.txt').read_text()\nsys.exit(pathlib.Path('surface.txt').read_text() != expected)\n",
+    );
+    r.write("data/expected.txt", "fixed");
+    let base = r.commit();
+    r.write("data/expected.txt", "broken");
+    let patched = r.commit();
+    let argv = [common::python(), "verification/check.py".into()];
+    let execution = execution(Duration::from_secs(30));
+    let result = harness::verify_existing_fix(
+        &r.store, &r.root, &base, &patched, &["surface.txt"], &argv, &execution,
+    );
+    assert!(
+        matches!(&result, Err(err) if err.kind == "verify_driver"
+            && err.message.contains("data/expected.txt")),
+        "a patch must not change an implicit fixture outside the product scope: {result:?}"
+    );
+    r.write("data/expected.txt", "fixed");
+    r.write("surface.txt", "fixed");
+    let patched = r.commit();
+    let result = harness::verify_existing_fix(
+        &r.store, &r.root, &base, &patched, &["surface.txt"], &argv, &execution,
+    ).unwrap();
+    assert_eq!(result["outcome"], "confirmed");
 }
 
 #[test]
@@ -717,6 +797,7 @@ fn verify_mode_reuses_published_result_after_interruption() {
         &r.root,
         &base,
         &patched,
+        &["surface.txt"],
         &argv,
         &harness::Execution {
             control: &control,
@@ -740,6 +821,7 @@ fn verify_mode_reuses_published_result_after_interruption() {
         &r.root,
         &base,
         &patched,
+        &["surface.txt"],
         &argv,
         &harness::Execution {
             control: &NoReplay,

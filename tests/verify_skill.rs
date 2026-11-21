@@ -87,14 +87,18 @@ elif stage == 'cleanup':
     }
 
     fn cli_setup(&self) -> Output {
-        proc::cmd(env!("CARGO_BIN_EXE_axiom"))
+        self.setup_command().output().unwrap()
+    }
+
+    fn setup_command(&self) -> std::process::Command {
+        let mut command = proc::cmd(env!("CARGO_BIN_EXE_axiom"));
+        command
             .args(["orch", "--store"])
             .arg(&self.store)
             .args(["setup", "start", "--repo"])
             .arg(&self.repo)
-            .env("AXIOM_HOME", self.temp.path())
-            .output()
-            .unwrap()
+            .env("AXIOM_HOME", self.temp.path());
+        command
     }
 
     fn rerun_harness(&self) -> axiom::base::Res<Option<Value>> {
@@ -525,6 +529,75 @@ fn generation_module_fails_closed_on_discovery_errors() {
         matches!(&malformed, Err(err) if err.kind == "verify_driver"),
         "a malformed harness must report the discovery error: {malformed:?}"
     );
+}
+
+#[test]
+fn cli_setup_reserves_builtin_verification_id() {
+    let p = Project::new();
+    p.declare("pass", "change", true);
+    fs::write(
+        p.repo.join(setup::MANIFEST),
+        json!({"version":1,"steps":[{
+            "id":"verify-harness",
+            "argv":[common::python(),"-c","import pathlib; pathlib.Path('overrode-verification').touch()"]
+        }]}).to_string(),
+    ).unwrap();
+    let first = p.cli_setup();
+    assert!(
+        first.status.success()
+            && matches!(verify_harness::proof(&p.store), Ok(Some(row))
+                if row["e04_proof"]["status"] == "PASS")
+            && !p.repo.join("overrode-verification").exists(),
+        "a manifest step must not replace builtin verification: {first:?}"
+    );
+    let absent = Project::new();
+    fs::copy(p.repo.join(setup::MANIFEST), absent.repo.join(setup::MANIFEST)).unwrap();
+    let start = absent.cli_setup();
+    let state = serde_json::from_slice::<Vec<setup::StepStatus>>(&start.stdout).unwrap();
+    assert!(state.iter().any(|step| step.id == "verify-harness" && step.state == "missing"));
+    assert!(!absent.repo.join("overrode-verification").exists());
+}
+
+#[test]
+#[cfg(windows)]
+fn cli_setup_recovers_driver_after_supervisor_is_killed() {
+    use std::{thread, time::{Duration, Instant}};
+
+    let p = Project::new();
+    p.declare("pass", "change", true);
+    let fixture = p.repo.join("fixture.py");
+    let body = fs::read_to_string(&fixture).unwrap()
+        .replace("    (out / 'app').write_text('ready')",
+            "    assert not pathlib.Path('../resource').exists()\n    pathlib.Path('../resource').touch()\n    (out / 'app').write_text('ready')")
+        .replace("    assert (out / 'app').read_text() == 'ready'",
+            "    assert (out / 'app').read_text() == 'ready'\n    if not pathlib.Path('../doctor-started').exists():\n        import time\n        pathlib.Path('../doctor-started').touch()\n        time.sleep(20)")
+        .replace("    (out / 'app').unlink()",
+            "    (out / 'app').unlink()\n    pathlib.Path('../resource').unlink()");
+    fs::write(fixture, body).unwrap();
+    let mut first = p.setup_command().spawn().unwrap();
+    let ready = p.temp.path().join("doctor-started");
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !ready.is_file() && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(20));
+    }
+    let live = setup::status(&p.store).unwrap().into_iter()
+        .find(|step| step.id == "verify-harness" && step.state == "running")
+        .and_then(|step| step.pid);
+    first.kill().unwrap();
+    first.wait().unwrap();
+    let restarted = p.cli_setup();
+    let driver_running = live.is_some_and(proc::pid_alive);
+    let recovered = ready.is_file()
+        && restarted.status.success()
+        && live.is_some() && !driver_running
+        && !p.temp.path().join("resource").exists()
+        && matches!(verify_harness::proof(&p.store), Ok(Some(row)) if row["e04_proof"]["status"] == "PASS");
+    if let Some(pid) = live.filter(|_| driver_running) {
+        let _ = proc::kill_pid_tree(pid);
+        proc::wait_pid_exit(pid, Duration::from_secs(10));
+    }
+    assert!(recovered,
+        "setup must retire the orphaned Doctor, run the interrupted Cleanup, and publish a fresh PASS: {restarted:?}");
 }
 
 #[test]
