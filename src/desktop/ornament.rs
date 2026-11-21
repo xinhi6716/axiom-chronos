@@ -545,6 +545,18 @@ pub fn section_label(t: &Tokens, text: &str) -> Div {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Emblem { Hourglass, Scroll, StarBook, Astrolabe, Armillary }
 
+impl Emblem {
+    pub(crate) fn key(self) -> &'static str {
+        match self {
+            Self::Hourglass => "hourglass",
+            Self::Scroll => "scroll",
+            Self::StarBook => "star-book",
+            Self::Astrolabe => "astrolabe",
+            Self::Armillary => "armillary",
+        }
+    }
+}
+
 /// Each polyline is in the square's coordinate system; shapes keep a margin for the ink.
 pub fn emblem_strokes(kind: Emblem, side: f32) -> Vec<Vec<(f32, f32)>> {
     let circle = |cx: f32, cy: f32, rx: f32, ry: f32| -> Vec<(f32, f32)> {

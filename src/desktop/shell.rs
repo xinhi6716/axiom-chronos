@@ -328,7 +328,7 @@ impl Shell {
                             .text_color(t.rail_ink(lit))
                             .child(
                                 div()
-                                    .id((id, kind as usize))
+                                    .id((ElementId::from(id), kind.key()))
                                     .test_support()
                                     .relative()
                                     .child(ornament::emblem(kind, 20., t.rail_ink(lit)))
