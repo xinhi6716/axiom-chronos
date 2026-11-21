@@ -11,7 +11,7 @@ pub(crate) mod progress;
 pub use batch::{sleep_unless_stopped, wait_for_batch, Batch, BatchEnd, Waited, BATCH_POLL};
 
 pub use crate::base::goal::{accept_hold, load, Goal, Interjection};
-pub(crate) use new_task::{switch_task, worktree_root};
+pub(crate) use new_task::{committed_switch, switch_task, worktree_root};
 
 fn io_error(e: impl std::fmt::Display) -> Failure {
     Failure::new("io", e.to_string())

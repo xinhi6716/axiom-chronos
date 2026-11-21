@@ -55,11 +55,32 @@ pub fn drive(
             result = disk_outcome(out, observe, &paused, &disk_error);
         }
         if let Some(store) = session_store(&config.home, &session) {
-            let _ = orch::events::close_open_activities(&store, None, "exit");
-            let _ = setup::cancel_all(&store, "session_end");
+            close_session(&store);
         }
         result
     })
+}
+
+fn close_session(store: &Path) {
+    let _ = orch::events::close_open_activities(store, None, "exit");
+    let _ = setup::cancel_all(store, "session_end");
+}
+
+pub(super) fn task_store(home: &Path, session: &str) -> Res<Option<PathBuf>> {
+    goal::load(home, session)?
+        .filter(|g| g.project.is_some() && g.wish_id.is_some())
+        .map(|g| orch::store_for_goal(home, &g))
+        .transpose()
+}
+
+pub(super) fn task_switch(
+    home: &Path,
+    session: &Mutex<Option<String>>,
+    store: &Path,
+) -> Res<Option<(String, goal::Goal)>> {
+    let id = session.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let Some(id) = id else { return Ok(None) };
+    Ok(goal::committed_switch(home, &id, store)?.map(|g| (id, g)))
 }
 
 pub(super) fn session_store(home: &Path, session: &Mutex<Option<String>>) -> Option<PathBuf> {
@@ -152,7 +173,12 @@ impl<'scope> Heartbeats<'scope> {
                 }
                 let id = session.lock().unwrap_or_else(|e| e.into_inner()).clone();
                 if let Some(id) = id {
-                    match pause_for_low_disk(&home, &project, &id, now, true) {
+                    let current = goal::load(&home, &id);
+                    let disk = current.and_then(|goal| {
+                        let cwd = goal.as_ref().and_then(|g| g.cwd.as_deref()).map(Path::new);
+                        pause_for_low_disk(&home, cwd.unwrap_or(&project), &id, now, true)
+                    });
+                    match disk {
                         Ok(None) => {}
                         Ok(Some(line)) => {
                             *paused.lock().unwrap_or_else(|e| e.into_inner()) = Some((id, line));
@@ -195,14 +221,11 @@ fn drive_inner(
     disk_stop: &AtomicBool,
 ) -> Res<i32> {
     let writer = Arc::clone(&spawned.writer);
-    let (skill, project, max_turns) = (
-        spawned.skill.clone(),
-        spawned.project.clone(),
-        spawned.max_turns,
-    );
+    let (skill, max_turns) = (spawned.skill.clone(), spawned.max_turns);
     let codex_max_parallel = spawned.codex_max_parallel;
     let mut spawned = spawned;
     loop {
+        let project = spawned.project.clone();
         let outcome = drive_once(
             spawned,
             config,
@@ -215,6 +238,25 @@ fn drive_inner(
             disk_error,
             disk_stop,
         )?;
+        if let Some((id, goal)) = outcome.task {
+            if disk_stop.load(Ordering::SeqCst) {
+                return disk_outcome(out, observe, paused, disk_error);
+            }
+            if stop.load(Ordering::SeqCst) {
+                return Ok(130);
+            }
+            let cwd = goal.cwd.as_deref().map(Path::new).ok_or_else(|| {
+                Failure::new("invalid_argument", "new_task has no project directory")
+            })?;
+            let launch = Launch {
+                codex_max_parallel: Some(codex_max_parallel),
+                ..Launch::default()
+            };
+            let prompt = format!("/chronos:wish {}", goal.wish);
+            let next = spawn_internal(config, &skill, &prompt, cwd, max_turns, Some(&id), &launch, true)?;
+            spawned = rebind_writer(next, shared_session, &writer);
+            continue;
+        }
         if let Some(request) = outcome.switch {
             if stop.load(Ordering::SeqCst) || disk_stop.load(Ordering::SeqCst) { return Ok(130); }
             let launch = Launch { model: Some(request.want), codex_max_parallel: Some(codex_max_parallel), ..Launch::default() };
@@ -223,11 +265,7 @@ fn drive_inner(
                 Err(error) => { stage::log_turn(&config.home, &request.session, &request.failed)?; return Err(error); }
             };
             next.pending_switch = Some(request.failed);
-            next.session = Arc::clone(shared_session);
-            if let Some(stdin) = next.writer.lock().unwrap_or_else(|e| e.into_inner()).as_mut() { stdin.session = Arc::clone(shared_session); }
-            *writer.lock().unwrap_or_else(|e| e.into_inner()) = next.writer.lock().unwrap_or_else(|e| e.into_inner()).take();
-            next.writer = Arc::clone(&writer);
-            spawned = next;
+            spawned = rebind_writer(next, shared_session, &writer);
             continue;
         }
         let Some((session, reset)) = outcome.limit else {
@@ -258,7 +296,7 @@ fn drive_inner(
             codex_max_parallel: Some(codex_max_parallel),
             ..Launch::default()
         };
-        let mut next = spawn_internal(
+        let next = spawn_internal(
             config,
             &skill,
             &prompt,
@@ -268,20 +306,23 @@ fn drive_inner(
             &launch,
             false,
         )?;
-        next.session = Arc::clone(shared_session);
-        if let Some(stdin) = next
-            .writer
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .as_mut()
-        {
-            stdin.session = Arc::clone(shared_session);
-        }
-        *writer.lock().unwrap_or_else(|e| e.into_inner()) =
-            next.writer.lock().unwrap_or_else(|e| e.into_inner()).take();
-        next.writer = Arc::clone(&writer);
-        spawned = next;
+        spawned = rebind_writer(next, shared_session, &writer);
     }
+}
+
+fn rebind_writer(
+    mut next: Spawned,
+    session: &Arc<Mutex<Option<String>>>,
+    writer: &Writer,
+) -> Spawned {
+    next.session = Arc::clone(session);
+    let mut stdin = next.writer.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some(stdin) = &mut stdin {
+        stdin.session = Arc::clone(session);
+    }
+    *writer.lock().unwrap_or_else(|e| e.into_inner()) = stdin;
+    next.writer = Arc::clone(writer);
+    next
 }
 fn disk_outcome(
     out: &mut dyn Write,
@@ -303,6 +344,7 @@ struct Outcome {
     code: i32,
     limit: Option<(String, i64)>,
     switch: Option<ModelSwitch>,
+    task: Option<(String, goal::Goal)>,
 }
 fn drive_once(
     spawned: Spawned,
@@ -329,9 +371,11 @@ fn drive_once(
         resumed,
         mut pending_switch,
         start_need,
+        mut wish_store,
         ..
     } = spawned;
     let mut switch = None;
+    let mut task = None;
     let mut via = if resumed { stage::Via::Resume } else { stage::Via::Initial };
     let mut initialized = false;
     let mut renderer = Renderer::new();
@@ -367,7 +411,35 @@ fn drive_once(
             cause = Some("interrupted by the user".to_string());
             break Ok(130);
         }
-        match rx.recv_timeout(Duration::from_millis(50)) {
+        let received = rx.recv_timeout(Duration::from_millis(50));
+        if let Some(store) = &wish_store {
+            match task_switch(&config.home, shared_session, store) {
+                Ok(None) => {}
+                Err(e) => {
+                    tree.kill(&mut child);
+                    break Err(e);
+                }
+                Ok(Some(next)) => {
+                    writer.lock().unwrap_or_else(|e| e.into_inner()).take();
+                    tree.kill(&mut child);
+                    close_session(store);
+                    for bytes in received.into_iter().chain(rx) {
+                        log.write_all(&bytes).map_err(failure)?;
+                        if let Ok(event) = serde_json::from_slice::<Value>(&bytes) {
+                            if event["type"] == "result" {
+                                super::output::record_spend(store, &event, &model, previous_cost)?;
+                                if let Some(total) = event["total_cost_usd"].as_f64() {
+                                    previous_cost = total;
+                                }
+                            }
+                        }
+                    }
+                    task = Some(next);
+                    break Ok(0);
+                }
+            }
+        }
+        match received {
             Ok(bytes) => {
                 if let Err(e) = log.write_all(&bytes) {
                     tree.kill(&mut child);
@@ -387,6 +459,19 @@ fn drive_once(
                     }
                     if !initialized {
                         if let Some(id) = session.as_deref() {
+                            if wish_store.is_none() {
+                                wish_store = match task_store(&config.home, id) {
+                                    Ok(store) => store,
+                                    Err(e) => {
+                                        tree.kill(&mut child);
+                                        goal_error = Some(e);
+                                        break Ok(1);
+                                    }
+                                };
+                                if let Some(stdin) = writer.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+                                    stdin.wish_store.clone_from(&wish_store);
+                                }
+                            }
                             let control_error = pending_switch.take().and_then(|r| r.control_error);
                             record_turn(config, id, if resumed { stage::current(&config.home, id) } else { stage::Stage::Planning }, &live_model, &via, control_error)?;
                             initialized = true;
@@ -429,7 +514,9 @@ fn drive_once(
                 }
                 {
                     let _guard = writer.lock().unwrap_or_else(|e| e.into_inner());
-                    if let Some(store) = session_store(&config.home, shared_session) {
+                    let store = wish_store.clone().filter(|store| store.is_dir())
+                        .or_else(|| session_store(&config.home, shared_session));
+                    if let Some(store) = store {
                         if let Err(e) = super::output::record_spend(&store, &event, &model, previous_cost) {
                             tree.kill(&mut child);
                             break Err(e);
@@ -587,6 +674,10 @@ fn drive_once(
                                 if let Some(stdin) = guard.as_mut() {
                                     if let Err(e) = send(stdin, &prompt)
                                     {
+                                        if e.kind() == std::io::ErrorKind::WouldBlock {
+                                            guard.take();
+                                            continue;
+                                        }
                                         if e.to_string().starts_with("budget_exceeded:") {
                                             let _ = writeln!(out, "{e}");
                                             guard.take();
@@ -691,5 +782,5 @@ fn drive_once(
             }
         }
     }
-    result.map(|code| Outcome { code, limit, switch })
+    result.map(|code| Outcome { code, limit, switch, task })
 }

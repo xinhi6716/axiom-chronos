@@ -20,6 +20,17 @@ fn read(file: &Path) -> Res<Option<Handoff>> {
     }
 }
 
+pub(crate) fn committed_switch(home: &Path, session: &str, store: &Path) -> Res<Option<Goal>> {
+    let file = path(home, session)?.with_extension("new-task");
+    let Some(handoff) = read(&file)? else {
+        return Ok(None);
+    };
+    if handoff.next.wish_id.as_deref().is_none_or(|wish| store.ends_with(wish)) {
+        return Ok(None);
+    }
+    Ok(load(home, session)?.filter(|current| current.wish_id == handoff.next.wish_id))
+}
+
 pub(super) fn check_pending(home: &Path, session: &str, current: &Goal) -> Res<()> {
     let held = || Failure::new("held", "retry the pending new_task switch first");
     let file = path(home, session)?.with_extension("new-task");

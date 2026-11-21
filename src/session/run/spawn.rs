@@ -184,6 +184,10 @@ pub(super) fn spawn_internal(
         }
         *session.lock().unwrap_or_else(|e| e.into_inner()) = Some(id.clone());
     }
+    let wish_store = match resume.or(fresh.as_deref()) {
+        Some(id) => drive::task_store(&config.home, id)?,
+        None => None,
+    };
     let provenance = provenance::of_session(
         config.claude.as_deref().unwrap_or(&[]),
         &config.bin,
@@ -242,6 +246,7 @@ pub(super) fn spawn_internal(
         stdin: child.stdin.take().unwrap(),
         home: config.home.clone(),
         session: Arc::clone(&session),
+        wish_store: wish_store.clone(),
     };
     if let Err(e) = stdin
         .stdin
@@ -298,5 +303,6 @@ pub(super) fn spawn_internal(
         codex_max_parallel,
         session,
         start_need,
+        wish_store,
     })
 }

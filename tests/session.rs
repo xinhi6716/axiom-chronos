@@ -396,7 +396,10 @@ if not ready.exists():
     original = json.loads(goal.read_text())['wish_id']
     print(json.dumps({'type':'system','subtype':'init','session_id':session,'model':'sonnet'}), flush=True)
     ready.write_text(json.dumps({'session': session, 'wish': original}))
+    deadline = time.monotonic() + 10
     while json.loads(goal.read_text())['wish_id'] == original:
+        if time.monotonic() >= deadline:
+            raise RuntimeError('the switch was not published')
         time.sleep(0.02)
     print(json.dumps({'type':'result','subtype':'success','result':'old turn ended'}), flush=True)
     line = sys.stdin.readline()

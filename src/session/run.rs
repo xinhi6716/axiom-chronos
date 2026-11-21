@@ -524,6 +524,7 @@ pub struct BudgetStdin {
     stdin: ChildStdin,
     home: PathBuf,
     session: Arc<Mutex<Option<String>>>,
+    wish_store: Option<PathBuf>,
 }
 
 /// Where a run's forwarder returns a line it read but could not deliver because the run is over.
@@ -537,6 +538,14 @@ fn pipe_closed(e: &std::io::Error) -> bool {
 }
 
 pub fn send(stdin: &mut BudgetStdin, text: &str) -> std::io::Result<()> {
+    if let Some(store) = &stdin.wish_store {
+        if drive::task_switch(&stdin.home, &stdin.session, store)
+            .map_err(|e| std::io::Error::other(format!("{}: {}", e.kind, e.message)))?
+            .is_some()
+        {
+            return Err(std::io::ErrorKind::WouldBlock.into());
+        }
+    }
     if let Some(store) = session_store(&stdin.home, &stdin.session) {
         budgets::check(&store, Role::Core, "session")
             .map_err(|e| std::io::Error::other(format!("{}: {}", e.kind, e.message)))?;
@@ -566,6 +575,7 @@ pub struct Spawned {
     codex_max_parallel: u64,
     session: Arc<Mutex<Option<String>>>,
     start_need: Option<u64>,
+    wish_store: Option<PathBuf>,
 }
 
 impl Spawned {
@@ -613,13 +623,18 @@ pub(super) fn forward_input_keeping(
                 let mut guard = writer.lock().unwrap_or_else(|e| e.into_inner());
                 match guard.as_mut() {
                     Some(stdin) => {
-                        if let Err(e) = send(stdin, line) {
-                            if e.to_string().starts_with("budget_exceeded:") {
-                                eprintln!("{e}");
+                        match send(stdin, line) {
+                            Ok(()) => break,
+                            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                                guard.take();
                             }
-                            return;
+                            Err(e) => {
+                                if e.to_string().starts_with("budget_exceeded:") {
+                                    eprintln!("{e}");
+                                }
+                                return;
+                            }
                         }
-                        break;
                     }
                     None if Arc::strong_count(&writer) == 1 => {
                         if let Some(hand_back) = hand_back {
