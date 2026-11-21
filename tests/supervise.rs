@@ -1614,6 +1614,8 @@ if wrong_binding == 'none':
     assert re.search(r'^- u0\.txt .*\(read this file directly\)$', prompt, re.M)
     for flag in ('--tools', '--allowedTools'):
         assert flag in sys.argv and sys.argv[sys.argv.index(flag) + 1] == 'Read,Glob,Grep', flag
+    assert '--settings' not in sys.argv, 'review must not load host worktree settings'
+    assert '--disallowedTools' not in sys.argv, 'review must not receive undeclared host paths'
     assert Path('u0.txt').read_text().strip() == 'fake-written'
     assert not Path('undeclared.txt').exists()
     verdict['tree'] = tree
@@ -1681,7 +1683,10 @@ fn assert_supervised_reviewer_policy(test: &str, policy: &str, astra: bool) {
         return;
     }
 
-    let (f, _, _) = protected_review_fixture("review");
+    let (f, repo, _) = protected_review_fixture("review");
+    fs::create_dir_all(repo.join(".claude")).unwrap();
+    fs::write(repo.join(".claude/settings.local.json"), "{}").unwrap();
+    fs::create_dir_all(repo.join("scratch/council/argon")).unwrap();
     axiom::engine::policy::set(&f.store, "reviewer", policy).unwrap();
     let replay = "review/replay/u0";
     let mut queued = false;
