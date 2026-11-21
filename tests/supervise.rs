@@ -482,6 +482,39 @@ impl PoolFixture {
             .filter_map(|line| serde_json::from_str(line).ok())
             .collect()
     }
+
+    fn reject_first_implementation_rpc(&self) {
+        let wrapper = self.temp.path().join("fake_request_failure.py");
+        fs::write(&wrapper, r#"import json, runpy, sys
+from pathlib import Path
+
+rejected = Path(__file__).with_suffix('.rejected')
+class Requests:
+    def reconfigure(self, **args):
+        sys.__stdin__.reconfigure(**args)
+    def __iter__(self):
+        for line in sys.__stdin__:
+            row = json.loads(line)
+            if row.get('method') == 'turn/start' and not row['params']['input'][0]['text'].startswith('TESTS-FIRST') and not rejected.exists():
+                rejected.touch()
+                print(json.dumps({'id': row['id'], 'error': {'code': -32603, 'message': 'fixture implementation transport failure'}}), flush=True)
+            else:
+                yield line
+sys.stdin = Requests()
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name='__main__')
+"#).unwrap();
+        let mut command = common::fake("fake_codex");
+        command.insert(2, wrapper.display().to_string());
+        slots::save_runtime(
+            self.temp.path(),
+            &Runtime {
+                codex_max_parallel: 1,
+                codex_command: command,
+            },
+        )
+        .unwrap();
+    }
 }
 
 impl Neighbours for PoolFixture {
@@ -493,6 +526,9 @@ impl Neighbours for PoolFixture {
             return axiom::orch::dag::ready_units(&self.store, free);
         }
         let calls = self.calls.lock().unwrap();
+        if self.fault == "single_attempt" && !calls.settlements.is_empty() {
+            return Ok(vec![]);
+        }
         Ok(self
             .units
             .iter()
@@ -614,6 +650,35 @@ fn failed_verify_is_dispatched_with_a_new_lease() {
     assert_ne!(lease["attempt_id"], calls.settlements[0].0);
     assert_eq!(lease["attempt_id"], calls.settlements[1].0);
     assert_eq!(lease["fence"], 2);
+}
+
+#[test]
+fn failed_implementation_rpc_is_dispatched_with_a_new_lease() {
+    let f = PoolFixture::new(1, 1, "real_ready");
+    f.reject_first_implementation_rpc();
+    let (last, result) = f.run_until(|s| s["steps"]["u0"]["stage"] == "done");
+    result.unwrap();
+    assert!(
+        f.temp.path().join("fake_request_failure.rejected").is_file(),
+        "the first implementation RPC must be rejected before VERIFY"
+    );
+    assert_eq!(
+        last["steps"]["u0"]["stage"], "done",
+        "a ready unit must run again after its implementation RPC failed before VERIFY: {last}"
+    );
+    let lease = &last["steps"]["u0"]["lease"];
+    let calls = f.calls.lock().unwrap();
+    assert_eq!(calls.starts.len(), 2);
+    assert_eq!(calls.accepts, ["u0"]);
+    assert_eq!(calls.settlements.len(), 2);
+    assert_eq!(calls.settlements[0].1, AttemptEnd::Failed);
+    assert_ne!(lease["attempt_id"], calls.settlements[0].0);
+    assert_eq!(lease["attempt_id"], calls.settlements[1].0);
+    assert_eq!(calls.settlements[1].1, AttemptEnd::Completed);
+    assert_eq!(lease["fence"], 2);
+    let evidence = axiom::orch::evidence(&f.store, "u0").unwrap();
+    assert_eq!(evidence.iter().filter(|row| row.kind == "run").count(), 1);
+    assert_eq!(evidence.iter().filter(|row| row.kind == "verify").count(), 1);
 }
 
 #[test]
@@ -763,7 +828,7 @@ fn decision_dispatch_failure_does_not_stop_an_unrelated_worker() {
 
 #[test]
 fn implementation_error_does_not_settle_partial_tests_first_usage() {
-    let f = PoolFixture::new(1, 1, "");
+    let f = PoolFixture::new(1, 1, "single_attempt");
     fs::write(f.writer("u0").path.join("u0.txt"), "base\n").unwrap();
     assert!(Command::new("git")
         .current_dir(f.writer("u0").path)
@@ -785,32 +850,7 @@ fn implementation_error_does_not_settle_partial_tests_first_usage() {
         .status()
         .unwrap()
         .success());
-    let wrapper = f.temp.path().join("fake_request_failure.py");
-    fs::write(&wrapper, r#"import json, runpy, sys
-class Requests:
-    def reconfigure(self, **args):
-        sys.__stdin__.reconfigure(**args)
-    def __iter__(self):
-        for line in sys.__stdin__:
-            row = json.loads(line)
-            if row.get('method') == 'turn/start' and not row['params']['input'][0]['text'].startswith('TESTS-FIRST'):
-                print(json.dumps({'id': row['id'], 'error': {'code': -32603, 'message': 'fixture implementation transport failure'}}), flush=True)
-            else:
-                yield line
-sys.stdin = Requests()
-sys.argv = sys.argv[1:]
-runpy.run_path(sys.argv[0], run_name='__main__')
-"#).unwrap();
-    let mut command = common::fake("fake_codex");
-    command.insert(2, wrapper.display().to_string());
-    slots::save_runtime(
-        f.temp.path(),
-        &Runtime {
-            codex_max_parallel: 1,
-            codex_command: command,
-        },
-    )
-    .unwrap();
+    f.reject_first_implementation_rpc();
     fs::write(f.store.join("u0.brief"), format!("GOAL implement\nRISK trivial\nSCOPE u0.txt tests/seed.py\nVERIFY echo verified\nCONTRACT seed must be implemented\n  FAKE_MATRIX_STUB tests/seed.py u0.txt\nTEST_MATRIX seed | failure | tests/seed.py::test_seed_result | requires the implementation | \"{}\" tests/seed.py\n", common::python())).unwrap();
     let (last, result) = f.run_until(|s| s["steps"]["u0"]["stage"] == "failed");
     result.unwrap();
