@@ -815,3 +815,25 @@ fn scaffold_command(cmd: &str, args: &[String]) -> i32 {
         Err(e) => { eprintln!("axiom: {}", e.message); 1 }
     }
 }
+
+#[cfg(test)]
+#[test]
+fn split_sweep_files_stay_within_800_lines() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let oversized: Vec<_> = [
+        "cli/mod.rs",
+        "graph/code/index/resolve.rs",
+        "desktop/ux/real/modes.rs",
+        "desktop/ux/real/modes_accept.rs",
+        "orch/store/cli.rs",
+    ]
+    .into_iter()
+    .filter_map(|file| {
+        let source = std::fs::read_to_string(root.join(file))
+            .unwrap_or_else(|error| panic!("cannot read {file}: {error}"));
+        let lines = source.lines().count();
+        (lines > 800).then_some((file, lines))
+    })
+    .collect();
+    assert!(oversized.is_empty(), "split-sweep files exceed 800 lines: {oversized:?}");
+}
