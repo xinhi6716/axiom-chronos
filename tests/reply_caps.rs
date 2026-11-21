@@ -274,7 +274,7 @@ fn unit_mode_omits_check_output_and_reports_accept_file() {
         ),
     )
     .unwrap();
-    fs::write(store.join("modules.md"), "## m\nPURPOSE x\nPATHS a.txt\nDEPENDS none\nCONTRACT x\nACCEPT test `echo accept-marker`\n").unwrap();
+    fs::write(store.join("modules.md"), "## m\nPURPOSE x\nPATHS src/mod.py\nDEPENDS none\nCONTRACT x\nACCEPT test `echo accept-marker`\n").unwrap();
     let bridge = Bridge::new(Config {
         data_home: Some(home.path().into()),
         codex: Ok(common::fake("fake_codex")),

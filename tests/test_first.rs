@@ -22,7 +22,7 @@ impl RunFixture {
         proof_fixture::baseline(&repo);
         let store = axiom::orch::store_for(temp.path(), "demo").unwrap();
         fs::create_dir_all(store.join("inbox")).unwrap();
-        fs::write(store.join("modules.md"), format!("## m\nPURPOSE x\nPATHS src/mod.py\nDEPENDS none\nCONTRACT x\nACCEPT test `echo ok`\n{route}\n")).unwrap();
+        fs::write(store.join("modules.md"), format!("## m\nPURPOSE x\nPATHS src/mod.py tests/matrix.py\nDEPENDS none\nCONTRACT x\nACCEPT test `echo ok`\n{route}\n")).unwrap();
         let path = store.join("u1.brief");
         let verify = proof_fixture::verify_with_quality(&store, "u1", "echo ok");
         let risk = if route.is_empty() { "RISK trivial\n" } else { "" };
