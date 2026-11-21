@@ -216,6 +216,7 @@ fn bridge_hook_and_unicode_path() {
 }
 #[test]
 fn orch_and_memory() {
+    axiom::compose_graph();
     let t = common::temp();
     let store = t.path().join("store");
     for args in [

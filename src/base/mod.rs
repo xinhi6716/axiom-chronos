@@ -8,6 +8,7 @@ use std::{
 pub(crate) mod clock;
 pub mod events;
 pub mod goal;
+pub mod graph_write;
 pub mod ipc;
 pub mod locks;
 pub mod price;

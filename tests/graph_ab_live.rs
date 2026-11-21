@@ -133,6 +133,7 @@ fn limit_report(report: &mut AbReport, options: &AbOptions) {
 }
 
 fn run_ab(claude_argv: Option<String>, out_dir: &Path, options: AbOptions) -> Result<AbReport> {
+    axiom::compose_graph();
     if let Some(marker) = &options.marker {
         match fs::remove_file(marker) {
             Ok(()) => (),

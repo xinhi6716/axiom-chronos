@@ -19,6 +19,7 @@ fn list(bridge: &Bridge, project: &str) -> Value {
 
 #[test]
 fn consecutive_wishes_isolate_store_and_resume() {
+    axiom::compose_graph();
     let home = tempfile::tempdir().unwrap();
     let scratch = tempfile::tempdir().unwrap();
     let cwd = scratch.path().to_str().unwrap();

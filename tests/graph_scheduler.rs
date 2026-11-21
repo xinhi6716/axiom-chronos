@@ -22,6 +22,7 @@ fn module(id: &str, path: &str, owner: Option<&str>) -> Module {
     }
 }
 fn setup(home: &Path, linked: bool) -> (std::path::PathBuf, std::path::PathBuf) {
+    axiom::compose_graph();
     let repo = home.join("repo");
     fs::create_dir_all(repo.join("a")).unwrap();
     fs::create_dir_all(repo.join("b")).unwrap();

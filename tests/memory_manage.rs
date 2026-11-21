@@ -58,6 +58,7 @@ fn ids(v: &serde_json::Value) -> Vec<i64> {
 
 /// A home with a verified unit `u` (scope a.py) in project `p`, and one recorded entry.
 fn recorded() -> (tempfile::TempDir, Memory, i64) {
+    axiom::compose_graph();
     let temp = tempfile::tempdir().unwrap();
     let home = temp.path().join("home");
     let project = temp.path().join("project");
@@ -202,6 +203,7 @@ fn delete_removes_entry_and_search_row() {
 
 #[test]
 fn old_schema_database_migrates_keeping_every_entry() {
+    axiom::compose_graph();
     let t = tempfile::tempdir().unwrap();
     old_database(t.path(), 3);
     let memory = Memory::open(t.path()).unwrap();
@@ -231,6 +233,7 @@ fn old_schema_database_migrates_keeping_every_entry() {
 
 #[test]
 fn many_processes_opening_an_old_database_migrate_it_and_keep_entries() {
+    axiom::compose_graph();
     const OPENERS: usize = 8;
     if let Some((dir, i)) = child() {
         let memory = Memory::open(&dir).unwrap();

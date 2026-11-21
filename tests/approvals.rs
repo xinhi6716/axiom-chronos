@@ -18,6 +18,7 @@ struct Fixture {
 }
 impl Fixture {
     fn new() -> Self {
+        axiom::compose_graph();
         let temp = common::temp();
         let store = temp.path().join("orchestrate/project/wish");
         fs::create_dir_all(&store).unwrap();

@@ -9,6 +9,7 @@ use std::{
 };
 
 fn config(home: &std::path::Path) -> Config {
+    axiom::compose_graph();
     Config {
         data_home: Some(home.into()),
         codex: Ok(common::fake("fake_codex")),

@@ -42,6 +42,98 @@ fn records(home: &Path) -> Vec<retention::AuditRecord> {
 }
 
 #[test]
+fn planner_keeps_the_callers_engine_and_newest_previous_copy() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    let ledger = Ledger::open(home).unwrap();
+    let supplied = "fixture-active";
+    let copy = |build: &str, last_used| {
+        let name = format!("engine/{}-{build}", env!("CARGO_PKG_VERSION"));
+        let path = register(home, &name, Class::EngineCopy, json!({}));
+        ledger.touch(&path, last_used).unwrap();
+        ledger::normalize(&path)
+    };
+    copy(supplied, 10);
+    let obsolete = copy("obsolete", 20);
+    copy("newest-previous", 30);
+    for mode in [Mode::Routine, Mode::Pressure] {
+        let plan = retention::plan(home, &Policy::default(), mode, 100, supplied).unwrap();
+        let deletions: Vec<_> = plan.items.iter().map(|item| &item.path).collect();
+        assert_eq!(
+            deletions,
+            [&obsolete],
+            "retain the caller's build even when it is the oldest copy"
+        );
+    }
+}
+
+#[test]
+fn an_absent_engine_cannot_displace_the_last_previous_copy() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    let ledger = Ledger::open(home).unwrap();
+    let previous = register(home, "engine/installed", Class::EngineCopy, json!({}));
+    ledger.touch(&previous, 10).unwrap();
+    let absent = home.join("engine/missing");
+    ledger.register(&absent, Class::EngineCopy, &owner(), json!({})).unwrap();
+    ledger.touch(&absent, 20).unwrap();
+    for mode in [Mode::Routine, Mode::Pressure] {
+        let plan = retention::plan(home, &Policy::default(), mode, 100, "active").unwrap();
+        assert!(
+            !plan.items.iter().any(|item| item.path == ledger::normalize(&previous)),
+            "a missing engine copy must not displace the newest installed previous copy"
+        );
+    }
+}
+
+#[test]
+fn retention_only_plans_installed_children_of_the_engine_directory() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    let ledger = Ledger::open(home).unwrap();
+    let older = register(home, "engine/older", Class::EngineCopy, json!({}));
+    let previous = register(home, "engine/previous", Class::EngineCopy, json!({}));
+    let outside = register(home, "elsewhere", Class::EngineCopy, json!({}));
+    let nested = register(home, "engine/subdir/nested", Class::EngineCopy, json!({}));
+    let file = home.join("engine/ordinary-file");
+    fs::write(&file, "keep").unwrap();
+    ledger.register(&file, Class::EngineCopy, &owner(), json!({})).unwrap();
+    for (path, at) in [(&older, 10), (&previous, 20), (&outside, 30), (&nested, 40), (&file, 50)] {
+        ledger.touch(path, at).unwrap();
+    }
+    for mode in [Mode::Routine, Mode::Pressure] {
+        let plan = retention::plan(home, &Policy::default(), mode, 100, "active").unwrap();
+        let deletions: Vec<_> = plan.items.into_iter().map(|item| item.path).collect();
+        assert_eq!(
+            deletions, [ledger::normalize(&older)],
+            "only installed direct engine directories may be ranked or scheduled for deletion"
+        );
+    }
+}
+
+#[test]
+fn cleanup_skips_an_engine_directory_replaced_after_planning() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    let ledger = Ledger::open(home).unwrap();
+    let old = register(home, "engine/old", Class::EngineCopy, json!({}));
+    let previous = register(home, "engine/previous", Class::EngineCopy, json!({}));
+    ledger.touch(&old, 10).unwrap();
+    ledger.touch(&previous, 20).unwrap();
+    let plan = retention::plan(home, &Policy::default(), Mode::Routine, 100, "active").unwrap();
+    assert_eq!(plan.items.len(), 1);
+    fs::remove_dir(&old).unwrap();
+    fs::write(&old, "replacement").unwrap();
+    let result = retention::execute(home, &plan, 101, &AtomicBool::new(false)).unwrap();
+    assert!(
+        fs::read_to_string(&old).is_ok_and(|text| text == "replacement"),
+        "cleanup must preserve a regular file that replaced a planned engine directory"
+    );
+    assert_eq!(result.records.len(), 1);
+    assert_ne!(result.records[0].outcome, "done");
+}
+
+#[test]
 fn pressure_cleanup_only_removes_safe_classes() {
     let t = tempfile::tempdir().unwrap();
     let h = t.path();
@@ -85,12 +177,12 @@ fn pressure_cleanup_only_removes_safe_classes() {
     let used = register(h, "engine/used", Class::EngineCopy, json!({}));
     l.touch(&used, n - 200).unwrap();
     let _engine_lease = l.lease(&used).unwrap();
-    let routine = retention::plan(h, &Policy::default(), Mode::Routine, n).unwrap();
+    let routine = retention::plan(h, &Policy::default(), Mode::Routine, n, &axiom::engine::build_id()).unwrap();
     assert!(!routine
         .items
         .iter()
         .any(|i| i.path == ledger::normalize(&cache)));
-    let out = retention::pressure_cleanup(h, &Policy::default(), n).unwrap();
+    let out = retention::pressure_cleanup(h, &Policy::default(), n, &axiom::engine::build_id()).unwrap();
     for p in [&scratch, &cache, &obsolete] {
         assert!(!p.exists(), "{}", p.display());
     }
@@ -113,7 +205,7 @@ fn cleanup_rejects_link_escape_and_changed_ownership() {
     let changed_owner = register(h, "changed_owner", Class::Scratch, json!({}));
     old(&l, &changed_class, n);
     old(&l, &changed_owner, n);
-    let planned = retention::plan(h, &Policy::default(), Mode::Pressure, n).unwrap();
+    let planned = retention::plan(h, &Policy::default(), Mode::Pressure, n, &axiom::engine::build_id()).unwrap();
     // Registration refuses class and ownership changes; simulate concurrent updates directly.
     let db = rusqlite::Connection::open(h.join("storage/ledger.sqlite3")).unwrap();
     for (path, sql) in [
@@ -157,7 +249,7 @@ fn cleanup_rejects_link_escape_and_changed_ownership() {
         fs::write(outside.path().join("keep"), b"safe").unwrap();
         let link = register(h, "link", Class::Scratch, json!({}));
         old(&l, &link, n);
-        let plan = retention::plan(h, &Policy::default(), Mode::Pressure, n).unwrap();
+        let plan = retention::plan(h, &Policy::default(), Mode::Pressure, n, &axiom::engine::build_id()).unwrap();
         fs::remove_dir(&link).unwrap();
         #[cfg(unix)]
         std::os::unix::fs::symlink(outside.path(), &link).unwrap();
@@ -227,7 +319,7 @@ fn routine_retains_recent_scratch_and_shared_cache_users() {
             expected
         );
     }
-    let plan = retention::plan(h, &policy, Mode::Routine, n).unwrap();
+    let plan = retention::plan(h, &policy, Mode::Routine, n, &axiom::engine::build_id()).unwrap();
     for path in [&cache, &unused] {
         let item = plan
             .items
@@ -274,7 +366,7 @@ fn compression_skips_logs_leased_after_planning() {
         .unwrap()
         .set_modified(SystemTime::now() - Duration::from_secs(31 * 86400))
         .unwrap();
-    let plan = retention::plan(h, &Policy::default(), Mode::Routine, n).unwrap();
+    let plan = retention::plan(h, &Policy::default(), Mode::Routine, n, &axiom::engine::build_id()).unwrap();
     assert!(plan
         .items
         .iter()
@@ -313,7 +405,7 @@ fn receipts_compress_after_30_days_without_loss() {
             .set_modified(SystemTime::now() - Duration::from_secs(31 * 86400))
             .unwrap();
     }
-    let plan = retention::plan(h, &Policy::default(), Mode::Routine, n).unwrap();
+    let plan = retention::plan(h, &Policy::default(), Mode::Routine, n, &axiom::engine::build_id()).unwrap();
     retention::execute(h, &plan, n, &AtomicBool::new(false)).unwrap();
     for p in [logs.join("old.log"), ev.join("receipt.json")] {
         assert!(!p.exists());
@@ -348,13 +440,13 @@ fn retention_spares_project_data() {
     for p in &paths {
         old(&l, p, n);
     }
-    retention::pressure_cleanup(h, &Policy::default(), n).unwrap();
+    retention::pressure_cleanup(h, &Policy::default(), n, &axiom::engine::build_id()).unwrap();
     assert!(paths.iter().all(|p| p.exists()));
     // A safe-class parent must not erase a separately registered protected descendant.
     let parent = register(h, "parent", Class::Scratch, json!({}));
     let child = register(h, "parent/data", Class::UnitStore, json!({}));
     old(&l, &parent, n);
-    retention::pressure_cleanup(h, &Policy::default(), n).unwrap();
+    retention::pressure_cleanup(h, &Policy::default(), n, &axiom::engine::build_id()).unwrap();
     assert!(child.exists());
 }
 
@@ -409,7 +501,7 @@ fn every_deletion_is_audited() {
     let b = register(h, "b", Class::Scratch, json!({}));
     old(&l, &a, n);
     old(&l, &b, n);
-    let p = retention::plan(h, &Policy::default(), Mode::Pressure, n).unwrap();
+    let p = retention::plan(h, &Policy::default(), Mode::Pressure, n, &axiom::engine::build_id()).unwrap();
     l.touch(&b, n).unwrap();
     let out = retention::execute(h, &p, n, &AtomicBool::new(false)).unwrap();
     assert_eq!(out.records.len(), 2);

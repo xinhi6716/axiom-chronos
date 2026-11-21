@@ -94,6 +94,7 @@ fn doctor_db_without_g_meta_says_not_built_yet() {
 
 #[test]
 fn doctor_truncated_g_meta_reports_corrupt() {
+    axiom::compose_graph();
     let home = tempfile::tempdir().unwrap();
     axiom::graph::GraphStore::open(home.path()).unwrap();
     let db = rusqlite::Connection::open(home.path().join("memory/memory.db")).unwrap();
@@ -107,6 +108,7 @@ fn doctor_truncated_g_meta_reports_corrupt() {
 
 #[test]
 fn doctor_invalid_schema_or_fts_reports_corrupt() {
+    axiom::compose_graph();
     for sql in [
         "UPDATE g_meta SET schema_version = schema_version + 1",
         "DROP TABLE g_fts",

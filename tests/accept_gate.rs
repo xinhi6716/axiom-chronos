@@ -1889,7 +1889,7 @@ while not ((root / peer).exists() and (root / "retention-checked").exists()):
     let (mut verify, _) = invoke("verify", "verify", "accept");
     let (mut accept, _) = invoke("accept", "accept", "verify");
     let now_ms = || i64::try_from(UNIX_EPOCH.elapsed().unwrap().as_millis()).unwrap();
-    let pressure_plan = || retention::plan(&data, &Policy::default(), Mode::Pressure, now_ms());
+    let pressure_plan = || retention::plan(&data, &Policy::default(), Mode::Pressure, now_ms(), &axiom::engine::build_id());
     let plan_after_child_enters_lane = |label: &str| {
         let marker = root.join(label);
         let deadline = Instant::now() + Duration::from_secs(30);

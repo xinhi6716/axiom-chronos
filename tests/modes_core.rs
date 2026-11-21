@@ -160,13 +160,15 @@ fn members() {
 }
 #[test]
 fn read_only_tools_confine_and_cap() {
+    axiom::compose_graph();
     let home = tempfile::tempdir().unwrap();
     let project = home.path().join("project");
     fs::create_dir(&project).unwrap();
     fs::write(project.join("hello.txt"), "hello").unwrap();
     fs::write(project.join("cjk.txt"), "漢".repeat(6000)).unwrap();
     fs::write(home.path().join("secret.txt"), "secret").unwrap();
-    let tools = ReadOnly::new(Some(&project), &home.path().join("memory-home"));
+    let memory_home = home.path().join("memory-home");
+    let tools = ReadOnly::new(Some(&project), &memory_home);
     let result = tools
         .call(&request(
             "write_file",
@@ -175,7 +177,7 @@ fn read_only_tools_confine_and_cap() {
         .unwrap_err();
     assert_eq!(result.kind, "read_only");
     assert!(!project.join("created.txt").exists());
-    assert!(!home.path().join("memory-home").exists());
+    assert!(!memory_home.exists());
     for path in ["../secret.txt", "C:\\secret", "/absolute", "missing"] {
         assert_eq!(
             tools
@@ -200,10 +202,19 @@ fn read_only_tools_confine_and_cap() {
         .unwrap();
     assert_eq!(result.len(), 15_999);
     assert_eq!(result, "漢".repeat(5333));
-    assert!(tools
-        .call(&request("memory_search", json!({"query":"anything"})))
-        .unwrap()
-        .contains("entries"));
+    for tool in [
+        request("memory_search", json!({"query":"anything"})),
+        request("memory_get", json!({"id":999})),
+    ] {
+        assert_eq!(tools.call(&tool).unwrap_err().kind, "memory_not_initialized");
+        assert!(!memory_home.exists(), "read-only tools must leave a fresh home absent");
+    }
+    axiom::memory::Memory::open(&memory_home).unwrap();
+    assert!(
+        tools.call(&request("memory_search", json!({"query":"anything"})))
+            .is_ok_and(|reply| reply.contains("entries")),
+        "an initialized memory search must return entries"
+    );
     assert_eq!(
         tools
             .call(&request("memory_get", json!({"id":999})))

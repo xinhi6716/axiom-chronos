@@ -87,6 +87,7 @@ fn budget_negative_control_and_indivisible_bundles() {
 }
 #[test]
 fn aliases_exact_short_views_and_hops() {
+    axiom::compose_graph();
     let home = tempfile::tempdir().unwrap();
     let project = tempfile::tempdir().unwrap();
     let store = GraphStore::open(home.path()).unwrap();
@@ -210,6 +211,7 @@ fn missing_and_clamped_sizes() {
 }
 #[test]
 fn indexed_code_refresh_and_dirty_seed() {
+    axiom::compose_graph();
     let home = tempfile::tempdir().unwrap();
     let p = tempfile::tempdir().unwrap();
     fs::write(p.path().join("main.py"), "def target():\n    pass\n").unwrap();
@@ -269,6 +271,7 @@ fn indexed_code_refresh_and_dirty_seed() {
 }
 #[test]
 fn fanout_is_bounded_and_omitted_counted() {
+    axiom::compose_graph();
     let home = tempfile::tempdir().unwrap();
     let p = tempfile::tempdir().unwrap();
     let store = GraphStore::open(home.path()).unwrap();
@@ -293,6 +296,7 @@ fn fanout_is_bounded_and_omitted_counted() {
 }
 #[test]
 fn hop_limits_states_and_seed_cap() {
+    axiom::compose_graph();
     let home = tempfile::tempdir().unwrap();
     let p = tempfile::tempdir().unwrap();
     let store = GraphStore::open(home.path()).unwrap();
@@ -362,6 +366,7 @@ fn hop_limits_states_and_seed_cap() {
 }
 #[test]
 fn worktree_and_project_scope_are_separate() {
+    axiom::compose_graph();
     let home = tempfile::tempdir().unwrap();
     let p = tempfile::tempdir().unwrap();
     let store = GraphStore::open(home.path()).unwrap();
@@ -405,6 +410,7 @@ fn worktree_and_project_scope_are_separate() {
 
 #[test]
 fn exact_precedes_fts_and_membership_is_downweighted() {
+    axiom::compose_graph();
     let home = tempfile::tempdir().unwrap();
     let p = tempfile::tempdir().unwrap();
     let store = GraphStore::open(home.path()).unwrap();
@@ -450,6 +456,7 @@ fn exact_precedes_fts_and_membership_is_downweighted() {
 
 #[test]
 fn fallback_words_are_newest_and_bounded() {
+    axiom::compose_graph();
     let home = tempfile::tempdir().unwrap();
     let p = tempfile::tempdir().unwrap();
     let store = GraphStore::open(home.path()).unwrap();
@@ -475,6 +482,7 @@ fn fallback_words_are_newest_and_bounded() {
 
 #[test]
 fn dirty_neighbours_and_states_are_filtered_and_reported() {
+    axiom::compose_graph();
     let home = tempfile::tempdir().unwrap();
     let p = tempfile::tempdir().unwrap();
     fs::write(p.path().join("dirty.py"), "changed").unwrap();
@@ -545,6 +553,7 @@ fn dirty_neighbours_and_states_are_filtered_and_reported() {
 
 #[test]
 fn explore_enforces_memory_budget() {
+    axiom::compose_graph();
     let home = tempfile::tempdir().unwrap();
     let p = tempfile::tempdir().unwrap();
     let store = GraphStore::open(home.path()).unwrap();

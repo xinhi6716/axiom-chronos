@@ -150,13 +150,21 @@ pub trait GraphTx: Send + Sync {
 }
 
 static GRAPH_TX: OnceLock<Box<dyn GraphTx>> = OnceLock::new();
+static DEFAULT_GRAPH_TX: OnceLock<&'static dyn GraphTx> = OnceLock::new();
+
+pub(crate) fn install_default_graph_tx(adapter: &'static dyn GraphTx) {
+    DEFAULT_GRAPH_TX.get_or_init(|| adapter);
+}
 
 pub fn install_graph_tx(g: Box<dyn GraphTx>) -> Res<()> {
     install(&GRAPH_TX, "graph_tx", g)
 }
 
 pub fn graph_tx() -> Res<&'static dyn GraphTx> {
-    required(&GRAPH_TX, "graph_tx")
+    match DEFAULT_GRAPH_TX.get() {
+        Some(default) => Ok(GRAPH_TX.get().map_or(*default, Box::as_ref)),
+        None => required(&GRAPH_TX, "graph_tx"),
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]

@@ -1,13 +1,13 @@
 pub mod lint;
-use crate::base::{self, Failure, Res};
+use crate::base::{self, graph_write::TypedWrite, Failure, Res};
 use crate::orch::{covers, read_units, store_for, unit_brief};
 use regex::Regex;
-use rusqlite::{params, params_from_iter, Connection, Row};
+use rusqlite::{params, params_from_iter, Connection, OpenFlags, OptionalExtension, Row};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeSet, HashSet},
-    io::Write,
+    io::{Read, Write},
     path::{Component, Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -81,15 +81,65 @@ pub struct Memory {
     home: PathBuf,
     root: PathBuf,
     db_path: PathBuf,
+    graph_tx: &'static dyn crate::seams::GraphTx,
+}
+pub struct MemoryReader {
+    db: Connection,
 }
 impl Memory {
+    /// Opens the product's rollback-journal database without creating or migrating it.
+    /// Reading a WAL database can write sidecars even with SQLite's read-only flag.
+    pub fn open_read_only(home: &Path) -> Res<MemoryReader> {
+        let path = home.join("memory/memory.db");
+        let uninitialized = || {
+            Failure::new(
+                "memory_not_initialized",
+                format!("memory is not initialized at {}", path.display()),
+            )
+        };
+        let mut file = match std::fs::File::open(&path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(uninitialized()),
+            Err(e) => return Err(err(e)),
+            Ok(file) => file,
+        };
+        let mut header = [0; 20];
+        match file.read_exact(&mut header) {
+            Ok(()) if header.starts_with(b"SQLite format 3\0") && header[18..20].contains(&2) => {
+                return Err(Failure::new(
+                    "memory_wal_unsupported",
+                    "reading WAL-mode memory may write SQLite sidecars; a read-only snapshot is required",
+                ));
+            }
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => {}
+            Err(e) => return Err(err(e)),
+        }
+        drop(file);
+        let db = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(err)?;
+        db.busy_timeout(std::time::Duration::from_secs(30))
+            .map_err(err)?;
+        let initialized = db
+            .query_row(
+                "SELECT count(*) = 2 FROM sqlite_master WHERE type = 'table' AND name IN ('entries', 'entries_fts')",
+                [],
+                |row| row.get::<_, bool>(0),
+            )
+            .map_err(err)?;
+        if !initialized {
+            return Err(uninitialized());
+        }
+        Ok(MemoryReader { db })
+    }
+
     pub fn open(home: &Path) -> Res<Self> {
+        let graph_tx = crate::seams::graph_tx()?;
         let root = home.join("memory");
         std::fs::create_dir_all(&root).map_err(err)?;
         let m = Self {
             home: home.to_path_buf(),
             db_path: root.join("memory.db"),
             root,
+            graph_tx,
         };
         m.migrate()?;
         Ok(m)
@@ -124,7 +174,7 @@ impl Memory {
             [],
         )
         .map_err(err)?;
-        crate::graph::store::migrate(&tx)?;
+        self.graph_tx.migrate(&tx)?;
         tx.commit().map_err(err)
     }
     fn connect(&self) -> Res<Connection> {
@@ -136,10 +186,10 @@ impl Memory {
     pub fn record(&self, args: &Record) -> Res<Value> {
         self.record_impl(args, None)
     }
-    pub fn record_typed(&self, args: &Record, typed: &crate::graph::TypedWrite) -> Res<Value> {
+    pub fn record_typed(&self, args: &Record, typed: &TypedWrite) -> Res<Value> {
         self.record_impl(args, Some(typed))
     }
-    fn record_impl(&self, args: &Record, typed: Option<&crate::graph::TypedWrite>) -> Res<Value> {
+    fn record_impl(&self, args: &Record, typed: Option<&TypedWrite>) -> Res<Value> {
         base::require_slug("project", &args.project)?;
         for (name, value) in [
             ("unit", &args.unit),
@@ -223,9 +273,10 @@ impl Memory {
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(err)?;
         let wanted = file_set(&files)?;
-        let duplicate = {
+        let duplicate: Option<(i64, f64)> = {
             let mut stmt = tx
-                .prepare("SELECT id, files FROM entries WHERE project = ? AND unit = ? ORDER BY id")
+                .prepare("SELECT id, files, max(created, coalesce(confirmed, created), coalesce(corrected, created))
+                          FROM entries WHERE project = ? AND unit = ? ORDER BY id")
                 .map_err(err)?;
             let mut rows = stmt.query(params![args.project, args.unit]).map_err(err)?;
             let mut found = None;
@@ -233,101 +284,111 @@ impl Memory {
                 let stored: String = row.get(1).map_err(err)?;
                 let stored: Vec<Value> = serde_json::from_str(&stored).map_err(err)?;
                 if file_set(&stored)? == wanted {
-                    found = Some(row.get::<_, i64>(0).map_err(err)?);
+                    found = Some((row.get(0).map_err(err)?, row.get(2).map_err(err)?));
                     break;
                 }
             }
             found
         };
-        if let Some(id) = duplicate {
+        let id = if let Some((id, prior)) = duplicate {
             // Recording the same verified files again re-confirms the entry.
             tx.execute(
                 "UPDATE entries SET confirmed = ? WHERE id = ?",
-                params![now(), id],
+                params![next_confirmation(prior)?, id],
             )
             .map_err(err)?;
-            let graph = typed
-                .map(|t| crate::graph::store::apply_typed(&tx, root, id, t))
-                .transpose()?;
-            if graph.is_some() {
-                tx.execute(
-                    "UPDATE g_meta SET revision=revision+1 WHERE singleton=1",
-                    [],
-                )
-                .map_err(err)?;
-            }
-            tx.commit().map_err(err)?;
-            let mut reply = json!({"status":"completed", "id":id, "files":files, "duplicate":true, "error":null});
-            if let Some(g) = graph {
-                reply["graph"] = json!(g);
-            }
-            return Ok(reply);
-        }
-        let created = now();
-        tx.execute("INSERT INTO entries (project, unit, title, summary, body, symbols, wish, files, project_dir, created, confirmed) VALUES (?,?,?,?,?,?,?,?,?,?,?)", params![args.project, args.unit, args.title.trim(), args.summary.trim(), args.body.trim(), args.symbols.join(" "), args.wish.trim(), serde_json::to_string(&files).map_err(err)?, args.project_dir, created, created]).map_err(err)?;
-        let id = tx.last_insert_rowid();
-        let graph = typed
-            .map(|t| crate::graph::store::apply_typed(&tx, root, id, t))
+            id
+        } else {
+            let created = now();
+            tx.execute("INSERT INTO entries (project, unit, title, summary, body, symbols, wish, files, project_dir, created, confirmed) VALUES (?,?,?,?,?,?,?,?,?,?,?)", params![args.project, args.unit, args.title.trim(), args.summary.trim(), args.body.trim(), args.symbols.join(" "), args.wish.trim(), serde_json::to_string(&files).map_err(err)?, args.project_dir, created, created]).map_err(err)?;
+            tx.last_insert_rowid()
+        };
+        let graph_report = typed
+            .map(|write| {
+                let input = serde_json::to_value(write).map_err(err)?;
+                self.graph_tx.apply_typed(&tx, root, id, &input)
+            })
             .transpose()?;
-        if graph.is_some() {
-            tx.execute(
-                "UPDATE g_meta SET revision=revision+1 WHERE singleton=1",
-                [],
-            )
-            .map_err(err)?;
-        }
         tx.commit().map_err(err)?;
         let mut reply =
-            json!({"status":"completed", "id":id, "files":files, "duplicate":false, "error":null});
-        if let Some(g) = graph {
-            reply["graph"] = json!(g);
+            json!({"status":"completed", "id":id, "files":files, "duplicate":duplicate.is_some(), "error":null});
+        if let Some(report) = graph_report {
+            reply["graph"] = report;
         }
         Ok(reply)
     }
     pub fn search(&self, query: &str, project: Option<&str>, limit: i64) -> Res<Value> {
-        let terms = query_terms(query);
-        if terms.is_empty() {
-            return Err(Failure::new(
-                "invalid_argument",
-                "query has no searchable terms",
-            ));
-        }
-        let hit = "(f.title LIKE ? OR f.summary LIKE ? OR f.body LIKE ? OR f.symbols LIKE ? OR f.wish LIKE ?)";
-        let hits = vec![hit; terms.len()].join(" + ");
-        let filter = project.filter(|p| !p.is_empty());
-        let sql = format!("SELECT * FROM (SELECT e.*, {hits} AS matched FROM entries e JOIN entries_fts f ON f.rowid = e.id) WHERE matched > 0{} ORDER BY matched DESC, created DESC LIMIT ?", if filter.is_some() { " AND project = ?" } else { "" });
-        let mut values: Vec<rusqlite::types::Value> = terms
-            .iter()
-            .flat_map(|t| (0..5).map(move |_| format!("%{t}%").into()))
-            .collect();
-        if let Some(p) = filter {
-            values.push(p.to_string().into());
-        }
-        values.push(limit.into());
-        let db = self.connect()?;
-        let mut stmt = db.prepare(&sql).map_err(err)?;
-        let mut rows = stmt.query(params_from_iter(values)).map_err(err)?;
-        let mut entries = Vec::new();
-        while let Some(row) = rows.next().map_err(err)? {
-            entries.push(json!({"id":row.get::<_, i64>("id").map_err(err)?, "project":row.get::<_, String>("project").map_err(err)?, "unit":row.get::<_, String>("unit").map_err(err)?, "title":row.get::<_, String>("title").map_err(err)?, "summary":row.get::<_, String>("summary").map_err(err)?, "matched_terms":row.get::<_, i64>("matched").map_err(err)?, "stale":stale(row)?}));
-        }
-        Ok(json!({"status":"completed", "terms":terms, "entries":entries, "error":null}))
+        let terms = validated_terms(query)?;
+        search_entries(&self.connect()?, terms, project, limit)
     }
     pub fn get(&self, id: i64) -> Res<Value> {
-        let db = self.connect()?;
-        let mut stmt = db
-            .prepare("SELECT * FROM entries WHERE id = ?")
-            .map_err(err)?;
-        let mut rows = stmt.query([id]).map_err(err)?;
-        let row = rows
-            .next()
-            .map_err(err)?
-            .ok_or_else(|| Failure::new("not_found", format!("no memory entry {id}")))?;
-        let files: String = row.get("files").map_err(err)?;
-        let symbols: String = row.get("symbols").map_err(err)?;
-        let entry = json!({"id":id, "project":row.get::<_, String>("project").map_err(err)?, "unit":row.get::<_, String>("unit").map_err(err)?, "title":row.get::<_, String>("title").map_err(err)?, "summary":row.get::<_, String>("summary").map_err(err)?, "body":row.get::<_, String>("body").map_err(err)?, "symbols":symbols.split_whitespace().collect::<Vec<_>>(), "wish":row.get::<_, String>("wish").map_err(err)?, "files":serde_json::from_str::<Value>(&files).map_err(err)?, "project_dir":row.get::<_, String>("project_dir").map_err(err)?, "created":row.get::<_, f64>("created").map_err(err)?, "confirmed":confirmed(row)?, "corrected":row.get::<_, Option<f64>>("corrected").map_err(err)?, "stale":stale(row)?});
-        Ok(json!({"status":"completed", "entry":entry, "error":null}))
+        get_entry(&self.connect()?, id)
     }
+}
+
+impl MemoryReader {
+    pub fn search(&self, query: &str, project: Option<&str>, limit: i64) -> Res<Value> {
+        search_entries(&self.db, validated_terms(query)?, project, limit)
+    }
+    pub fn get(&self, id: i64) -> Res<Value> {
+        get_entry(&self.db, id)
+    }
+}
+
+fn validated_terms(query: &str) -> Res<Vec<String>> {
+    let terms = query_terms(query);
+    if terms.is_empty() {
+        return Err(Failure::new(
+            "invalid_argument",
+            "query has no searchable terms",
+        ));
+    }
+    Ok(terms)
+}
+
+fn search_entries(
+    db: &Connection,
+    terms: Vec<String>,
+    project: Option<&str>,
+    limit: i64,
+) -> Res<Value> {
+    let hit = "(f.title LIKE ? OR f.summary LIKE ? OR f.body LIKE ? OR f.symbols LIKE ? OR f.wish LIKE ?)";
+    let hits = vec![hit; terms.len()].join(" + ");
+    let filter = project.filter(|p| !p.is_empty());
+    let sql = format!("SELECT * FROM (SELECT e.*, {hits} AS matched FROM entries e JOIN entries_fts f ON f.rowid = e.id) WHERE matched > 0{} ORDER BY matched DESC, created DESC LIMIT ?", if filter.is_some() { " AND project = ?" } else { "" });
+    let mut values: Vec<rusqlite::types::Value> = terms
+        .iter()
+        .flat_map(|t| (0..5).map(move |_| format!("%{t}%").into()))
+        .collect();
+    if let Some(p) = filter {
+        values.push(p.to_string().into());
+    }
+    values.push(limit.into());
+    let mut stmt = db.prepare(&sql).map_err(err)?;
+    let mut rows = stmt.query(params_from_iter(values)).map_err(err)?;
+    let mut entries = Vec::new();
+    while let Some(row) = rows.next().map_err(err)? {
+        entries.push(json!({"id":row.get::<_, i64>("id").map_err(err)?, "project":row.get::<_, String>("project").map_err(err)?, "unit":row.get::<_, String>("unit").map_err(err)?, "title":row.get::<_, String>("title").map_err(err)?, "summary":row.get::<_, String>("summary").map_err(err)?, "matched_terms":row.get::<_, i64>("matched").map_err(err)?, "stale":stale(row)?}));
+    }
+    Ok(json!({"status":"completed", "terms":terms, "entries":entries, "error":null}))
+}
+
+fn get_entry(db: &Connection, id: i64) -> Res<Value> {
+    let mut stmt = db
+        .prepare("SELECT * FROM entries WHERE id = ?")
+        .map_err(err)?;
+    let mut rows = stmt.query([id]).map_err(err)?;
+    let row = rows
+        .next()
+        .map_err(err)?
+        .ok_or_else(|| Failure::new("not_found", format!("no memory entry {id}")))?;
+    let files: String = row.get("files").map_err(err)?;
+    let symbols: String = row.get("symbols").map_err(err)?;
+    let entry = json!({"id":id, "project":row.get::<_, String>("project").map_err(err)?, "unit":row.get::<_, String>("unit").map_err(err)?, "title":row.get::<_, String>("title").map_err(err)?, "summary":row.get::<_, String>("summary").map_err(err)?, "body":row.get::<_, String>("body").map_err(err)?, "symbols":symbols.split_whitespace().collect::<Vec<_>>(), "wish":row.get::<_, String>("wish").map_err(err)?, "files":serde_json::from_str::<Value>(&files).map_err(err)?, "project_dir":row.get::<_, String>("project_dir").map_err(err)?, "created":row.get::<_, f64>("created").map_err(err)?, "confirmed":confirmed(row)?, "corrected":row.get::<_, Option<f64>>("corrected").map_err(err)?, "stale":stale(row)?});
+    Ok(json!({"status":"completed", "entry":entry, "error":null}))
+}
+
+impl Memory {
     /// Entries newest first, in full, for browsing and managing what was learned.
     pub fn list(&self, project: Option<&str>, limit: i64) -> Res<Value> {
         let filter = project.filter(|p| !p.is_empty());
@@ -411,27 +472,25 @@ impl Memory {
             .chars()
             .take(200)
             .collect();
-        let at = now();
         let mut db = self.connect()?;
         let tx = db
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(err)?;
-        let dir: Option<String> = tx
-            .query_row("SELECT project_dir FROM entries WHERE id = ?", [id], |r| r.get(0))
-            .ok();
-        if let Some(dir) = dir {
-            refuse_bad_quotes(&[("text", text)], Path::new(&dir))?;
-        }
-        if tx
-            .execute(
-                "UPDATE entries SET body = ?, summary = ?, corrected = ?, confirmed = ? WHERE id = ?",
-                params![text, summary, at, at, id],
+        let (dir, prior): (String, f64) = tx
+            .query_row(
+                "SELECT project_dir, max(created, coalesce(confirmed, created), coalesce(corrected, created))
+                 FROM entries WHERE id = ?",
+                [id], |row| Ok((row.get(0)?, row.get(1)?)),
             )
+            .optional()
             .map_err(err)?
-            == 0
-        {
-            return Err(Failure::new("not_found", format!("no memory entry {id}")));
-        }
+            .ok_or_else(|| Failure::new("not_found", format!("no memory entry {id}")))?;
+        refuse_bad_quotes(&[("text", text)], Path::new(&dir))?;
+        let at = next_confirmation(prior)?;
+        tx.execute(
+            "UPDATE entries SET body = ?, summary = ?, corrected = ?, confirmed = ? WHERE id = ?",
+            params![text, summary, at, at, id],
+        ).map_err(err)?;
         tx.commit().map_err(err)?;
         Ok(json!({"status":"completed", "id":id, "corrected":at, "error":null}))
     }
@@ -510,29 +569,59 @@ impl Memory {
             }
         }
         let research = store_for(&self.home, project)?.join("research");
-        if let Ok(dir) = std::fs::read_dir(&research) {
-            let mut files: Vec<PathBuf> = dir
-                .filter_map(|e| e.ok().map(|e| e.path()))
-                .filter(|p| p.extension().is_some_and(|x| x == "md"))
-                .collect();
-            files.sort();
-            for file in files {
-                let text = std::fs::read_to_string(&file).map_err(err)?;
-                let name = file.file_name().unwrap_or_default().to_string_lossy().into_owned();
-                for mut p in lint::check_quotes(&text, project_dir, &name) {
-                    p.message = format!("research {}", p.message);
-                    problems.push(p);
-                }
+        let mut files = match std::fs::read_dir(research) {
+            Ok(dir) => dir.map(|entry| entry.map(|e| e.path()))
+                .collect::<std::io::Result<Vec<_>>>().map_err(err)?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            Err(e) => return Err(err(e)),
+        };
+        files.sort();
+        for file in files.into_iter().filter(|p| p.extension().is_some_and(|x| x == "md")) {
+            let text = std::fs::read_to_string(&file).map_err(err)?;
+            let name = file.file_name().unwrap_or_default().to_string_lossy();
+            for mut p in lint::check_quotes(&text, project_dir, &name) {
+                p.message = format!("research {}", p.message);
+                problems.push(p);
             }
         }
-        problems.extend(crate::graph::lint::check(
-            &crate::graph::GraphStore::open_existing(&self.home)?
-                .ok_or_else(|| err("memory database missing"))?,
-            project_dir,
-        )?);
+        for finding in self.graph_tx.lint(&self.home, project_dir)? {
+            problems.push(graph_lint_problem(finding)?);
+        }
         Ok(problems)
     }
 }
+
+fn graph_lint_problem(value: Value) -> Res<lint::Problem> {
+    #[derive(serde::Deserialize)]
+    struct Finding {
+        kind: String,
+        message: String,
+    }
+    let finding: Finding = serde_json::from_value(value)
+        .map_err(|error| Failure::new("invalid_graph_lint", error.to_string()))?;
+    let kind = [
+        "missing_endpoint",
+        "bad_kind_pair",
+        "cross_project",
+        "alias_cycle",
+        "stale_source",
+        "removed_source",
+        "over_limit",
+    ]
+    .into_iter()
+    .find(|&kind| kind == finding.kind)
+    .ok_or_else(|| {
+        Failure::new(
+            "invalid_graph_lint",
+            format!("unknown graph finding {}: {}", finding.kind, finding.message),
+        )
+    })?;
+    Ok(lint::Problem {
+        kind,
+        message: finding.message,
+    })
+}
+
 const HOT_LINES: usize = 12;
 const HOT_LINE_CHARS: usize = 240;
 fn refuse_bad_quotes(parts: &[(&str, &str)], root: &Path) -> Res<()> {
@@ -558,6 +647,14 @@ fn now() -> f64 {
         .unwrap_or_default()
         .as_secs_f64()
 }
+fn next_confirmation(prior: f64) -> Res<f64> {
+    let at = now().max(prior.next_up());
+    if at.is_finite() {
+        Ok(at)
+    } else {
+        Err(Failure::new("invalid_data", "memory confirmation time cannot advance"))
+    }
+}
 fn confirmed(row: &Row<'_>) -> Res<f64> {
     Ok(row
         .get::<_, Option<f64>>("confirmed")
@@ -566,11 +663,57 @@ fn confirmed(row: &Row<'_>) -> Res<f64> {
 }
 
 #[cfg(test)]
+mod readonly_tests {
+    use super::*;
+
+    #[test]
+    fn read_only_connection_does_not_create_wal_sidecars() {
+        crate::compose_graph();
+        let home = tempfile::tempdir().unwrap();
+        let memory = Memory::open(home.path()).unwrap();
+        let db = memory.connect().unwrap();
+        let mode: String = db
+            .query_row("PRAGMA journal_mode=WAL", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(mode, "wal");
+        drop(db);
+        let shm = memory.db_path.with_extension("db-shm");
+        let wal = memory.db_path.with_extension("db-wal");
+        assert!(
+            !shm.exists() && !wal.exists(),
+            "fixture must start without WAL sidecars"
+        );
+        let reader = Memory::open_read_only(home.path());
+        assert!(
+            !shm.exists() && !wal.exists(),
+            "read-only open must not create WAL sidecars"
+        );
+        assert_eq!(reader.err().unwrap().kind, "memory_wal_unsupported");
+    }
+
+    #[test]
+    fn read_only_connection_cannot_write() {
+        crate::compose_graph();
+        let home = tempfile::tempdir().unwrap();
+        Memory::open(home.path()).unwrap();
+        let opened = Memory::open_read_only(home.path());
+        assert!(opened.is_ok(), "initialized memory must open read-only");
+        let failure = opened
+            .unwrap()
+            .db
+            .execute("DELETE FROM entries", [])
+            .expect_err("SQLite must refuse a write on the reader connection");
+        assert_eq!(failure.sqlite_error_code(), Some(rusqlite::ErrorCode::ReadOnly));
+    }
+}
+
+#[cfg(test)]
 mod prior_tests {
     use super::*;
 
     #[test]
     fn prior_and_restore_preserve_all_fields_and_report_missing() {
+        crate::compose_graph();
         let temp = tempfile::tempdir().unwrap();
         let home = temp.path().join("home");
         let project = temp.path().join("project");

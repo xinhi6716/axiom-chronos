@@ -19,6 +19,7 @@ fn old(home: &Path, project: &Path) {
     db.execute("INSERT INTO entries VALUES(42,'p','u','oldtitle','oldsummary','oldbody','','wish','[]',?,1,1,NULL)",[project.to_string_lossy().as_ref()]).unwrap();
 }
 fn fixture() -> (tempfile::TempDir, PathBuf, PathBuf) {
+    axiom::compose_graph();
     let t = tempfile::tempdir().unwrap();
     let home = t.path().join("home");
     let p = t.path().join("project");
@@ -330,6 +331,127 @@ fn record_setup(h: &Path, p: &Path) -> Record {
     }
 }
 #[test]
+fn duplicate_reconfirmation_advances_after_a_clock_rollback() {
+    let (_temp, home, project) = fixture();
+    let entry = record_setup(&home, &project);
+    let memory = Memory::open(&home).unwrap();
+    let id = memory.record(&entry).unwrap()["id"].as_i64().unwrap();
+    let db = Connection::open(home.join("memory/memory.db")).unwrap();
+    let initial: f64 = db
+        .query_row("SELECT created FROM entries WHERE id=?", [id], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    let future = initial + 86_400.0;
+    for (created, confirmed) in [
+        (initial, Some(future)),
+        (future, Some(initial)),
+        (future, None),
+    ] {
+        db.execute(
+            "UPDATE entries SET created=?,confirmed=? WHERE id=?",
+            params![created, confirmed, id],
+        )
+        .unwrap();
+        assert_eq!(memory.record(&entry).unwrap()["duplicate"], true);
+        let stored: (f64, f64) = db
+            .query_row(
+                "SELECT created,confirmed FROM entries WHERE id=?",
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            stored, (created, future.next_up()),
+            "reconfirmation must advance past the persisted time when the wall clock moves backward"
+        );
+    }
+    db.execute(
+        "UPDATE entries SET confirmed=? WHERE id=?",
+        params![f64::MAX, id],
+    )
+    .unwrap();
+    assert!(
+        memory
+            .record(&entry)
+            .err()
+            .is_some_and(|error| error.kind == "invalid_data"),
+        "an exhausted confirmation timestamp must fail without storing infinity"
+    );
+    let stored: f64 = db
+        .query_row("SELECT confirmed FROM entries WHERE id=?", [id], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(stored, f64::MAX);
+}
+
+#[test]
+fn correction_advances_after_a_clock_rollback() {
+    let (_temp, home, project) = fixture();
+    let memory = Memory::open(&home).unwrap();
+    let id = memory.record(&record_setup(&home, &project)).unwrap()["id"]
+        .as_i64()
+        .unwrap();
+    let db = Connection::open(home.join("memory/memory.db")).unwrap();
+    let created: f64 = db
+        .query_row("SELECT created FROM entries WHERE id=?", [id], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    let future = created + 86_400.0;
+    db.execute(
+        "UPDATE entries SET corrected=?,confirmed=? WHERE id=?",
+        params![future, created, id],
+    )
+    .unwrap();
+    let reply = memory.correct(id, "revised text").unwrap();
+    let stored: (f64, f64, f64) = db
+        .query_row(
+            "SELECT created,corrected,confirmed FROM entries WHERE id=?",
+            [id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        stored, (created, future.next_up(), future.next_up()),
+        "correction and confirmation must advance past a persisted correction after a clock rollback"
+    );
+    assert_eq!(reply["corrected"].as_f64(), Some(stored.1));
+    db.execute(
+        "UPDATE entries SET confirmed=? WHERE id=?",
+        params![f64::MAX, id],
+    )
+    .unwrap();
+    assert_eq!(
+        memory.correct(id, "uncommitted text").unwrap_err().kind,
+        "invalid_data"
+    );
+    let kept: (String, f64) = db
+        .query_row(
+            "SELECT body,confirmed FROM entries WHERE id=?",
+            [id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(kept, ("revised text".to_owned(), f64::MAX));
+}
+
+#[test]
+fn memory_lint_distinguishes_absent_research_from_an_unreadable_directory() {
+    let (_temp, home, project) = fixture();
+    let memory = Memory::open(&home).unwrap();
+    let store = axiom::orch::store_for(&home, "p").unwrap();
+    fs::create_dir_all(&store).unwrap();
+    assert!(memory.lint("p", &project).unwrap().is_empty());
+    fs::write(store.join("research"), "not a directory").unwrap();
+    assert!(
+        memory.lint("p", &project).is_err_and(|error| error.kind == "io"),
+        "memory lint must report unreadable research instead of an empty clean result"
+    );
+}
+
+#[test]
 fn typed_record_is_atomic() {
     let (_t, h, p) = fixture();
     let r = record_setup(&h, &p);
@@ -417,6 +539,173 @@ fn typed_record_is_atomic() {
         0
     );
 }
+
+#[test]
+fn cli_migration_and_both_typed_writes_use_the_registered_transaction() {
+    const CHILD_HOME: &str = "AXIOM_GRAPH_TX_FIXTURE_HOME";
+    const COMPOSE_FIRST: &str = "AXIOM_GRAPH_TX_COMPOSE_FIRST";
+    let Some(home) = std::env::var_os(CHILD_HOME) else {
+        for first in ["0", "1"] {
+            let (_temp, home, _) = fixture();
+            let output = axiom::base::proc::cmd(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "cli_migration_and_both_typed_writes_use_the_registered_transaction",
+                    "--nocapture",
+                ])
+                .env(CHILD_HOME, &home)
+                .env(COMPOSE_FIRST, first)
+                .env("AXIOM_HOME", &home)
+                .env_remove("AXIOM_DATA_HOME")
+                .env_remove("CLAUDE_PLUGIN_DATA")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+        return;
+    };
+
+    struct Probe;
+    impl axiom::seams::GraphTx for Probe {
+        fn migrate(&self, tx: &rusqlite::Transaction<'_>) -> axiom::base::Res<()> {
+            tx.execute_batch("CREATE TABLE IF NOT EXISTS graph_tx_probe(id INTEGER)")
+                .unwrap();
+            Ok(())
+        }
+        fn apply_typed(
+            &self,
+            tx: &rusqlite::Transaction<'_>,
+            _: &Path,
+            id: i64,
+            typed: &serde_json::Value,
+        ) -> axiom::base::Res<serde_json::Value> {
+            let title: String = tx
+                .query_row("SELECT title FROM entries WHERE id=?", [id], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            Ok(json!({"entry": title, "input": typed}))
+        }
+        fn lint(&self, _: &Path, project: &Path) -> axiom::base::Res<Vec<serde_json::Value>> {
+            let finding = if project.ends_with("broken-report") {
+                json!({"kind":"bad_kind_pair"})
+            } else {
+                json!({"kind":"bad_kind_pair","message":"fixture edge has the wrong kind"})
+            };
+            Ok(vec![finding])
+        }
+    }
+
+    if std::env::var(COMPOSE_FIRST).as_deref() == Ok("1") {
+        assert_eq!(axiom::cli::main(vec!["axiom".into(), "--version".into()]), 0);
+        assert!(axiom::seams::graph_tx().is_ok(), "CLI installs the default adapter");
+    }
+    let installed = axiom::seams::install_graph_tx(Box::new(Probe));
+    assert!(installed.is_ok(), "a configured graph adapter must override the composed default: {installed:?}");
+    let args = ["axiom", "memory", "search", "fixture"]
+        .into_iter()
+        .map(Into::into)
+        .collect();
+    assert_eq!(axiom::cli::main(args), 0);
+    let home = PathBuf::from(home);
+    let db = Connection::open(home.join("memory/memory.db")).unwrap();
+    let migrated: bool = db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='graph_tx_probe')",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let project = home.parent().unwrap().join("project");
+    let entry = record_setup(&home, &project);
+    let memory = Memory::open(&home).unwrap();
+    let typed = TypedWrite {
+        nodes: vec![],
+        links: vec![],
+    };
+    let first = memory.record_typed(&entry, &typed).unwrap();
+    let again = memory.record_typed(&entry, &typed).unwrap();
+    let report = json!({"entry":"title","input":{"nodes":[], "links":[]}});
+    assert_eq!(
+        (
+            migrated,
+            &first["graph"],
+            &again["graph"],
+            &again["duplicate"]
+        ),
+        (true, &report, &report, &json!(true)),
+        "the CLI migration and both typed writes must use the installed graph transaction"
+    );
+    let findings = memory.lint("p", &project);
+    assert!(
+        findings.is_ok_and(|items| items.iter().any(|item| {
+            item.kind == "bad_kind_pair" && item.message == "fixture edge has the wrong kind"
+        })),
+        "memory lint must preserve the installed adapter's finding kind and message"
+    );
+    let malformed = memory.lint("p", &project.join("broken-report"));
+    assert!(
+        malformed
+            .err()
+            .is_some_and(|e| e.kind == "invalid_graph_lint"),
+        "memory lint must reject an incomplete graph finding"
+    );
+}
+
+#[test]
+fn composed_graph_transaction_keeps_write_report_and_rollback() {
+    axiom::compose_graph();
+    axiom::compose_graph();
+    let seam = axiom::seams::graph_tx();
+    assert!(
+        seam.is_ok(),
+        "library composition must install the graph transaction adapter"
+    );
+    let seam = seam.unwrap();
+    let (_t, h, p) = fixture();
+    old(&h, &p);
+    let mut db = Connection::open(h.join("memory/memory.db")).unwrap();
+    let input = json!({"nodes": [node("unit:w/u", "unit")], "links": [
+        {"kind": "records", "to": "unit:w/u"}
+    ]});
+    {
+        let tx = db.transaction().unwrap();
+        seam.migrate(&tx).unwrap();
+        let output = seam.apply_typed(&tx, &p, 42, &input).unwrap();
+        assert_eq!(output, json!({"nodes": 1, "links": 1}));
+        let revision: i64 = tx
+            .query_row("SELECT revision FROM g_meta", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(
+            revision, 1,
+            "adapter must update the revision in the caller transaction"
+        );
+    }
+    let tables: i64 = db
+        .query_row(
+            "SELECT count(*) FROM sqlite_master WHERE name='g_meta'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(tables, 0, "graph migration must roll back with its caller");
+    {
+        let tx = db.transaction().unwrap();
+        seam.migrate(&tx).unwrap();
+        seam.apply_typed(&tx, &p, 42, &input).unwrap();
+        tx.commit().unwrap();
+    }
+    db.execute("UPDATE g_edges SET kind = 'calls'", []).unwrap();
+    let problems = seam.lint(&h, &p).unwrap();
+    assert!(problems
+        .iter()
+        .any(|p| p["kind"] == "bad_kind_pair" && p["message"].is_string()));
+}
 #[test]
 fn state_change_atomic() {
     let (_t, h, p) = fixture();
@@ -491,11 +780,20 @@ fn lint_reports_bad_graph() {
         )
         .unwrap();
     }
-    let kinds: Vec<_> = graph::lint::check(&s, &p)
-        .unwrap()
-        .into_iter()
-        .map(|x| x.kind)
-        .collect();
+    let diagnostics = |items: Vec<axiom::memory::lint::Problem>| {
+        items
+            .into_iter()
+            .map(|item| (item.kind, item.message))
+            .collect::<Vec<_>>()
+    };
+    let direct = diagnostics(graph::lint::check(&s, &p).unwrap());
+    let combined = Memory::open(&h).unwrap().lint("p", &p).map(diagnostics);
+    assert_eq!(
+        combined.as_ref().ok(),
+        Some(&direct),
+        "memory lint must retain every built-in graph finding unchanged: {combined:?}"
+    );
+    let kinds: Vec<_> = direct.iter().map(|(kind, _)| *kind).collect();
     for kind in [
         "missing_endpoint",
         "bad_kind_pair",

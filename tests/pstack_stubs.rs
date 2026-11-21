@@ -124,14 +124,24 @@ fn uninstalled_seams_keep_the_ruled_defaults() {
     seams::observe_verdict(root.path(), &Value::Null);
     assert!(std::fs::read_dir(root.path()).unwrap().next().is_none());
     assert!(seams::conflict_oracle().is_none(), "scheduler decides the fallback");
-    for error in [seams::claude_call().err(), seams::repo_ops().err(), seams::graph_tx().err()] {
+    assert!(
+        seams::graph_tx().err().is_some_and(|e| e.kind == "seam_not_installed"),
+        "an uncomposed graph transaction must report seam_not_installed"
+    );
+    for error in [seams::claude_call().err(), seams::repo_ops().err()] {
         assert_eq!(error.unwrap().kind, "seam_not_installed");
     }
-    compose();
+    let uncomposed = axiom::memory::Memory::open(root.path());
+    assert!(
+        uncomposed.err().is_some_and(|error| error.kind == "seam_not_installed")
+            && !root.path().join("memory").exists(),
+        "uncomposed memory must report the missing graph adapter before writing"
+    );
+    assert_eq!(axiom::cli::main(vec!["axiom".into(), "--version".into()]), 0);
+    assert!(seams::graph_tx().is_ok(), "the CLI entry must install graph transactions");
     compose();
     assert!(seams::claude_call().is_ok(), "compose installs ClaudeCall");
     assert!(seams::repo_ops().is_ok(), "compose installs RepoOps");
-    assert_eq!(seams::graph_tx().err().unwrap().kind, "seam_not_installed");
 
     #[derive(Clone, Default)]
     struct Recorder(Arc<Mutex<Vec<(PathBuf, Value)>>>);

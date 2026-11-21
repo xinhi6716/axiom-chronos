@@ -320,7 +320,7 @@ impl FileScan {
                     path: input["file_path"].as_str().unwrap_or("").to_owned(),
                     whole: input["limit"]
                         .as_f64()
-                        .map_or(true, |limit| limit > crate::hook::MAX_READ_LINES as f64),
+                        .map_or(true, |limit| limit > crate::base::MAX_READ_LINES as f64),
                 },
                 "Agent" | "Task" => {
                     let kind = input["subagent_type"].as_str().unwrap_or("general-purpose");

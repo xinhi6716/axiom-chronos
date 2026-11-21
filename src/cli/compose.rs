@@ -26,6 +26,7 @@ pub fn compose() {
         crate::prose::install_command_factory(|program| crate::base::proc::cmd(program));
         crate::install_cli_evidence_gates();
         crate::laya::install_receipt_reader(|path| crate::storage::archive::read(path));
+        crate::compose_graph();
         for installed in [
             crate::council::MemberUsage::install_claude_call(),
             crate::seams::install_repo_ops(Box::new(crate::evolve::repo::LayaRepoOps)),
