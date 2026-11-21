@@ -16,19 +16,22 @@ pub const HYDROGEN_XHIGH: &str = "gemini-4-hydrogen-xhigh";
 pub enum Pool {
     HydrogenFlash,
     Argon,
+    Neon,
 }
 impl Pool {
-    pub const ALL: [Pool; 2] = [Pool::HydrogenFlash, Pool::Argon];
+    pub const ALL: [Pool; 3] = [Pool::HydrogenFlash, Pool::Argon, Pool::Neon];
     pub fn id(self) -> &'static str {
         match self {
             Self::HydrogenFlash => "hydrogen_flash",
             Self::Argon => "argon",
+            Self::Neon => "neon",
         }
     }
     pub fn label(self) -> &'static str {
         match self {
             Self::HydrogenFlash => "Hydrogen/Flash",
             Self::Argon => "Argon",
+            Self::Neon => "Neon",
         }
     }
 }
@@ -38,6 +41,8 @@ pub fn pool_for_model(model: &str) -> Option<Pool> {
         Some(Pool::HydrogenFlash)
     } else if model.starts_with("gemini-4-argon") {
         Some(Pool::Argon)
+    } else if model.starts_with("gemini-4-neon") {
+        Some(Pool::Neon)
     } else {
         None
     }
@@ -88,6 +93,8 @@ struct Limits {
     hydrogen_flash: Limit,
     #[serde(default)]
     argon: Limit,
+    #[serde(default)]
+    neon: Limit,
 }
 
 fn io(e: std::io::Error) -> Failure {
@@ -192,7 +199,7 @@ pub fn status_in(home: &Path, ledger_root: &Path, now_ms: i64) -> Res<Vec<PoolSt
     }
     for (s, limit) in statuses
         .iter_mut()
-        .zip([limits.hydrogen_flash.token_limit, limits.argon.token_limit])
+        .zip([limits.hydrogen_flash.token_limit, limits.argon.token_limit, limits.neon.token_limit])
     {
         s.remaining = match (limit, s.used_tokens) {
             (Some(limit), Some(used)) => Remaining::Known {
@@ -224,7 +231,7 @@ fn read_ledger(ledger_root: &Path, now_ms: i64, statuses: &mut [PoolStatus]) -> 
                 cost_usd,
                 ..
             } => {
-                let s = &mut statuses[if pool == Pool::HydrogenFlash { 0 } else { 1 }];
+                let s = statuses.iter_mut().find(|s| s.pool == pool).expect("all pools present");
                 s.used_tokens = s
                     .used_tokens
                     .zip(tokens)
@@ -235,7 +242,7 @@ fn read_ledger(ledger_root: &Path, now_ms: i64, statuses: &mut [PoolStatus]) -> 
                 });
             }
             Entry::Exhausted { pool, until_ms, .. } if until_ms > now_ms => {
-                let s = &mut statuses[if pool == Pool::HydrogenFlash { 0 } else { 1 }];
+                let s = statuses.iter_mut().find(|s| s.pool == pool).expect("all pools present");
                 s.exhausted_until_ms = Some(
                     s.exhausted_until_ms
                         .map_or(until_ms, |old| old.max(until_ms)),

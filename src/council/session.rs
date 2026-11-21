@@ -125,13 +125,15 @@ pub fn run_with_events(
             .unwrap_or_else(|e| e.into_inner())
             .charge_answer(&mut answer, argon_model);
         let charged = (|| -> Res<()> {
-            crate::usage::pools::charge(
-                &home,
-                argon_model,
-                (!receipt.usage_unknown).then_some(answer.tokens),
-                receipt.usd,
-                "council",
-            )?;
+            if !setup.gemini_api {
+                crate::usage::pools::charge(
+                    &home,
+                    argon_model,
+                    (!receipt.usage_unknown).then_some(answer.tokens),
+                    receipt.usd,
+                    "council",
+                )?;
+            }
             if real_store.is_some() {
                 crate::engine::budgets::record_receipt(
                     store,
