@@ -1,12 +1,166 @@
 //! Opens the real shell on the demo state in a headless window, switches through every screen and
 //! checks each one renders. A panic in any view's render fails the test.
 use axiom::desktop::model::Screen;
+use axiom::desktop::ux::Page;
 use axiom::desktop::{demo, i18n, theme, Shell, Store};
 use gpui_kit::component::ThemeMode;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
-use gpui_kit::{px, size, AppContext as _, Bounds, Point, TestAppContext, WindowBounds, WindowOptions};
+use gpui_kit::{px, size, AppContext as _, Bounds, ElementId, Point, TestAppContext, WindowBounds, WindowOptions};
 
 const SCREENS: [Screen; 5] = [Screen::Run, Screen::Wishes, Screen::Memory, Screen::Usage, Screen::Doctor];
+
+#[gpui_kit::test]
+fn research_rail_opens_and_tracks_the_page(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        theme::apply(ThemeMode::Dark, None, cx);
+        i18n::set(i18n::Lang::En, cx);
+        cx.set_global(Store::open(true).expect("open temporary settings"));
+    });
+    let state = cx.new(|_| {
+        let mut state = demo::state();
+        state.reduce_motion = true;
+        state
+    });
+    let shell_state = state.clone();
+    let (window, _) = cx.update(|cx| {
+        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+            cx.new(|cx| Shell::new(shell_state, false, window, cx))
+        })
+    }).expect("open the headless shell");
+    let frame = |cx: &mut TestAppContext| {
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| w.render_frame(cx)).unwrap();
+    };
+    let shown = |cx: &mut TestAppContext, id: &'static str| {
+        cx.update_window(window, |_, w, _| w.try_find(id).is_some()).unwrap()
+    };
+    frame(cx);
+    assert!(shown(cx, "nav-research"), "the rail offers Research before a page is open");
+    let highlighted = |cx: &mut TestAppContext, id: &'static str| {
+        cx.update_window(window, |_, w, _| {
+            w.try_find((ElementId::from(id), "underline"))
+                .is_some_and(|underline| underline.visible())
+        }).unwrap()
+    };
+    assert!(!highlighted(cx, "nav-research"), "Research is not highlighted initially");
+    cx.update_window(window, |_, w, cx| w.click("nav-research", cx)).unwrap();
+    frame(cx);
+    assert_eq!(state.read_with(cx, |s, _| s.ux.page.clone()), Some(Page::Research));
+    assert!(shown(cx, "research.page"), "the Research page renders after opening from the rail");
+    assert!(highlighted(cx, "nav-research"), "Research is highlighted while its page is open");
+    cx.update_window(window, |_, window, _| {
+        assert!(
+            window.elements().iter().any(|element| {
+                element.label() == Some("Research") && element.selected() == Some(true)
+            }),
+            "Research navigation must be present and selected on the Research page",
+        );
+    }).unwrap();
+    assert!(!highlighted(cx, "nav-run"), "the underlying Run view is no longer highlighted");
+    cx.update_window(window, |_, w, cx| w.press("escape", cx)).unwrap();
+    frame(cx);
+    assert_eq!(state.read_with(cx, |s, _| s.ux.page.clone()), None);
+    assert!(!highlighted(cx, "nav-research"), "closing the page clears the Research highlight");
+    assert!(highlighted(cx, "nav-run"), "closing Research restores the Run highlight");
+}
+
+#[gpui_kit::test]
+fn mini_capture_requires_placement(cx: &mut TestAppContext) {
+    use axiom::desktop::{
+        settings::WindowMode,
+        targets::{self, CaptureState},
+    };
+    let (window, shell) = cx.update(|cx| {
+        gpui_kit::init(cx);
+        theme::apply(ThemeMode::Dark, None, cx);
+        i18n::set(i18n::Lang::En, cx);
+        cx.set_global(Store::open(true).expect("open temporary settings"));
+        let state = cx.new(|_| demo::state());
+        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+            cx.new(|cx| Shell::new(state, true, window, cx))
+        })
+        .expect("open the headless shell")
+    });
+    let target = targets::find("mini").expect("Mini target is registered");
+    let opened = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        cx.update_window(window, |_, window, cx| {
+            shell.update(cx, |shell, cx| {
+                shell.open_target(&target, CaptureState::Live, window, cx)
+            })
+        })
+    }));
+    assert!(
+        matches!(opened, Ok(Ok(Err(_)))),
+        "Mini capture refuses missing placement before opening a window",
+    );
+    assert_eq!(cx.windows().len(), 1, "Mini capture leaves only the original window");
+    cx.update(|cx| assert_eq!(Store::current(cx).mode, WindowMode::Full));
+}
+
+#[gpui_kit::test]
+fn shell_startup_preserves_existing_focus(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        theme::apply(ThemeMode::Dark, None, cx);
+        i18n::set(i18n::Lang::En, cx);
+        cx.set_global(Store::open(true).expect("open temporary settings"));
+        let state = cx.new(|_| demo::state());
+        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+            let focused = cx.focus_handle();
+            focused.focus(window, cx);
+            let shell = cx.new(|cx| Shell::new(state, false, window, cx));
+            assert_eq!(
+                window.focused(cx).as_ref(), Some(&focused),
+                "shell startup preserves focus already claimed in the window",
+            );
+            shell
+        }).expect("open the headless shell");
+    });
+}
+
+#[gpui_kit::test]
+fn new_wish_label_fits_the_rail(cx: &mut TestAppContext) {
+    let gates: serde_json::Value = serde_json::from_str(include_str!("../release-gates.json")).unwrap();
+    let sizes = gates["layout"]["sizes"].as_array().expect("layout matrix sizes");
+    cx.update(|cx| gpui_kit::init(cx));
+    for (lang, label) in [(i18n::Lang::En, "New wish"), (i18n::Lang::ZhTw, "許願")] {
+        for mode in [ThemeMode::Dark, ThemeMode::Light] {
+            for viewport in sizes {
+                let viewport = viewport.as_str().unwrap();
+                let (width, height) = viewport.split_once('x').unwrap();
+                let bounds = Bounds { origin: Point::default(), size: size(px(width.parse::<f32>().unwrap()), px(height.parse::<f32>().unwrap())) };
+                let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
+                let (window, _) = cx.update(|cx| {
+                    theme::apply(mode, None, cx);
+                    i18n::set(lang, cx);
+                    cx.set_global(Store::open(true).expect("open temporary settings"));
+                    let state = cx.new(|_| {
+                        let mut state = demo::state();
+                        state.reduce_motion = true;
+                        state
+                    });
+                    gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Shell::new(state, false, window, cx)))
+                }).expect("open the headless shell");
+                cx.update_window(window, |_, w, cx| {
+                    w.render_frame(cx);
+                    let button = w.find("new-wish").bounds();
+                    let text = gpui_kit::base::test_support::texts(w);
+                    let label = text.iter().find(|text| {
+                        text.path().contains(&ElementId::from("new-wish")) && text.text() == label
+                    });
+                    assert!(label.is_some_and(|label| {
+                        let bounds = label.bounds();
+                        label.visible() && !label.is_alternative()
+                            && button.origin.x <= bounds.origin.x && bounds.right() <= button.right()
+                            && button.origin.y <= bounds.origin.y && bounds.bottom() <= button.bottom()
+                    }), "full New wish label fits the button at {viewport}, {lang:?}, {mode:?}");
+                    w.remove_window();
+                }).unwrap();
+            }
+        }
+    }
+}
 
 #[gpui_kit::test]
 fn every_screen_renders_on_the_demo_state(cx: &mut TestAppContext) {
