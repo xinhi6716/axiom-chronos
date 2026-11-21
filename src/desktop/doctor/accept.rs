@@ -92,29 +92,6 @@ fn source_guard_has_negative_controls() {
     }
 }
 
-fn login_start_before_mini_on_top(source: &str) -> bool {
-    let code = source.split("#[cfg(test)]").next().unwrap();
-    let code = code.lines().filter(|l| !l.trim_start().starts_with("//")).collect::<Vec<_>>().join("\n");
-    let Some((_, preferences)) = code.split_once("fn preferences(") else { return false; };
-    let Some((before_mini, _)) = preferences.split_once(".child(preference_row(&t, d, tr(cx, T, \"Mini window always on top\")") else { return false; };
-    before_mini.contains("Toggle::new(LOGIN_START_ID") && before_mini.trim_end().ends_with("}))")
-}
-
-#[test]
-fn login_start_row_is_immediately_before_mini_on_top() {
-    let source = include_str!("../doctor.rs");
-    let row = ".child(preference_row(&t, d, tr(cx, T, \"Start at login\"), None, { Toggle::new(LOGIN_START_ID) }))";
-    let mini = ".child(preference_row(&t, d, tr(cx, T, \"Mini window always on top\"), None, switch))";
-    assert!(login_start_before_mini_on_top(source));
-    for sample in [
-        source.replace("Toggle::new(LOGIN_START_ID", "Toggle::new(other_id"),
-        format!("fn preferences() {{\n{mini}\n{row}\n}}"),
-        format!("fn preferences() {{\n// {row}\n{mini}\n}}"),
-    ] {
-        assert!(!login_start_before_mini_on_top(&sample));
-    }
-}
-
 #[test]
 fn login_start_switch_uses_the_default_off_feed() {
     assert!(!settings::login_start(&super::super::demo::state()));

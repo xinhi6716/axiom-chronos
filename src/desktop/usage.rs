@@ -15,6 +15,7 @@ pub(in crate::desktop) mod compare;
 #[cfg(test)] mod wish_scope_accept;
 use gpui_kit::component::input::{InputState, InputEvent};
 #[cfg(test)] mod accept;
+#[cfg(test)] mod split_accept;
 use super::theme::{Tokened as _, Tokens};
 use gpui_kit::base::{
     Table as BaseTable, TableBody as BaseBody, TableRow as BaseRow,
@@ -263,6 +264,19 @@ fn context_row(ix: usize, row: &ContextRow, _scale: f32, all_runs: bool, cx: &Ap
         .child(fmt_tokens(row.peak)).test_support()
 }
 
+fn context_chart(contexts: &[ContextRow], cx: &App) -> viz::ChartSpec {
+    let mut peaks = viz::Series::new(contexts.len());
+    let mut warning = viz::Series::new(contexts.len());
+    for (index, row) in contexts.iter().enumerate() {
+        peaks.push(index as i64, row.peak as f64);
+        warning.push(index as i64, CONTEXT_WARNING_TOKENS as f64);
+    }
+    viz::ChartSpec { kind: viz::ChartKind::Bar, series: vec![
+        (tr(cx, TEXT, "Peak context").to_owned(), peaks),
+        (tr(cx, TEXT, "Warning line {limit}").replace("{limit}", &fmt_limit()), warning),
+    ] }
+}
+
 fn context_panel(summary: &Summary, all_runs: bool, cx: &App) -> Div {
     let t = cx.tokens();
     let d = theme::density(cx);
@@ -271,17 +285,6 @@ fn context_panel(summary: &Summary, all_runs: bool, cx: &App) -> Div {
         return content.child(div().text_size(theme::font(d, TypeSize::Body)).text_color(t.muted)
             .child(tr(cx, TEXT, "No agent has reported its context size yet.")));
     }
-    let mut peaks = viz::Series::new(summary.contexts.len());
-    let mut warning = viz::Series::new(summary.contexts.len());
-    for (index, row) in summary.contexts.iter().enumerate() {
-        peaks.push(index as i64, row.peak as f64);
-        warning.push(index as i64, CONTEXT_WARNING_TOKENS as f64);
-    }
-    let spec = viz::ChartSpec { kind: viz::ChartKind::Bar, series: vec![
-        (tr(cx, TEXT, "Peak context").to_owned(), peaks),
-        (tr(cx, TEXT, "Warning line {limit}").replace("{limit}", &fmt_limit()), warning),
-    ] };
-    content = content.child(viz::chart("usage-context-chart", &spec, &t, d));
     content.children(summary.contexts.iter().enumerate().map(|(ix, row)| context_row(ix, row, 1., all_runs, cx)))
 }
 

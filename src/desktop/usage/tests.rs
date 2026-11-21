@@ -35,6 +35,29 @@ use super::super::model::*;
     }
 
     #[test]
+    fn runs_without_models_mark_summary_token_counts_as_lower_bounds() {
+        let measured = |value| {
+            let mut measured = run("measured");
+            measured.usage.models.push(ModelCost {
+                model: "claude-sonnet-4-6".into(),
+                input: Some(value), cached: Some(value), output: Some(value),
+                usd: Some(0.), cache_write: None, total: None,
+            });
+            measured
+        };
+        for (runs, expected) in [
+            (vec![measured(0)], "0"),
+            (vec![run("unknown")], UNKNOWN),
+            (vec![measured(0), run("unknown")], "0+"),
+            (vec![run("unknown"), measured(42)], "42+"),
+        ] {
+            let summary = summarize(&runs);
+            assert_eq!([summary.input.label(), summary.cached.label(), summary.output.label()],
+                [expected; 3], "missing runs must make the reported token sum a lower bound");
+        }
+    }
+
+    #[test]
     fn overflowing_usage_counts_show_unknown_without_losing_other_counts() {
         let mut huge = model("unknown", None, [0, 2, 3]);
         huge.input = Some(u64::MAX);

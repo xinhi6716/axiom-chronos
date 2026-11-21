@@ -34,6 +34,68 @@ fn item(id: &str, reclaimable: bool) -> StorageItem {
 }
 
 #[gpui_kit::test]
+fn login_start_row_is_immediately_before_mini_on_top(cx: &mut TestAppContext) {
+    use axiom::desktop::settings::LOGIN_START_ID;
+    use gpui_kit::{test::TestQueryExt as _, ElementId};
+
+    let (window, _) = ux_support::open(cx, Lang::En, demo::state(), Screen::Doctor);
+    cx.update_window(window, |_, window, _| {
+        let elements = window.elements();
+        let row_for = |id: &'static str| {
+            let control = window.find(id);
+            let row = elements.iter().filter(|row| {
+                row.path().len() < control.path().len() && control.path().starts_with(row.path())
+            }).max_by_key(|row| row.path().len()).expect("preference row containing the control");
+            row
+        };
+        let login = row_for(LOGIN_START_ID);
+        let mini = row_for("mini-on-top");
+        let preferences = ElementId::from("Preferences");
+        let siblings = login.path().strip_suffix(&[ElementId::from("Start at login")])
+            .filter(|path| path.last() == Some(&preferences))
+            .expect("the login switch must be inside its Settings preference row");
+        let mut rows = elements.iter().filter(|row| {
+            row.path().len() == siblings.len() + 1 && row.path().starts_with(siblings)
+        }).collect::<Vec<_>>();
+        rows.sort_by(|a, b| a.bounds().top().partial_cmp(&b.bounds().top()).unwrap());
+        assert!(rows.windows(2).any(|pair| pair[0].path() == login.path() && pair[1].path() == mini.path()),
+            "the login-start preference must render immediately before the Mini always-on-top preference");
+    }).unwrap();
+}
+
+#[gpui_kit::test]
+fn storage_groups_render_only_measured_totals(cx: &mut TestAppContext) {
+    let measured = |id, category: &str, bytes, reclaimable| StorageItem {
+        category: category.into(), bytes, ..item(id, reclaimable)
+    };
+    let unmeasured = |id, category| StorageItem { measured: false, ..measured(id, category, 999, true) };
+    let fake = Arc::new(FakeStorage::new(vec![
+        unmeasured("unknown", "absent"),
+        measured("zero", "measured", 0, true),
+        measured("known", "mixed", 1, true),
+        unmeasured("missing", "mixed"),
+        measured("max", "overflow", u64::MAX, true),
+        measured("extra", "overflow", 1, true),
+    ], None));
+    let window = open_storage(cx, Lang::En, &fake);
+    for _ in 0..20 {
+        if shows(cx, window, "storage-row", "overflow") { break; }
+        tick(cx, window, Duration::from_millis(60));
+        std::thread::sleep(Duration::from_millis(55));
+    }
+    let lines = ux_support::capture(cx, window);
+    for label in [
+        "absent — unknown total, unknown reclaimable",
+        "measured — 0 B total, 0 B reclaimable",
+        "mixed — at least 1 B total, at least 1 B reclaimable",
+        "overflow — unknown total, unknown reclaimable",
+    ] {
+        assert!(ux_support::shows(&lines, "storage-row", label),
+            "storage group heading must distinguish exact, partial and unknown sizes: {label}; {lines:?}");
+    }
+}
+
+#[gpui_kit::test]
 fn settings_and_storage_faults_retry_without_hiding_quota(cx: &mut TestAppContext) {
     for panel in ["settings.page", "storage.page"] {
         for fault in [Fault::Corrupt, Fault::Panic] {

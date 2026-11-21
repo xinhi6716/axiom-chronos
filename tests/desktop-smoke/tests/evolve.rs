@@ -302,6 +302,13 @@ fn dialog_paints_traditional_chinese_confirmation(cx: &mut TestAppContext) {
     view(cx, window, &state, Screen::Usage);
     click(cx, window, "evolve-open");
     painted(cx, window, "evolve-confirm", "開始自動演進");
+    cx.update_window(window, |_, window, _| {
+        let frame = gpui_kit::ElementId::from("evolve-dialog-frame");
+        for id in ["action:dialog.evolve.confirm", "action:dialog.evolve.cancel"] {
+            assert!(window.find(id).path().contains(&frame),
+                "the rendered dialog actions must be inside the shared DialogFrame: {id}");
+        }
+    }).unwrap();
 }
 
 #[gpui_kit::test]

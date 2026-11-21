@@ -122,5 +122,9 @@ fn wide_cost_tables_are_side_by_side(cx: &mut TestAppContext) {
         let roles = window.find("usage-roles").bounds();
         assert_eq!(models.top(), roles.top());
         assert!(models.left() < roles.left());
+        let chart = window.try_find("usage-context-chart").expect("the context chart must render in Usage");
+        let first_peak = window.find(("usage-context", 0_usize));
+        assert!(chart.bounds().size.height > px(0.) && chart.bounds().bottom() <= first_peak.bounds().top(),
+            "the context plot must be laid out above its peak labels");
     }).unwrap();
 }
