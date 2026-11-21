@@ -1590,3 +1590,20 @@ fn am110_writer_release_and_reopen_preserve_a_recreated_checkout() {
         "writer allocation must refuse a replacement with the old path and branch"
     );
 }
+
+#[test]
+fn am110_storage_remove_refuses_a_replacement_validation_checkout() {
+    let f = Fixture::new();
+    f.queue("interrupted", "new", "interrupted");
+    let path = leave_validation_checkout(&f);
+    let path_arg = path.to_str().unwrap();
+    git(&f.repo, &["worktree", "remove", "--force", "--force", "--", path_arg]);
+    let advanced = Fixture::commit(&f.repo, "later", "later integration");
+    git(&f.repo, &["update-ref", INTEGRATION, &advanced]);
+    git(&f.repo, &["worktree", "add", "--detach", "--", path_arg, &advanced]);
+    let result = worktree::remove(&f.home, &path, true, 0);
+    assert!(
+        matches!(result, Err(e) if e.kind == "not_engine_worktree") && path.exists(),
+        "confirmed storage removal must preserve a replacement even before the queue sweeps"
+    );
+}
