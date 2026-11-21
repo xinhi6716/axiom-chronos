@@ -111,6 +111,73 @@ fn new_task_retries_receipt_io_and_concurrent_requests_without_a_second_wish() {
         "retry leaves exactly one classified and applied receipt"
     );
 }
+
+#[cfg(windows)]
+#[test]
+fn new_task_replays_each_persisted_prefix_before_publishing() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let (home, old_store) = setup();
+    let pending = submit(home.path(), "another wish");
+    let dir = home.path().join("goals");
+    let session = dir.join("s.json");
+    let handoff = dir.join("s.new-task");
+    let progress = dir.join("s.progress");
+    let old = goal::load(home.path(), "s").unwrap().unwrap();
+    let parked = dir.join(format!("{}.json", old.wish_id.as_deref().unwrap()));
+    let classify = || interjections::classify(home.path(), "s", "new_task");
+    let still_original = || {
+        assert_eq!(
+            goal::load(home.path(), "s").unwrap().unwrap().wish_id, old.wish_id,
+            "an interrupted prefix leaves the original session in place"
+        );
+    };
+
+    fs::create_dir(&handoff).unwrap();
+    assert!(classify().is_err(), "a failed handoff write leaves the original intact");
+    still_original();
+    assert!(!parked.exists());
+    fs::remove_dir(&handoff).unwrap();
+
+    fs::create_dir(&progress).unwrap();
+    assert!(classify().is_err(), "a progress IO failure leaves a replayable handoff");
+    still_original();
+    let record = fs::read(&handoff).unwrap();
+    let row: serde_json::Value = serde_json::from_slice(&record).unwrap();
+    let wish_id = row["next"]["wish_id"].as_str().unwrap();
+    let next_store = old_store.with_file_name(wish_id);
+    assert!(next_store.is_dir(), "the staged store is reserved before progress cleanup");
+    fs::remove_dir(&next_store).unwrap();
+    fs::write(&next_store, "").unwrap();
+    assert!(classify().is_err(), "a failed store reservation leaves the same handoff");
+    assert_eq!(fs::read(&handoff).unwrap(), record);
+    still_original();
+    fs::remove_file(&next_store).unwrap();
+    fs::remove_dir(&progress).unwrap();
+
+    events::append_event(
+        &old_store, "interjection_classified", None, None,
+        json!({"id": pending, "kind": "new_task", "principles": [], "output_lint": null}),
+    ).unwrap();
+    fs::create_dir(&parked).unwrap();
+    assert!(classify().is_err(), "parking failure follows a durable applied receipt");
+    still_original();
+    let rows = events::read_events(&old_store, 0).unwrap();
+    assert_eq!(rows.len(), 4, "replay does not repeat the staged classified receipt");
+    assert_eq!(rows[3].data["links"]["wish"], wish_id);
+    fs::remove_dir(&parked).unwrap();
+
+    let held = fs::OpenOptions::new().read(true).share_mode(1 | 2).open(&session).unwrap();
+    assert!(classify().is_err(), "a failed final replace leaves the staged wish recoverable");
+    still_original();
+    assert!(parked.is_file());
+    drop(held);
+    assert_eq!(classify().unwrap().wish_id.as_deref(), Some(wish_id));
+    assert_eq!(classify().unwrap().wish_id.as_deref(), Some(wish_id));
+    assert_eq!(events::read_events(&old_store, 0).unwrap().len(), 4);
+    assert_eq!(fs::read_dir(old_store.parent().unwrap()).unwrap().count(), 2);
+}
+
 fn submit(home: &Path, text: &str) -> String {
     interjections::submit(home, "s", text).unwrap().unwrap().0
 }

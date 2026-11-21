@@ -536,9 +536,14 @@ fn named_target_uses_shipped_roster_and_probes_github() {
 
 fn source_case(home: &Path, test: &str, scenario: &str) {
     let script = home.join("fake_gh.py");
-    fs::write(&script, r#"import json, os, sys
+    let config = home.join(format!("gh-{scenario}"));
+    fs::create_dir(&config).unwrap();
+    fs::write(&script, r#"import json, os, pathlib, sys
 args = sys.argv[1:]
 case = os.environ["CORE_SESSION_TEST_SOURCE_SCENARIO"]
+with (pathlib.Path(os.environ["GH_CONFIG_DIR"]) / "calls").open("a") as calls:
+    calls.write(" ".join(args[:2]) + "\n")
+assert all(key not in os.environ for key in ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"))
 if args == ["auth", "status"]:
     sys.exit(1 if case == "unavailable" else 0)
 if args[:2] != ["issue", "list"] or "src/missing.rs" not in args or case in ("unavailable", "failed"):
@@ -549,7 +554,7 @@ print(json.dumps([] if case == "empty" else [{"number": 7, "title": "Still repro
         .args(["--exact", test, "--nocapture"])
         .env("CORE_SESSION_TEST_SOURCE_SCENARIO", scenario)
         .env("AXIOM_GH_CMD", json!([common::python(), script]).to_string())
-        .env("GH_CONFIG_DIR", home.join("gh-config"))
+        .env("GH_CONFIG_DIR", &config)
         .env_remove("GH_TOKEN")
         .env_remove("GITHUB_TOKEN")
         .env_remove("GH_ENTERPRISE_TOKEN")
@@ -557,6 +562,13 @@ print(json.dumps([] if case == "empty" else [{"number": 7, "title": "Still repro
         .output()
         .unwrap();
     assert!(output.status.success(), "query the shared roster with the scoped fake GitHub CLI for {scenario}\n{}", String::from_utf8_lossy(&output.stderr));
+    let calls = fs::read_to_string(config.join("calls")).unwrap_or_default();
+    let expected = if scenario == "unavailable" {
+        "auth status"
+    } else {
+        "auth status\nissue list"
+    };
+    assert_eq!(calls.replace("\r\n", "\n").trim_end(), expected, "the source sweep invokes only its isolated fake GitHub CLI");
 }
 
 #[test]

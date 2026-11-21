@@ -229,6 +229,7 @@ fn fresh_wish_owns_worktree_before_first_prompt() {
             serde_json::json!({"marker": "retained"}),
         )
         .unwrap();
+    fs::create_dir_all(home.join("goals")).unwrap();
     let goal_lock = axiom::orch::lock_store(&home.join("goals")).unwrap();
     let child = cli(
         &home,
@@ -275,6 +276,32 @@ print(json.dumps({'type':'result','subtype':'success','result':'finished'}))
     let entry = ledger.get(&tree).unwrap().unwrap();
     assert_eq!(entry.id, prior.id);
     assert_eq!(entry.meta["marker"], "retained");
+}
+
+#[test]
+fn fresh_worktree_wish_survives_a_process_spawn_error() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let tree = linked_worktree(tmp.path());
+    let output = cli(&home, &tree, "raise AssertionError('must not run')")
+        .env("AXIOM_CLAUDE_CMD", serde_json::json!([tmp.path().join("absent.exe")]).to_string())
+        .args(["wish", "resume after a spawn failure"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success(), "launch surfaces the failed spawn");
+    let sessions: Vec<_> = fs::read_dir(home.join("goals"))
+        .into_iter()
+        .flatten()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
+        .collect();
+    assert_eq!(sessions.len(), 1, "a failed spawn leaves one resumable wish");
+    let session = sessions[0].file_stem().unwrap().to_str().unwrap();
+    let goal = goal::load(&home, session).unwrap().unwrap();
+    assert_eq!(goal.reason.as_deref(), Some("interrupted"));
+    assert!(goal.note.unwrap().contains(session));
+    let ledger = Ledger::open(&home).unwrap();
+    assert_eq!(ledger.get(&tree).unwrap().unwrap().owner.wish, goal.wish_id);
 }
 
 #[test]
