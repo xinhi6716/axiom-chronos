@@ -3,8 +3,8 @@
 //! after its sync commit, and validate refuses a re-sync record that breaks the outcome-set
 //! or edit-scope rules of maintain-formal-verification-skill.
 
+use axiom::base::proc::cmd;
 use std::path::Path;
-use std::process::Command;
 
 pub const OUTCOMES: [&str; 4] = ["in_sync", "updated", "bug", "blocked"];
 pub const VERIFICATION_DIRS: [&str; 2] = ["tests/formal/", "tools/formal/"];
@@ -215,7 +215,7 @@ pub fn parse(text: &str) -> Result<Vec<Record>, String> {
 }
 
 fn git(repo: &Path, args: &[&str]) -> Result<String, String> {
-    let out = Command::new("git")
+    let out = cmd("git")
         .arg("-C")
         .arg(repo)
         .args(args)
@@ -224,7 +224,7 @@ fn git(repo: &Path, args: &[&str]) -> Result<String, String> {
     if !out.status.success() {
         return Err(format!("git {args:?} failed: {}", String::from_utf8_lossy(&out.stderr).trim()));
     }
-    Ok(String::from_utf8_lossy(&out.stdout).to_string())
+    String::from_utf8(out.stdout).map_err(|e| format!("git {args:?} did not return UTF-8: {e}"))
 }
 
 fn changed(repo: &Path, from: &str, to: &str, covered: &[String]) -> Result<Vec<String>, String> {
@@ -274,20 +274,61 @@ const LEDGER: &str = "tests/formal/sync.toml";
 
 fn history_error(message: String) -> Refusal { Refusal { code:"sync_history",message } }
 
-/// Walk the first-parent versions of the ledger, not a base chosen by the new record.
-/// Skip later edits which merely retain this model's new SHA.
-fn previous(repo: &Path, record: &Record) -> Result<Option<(String,Option<String>)>,Refusal> {
-    let revisions = git(repo,&["log","--first-parent","--full-history","--format=%H","--",LEDGER]).map_err(history_error)?;
+fn model_at(repo: &Path, rev: &str, name: &str) -> Result<Option<Record>, Refusal> {
+    let entry = git(repo, &["ls-tree", rev, "--", LEDGER]).map_err(history_error)?;
+    if entry.is_empty() {
+        return Ok(None);
+    }
+    if !entry.starts_with("100644 blob ") && !entry.starts_with("100755 blob ") {
+        return Err(history_error(format!("{rev}:{LEDGER} is not a regular file")));
+    }
+    let text = git(repo, &["show", &format!("{rev}:{LEDGER}")]).map_err(history_error)?;
+    let mut records = parse(&text).map_err(history_error)?.into_iter().filter(|r| r.name == name);
+    let model = records.next();
+    if records.next().is_some() {
+        return Err(history_error(format!("{rev}:{LEDGER} contains multiple records for {name}")));
+    }
+    Ok(model)
+}
+
+/// Follow the parent carrying the sync point through merges. Retain the commit that
+/// introduced a new point, even if later ledger edits retained it.
+fn previous(repo: &Path, record: &Record) -> Result<Option<(String, Option<String>)>, Refusal> {
+    let mut tip = String::from("HEAD");
     let mut advance = None;
-    for rev in revisions.lines() {
-        let blob = format!("{rev}:{LEDGER}");
-        let text = git(repo,&["show",&blob]).map_err(history_error)?;
-        if let Some(old) = parse(&text).map_err(history_error)?.into_iter().find(|r| r.name == record.name) {
-            if old.sync_commit != record.sync_commit { return Ok(Some((old.sync_commit,advance))); }
+    'lineage: loop {
+        let revisions = git(repo, &["log", "--first-parent", "--full-history", "--format=%H", &tip, "--", LEDGER])
+            .map_err(history_error)?;
+        for rev in revisions.lines() {
+            let Some(old) = model_at(repo, rev, &record.name)? else { continue };
+            if old.sync_commit != record.sync_commit {
+                return Ok(Some((old.sync_commit, advance)));
+            }
+            let lineage = git(repo, &["rev-list", "--parents", "-n", "1", rev]).map_err(history_error)?;
+            let parents: Vec<_> = lineage.split_whitespace().skip(1).collect();
+            if parents.len() > 1 {
+                let mut previous_points = Vec::new();
+                for parent in parents {
+                    if let Some(incoming) = model_at(repo, parent, &record.name)? {
+                        if incoming.sync_commit == old.sync_commit {
+                            tip = parent.to_owned();
+                            continue 'lineage;
+                        }
+                        if !previous_points.contains(&incoming.sync_commit) {
+                            previous_points.push(incoming.sync_commit);
+                        }
+                    }
+                }
+                match previous_points.as_slice() {
+                    [point] => return Ok(Some((point.clone(), Some(rev.to_owned())))),
+                    [] => {}
+                    _ => return Err(history_error(format!("{rev}:{LEDGER} has conflicting sync lineage for {}", record.name))),
+                }
+            }
             advance = Some(rev.to_owned());
         }
+        return Ok(None);
     }
-    Ok(None)
 }
 
 fn ancestor(repo: &Path, a: &str, b: &str) -> bool {
@@ -319,7 +360,7 @@ pub fn validate(repo: &Path, record: &Record, rules: &[&str]) -> Result<(), Refu
     let prior = previous(repo,record)?;
     let base = prior.as_ref().map(|(s,_)| s.as_str());
     if record.previous_sync.as_deref().is_some_and(|p| Some(p) != base) {
-        return refuse("previous_sync_mismatch", format!("{name}: previous_sync disagrees with git history"));
+        return refuse("previous_sync_mismatch", format!("{name}: previous_sync {:?} disagrees with git history {base:?}", record.previous_sync));
     }
     let advance = prior.as_ref().and_then(|(_,c)| c.as_deref());
     for resync in advance.into_iter().chain(record.resync_commit.as_deref()) {

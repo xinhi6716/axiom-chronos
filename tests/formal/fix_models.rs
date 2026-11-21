@@ -501,10 +501,10 @@ fn port_tables_coexist_with_adoption_entries() {
 id = "SK-52"
 tests = [{ fn = "tests/statechart.rs::corpus_diehard_chart_and_report_match_upstream" }]
 
-[[port]]
+[[rust_port]]
 upstream = "skills/statechart/scripts/test/corpus/DieHard/chart.mmd"
 "#;
-    let ports = sync::parse_tables(map, "port");
+    let ports = sync::parse_tables(map, "rust_port");
     let upstream = ports.as_ref().map(|rows| {
         rows.iter()
             .filter_map(|row| row.str("upstream"))

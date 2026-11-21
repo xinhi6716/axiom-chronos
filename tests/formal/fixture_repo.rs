@@ -1,7 +1,7 @@
 //! A throwaway git repository in a temp directory for the sync and skill fixtures.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use axiom::base::proc::cmd;
 
 pub struct Repo {
     dir: tempfile::TempDir,
@@ -23,7 +23,7 @@ impl Repo {
     }
 
     pub fn git(&self, args: &[&str]) -> String {
-        let out = Command::new("git")
+        let out = cmd("git")
             .args(["-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", "-c", "core.autocrlf=false", "-c", "core.hooksPath="])
             .args(args)
             .current_dir(self.dir.path())
