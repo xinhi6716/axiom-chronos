@@ -196,6 +196,9 @@ fn open(
             axiom::desktop::ux::seams::FakeInterjections::new(),
         ));
     }
+    if matches!(target.opening, Opening::Dialog("control")) {
+        state.ux.seams.interjections = None;
+    }
     // Subtargets are prepared through their public parent, then opened by UI actions.
     let parent = match target.opening {
         Opening::ResearchTab(_) => Some("research"),
@@ -225,7 +228,7 @@ fn open(
         ..Default::default()
     };
     let shell_state = state.clone();
-    let (mut window, _) = cx
+    let (mut window, shell) = cx
         .update(|cx| {
             gpui_kit::open_window(options, cx, |window, cx| {
                 cx.new(|cx| Shell::new(shell_state, false, window, cx))
@@ -311,14 +314,13 @@ fn open(
                 .ok_or("mini transition did not create a window")?;
             cx.simulate_window_scale_factor_change(window, viewport.scale);
         }
-        Opening::Dialog("control") => {
-            return Err(
-                "missing public control dialog opening hook (the run control bar is not a dialog)"
-                    .into(),
-            )
+        Opening::Dialog("control" | "interjection" | "evolve") => {
+            cx.update_window(window, |_, window, cx| {
+                shell.update(cx, |shell, cx| shell.open_target(target, CaptureState::Live, window, cx))
+            })
+            .map_err(|err| format!("open {}: {err:?}", target.id))?
+            .map_err(|err| format!("open {}: {err:?}", target.id))?;
         }
-        Opening::Dialog("interjection") => click_if_present(cx, window, "open-interjection")?,
-        Opening::Dialog("evolve") => click_if_present(cx, window, "evolve-open")?,
         Opening::Screen(_) | Opening::Page(_) => {}
         ref opening => return Err(format!("missing public opening hook for {opening:?}")),
     }
@@ -362,7 +364,12 @@ fn inspect(
         }
         for id in target.actions {
             let eid = ElementId::Name((*id).into());
-            match window.try_find(eid) {
+            let observed = if target.id == "dialog.control" {
+                window.within("control-dialog-body").try_find(eid)
+            } else {
+                window.try_find(eid)
+            };
+            match observed {
                 None => failures.push(format!("missing action {id}")),
                 Some(action) => {
                     // Snapshots expose no corresponding hitbox identity; only

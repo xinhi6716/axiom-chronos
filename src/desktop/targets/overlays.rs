@@ -94,7 +94,10 @@ fn open_evolve_notice(window: &mut Window, cx: &mut App) {
             .close_button(false)
             .on_ok(|_, _, _| false)
             .child(
-                DialogFrame::new("dialog.evolve.prompt", &tokens)
+                div()
+                    .id("dialog.evolve.prompt")
+                    .test_support()
+                    .child(DialogFrame::new("evolve-notice-frame", &tokens)
                     .child(
                         div()
                             .id("evolve-planned-notice")
@@ -113,7 +116,7 @@ fn open_evolve_notice(window: &mut Window, cx: &mut App) {
                                 .on_click(|_, window, cx| window.close_dialog(cx)),
                             )
                             .test_support(),
-                    ),
+                    )),
             )
     });
 }
