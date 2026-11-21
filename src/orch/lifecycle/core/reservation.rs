@@ -32,8 +32,11 @@ pub(super) struct Reservation {
 }
 
 impl Reservation {
-    pub(super) fn take(store: &Path, unit: &str, owner: &mut Option<Owner>) -> Res<Self> {
+    pub(super) fn take_for(store: &Path, unit: &str, owner: &mut Option<Owner>, supervised: Option<&str>) -> Res<Self> {
         let _ = claims_impl::reconcile_releases_locked(store)?;
+        if let Some(attempt) = supervised {
+            supervise::validate_attempt(store, unit, attempt)?;
+        }
         let units = read_units(store)?;
         let u = units.iter().find(|u| u.id == unit).ok_or_else(|| Failure::new("not_found", format!("unit {unit} not found")))?;
         u.refuse_superseded()?;
@@ -63,6 +66,11 @@ impl Reservation {
             } else if reserved_id.is_none() {
                 return Err(Failure::new("outcome_unknown", format!("claim outcome unknown: {description}")));
             }
+            if supervised.is_some()
+                || read_checkpoint(store, unit).is_ok_and(|cp| cp.supervised)
+            {
+                return Err(Failure::new("outcome_unknown", format!("supervised claim requires adjudication: {description}")));
+            }
             let fence = Fence::read(store, u)?;
             let old_pid = Some(std::mem::replace(&mut disk[i].pid, pid));
             let row = disk[i].clone();
@@ -87,8 +95,17 @@ impl Reservation {
         if let Some(c) = disk.iter().find(|c| overlaps(&brief.scope, &c.scope)) {
             return Err(Failure::new("busy", format!("scope busy: {unit}; {}", owner_text(&claim_owner(store, c, &units)))));
         }
-        let attempt = rows.iter().filter(|r| r.kind == "run").count() + 1;
-        let row = DiskClaim { unit: unit.into(), attempt: format!("{attempt}-reserve-{}",base::unique()), scope: brief.scope,
+        let attempt = rows.iter().filter(|r| r.kind == "run").count().checked_add(1)
+            .ok_or_else(|| Failure::new("invalid_attempt", "attempt number exhausted"))?;
+        let suffix = if let Some(id) = supervised {
+            let (_, suffix) = id.split_once('-')
+                .filter(|(number, _)| number.parse::<usize>().ok() == Some(attempt))
+                .ok_or_else(|| Failure::new("conflict", "run evidence changed before reservation"))?;
+            suffix.to_owned()
+        } else {
+            base::unique()
+        };
+        let row = DiskClaim { unit: unit.into(), attempt: format!("{attempt}-reserve-{suffix}"), scope: brief.scope,
             started: base::now_iso(), module: u.track.clone(), wish: wish_of_store(store), pid,
             peers: disk.iter().map(|c| c.attempt.clone()).collect() };
         let fence = Fence::read(store, u)?;

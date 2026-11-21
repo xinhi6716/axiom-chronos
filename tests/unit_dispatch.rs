@@ -16,6 +16,104 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[test]
+fn oversized_turn_never_reaches_app_server() {
+    use axiom::seams::contracts::CODEX_INPUT_LIMIT;
+    let fixture = Fixture::new("GOAL fixture\nSCOPE src/mod.py\nVERIFY echo ok\n");
+    let result = call(&fixture.bridge, "codex_run", &json!({
+        "role":"astra", "cwd":fixture.repo, "sandbox":"read-only",
+        "brief":"short", "developer_instructions":"x".repeat(CODEX_INPUT_LIMIT),
+    }));
+    assert_eq!(result["structuredContent"]["error"]["kind"], "input_too_large", "preflight must refuse the accumulated turn before RPC");
+    assert!(result["structuredContent"]["error"]["message"].as_str().unwrap().contains("developer_instructions"));
+    assert_eq!(fixture.turns(), 0);
+}
+
+#[test]
+fn unavailable_sandbox_blocks_selfcheck_and_resumed_review() {
+    let _sandbox = axiom::council::sandbox_guard::install_test_hook(std::sync::Arc::new(|_, _| {
+        Err(axiom::base::Failure::new("sandbox_unavailable", "fixture disabled the sandbox"))
+    }));
+    let brief = format!("GOAL implement\nRISK trivial\nSCOPE src/mod.py tests/seed.py\nVERIFY echo verified\nCONTRACT seed must be implemented\n  FAKE_MATRIX_STUB tests/seed.py src/mod.py\nTEST_MATRIX seed | failure | tests/seed.py::test_seed_result | requires the implementation | \"{}\" tests/seed.py\nCONTEXT\nFAKE_WRITE src/mod.py\nFAKE_SELFCHECK {{\"status\":\"pass\",\"changed\":false,\"fixed\":0,\"findings\":[]}}\n",common::python());
+    let f = Fixture::new(&brief);
+    let (store, repo) = (f.store.clone(), f.repo.clone());
+    let progress = axiom::base::progress::Progress::new(json!("fixture"), move |event| {
+        if event["params"]["message"] == "VERIFY start" {
+            let brief = orch::unit_brief(&store, "one").unwrap();
+            let tree = orch::snapshot(&repo, &brief.scope);
+            assert!(!tree.is_empty());
+            for (kind, command) in [("types", "echo types"), ("lint", "axiom lint --code")] {
+                orch::append_evidence(&store, "one", &orch::Evidence {
+                    kind: kind.into(), command: command.into(), exit_code: 0,
+                    commit: tree.clone(), ts: axiom::base::now_iso(),
+                }).unwrap();
+            }
+        }
+    });
+    let result = axiom::base::progress::scope(Some(progress), || f.run("one", true));
+    let entries: Vec<Value> = fs::read_to_string(&f.log).unwrap().lines().map(|l|serde_json::from_str(l).unwrap()).collect();
+    let turns: Vec<_>=entries.iter().filter(|e|e["method"]=="turn/start").collect();
+    assert!(turns.len() >= 2, "RED and implementation must run, {result}");
+    let first=turns[0]["params"]["input"][0]["text"].as_str().unwrap();
+    assert!(first.starts_with("TESTS-FIRST") && first.contains(&axiom::engine::pstack::skill("tdd").unwrap()));
+    let rows=orch::evidence(&f.store,"one").unwrap();
+    assert!(rows.iter().any(|e|e.kind=="red" && e.exit_code!=0));
+    assert!(rows.iter().any(|e|e.kind=="matrix" && e.exit_code==0),"{result}");
+    assert_eq!(result["error"]["kind"],"sandbox_unavailable","self-check must record NOT_RUN before launching an unconfined process");
+    assert_eq!(turns.len(),2,"only tests-first and implementation may start");
+    assert!(orch::events::read_events(&f.store,0).unwrap().iter().any(|e|e.unit.as_deref()==Some("one") && e.data["step"]=="selfcheck" && e.data["status"]=="NOT_RUN"));
+    let resumed=f.run("one",true);
+    assert_eq!(resumed["error"]["kind"], "sandbox_unavailable","resuming a built unit must not bypass its required self-check: {resumed}");
+    assert_eq!(f.turns(),2,"a protected resume must preserve the verified worker result");
+    let spend=orch::events::read_events(&f.store,0).unwrap().into_iter().find(|e|e.kind=="role_spend").unwrap();
+    assert_eq!(spend.data["output_tokens"],80,"meter tests-first and implementation together");
+}
+
+#[test]
+fn absent_extreme_usage_remains_unknown() {
+    use axiom::codex::{extreme, AppServer, RunRequest};
+    let temp=common::temp();
+    extreme::set(temp.path(),true).unwrap();
+    let server=AppServer::new(common::fake("fake_codex")).with_slots_home(temp.path().into());
+    let result=server.run(&RunRequest{brief:"BADMODEL".into(),cwd:temp.path().display().to_string(),model:"gpt-6.2-sol".into(),
+        sandbox:"read-only".into(),effort:None,output_schema:None,developer_instructions:None,timeout_s:30,lean:false,keep_plugins:vec![],web_search:false}).unwrap();
+    assert!(result["usage"].is_null());
+    assert_eq!(result["extension_usage"]["status"],"unknown","an unmetered extreme turn must disclose unknown usage");
+    assert!(axiom::usage::extensions::read(temp.path()).unwrap().0.is_empty(),"missing provider counts must never become a numeric zero receipt");
+}
+
+#[test]
+fn indexed_worker_uses_the_native_graph_tool() {
+    let f = Fixture::new("GOAL use graph\nRISK trivial\nSCOPE src/mod.py\nVERIFY echo ok\n");
+    let result = f.run("one",false);
+    assert_eq!(result["verify_exit"],0,"{result}");
+    let rows = fs::read_to_string(&f.log).unwrap();
+    let thread = rows.lines().map(|l|serde_json::from_str::<Value>(l).unwrap()).find(|e|e["method"]=="thread/start").unwrap();
+    assert!(thread["params"]["config"]["mcp_servers"].as_object().unwrap().values().any(|server|
+        server["args"]==json!(["bridge"]) && server["enabled_tools"]==json!(["graph_explore"])),
+        "an indexed worktree must expose the native graph_explore tool alone");
+}
+
+#[test]
+fn plaza_slot_records_are_isolated_from_config_home() {
+    use axiom::codex::{AppServer, RunRequest};
+    let temp = common::temp();
+    let home = temp.path().join("config");
+    let slots = temp.path().join("coordinator");
+    let server = AppServer::new(common::fake("fake_codex"))
+        .with_slots_home(home.clone())
+        .with_slots_root(slots.clone());
+    let response = server.run(&RunRequest {
+        brief: "fixture".into(), cwd: temp.path().to_string_lossy().into_owned(),
+        model: "gpt-6.2-sol".into(), sandbox: "read-only".into(), effort: None,
+        output_schema: None, developer_instructions: None, timeout_s: 30,
+        lean: false, keep_plugins: vec![], web_search: false,
+    }).unwrap();
+    assert_eq!(response["status"], "completed");
+    assert!(slots.join("codex-slots/0.json").is_file(), "slot model record must be under the configured coordinator");
+    assert!(!home.exists(), "isolated run must not write its config home");
+}
+
 struct Fixture {
     _temp: tempfile::TempDir,
     repo: PathBuf,
@@ -77,6 +175,7 @@ impl Fixture {
         }
     }
     fn bridge(home: &Path, log: &Path) -> Bridge {
+        axiom::cli::compose::compose();
         common::enable_sandbox_fixtures();
         let wrapper = home.join("logged.py");
         fs::write(&wrapper, "import os,runpy,sys\nos.environ['FAKE_CODEX_LOG']=sys.argv[1]\nsys.argv=sys.argv[2:]\nrunpy.run_path(sys.argv[0],run_name='__main__')\n").unwrap();
@@ -107,6 +206,13 @@ impl Fixture {
             .unwrap_or_default()
             .matches("turn/start")
             .count()
+    }
+    fn refresh_brief(&self, brief: String) {
+        fs::write(
+            self.store.join("one.brief"),
+            common::brief_with_current_receipts(&self.store, brief),
+        )
+        .unwrap();
     }
     fn add(&self, unit: &str, brief: &str) {
         use std::io::Write;
@@ -256,11 +362,18 @@ fn verified_dispatch_is_refused() {
 
 #[test]
 fn failed_unit_fix_chain_can_run() {
-    let f = Fixture::new("GOAL build\nRISK trivial\nSCOPE src/mod.py\nVERIFY exit 1\n");
+    let brief = "GOAL build\nRISK trivial\nSCOPE src/mod.py\nVERIFY exit 1\n";
+    let f = Fixture::new(brief);
     assert_eq!(f.run("one", false)["state"], "failed");
+    f.refresh_brief(brief.into());
     let second = f.run("one", false);
     assert_eq!(second["state"], "failed", "{second}");
     assert_eq!(second["attempt"], 2);
+    fs::write(
+        orch::verdict_path(&f.store, "one"),
+        json!({"findings":[{"class":"real_defect","message":"VERIFY reproduces the failed behavior"}]}).to_string(),
+    )
+    .unwrap();
     let fix = f.store.join("fix.brief");
     fs::write(&fix, "GOAL fix\nRISK trivial\nSCOPE src/mod.py\nVERIFY echo ok\n").unwrap();
     let args: Vec<String> = [
@@ -342,7 +455,9 @@ fn attempt_and_brief_use_isolated_scratch_and_clean_up() {
 #[test]
 fn built_dispatch_resumes_until_brief_changes() {
     for cycle in [false, true] {
-        let f = Fixture::new("GOAL build\nRISK trivial\nSCOPE src/mod.py\nVERIFY echo ok\n");
+        let f = Fixture::new("");
+        let verify = proof_fixture::verify_with_quality(&f.store, "one", "echo ok");
+        f.refresh_brief(format!("GOAL build\nRISK trivial\nSCOPE src/mod.py\nVERIFY {verify}\n"));
         let first = f.run("one", false);
         assert_eq!(first["state"], "built", "{first}");
         assert!(orch::resume_built(&f.store, "one", &f.repo).unwrap());
@@ -351,7 +466,7 @@ fn built_dispatch_resumes_until_brief_changes() {
         assert_eq!(f.turns(), 1);
         assert_eq!(orch::receipts::read_runs(&f.store).unwrap().len(), 1);
 
-        fs::write(f.store.join("one.brief"), "GOAL rebuild\nRISK trivial\nSCOPE src/mod.py\nVERIFY echo ok\n").unwrap();
+        f.refresh_brief(format!("GOAL rebuild\nRISK trivial\nSCOPE src/mod.py\nVERIFY {verify}\n"));
         assert!(!orch::resume_built(&f.store, "one", &f.repo).unwrap());
         let second = f.run("one", cycle);
         assert_eq!(second["status"], "completed", "{second}");
@@ -369,11 +484,7 @@ fn built_dispatch_resumes_until_brief_changes() {
 fn unit_runs_record_receipts_even_on_failure() {
     let f = Fixture::new("GOAL build\nRISK trivial\nSCOPE src/mod.py\nVERIFY echo ok\n");
     let good = f.run("one", false);
-    fs::write(
-        f.store.join("one.brief"),
-        "GOAL build\nRISK trivial\nSCOPE src/mod.py\nVERIFY echo ok\nAUTH\n",
-    )
-    .unwrap();
+    f.refresh_brief("GOAL build\nRISK trivial\nSCOPE src/mod.py\nVERIFY echo ok\nAUTH\n".into());
     let bad = f.run("one", false);
     let rows = orch::receipts::read_runs(&f.store).unwrap();
     assert!(f.store.join("receipts/runs.jsonl").is_file());
@@ -594,9 +705,10 @@ fn scope_records_ignored_paths() {
 #[test]
 fn parallel_unit_scope_survives_peer_completion() {
     let f = Fixture::new("GOAL build\nRISK trivial\nSCOPE a.txt\nVERIFY echo ok\nFAKE_WRITE a.txt\n");
+    let verify = proof_fixture::verify_with_quality(&f.store, "two", "echo ok");
     f.add(
         "two",
-        "GOAL build\nRISK trivial\nSCOPE b.txt\nVERIFY echo ok\nFAKE_WRITE b.txt\n",
+        &format!("GOAL build\nRISK trivial\nSCOPE b.txt\nVERIFY {verify}\nFAKE_WRITE b.txt\n"),
     );
     let one_gate = f.gate("one");
     let two_gate = f.gate("two");

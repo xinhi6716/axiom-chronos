@@ -40,7 +40,7 @@ pub fn begin_unit(
     repo: &Path,
     astra_required: bool,
 ) -> Res<Begin> {
-    Ok(begin_inner(store, unit, role, repo, astra_required, false, &mut None)?.unwrap_or(Begin::Reused))
+    Ok(begin_inner(store, unit, role, || Ok(repo), astra_required, None, &mut None)?.unwrap_or(Begin::Reused))
 }
 
 /// Performs the normal begin gates atomically, returning None for a resumable build.
@@ -51,7 +51,7 @@ pub fn begin_unit_cycle(
     repo: &Path,
     astra_required: bool,
 ) -> Res<Option<Begin>> {
-    begin_inner(store, unit, role, repo, astra_required, true, &mut None)
+    begin_inner(store, unit, role, || Ok(repo), astra_required, None, &mut None)
 }
 
 pub(crate) fn begin_dispatch(
@@ -60,27 +60,41 @@ pub(crate) fn begin_dispatch(
     role: &str,
     repo: &Path,
     astra_required: bool,
-    cycle: bool,
+    _cycle: bool,
 ) -> (Res<Option<Begin>>, Option<Owner>) {
     let mut owner = None;
-    let result = begin_inner(store, unit, role, repo, astra_required, cycle, &mut owner);
+    let result = begin_inner(store, unit, role, || Ok(repo), astra_required, None, &mut owner);
     (result, owner)
 }
 
-fn begin_inner(
+pub(crate) fn begin_supervised(
     store: &Path,
     unit: &str,
     role: &str,
-    repo: &Path,
+    attempt: &str,
+    prepare_writer: impl FnOnce() -> Res<PathBuf>,
+) -> Res<Option<Begin>> {
+    begin_inner(store, unit, role, prepare_writer, false, Some(attempt), &mut None)
+}
+
+fn begin_inner<R: AsRef<Path>>(
+    store: &Path,
+    unit: &str,
+    role: &str,
+    prepare_repo: impl FnOnce() -> Res<R>,
     astra_required: bool,
-    _cycle: bool,
+    supervisor_attempt: Option<&str>,
     refused_owner: &mut Option<Owner>,
 ) -> Res<Option<Begin>> {
     attempts::reconcile(store)?;
-    let reservation = with_lock(store, false, || reservation::Reservation::take(store,unit,refused_owner))?;
+    let reservation = with_lock(store, false, || {
+        reservation::Reservation::take_for(store, unit, refused_owner, supervisor_attempt)
+    })?;
     #[cfg(test)]
     hooks::recovery_tests::after_reservation(store);
-    let prepared = PreparedTree::read(store, unit, repo, true).and_then(|p| {
+    let prepared = prepare_repo().and_then(|repo| {
+        let repo = repo.as_ref();
+        let p = PreparedTree::read(store, unit, repo, true)?;
         let original = if !reservation.resume() && !p.brief.test_matrix.is_empty() {
             proof_inputs::head_commit(repo)?
         } else { None };
@@ -94,6 +108,9 @@ fn begin_inner(
             .ok_or_else(|| Failure::new("not_found", format!("unit {unit} not found")))?;
         let mut disk = read_claims(store)?;
         reservation.validate(store,u,&disk)?;
+        if let Some(attempt) = supervisor_attempt {
+            supervise::validate_attempt(store, unit, attempt)?;
+        }
         let reserved = disk.clone();
         u.refuse_superseded()?;
         let rows = evidence(store, unit)?;
@@ -242,7 +259,7 @@ fn begin_inner(
             pid: std::process::id().to_string(),
             peers,
         });
-        let cp = Checkpoint { unit: unit.into(), attempt, attempt_id, receipt_id: None, original_commit, red_rows: Default::default(), base_tree: base, brief_sha256: crate::seams::sha256_hex(&prepared.bytes), routing: None, stage: "claimed".into(), pid: std::process::id(), updated: base::now_iso(), worker_result: None, finished: None, finished_tree: String::new(), evidence_start: rows.len(), red_tree: None, release_module:None, release_end:None };
+        let cp = Checkpoint { unit: unit.into(), attempt, attempt_id, receipt_id: None, supervised: supervisor_attempt.is_some(), original_commit, red_rows: Default::default(), base_tree: base, brief_sha256: crate::seams::sha256_hex(&prepared.bytes), routing: None, stage: "claimed".into(), pid: std::process::id(), updated: base::now_iso(), worker_result: None, finished: None, finished_tree: String::new(), evidence_start: rows.len(), red_tree: None, release_module:None, release_end:None };
         (brief, cp, before)
         };
         reservation.recover_period(store, &mut cp, rows.len())?;

@@ -1,9 +1,7 @@
 use super::{slots, AppServer, SANDBOXES};
-use crate::{
-    base::{self, Failure, Res},
-    codegraph,
-};
+use crate::base::{self, Failure, Res};
 use serde_json::{json, Map, Value};
+use std::sync::OnceLock;
 use std::{
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
@@ -24,7 +22,58 @@ pub struct RunRequest {
     pub web_search: bool,
 }
 
+pub struct IsolatedSlotRun {
+    server: AppServer,
+    root: PathBuf,
+}
+
+impl IsolatedSlotRun {
+    pub fn run(&self, req: &RunRequest) -> Res<Value> {
+        self.server.run_internal(
+            req,
+            None,
+            None,
+            &[],
+            false,
+            &[],
+            None,
+            None,
+            Some(&self.root),
+            None,
+        )
+    }
+
+    pub fn run_with_env(&self, req: &RunRequest, env: &[(String, String)]) -> Res<Value> {
+        self.run_with_scratch(req, env, &[])
+    }
+
+    pub fn run_with_scratch(
+        &self,
+        req: &RunRequest,
+        env: &[(String, String)],
+        writable_roots: &[PathBuf],
+    ) -> Res<Value> {
+        self.server.run_internal(
+            req,
+            None,
+            None,
+            env,
+            true,
+            writable_roots,
+            None,
+            None,
+            Some(&self.root),
+            None,
+        )
+    }
+}
+
 impl AppServer {
+    /// Use the given shared slot coordinator without enabling or metering extreme mode.
+    pub fn with_slots_root(self, root: PathBuf) -> IsolatedSlotRun {
+        IsolatedSlotRun { server: self, root }
+    }
+
     pub fn run(&self, req: &RunRequest) -> Res<Value> {
         self.run_capped(req, None)
     }
@@ -46,7 +95,18 @@ impl AppServer {
         env: Option<&[(String, String)]>,
         writable_roots: &[PathBuf],
     ) -> Res<Value> {
-        self.run_internal(req, None, None, env.unwrap_or_default(), env.is_some(), writable_roots, None, store)
+        self.run_internal(
+            req,
+            None,
+            None,
+            env.unwrap_or_default(),
+            env.is_some(),
+            writable_roots,
+            None,
+            store,
+            None,
+            None,
+        )
     }
     /// A run that is interrupted, with status `token_cap`, once its total tokens reach the cap.
     pub fn run_capped(&self, req: &RunRequest, token_cap: Option<u64>) -> Res<Value> {
@@ -58,7 +118,41 @@ impl AppServer {
         token_cap: Option<u64>,
         stop: Option<&AtomicBool>,
     ) -> Res<Value> {
-        self.run_internal(req, token_cap, stop, &[], false, &[], None, None)
+        self.run_internal(
+            req,
+            token_cap,
+            stop,
+            &[],
+            false,
+            &[],
+            None,
+            None,
+            None,
+            None,
+        )
+    }
+
+    pub(crate) fn run_unit_turns(
+        &self,
+        req: &RunRequest,
+        store: &Path,
+        stop: Option<&AtomicBool>,
+        env: &[(String, String)],
+        writable_roots: &[PathBuf],
+        next: &mut dyn FnMut(&Value) -> Res<Option<String>>,
+    ) -> Res<Value> {
+        self.run_internal(
+            req,
+            None,
+            stop,
+            env,
+            !env.is_empty(),
+            writable_roots,
+            None,
+            Some(store),
+            None,
+            Some(next),
+        )
     }
     /// Restricted, read-only evidence access. The named profile is selected on
     /// turn/start, so it cannot be replaced by thread/start's legacy sandbox mode.
@@ -69,7 +163,18 @@ impl AppServer {
         readable: &[PathBuf],
         denied: &[PathBuf],
     ) -> Res<Value> {
-        self.run_internal(req, None, stop, &[], false, &[], Some((readable, denied)), None)
+        self.run_internal(
+            req,
+            None,
+            stop,
+            &[],
+            false,
+            &[],
+            Some((readable, denied)),
+            None,
+            None,
+            None,
+        )
     }
     fn run_internal(
         &self,
@@ -81,6 +186,8 @@ impl AppServer {
         writable_roots: &[PathBuf],
         read_access: Option<(&[PathBuf], &[PathBuf])>,
         store: Option<&Path>,
+        slots_root: Option<&Path>,
+        mut next: Option<&mut dyn FnMut(&Value) -> Res<Option<String>>>,
     ) -> Res<Value> {
         base::require_directory(&req.cwd)?;
         if !SANDBOXES.contains(&req.sandbox.as_str())
@@ -116,7 +223,12 @@ impl AppServer {
                 Ok(())
             }
         };
-        let slot = slots::acquire(slots_home, limit, &mut wait, || stopped());
+        let slot = slots::acquire(
+            slots_root.unwrap_or(slots_home),
+            limit,
+            &mut wait,
+            || stopped(),
+        );
         let _slot = match slot {
             Ok(slot) => slot,
             Err(e) if matches!(e.kind.as_str(), "interrupted" | "timeout") => {
@@ -136,10 +248,12 @@ impl AppServer {
             e
         };
         let confined = self.confined_cwd()?;
-        let cwd = confined.as_deref().map_or_else(|| Path::new(&req.cwd), |path| path);
+        let cwd = confined.as_deref().unwrap_or_else(|| Path::new(&req.cwd));
         let mut thread = json!({"model":req.model,"ephemeral":true,"sandbox":req.sandbox,"approvalPolicy":"never","cwd":cwd});
         let restrict_reads = read_access.is_some() || confined.is_some();
-        if restrict_reads { thread["sandbox"] = json!("read-only"); }
+        if restrict_reads {
+            thread["sandbox"] = json!("read-only");
+        }
         if let Some(s) = req
             .developer_instructions
             .as_ref()
@@ -147,7 +261,14 @@ impl AppServer {
         {
             thread["developerInstructions"] = json!(s);
         }
-        let graph = confined.is_none() && codegraph::enabled(cwd);
+        let graph = if !restrict_reads && slots_root.is_none() {
+            match GRAPH_SERVER.get() {
+                Some(config) => config(slots_home, cwd)?,
+                None => None,
+            }
+        } else {
+            None
+        };
         let disabled = if req.lean {
             let installed = self
                 .request("plugin/installed", json!({"cwds":[cwd]}))
@@ -170,7 +291,7 @@ impl AppServer {
                 .as_object()
                 .into_iter()
                 .flat_map(|m| m.keys().cloned())
-                .filter(|name| !graph || name != codegraph::NAME)
+                .filter(|name| graph.is_none() || name != "axiom-graph")
                 .collect();
             servers.sort();
             let plugin_config: Map<String, Value> = plugins
@@ -192,8 +313,8 @@ impl AppServer {
         } else {
             Value::Null
         };
-        if graph {
-            thread["config"]["mcp_servers"][codegraph::NAME] = codegraph::codex_server(&req.cwd);
+        if let Some(graph) = graph {
+            thread["config"]["mcp_servers"]["axiom-graph"] = graph;
         }
         if set_env {
             let set: Map<String, Value> = env
@@ -216,8 +337,12 @@ impl AppServer {
             if confined.is_some() {
                 filesystem.insert(cwd.to_string_lossy().into_owned(), json!("read"));
             } else if let Some((readable, denied)) = read_access {
-                for dir in readable { filesystem.insert(dir.to_string_lossy().into_owned(), json!("read")); }
-                for dir in denied { filesystem.insert(dir.to_string_lossy().into_owned(), json!("deny")); }
+                for dir in readable {
+                    filesystem.insert(dir.to_string_lossy().into_owned(), json!("read"));
+                }
+                for dir in denied {
+                    filesystem.insert(dir.to_string_lossy().into_owned(), json!("deny"));
+                }
             }
             thread["config"]["permissions"]["axiom-evidence"] = json!({"filesystem":filesystem});
         }
@@ -234,293 +359,367 @@ impl AppServer {
             .ok_or_else(|| with_wait(self.protocol_failure("thread/start: missing thread id")))?
             .to_owned();
         let events = self.subscribe(&thread_id);
-        let mut turn = json!({"threadId":thread_id,"input":[{"type":"text","text":req.brief}]});
-        if restrict_reads { turn["permissions"] = json!("axiom-evidence"); }
-        if let Some(s) = req.effort.as_ref().filter(|s| !s.is_empty()) {
-            turn["effort"] = json!(s);
-        }
-        if let Some(schema) = &req.output_schema {
-            turn["outputSchema"] = schema.clone();
-        }
-        if !disabled.is_null() {
-            turn["disabledPluginIds"] = disabled["plugins"].clone();
-        }
-        if let Err(e) = stopped() {
-            self.unsubscribe(&thread_id);
-            let mut report =
-                report_error(req, &thread_id, "", disabled, &e.kind, &e.kind, &e.message);
-            slot_wait(&mut report, &wait, limit);
-            run_times(&mut report, run_started_ms, base::clock::now_ms(store)?);
-            return Ok(report);
-        }
-        // extreme-mode begin
-        let extreme = super::extreme::load(slots_home).on;
-        let mark = if extreme {
-            turn["serviceTier"] = json!(super::extreme::TIER);
-            self.stderr_mark()
-        } else {
-            0
-        };
-        // extreme-mode end
-        let result = self.request("turn/start", turn).map_err(&with_wait);
-        // extreme-mode begin
-        let tier_report = if extreme {
-            std::thread::sleep(Duration::from_millis(300));
-            let (status, detail) = super::extreme::classify(&result, &self.stderr_since(mark));
-            let check = super::extreme::Check {
-                status,
-                detail: detail.clone(),
-                at: base::now_iso(),
-                turn: result
-                    .as_ref()
-                    .ok()
-                    .and_then(|v| v.pointer("/turn/id"))
-                    .and_then(Value::as_str)
-                    .map(str::to_owned),
-            };
-            if let Err(e) = super::extreme::record_check(slots_home, &check) {
-                self.unsubscribe(&thread_id);
-                self.close();
-                return Err(e);
+        let mut input = req.brief.clone();
+        let mut usage = Vec::new();
+        let mut previous_total: Option<Value> = None;
+        loop {
+            let mut turn = json!({"threadId":thread_id,"input":[{"type":"text","text":input}]});
+            if restrict_reads {
+                turn["permissions"] = json!("axiom-evidence");
             }
-            let tier_report = super::extreme::report(status, &detail);
-            if status == super::extreme::TierStatus::Rejected {
+            if let Some(s) = req.effort.as_ref().filter(|s| !s.is_empty()) {
+                turn["effort"] = json!(s);
+            }
+            if let Some(schema) = &req.output_schema {
+                turn["outputSchema"] = schema.clone();
+            }
+            if !disabled.is_null() {
+                turn["disabledPluginIds"] = disabled["plugins"].clone();
+            }
+            if let Err(e) = stopped() {
                 self.unsubscribe(&thread_id);
-                let mut report = report_error(
-                    req,
-                    &thread_id,
-                    "",
-                    disabled,
-                    "bridge_error",
-                    "service_tier_rejected",
-                    &detail,
-                );
-                report["service_tier"] = tier_report;
+                let mut report =
+                    report_error(req, &thread_id, "", disabled, &e.kind, &e.kind, &e.message);
                 slot_wait(&mut report, &wait, limit);
                 run_times(&mut report, run_started_ms, base::clock::now_ms(store)?);
                 return Ok(report);
             }
-            Some(tier_report)
-        } else {
-            None
-        };
-        // extreme-mode end
-        let started = match result {
-            Ok(v) => v,
-            Err(e) => {
-                self.unsubscribe(&thread_id);
-                self.close();
-                return if e.kind == "codex_exited" {
+            // extreme-mode begin
+            let extreme = slots_root.is_none() && super::extreme::load(slots_home).on;
+            let mark = if extreme {
+                turn["serviceTier"] = json!(super::extreme::TIER);
+                self.stderr_mark()
+            } else {
+                0
+            };
+            // extreme-mode end
+            let result = self.request("turn/start", turn).map_err(&with_wait);
+            // extreme-mode begin
+            let tier_report = if extreme {
+                std::thread::sleep(Duration::from_millis(300));
+                let (status, detail) = super::extreme::classify(&result, &self.stderr_since(mark));
+                let check = super::extreme::Check {
+                    status,
+                    detail: detail.clone(),
+                    at: base::now_iso(),
+                    turn: result
+                        .as_ref()
+                        .ok()
+                        .and_then(|v| v.pointer("/turn/id"))
+                        .and_then(Value::as_str)
+                        .map(str::to_owned),
+                };
+                if let Err(e) = super::extreme::record_check(slots_home, &check) {
+                    self.unsubscribe(&thread_id);
+                    self.close();
+                    return Err(e);
+                }
+                let tier_report = super::extreme::report(status, &detail);
+                if status == super::extreme::TierStatus::Rejected {
+                    self.unsubscribe(&thread_id);
                     let mut report = report_error(
                         req,
                         &thread_id,
                         "",
                         disabled,
                         "bridge_error",
-                        &e.kind,
-                        &e.message,
+                        "service_tier_rejected",
+                        &detail,
                     );
-                    // extreme-mode begin
-                    if let Some(tier) = tier_report {
-                        report["service_tier"] = tier;
-                    }
-                    // extreme-mode end
+                    report["service_tier"] = tier_report;
                     slot_wait(&mut report, &wait, limit);
                     run_times(&mut report, run_started_ms, base::clock::now_ms(store)?);
-                    Ok(report)
-                } else {
-                    Err(e)
-                };
-            }
-        };
-        let Some(turn_id) = started.pointer("/turn/id").and_then(Value::as_str) else {
-            self.unsubscribe(&thread_id);
-            self.close();
-            return Err(with_wait(
-                self.protocol_failure("turn/start: missing turn id"),
-            ));
-        };
-        self.register_turn(&thread_id, turn_id);
-        let mut report = json!({"status":null,"thread_id":thread_id,"turn_id":turn_id,"model":req.model,"final_message":null,"structured_output":null,"commands":[],"file_changes":[],"refused_requests":[],"usage":null,"disabled":disabled,"started_mcp_servers":[],"error":null});
-        // extreme-mode begin
-        if let Some(tier) = tier_report {
-            report["service_tier"] = tier;
-        }
-        let mut turn_completed = false;
-        // extreme-mode end
-        slot_wait(&mut report, &wait, limit);
-        let mut ending: Option<Instant> = None;
-        loop {
-            let remaining = deadline
-                .map(|d| d.saturating_duration_since(Instant::now()))
-                .unwrap_or(Duration::MAX);
-            if ending.is_none() && (remaining.is_zero() || cancelled()) {
-                self.interrupt(&thread_id, turn_id);
-                let status = if cancelled() {
-                    "interrupted"
-                } else {
-                    "timeout"
-                };
-                report["status"] = json!(status);
-                // A cancellation is the caller's own stop: report it exactly as the server's
-                // interrupted completion does, whichever is seen first, and do not probe the
-                // Codex version for it. A timeout may stem from an untested version, so note it.
-                let message = if cancelled() {
-                    "turn interrupted".to_string()
-                } else {
-                    self.note_untested_version(&format!(
-                        "turn exceeded {}s and was interrupted",
-                        req.timeout_s
-                    ))
-                };
-                report["error"] = json!({"kind":status,"message":message});
-                ending = Some(Instant::now());
-            }
-            // Keep the slot until completion; an unresponsive interrupted server must die first.
-            if ending.is_some_and(|at| at.elapsed() >= Duration::from_secs(30)) {
-                self.close();
-                break;
-            }
-            let event = match events.recv_timeout(Duration::from_millis(100)) {
-                Ok(event) => event,
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
-                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                    report["status"] = json!("bridge_error");
-                    report["error"] =
-                        json!({"kind":"codex_exited","message":"codex app-server exited mid-turn"});
-                    break;
+                    return Ok(report);
+                }
+                Some(tier_report)
+            } else {
+                None
+            };
+            // extreme-mode end
+            let started = match result {
+                Ok(v) => v,
+                Err(e) => {
+                    self.unsubscribe(&thread_id);
+                    self.close();
+                    return if e.kind == "codex_exited" {
+                        let mut report = report_error(
+                            req,
+                            &thread_id,
+                            "",
+                            disabled,
+                            "bridge_error",
+                            &e.kind,
+                            &e.message,
+                        );
+                        // extreme-mode begin
+                        if let Some(tier) = tier_report {
+                            report["service_tier"] = tier;
+                        }
+                        // extreme-mode end
+                        slot_wait(&mut report, &wait, limit);
+                        run_times(&mut report, run_started_ms, base::clock::now_ms(store)?);
+                        Ok(report)
+                    } else {
+                        Err(e)
+                    };
                 }
             };
-            let method = event["method"].as_str().unwrap_or("");
-            let params = &event["params"];
-            if event.get("id").is_some() {
-                report["refused_requests"]
-                    .as_array_mut()
-                    .unwrap()
-                    .push(json!(method));
-                continue;
+            let Some(turn_id) = started.pointer("/turn/id").and_then(Value::as_str) else {
+                self.unsubscribe(&thread_id);
+                self.close();
+                return Err(with_wait(
+                    self.protocol_failure("turn/start: missing turn id"),
+                ));
+            };
+            self.register_turn(&thread_id, turn_id);
+            let mut report = json!({"status":null,"thread_id":thread_id,"turn_id":turn_id,"model":req.model,"final_message":null,"structured_output":null,"commands":[],"file_changes":[],"refused_requests":[],"usage":null,"disabled":disabled,"started_mcp_servers":[],"error":null});
+            // extreme-mode begin
+            if let Some(tier) = tier_report {
+                report["service_tier"] = tier;
             }
-            if method == "mcpServer/startupStatus/updated" && params["status"] == "ready" {
-                report["started_mcp_servers"]
-                    .as_array_mut()
-                    .unwrap()
-                    .push(params["name"].clone());
-                continue;
-            }
-            if params
-                .get("turnId")
-                .and_then(Value::as_str)
-                .is_some_and(|id| id != turn_id)
-            {
-                continue;
-            }
-            if method != "thread/started"
-                && method != "mcpServer/startupStatus/updated"
-                && (method != "turn/completed" || params["turn"]["id"] == turn_id)
-            {
-                if let Some(progress) = base::progress::current() {
-                    progress.emit(method);
+            let mut turn_completed = false;
+            let mut last_usage = Value::Null;
+            // extreme-mode end
+            slot_wait(&mut report, &wait, limit);
+            let mut ending: Option<Instant> = None;
+            loop {
+                let remaining = deadline
+                    .map(|d| d.saturating_duration_since(Instant::now()))
+                    .unwrap_or(Duration::MAX);
+                if ending.is_none() && (remaining.is_zero() || cancelled()) {
+                    self.interrupt(&thread_id, turn_id);
+                    let status = if cancelled() {
+                        "interrupted"
+                    } else {
+                        "timeout"
+                    };
+                    report["status"] = json!(status);
+                    // A cancellation is the caller's own stop: report it exactly as the server's
+                    // interrupted completion does, whichever is seen first, and do not probe the
+                    // Codex version for it. A timeout may stem from an untested version, so note it.
+                    let message = if cancelled() {
+                        "turn interrupted".to_string()
+                    } else {
+                        self.note_untested_version(&format!(
+                            "turn exceeded {}s and was interrupted",
+                            req.timeout_s
+                        ))
+                    };
+                    report["error"] = json!({"kind":status,"message":message});
+                    ending = Some(Instant::now());
                 }
-            }
-            match method {
-                "thread/tokenUsage/updated" => {
-                    report["usage"] = params["tokenUsage"]["total"].clone();
-                    let total = report["usage"]["totalTokens"].as_u64().unwrap_or(0);
-                    if ending.is_none() && token_cap.is_some_and(|cap| total >= cap) {
-                        self.interrupt(&thread_id, turn_id);
-                        report["status"] = json!("token_cap");
-                        report["error"] = json!({"kind":"token_cap","message":format!("turn reached {total} tokens and was interrupted")});
-                        ending = Some(Instant::now());
-                    }
-                }
-                "item/completed" => record_item(&mut report, &params["item"]),
-                "error" if params["willRetry"] != true => {
-                    report["error"] = turn_error(&params["error"])
-                }
-                "turn/completed" if params["turn"]["id"] == turn_id => {
-                    // extreme-mode begin
-                    turn_completed = true;
-                    // extreme-mode end
-                    if ending.is_some() {
-                        break;
-                    }
-                    report["status"] = params["turn"]["status"].clone();
-                    if !params["turn"]["error"].is_null() {
-                        report["error"] = turn_error(&params["turn"]["error"]);
-                    }
-                    if !matches!(
-                        report["status"].as_str(),
-                        Some("completed" | "failed" | "interrupted")
-                    ) {
-                        let status = report["status"].take();
-                        report["status"] = json!("failed");
-                        if report["error"].is_null() {
-                            report["error"] = self
-                                .protocol_failure(&format!(
-                                    "turn/completed: unexpected status {status}"
-                                ))
-                                .to_json();
-                        }
-                    }
-                    if report["status"] == "completed" {
-                        report["error"] = Value::Null;
-                        if let Some(schema) = &req.output_schema {
-                            let parsed = report["final_message"]
-                                .as_str()
-                                .ok_or_else(|| "final message is missing".to_owned())
-                                .and_then(|s| {
-                                    serde_json::from_str::<Value>(s)
-                                        .map_err(|e| format!("final message is not JSON: {e}"))
-                                })
-                                .and_then(|v| {
-                                    base::schema::validate(schema, &v)
-                                        .map(|_| v)
-                                        .map_err(|e| format!("schema validation failed: {e}"))
-                                });
-                            match parsed {
-                                Ok(v) => {
-                                    report["structured_output"] = v;
-                                    report["final_message"] = Value::Null;
-                                }
-                                Err(message) => {
-                                    report["status"] = json!("failed");
-                                    report["error"] = json!({"kind":"invalid_structured_output","message":message});
-                                }
-                            }
-                        }
-                    } else if report["error"].is_null() {
-                        report["error"] = json!({"kind":"codex_error","message":format!("turn {}", report["status"].as_str().unwrap_or("unknown"))});
-                    }
+                // Keep the slot until completion; an unresponsive interrupted server must die first.
+                if ending.is_some_and(|at| at.elapsed() >= Duration::from_secs(30)) {
+                    self.close();
                     break;
                 }
-                _ => {}
+                let event = match events.recv_timeout(Duration::from_millis(100)) {
+                    Ok(event) => event,
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                        report["status"] = json!("bridge_error");
+                        report["error"] = json!({"kind":"codex_exited","message":"codex app-server exited mid-turn"});
+                        break;
+                    }
+                };
+                let method = event["method"].as_str().unwrap_or("");
+                let params = &event["params"];
+                if event.get("id").is_some() {
+                    report["refused_requests"]
+                        .as_array_mut()
+                        .unwrap()
+                        .push(json!(method));
+                    continue;
+                }
+                if method == "mcpServer/startupStatus/updated" && params["status"] == "ready" {
+                    report["started_mcp_servers"]
+                        .as_array_mut()
+                        .unwrap()
+                        .push(params["name"].clone());
+                    continue;
+                }
+                if params
+                    .get("turnId")
+                    .and_then(Value::as_str)
+                    .is_some_and(|id| id != turn_id)
+                {
+                    continue;
+                }
+                if method != "thread/started"
+                    && method != "mcpServer/startupStatus/updated"
+                    && (method != "turn/completed" || params["turn"]["id"] == turn_id)
+                {
+                    if let Some(progress) = base::progress::current() {
+                        progress.emit(method);
+                    }
+                }
+                match method {
+                    "thread/tokenUsage/updated" => {
+                        report["usage"] = params["tokenUsage"]["total"].clone();
+                        last_usage = params["tokenUsage"]["last"].clone();
+                        if let Some(total) =
+                            report["usage"]["totalTokens"].as_u64().filter(|total| {
+                                ending.is_none() && token_cap.is_some_and(|cap| *total >= cap)
+                            })
+                        {
+                            self.interrupt(&thread_id, turn_id);
+                            report["status"] = json!("token_cap");
+                            report["error"] = json!({"kind":"token_cap","message":format!("turn reached {total} tokens and was interrupted")});
+                            ending = Some(Instant::now());
+                        }
+                    }
+                    "item/completed" => record_item(&mut report, &params["item"]),
+                    "error" if params["willRetry"] != true => {
+                        report["error"] = turn_error(&params["error"])
+                    }
+                    "turn/completed" if params["turn"]["id"] == turn_id => {
+                        // extreme-mode begin
+                        turn_completed = true;
+                        // extreme-mode end
+                        if ending.is_some() {
+                            break;
+                        }
+                        report["status"] = params["turn"]["status"].clone();
+                        if !params["turn"]["error"].is_null() {
+                            report["error"] = turn_error(&params["turn"]["error"]);
+                        }
+                        if !matches!(
+                            report["status"].as_str(),
+                            Some("completed" | "failed" | "interrupted")
+                        ) {
+                            let status = report["status"].take();
+                            report["status"] = json!("failed");
+                            if report["error"].is_null() {
+                                report["error"] = self
+                                    .protocol_failure(&format!(
+                                        "turn/completed: unexpected status {status}"
+                                    ))
+                                    .to_json();
+                            }
+                        }
+                        if report["status"] == "completed" {
+                            report["error"] = Value::Null;
+                            if let Some(schema) = &req.output_schema {
+                                let parsed = report["final_message"]
+                                    .as_str()
+                                    .ok_or_else(|| "final message is missing".to_owned())
+                                    .and_then(|s| {
+                                        serde_json::from_str::<Value>(s)
+                                            .map_err(|e| format!("final message is not JSON: {e}"))
+                                    })
+                                    .and_then(|v| {
+                                        base::schema::validate(schema, &v)
+                                            .map(|_| v)
+                                            .map_err(|e| format!("schema validation failed: {e}"))
+                                    });
+                                match parsed {
+                                    Ok(v) => {
+                                        report["structured_output"] = v;
+                                        report["final_message"] = Value::Null;
+                                    }
+                                    Err(message) => {
+                                        report["status"] = json!("failed");
+                                        report["error"] = json!({"kind":"invalid_structured_output","message":message});
+                                    }
+                                }
+                            }
+                        } else if report["error"].is_null() {
+                            report["error"] = json!({"kind":"codex_error","message":format!("turn {}", report["status"].as_str().unwrap_or("unknown"))});
+                        }
+                        break;
+                    }
+                    _ => {}
+                }
             }
+            let run_ended_ms = base::clock::now_ms(store);
+            self.unregister_turn(&thread_id, turn_id);
+            let ended_ms = run_ended_ms.inspect_err(|_| self.unsubscribe(&thread_id))?;
+            run_times(&mut report, run_started_ms, ended_ms);
+            if last_usage.is_null() {
+                last_usage = report["usage"].clone();
+                if let Some(previous) = &previous_total {
+                    if let Some(counts) = last_usage.as_object_mut() {
+                        for (key, value) in counts.iter_mut() {
+                            *value = json!(value
+                                .as_u64()
+                                .zip(previous[key].as_u64())
+                                .and_then(|(total, old)| total.checked_sub(old)));
+                        }
+                    }
+                }
+            }
+            previous_total = Some(report["usage"].clone());
+            // extreme-mode begin
+            if extreme && turn_completed {
+                let result = if let (Some(input), Some(cached), Some(output)) = (
+                    last_usage["inputTokens"].as_u64(),
+                    last_usage["cachedInputTokens"].as_u64(),
+                    last_usage["outputTokens"].as_u64(),
+                ) {
+                    crate::usage::extensions::append(
+                        slots_home,
+                        &crate::usage::extensions::ExtRecord {
+                            ts_ms: base::clock::system_ms(),
+                            provider: "codex".into(),
+                            model: Some(req.model.clone()),
+                            tier: crate::usage::extensions::Tier::Extreme,
+                            turn: Some(turn_id.to_owned()),
+                            input_tokens: input,
+                            cached_input_tokens: cached,
+                            output_tokens: output,
+                            ..Default::default()
+                        },
+                    )
+                } else {
+                    let detail = json!({"status":"unknown","provider":"codex","model":req.model,"turn":turn_id,"reported":last_usage});
+                    report["extension_usage"] = detail.clone();
+                    store.map_or(Ok(()), |root| {
+                        base::events::append_event(
+                            root,
+                            "extension_usage_unknown",
+                            None,
+                            None,
+                            detail,
+                        )
+                        .map(|_| ())
+                    })
+                };
+                if let Err(e) = result {
+                    self.unsubscribe(&thread_id);
+                    return Err(e);
+                }
+            }
+            // extreme-mode end
+            usage.push(last_usage);
+            if report["status"] == "completed" && !cancelled() {
+                if let Some(next) = next.as_deref_mut() {
+                    match next(&report) {
+                        Ok(Some(text)) => {
+                            input = text;
+                            continue;
+                        }
+                        Ok(None) => (),
+                        Err(e) => {
+                            self.unsubscribe(&thread_id);
+                            return Err(e);
+                        }
+                    }
+                }
+            }
+            self.unsubscribe(&thread_id);
+            if usage.len() > 1 {
+                report["turn_usage"] = json!(usage);
+            }
+            return Ok(report);
         }
-        let run_ended_ms = base::clock::now_ms(store);
-        self.unregister_turn(&thread_id, turn_id);
-        self.unsubscribe(&thread_id);
-        run_times(&mut report, run_started_ms, run_ended_ms?);
-        // extreme-mode begin
-        if extreme && turn_completed {
-            let usage = &report["usage"];
-            crate::usage::extensions::append(
-                slots_home,
-                &crate::usage::extensions::ExtRecord {
-                    ts_ms: base::clock::system_ms(),
-                    provider: "codex".into(),
-                    model: Some(req.model.clone()),
-                    tier: crate::usage::extensions::Tier::Extreme,
-                    turn: Some(turn_id.to_owned()),
-                    input_tokens: usage["inputTokens"].as_u64().unwrap_or(0),
-                    cached_input_tokens: usage["cachedInputTokens"].as_u64().unwrap_or(0),
-                    output_tokens: usage["outputTokens"].as_u64().unwrap_or(0),
-                    ..Default::default()
-                },
-            )?;
-        }
-        // extreme-mode end
-        Ok(report)
     }
+}
+
+type GraphServer = fn(&Path, &Path) -> Res<Option<Value>>;
+static GRAPH_SERVER: OnceLock<GraphServer> = OnceLock::new();
+
+pub(crate) fn install_graph_server(config: GraphServer) {
+    GRAPH_SERVER.get_or_init(|| config);
 }
 
 fn run_times(report: &mut Value, started_ms: i64, ended_ms: i64) {

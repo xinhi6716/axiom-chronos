@@ -503,7 +503,7 @@ fn current_attempt(store: &Path, unit: &str) -> Res<Option<String>> {
     Ok(store::read_claims(store)?
         .into_iter()
         .find(|c| c.unit == unit)
-        .map(|c| c.attempt))
+        .map(|c| super::lifecycle::reservation_identity(&c.attempt).unwrap_or(c.attempt)))
 }
 
 fn owned(ctx: &Context, storage: &Ledger, path: &Path, unit: &str) -> Res<bool> {

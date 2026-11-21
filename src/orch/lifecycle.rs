@@ -68,6 +68,8 @@ struct Checkpoint {
     attempt_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     receipt_id: Option<String>,
+    #[serde(default)]
+    supervised: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     original_commit: Option<String>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
@@ -232,6 +234,9 @@ fn check_owner(store: &Path, unit: &str, attempt: &str) -> Res<Vec<DiskClaim>> {
     if !disk.iter().any(|c| c.unit == unit && c.attempt == attempt) {
         discard_local(store, unit, attempt)?;
         return Err(Failure::new("conflict", format!("disk claim for {unit} no longer matches {attempt}")));
+    }
+    if read_checkpoint(store, unit).is_ok_and(|cp| cp.attempt_id == attempt && cp.supervised) {
+        supervise::validate_attempt(store, unit, attempt)?;
     }
     Ok(disk)
 }
@@ -626,6 +631,10 @@ mod claims_impl;
 #[path = "lifecycle/core/reservation.rs"]
 mod reservation;
 pub use claims_impl::*;
+
+pub(crate) fn reservation_identity(marker: &str) -> Option<String> {
+    reservation::committed_id(marker)
+}
 
 #[path = "lifecycle/core/finish_impl.rs"]
 mod finish_impl;

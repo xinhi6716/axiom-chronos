@@ -49,6 +49,23 @@ pub fn temp() -> tempfile::TempDir {
     tempfile::tempdir().unwrap()
 }
 
+pub fn brief_with_current_receipts(store: &Path, mut brief: String) -> String {
+    for path in ["evidence/proof.jsonl", "receipts/runs.jsonl", "receipts/routing.jsonl"] {
+        let bytes = match std::fs::read(store.join(path)) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => panic!("read {path}: {e}"),
+        };
+        for (index, row) in bytes.split_inclusive(|byte| *byte == b'\n').enumerate() {
+            assert!(row.ends_with(b"\n"), "unfinished receipt in {path}");
+            let line = index + 1;
+            let hash = axiom::seams::sha256_hex(row);
+            brief.push_str(&format!("\nEVIDENCE {path}#L{line} {hash}\n"));
+        }
+    }
+    brief
+}
+
 pub fn set_home<'a>(command: &'a mut Command, home: &Path) -> &'a mut Command {
     command.env("AXIOM_HOME", home).env_remove("AXIOM_DATA_HOME").env_remove("CLAUDE_PLUGIN_DATA")
 }

@@ -1,20 +1,23 @@
 use super::server::Bridge;
 use crate::orch::summary;
+use crate::orch::supervise::cycle as unit_cycle;
 use crate::{
     base::{self, Failure, Res},
     codex::{self, RunRequest},
-    engine::{
-        budgets,
-        policy::{self, ReviewerMode},
-    },
+    engine::{budgets, policy},
     goal, graph, orch,
     usage::price::{self, CodexUsage},
 };
 use serde_json::{json, Value};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
+mod paths;
 mod reply;
+mod services;
+pub(super) use paths::destination;
+use paths::{brief_has_luna_tier, register};
 use reply::{resumed_review_pack, unit_reply};
+pub(crate) use services::install_unit_services;
 
 fn invalid(message: &str) -> Failure {
     Failure::new("invalid_argument", message)
@@ -22,168 +25,52 @@ fn invalid(message: &str) -> Failure {
 fn string<'a>(a: &'a Value, key: &str) -> Option<&'a str> {
     a.get(key).and_then(Value::as_str)
 }
-// The shared brief parser rejects luna with a textual error. Classify the
-// worker refusal from the brief itself, without depending on that wording.
-fn brief_has_luna_tier(path: &Path) -> bool {
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return false;
-    };
-    let mut in_settings = false;
-    let mut past_context = false;
-    let mut found = false;
-    let mut normalized = String::new();
-    for line in text.lines() {
-        let field = |name: &str| {
-            line.strip_prefix(name)
-                .is_some_and(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
-        };
-        if !in_settings && !past_context && field("GOAL") {
-            in_settings = true;
-        } else if in_settings && field("CONTEXT") {
-            in_settings = false;
-            past_context = true;
-        }
-        if in_settings && field("TIER") && line["TIER".len()..].trim() == "luna" {
-            found = true;
-            normalized.push_str("TIER terra");
-        } else {
-            normalized.push_str(line);
-        }
-        normalized.push('\n');
-    }
-    found && orch::parse_brief(&normalized).is_ok()
-}
 pub fn codex_run(b: &Bridge, a: &Value) -> Value {
     let cycle = a.get("cycle") == Some(&Value::Bool(true)) && string(a, "unit").is_some();
-    let root = if cycle {
+    let root = if string(a, "unit").is_some() {
         string(a, "project").and_then(|p| b.home().ok().and_then(|h| orch::store_for(h, p).ok()))
-    } else { None };
-    let before = root.as_ref().and_then(|r| summary::cycle_ready(r).ok()).unwrap_or_default();
-    let mut result = match run(b, a) {
+    } else {
+        None
+    };
+    let before = root
+        .as_ref()
+        .filter(|_| cycle)
+        .and_then(|r| summary::cycle_ready(r).ok())
+        .unwrap_or_default();
+    let outcome = match (&root, string(a, "unit")) {
+        (Some(root), Some(unit)) => unit_cycle::observed(root, unit, None, || run(b, a)),
+        _ => run(b, a),
+    };
+    let mut result = match outcome {
         Ok(v) => v,
         Err(e) => json!({"status":"bridge_error","error":e.to_json()}),
     };
     if cycle {
-        let ready = root.as_ref().and_then(|r| summary::cycle_ready(r).ok()).unwrap_or_default();
-        result["ready"] = json!(ready.into_iter().filter(|id| !before.contains(id)).collect::<Vec<_>>());
+        let ready = root
+            .as_ref()
+            .and_then(|r| summary::cycle_ready(r).ok())
+            .unwrap_or_default();
+        result["ready"] = json!(ready
+            .into_iter()
+            .filter(|id| !before.contains(id))
+            .collect::<Vec<_>>());
         result["core"] = summary::cycle_core(&result);
         result["handoff"] = json!(summary::cycle_handoff(&result));
     }
     result
 }
-pub(super) fn destination(root: &Path, path: &str) -> Res<PathBuf> {
-    let dest = Path::new(path);
-    if !dest.is_absolute() {
-        return Err(invalid("save_to must be absolute and inside store"));
-    }
-    let relative = dest
-        .strip_prefix(root)
-        .map_err(|_| invalid("save_to must be inside store"))?;
-    if relative.as_os_str().is_empty()
-        || relative
-            .components()
-            .any(|c| !matches!(c, Component::Normal(_)))
-    {
-        return Err(invalid("save_to must be inside store"));
-    }
-    std::fs::create_dir_all(root).map_err(|e| Failure::new("io", e.to_string()))?;
-    let canonical_root =
-        std::fs::canonicalize(root).map_err(|e| Failure::new("io", e.to_string()))?;
-    let mut parent = root.to_path_buf();
-    let components: Vec<_> = relative.components().collect();
-    for c in &components[..components.len() - 1] {
-        parent.push(c.as_os_str());
-        std::fs::create_dir_all(&parent).map_err(|e| Failure::new("io", e.to_string()))?;
-        if !std::fs::canonicalize(&parent)
-            .map_err(|e| Failure::new("io", e.to_string()))?
-            .starts_with(&canonical_root)
-        {
-            return Err(invalid("save_to must be inside store"));
-        }
-    }
-    if dest.is_symlink() {
-        return Err(invalid("save_to must be inside store"));
-    }
-    Ok(dest.to_path_buf())
-}
-/// Registers `unit` under `track` from the brief at `brief_file`, so the
-/// dispatcher's register-then-dispatch pair is one `codex_run` call.
-/// Returns false when the unit is already registered under that track.
-fn register(store: &Path, unit: &str, track: &str, brief_file: &str) -> Res<bool> {
-    if let Some(existing) = orch::read_units(store)?.iter().find(|u| u.id == unit) {
-        if existing.track != track {
-            return Err(invalid(&format!(
-                "unit {unit} is registered under track {}, not {track}",
-                existing.track
-            )));
-        }
-        return Ok(false);
-    }
-    let args: Vec<String> = ["unit", "add", unit, "--track", track, "--brief", brief_file]
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
-    let out = orch::run(store, &args, false, false);
-    if out.exit_code != 0 {
-        if brief_has_luna_tier(Path::new(brief_file)) {
-            codex::routing::check_floor(Some(codex::routing::Tier::Luna), "")?;
-        }
-        let text = if out.stderr.is_empty() {
-            out.stdout
-        } else {
-            out.stderr
-        };
-        return Err(Failure::new("orch_failed", text.trim().to_string()));
-    }
-    Ok(true)
-}
 
-fn ensure_review_requirements(root: &Path, unit: &str) -> Res<()> {
-    let policy = policy::load(root)?;
-    if policy.reviewer == ReviewerMode::Claude && !policy.pm_qa {
-        return Ok(());
-    }
-    let rows = orch::evidence(root, unit)?;
-    let Some(verify) = rows
-        .iter()
-        .rposition(|r| r.kind == "verify" && r.exit_code == 0)
-    else {
-        return Ok(());
-    };
-    let tree = &rows[verify].commit;
-    let mut required = Vec::new();
-    if matches!(policy.reviewer, ReviewerMode::Claude | ReviewerMode::Both) {
-        required.push("chronos:reviewer");
-    }
-    if matches!(policy.reviewer, ReviewerMode::AstraMax | ReviewerMode::Both) {
-        required.push("engine-astra:");
-    }
-    if policy.pm_qa {
-        required.push("chronos:pm-qa");
-    }
-    for reviewer in required {
-        if !rows[verify + 1..]
-            .iter()
-            .any(|r| r.kind == "require" && r.command == reviewer && r.commit == *tree)
-        {
-            orch::append_evidence(
-                root,
-                unit,
-                &orch::Evidence {
-                    kind: "require".into(),
-                    command: reviewer.into(),
-                    exit_code: 0,
-                    commit: tree.clone(),
-                    ts: base::now_iso(),
-                },
-            )?;
-        }
-    }
-    Ok(())
-}
 struct UnitGuard(Option<(PathBuf, String, String)>);
 fn resumable_cut(kind: &str) -> bool {
-    matches!(kind, "interrupted" | "timeout" | "token_cap" | "usage_limit" | "usageLimitExceeded" | "disk_space")
+    matches!(
+        kind,
+        "interrupted"
+            | "timeout"
+            | "token_cap"
+            | "usage_limit"
+            | "usageLimitExceeded"
+            | "disk_space"
+    )
 }
 impl Drop for UnitGuard {
     fn drop(&mut self) {
@@ -193,12 +80,21 @@ impl Drop for UnitGuard {
     }
 }
 pub(crate) fn crash_point(name: &str) {
-    if cfg!(debug_assertions) && std::env::var("AXIOM_TEST_CRASH_AT").ok().as_deref() == Some(name) {
+    if cfg!(debug_assertions) && std::env::var("AXIOM_TEST_CRASH_AT").ok().as_deref() == Some(name)
+    {
         std::process::abort();
     }
 }
 
 fn run(b: &Bridge, a: &Value) -> Res<Value> {
+    install_unit_services();
+    orch::supervise::preflight(&[
+        ("brief", string(a, "brief").unwrap_or_default()),
+        (
+            "developer_instructions",
+            string(a, "developer_instructions").unwrap_or_default(),
+        ),
+    ])?;
     let role = string(a, "role");
     let cycle = a.get("cycle") == Some(&Value::Bool(true));
     if cycle && string(a, "unit").is_none() {
@@ -359,10 +255,11 @@ fn run(b: &Bridge, a: &Value) -> Res<Value> {
                     .and_then(|bytes| serde_json::from_slice(&bytes).ok())
                     .unwrap_or_else(|| json!({}));
                 let verify_path = root.join("reports").join(format!("{u}.verify.txt"));
-                let (pack, pack_failure) = match resumed_review_pack(root, u, Path::new(cwd), verify, &verify_path) {
-                    Ok(pack) => (pack, None),
-                    Err(error) => (None, Some(error)),
-                };
+                let (pack, pack_failure) =
+                    match resumed_review_pack(root, u, Path::new(cwd), verify, &verify_path) {
+                        Ok(pack) => (pack, None),
+                        Err(error) => (None, Some(error)),
+                    };
                 let scope: Value =
                     std::fs::read(root.join("reports").join(format!("{u}.scope.json")))
                         .ok()
@@ -439,9 +336,7 @@ fn run(b: &Bridge, a: &Value) -> Res<Value> {
                     || policy::effective_models(b.home().ok(), root).map(|settings| settings.version),
                 )?;
                 orch::lifecycle::checkpoint_routing(root, u, &snapshot)?;
-                effort = snapshot
-                    .effort
-                    .map(|e| format!("{e:?}").to_lowercase());
+                effort = snapshot.effort.map(|e| format!("{e:?}").to_lowercase());
                 tier = value.tier;
                 brief = value.text;
                 routing_snapshot = Some(snapshot);
@@ -500,11 +395,11 @@ fn run(b: &Bridge, a: &Value) -> Res<Value> {
             web_search: a.get("web_search") == Some(&Value::Bool(true)),
         };
         let saved_worker = match (&store, unit) {
-            (Some(root), Some(u)) => orch::lifecycle::checkpoint_worker(root, u, &attempt_id, None)?,
+            (Some(root), Some(u)) => {
+                orch::lifecycle::checkpoint_worker(root, u, &attempt_id, None)?
+            }
             _ => None,
         };
-        // The unit's module lane: its workers build where the engine's VERIFY, TEST_MATRIX,
-        // ACCEPT and self-check of the module build, never in another module's target.
         let lane = match (&store, unit) {
             (Some(root), Some(u)) => orch::unit_lane(root, u, Path::new(cwd))?,
             _ => None,
@@ -513,25 +408,20 @@ fn run(b: &Bridge, a: &Value) -> Res<Value> {
         let lane_roots: Vec<PathBuf> = lane.iter().map(|l| l.dir.clone()).collect();
         if let (Some(root), Some(u)) = (&store, unit) {
             let matrix = orch::unit_brief(root, u)?;
-            if !matrix.test_matrix.is_empty() && !orch::lifecycle::validate_red(root, u, &attempt_id, Path::new(cwd))? {
-                let implement_brief = std::mem::take(&mut req.brief);
-                let implement_schema = req.output_schema.take();
-                req.brief = format!("TESTS-FIRST\nWrite only these matrix test files: {}. Use stubbed signatures so tests fail on assertions, not compile errors. Do not implement production code.\nCONTRACT\n{}\nTEST_MATRIX\n{}",
-                    matrix.test_matrix.iter().map(|r|r.file.as_str()).collect::<Vec<_>>().join(", "),
-                    matrix.contract.join("\n"),
-                    matrix.test_matrix.iter().map(|r|format!("{} | {} | {}::{} | {} | {}",r.id,r.kind,r.file,r.case,r.assertion,r.command)).collect::<Vec<_>>().join("\n"));
-                let red_worker = if lane.is_some() {
-                    server.run_with_scratch(&req, &lane_env, &lane_roots)?
+            unit_cycle::add_skills(&mut req, &matrix, role.unwrap_or_default(), false)?;
+            unit_cycle::request_preflight(&req)?;
+            unit_cycle::tests_first(root, u, &attempt_id, Path::new(cwd), &mut req, |req| {
+                if lane.is_some() {
+                    server.run_with_scratch(req, &lane_env, &lane_roots)
                 } else {
-                    server.run(&req)?
-                };
-                req.brief = implement_brief;
-                req.output_schema = implement_schema;
-                if red_worker["status"] != "completed" { return Err(Failure::new("red_invalid", "matrix tests-first worker did not complete")); }
-                orch::lifecycle::record_red(root, u, &attempt_id, Path::new(cwd))?;
-            }
+                    server.run(req)
+                }
+            })?;
+        } else {
+            unit_cycle::request_preflight(&req)?;
         }
-        let report = if let Some(report) = saved_worker {
+        let from_checkpoint = saved_worker.is_some();
+        let mut report = if let Some(report) = saved_worker {
             report
         } else if let Some(root) = &store {
             let path = if let Some(u) = unit {
@@ -561,7 +451,19 @@ fn run(b: &Bridge, a: &Value) -> Res<Value> {
                     roots.extend(lane_roots.iter().cloned());
                     env.extend(lane_env.iter().cloned());
                 }
-                server.run_with_store(&req, Some(root), Some(&env), &roots)
+                match unit {
+                    Some(u) => unit_cycle::implement(
+                        &server,
+                        &req,
+                        root,
+                        u,
+                        Path::new(cwd),
+                        None,
+                        &env,
+                        &roots,
+                    ),
+                    None => server.run_with_store(&req, Some(root), Some(&env), &roots),
+                }
             })();
             drop(lease);
             if unit.is_none() || result.is_err() {
@@ -580,6 +482,11 @@ fn run(b: &Bridge, a: &Value) -> Res<Value> {
         } else {
             server.run(&req)?
         };
+        if !from_checkpoint {
+            if let (Some(root), Some(unit)) = (&store, unit) {
+                report["usage"] = unit_cycle::worker_usage(root, unit, &attempt_id, &report)?;
+            }
+        }
         Ok((model, report))
     })();
     let (model, mut report) = match result {
@@ -597,20 +504,32 @@ fn run(b: &Bridge, a: &Value) -> Res<Value> {
             return Err(e);
         }
     };
-    if unit.is_some() && (resumable_cut(report["status"].as_str().unwrap_or(""))
-        || resumable_cut(report["error"]["kind"].as_str().unwrap_or("")))
+    if unit.is_some()
+        && (resumable_cut(report["status"].as_str().unwrap_or(""))
+            || resumable_cut(report["error"]["kind"].as_str().unwrap_or("")))
     {
         // Keep the existing interruption timing receipt for diagnostics. This is
         // not counting run evidence and never drives fix limits or unit state.
         if report["status"] == "interrupted" {
             if let (Some(root), Some(u), Some(started_ms), Some(ended_ms)) = (
-                &store, unit, report["run_started_ms"].as_i64(), report["run_ended_ms"].as_i64(),
+                &store,
+                unit,
+                report["run_started_ms"].as_i64(),
+                report["run_ended_ms"].as_i64(),
             ) {
-                if orch::receipts::read_runs(root).is_ok_and(|rows| !rows.iter().any(|r| r.unit == u && r.attempt == attempt_id)) {
-                    let _ = orch::receipts::record_run(root, &orch::receipts::RunRecord {
-                        unit: u.into(), attempt: attempt_id.clone(), started_ms, ended_ms,
-                        status: "interrupted".into(),
-                    });
+                if orch::receipts::read_runs(root)
+                    .is_ok_and(|rows| !rows.iter().any(|r| r.unit == u && r.attempt == attempt_id))
+                {
+                    let _ = orch::receipts::record_run(
+                        root,
+                        &orch::receipts::RunRecord {
+                            unit: u.into(),
+                            attempt: attempt_id.clone(),
+                            started_ms,
+                            ended_ms,
+                            status: "interrupted".into(),
+                        },
+                    );
                 }
             }
         }
@@ -618,9 +537,11 @@ fn run(b: &Bridge, a: &Value) -> Res<Value> {
             orch::lifecycle::suspend_claim(root, u, id)?;
             guard.0 = None;
         }
-        return Ok(json!({"status":"interrupted","error":report["error"],"unit":unit,
+        return Ok(
+            json!({"status":"interrupted","error":report["error"],"unit":unit,
             "attempt":attempt,"attempt_id":attempt_id,"model":model,"next":"wait",
-            "usage":report["usage"]}));
+            "usage":report["usage"]}),
+        );
     }
     if let (Some(root), Some(u)) = (&store, unit) {
         if !orch::lifecycle::validate_red(root, u, &attempt_id, Path::new(cwd))? {
@@ -673,12 +594,21 @@ fn run(b: &Bridge, a: &Value) -> Res<Value> {
             _ => None,
         };
         orch::store::with_lock(root, false, || {
-            let recorded = unit.is_some() && orch::events::read_events(root, 0)?.iter().any(|e|
-                e.kind == crate::engine::kinds::ROLE_SPEND && e.unit.as_deref() == unit
-                    && e.data["attempt_id"] == attempt_id && e.data["call"] == "codex_run");
+            let recorded = unit.is_some()
+                && orch::events::read_events(root, 0)?.iter().any(|e| {
+                    e.kind == crate::engine::kinds::ROLE_SPEND
+                        && e.unit.as_deref() == unit
+                        && e.data["attempt_id"] == attempt_id
+                        && e.data["call"] == "codex_run"
+                });
             if !recorded {
-                orch::events::append_event(root, crate::engine::kinds::ROLE_SPEND, None, unit,
-                    json!({"role":budget_role.name(),"model":model,"usd":usd,"input_tokens":input.unwrap_or(0),"output_tokens":output.unwrap_or(0),"call":"codex_run","attempt_id":attempt_id}))?;
+                orch::events::append_event(
+                    root,
+                    crate::engine::kinds::ROLE_SPEND,
+                    None,
+                    unit,
+                    json!({"role":budget_role.name(),"model":model,"usd":usd,"input_tokens":input,"output_tokens":output,"call":"codex_run","attempt_id":attempt_id}),
+                )?;
             }
             Ok(())
         })?;
@@ -689,31 +619,40 @@ fn run(b: &Bridge, a: &Value) -> Res<Value> {
             report["run_ended_ms"].as_i64(),
             report["status"].as_str(),
         ) {
-            if orch::receipts::read_runs(root).is_ok_and(|rows| !rows.iter().any(|row| row.unit == u && row.attempt == attempt_id)) {
-            let _ = orch::receipts::record_run(
-                root,
-                &orch::receipts::RunRecord {
-                    unit: u.to_owned(),
-                    attempt: attempt_id.clone(),
-                    started_ms,
-                    ended_ms,
-                    status: status.to_owned(),
-                },
-            );
+            if orch::receipts::read_runs(root).is_ok_and(|rows| {
+                !rows
+                    .iter()
+                    .any(|row| row.unit == u && row.attempt == attempt_id)
+            }) {
+                let _ = orch::receipts::record_run(
+                    root,
+                    &orch::receipts::RunRecord {
+                        unit: u.to_owned(),
+                        attempt: attempt_id.clone(),
+                        started_ms,
+                        ended_ms,
+                        status: status.to_owned(),
+                    },
+                );
             }
         }
-        let finished = match orch::lifecycle::finish_checkpointed(root, u, &attempt_id, Path::new(cwd), r, &model, &report) {
-            Ok(finished) => finished,
-            Err(e) if resumable_cut(&e.kind) => {
-                orch::lifecycle::suspend_claim(root, u, &attempt_id)?;
-                guard.0 = None;
-                return Ok(json!({"status":"interrupted", "error":e.to_json(), "unit":u,
+        let finished =
+            match unit_cycle::finish(root, u, &attempt_id, Path::new(cwd), r, &model, &report) {
+                Ok(finished) => finished,
+                Err(e) if resumable_cut(&e.kind) => {
+                    orch::lifecycle::suspend_claim(root, u, &attempt_id)?;
+                    guard.0 = None;
+                    return Ok(
+                        json!({"status":"interrupted", "error":e.to_json(), "unit":u,
                     "attempt":attempt, "attempt_id":attempt_id, "model":model, "next":"wait",
-                    "usage":report["usage"]}));
-            }
-            Err(e) => return Err(e),
-        };
-        if finished.verify_exit.is_some() { crash_point("after_verify"); }
+                    "usage":report["usage"]}),
+                    );
+                }
+                Err(e) => return Err(e),
+            };
+        if finished.verify_exit.is_some() {
+            crash_point("after_verify");
+        }
         let graph_sync = match graph::GraphStore::open(b.home()?) {
             Ok(store) => {
                 let options = graph::code::SyncOptions {

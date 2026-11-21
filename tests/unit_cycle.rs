@@ -1,13 +1,12 @@
 mod common;
-#[path = "../src/orch/lifecycle/core/completion_fixture.rs"]
-mod proof_fixture;
 
 use axiom::{
+    base,
     bridge::{call, Bridge, Config},
     goal, orch,
 };
 use serde_json::{json, Value};
-use std::{fs, path::PathBuf};
+use std::{fs, path::{Path, PathBuf}};
 
 struct Fixture {
     temp: tempfile::TempDir,
@@ -18,20 +17,22 @@ struct Fixture {
 
 impl Fixture {
     fn new(units: &[(&str, &str)], accept: &str) -> Self {
-        proof_fixture::compose();
+        axiom::cli::compose::compose();
         let temp = common::temp();
         let repo = temp.path().join("repo");
         let store = orch::store_for(temp.path(), "demo").unwrap();
         fs::create_dir_all(repo.join("src")).unwrap();
         fs::create_dir_all(store.join("inbox")).unwrap();
         fs::write(repo.join("src/mod.py"), "fixture").unwrap();
-        proof_fixture::init_repo(&repo);
-        proof_fixture::baseline(&repo);
+        git(&repo, &["init", "-q"]);
+        git(&repo, &["add", "-A"]);
+        git(&repo, &["-c", "user.name=Test", "-c", "user.email=test@example.com",
+            "commit", "-qm", "fixture"]);
         fs::write(store.join("modules.md"), format!("## m\nPURPOSE x\nPATHS src/mod.py\nDEPENDS none\nCONTRACT x\nACCEPT test `{accept}`\n")).unwrap();
         let mut rows = String::from("id\ttrack\tstate\tbranch\tpr\tsha\tbrief\n");
         for (id, verify) in units {
             let brief = store.join(format!("{id}.brief"));
-            let verify = proof_fixture::verify_with_quality(&store, id, verify);
+            let verify = verify_with_quality(&store, id, verify);
             fs::write(
                 &brief,
                 format!("GOAL build\nRISK trivial\nSCOPE src/mod.py\nVERIFY {verify}\n"),
@@ -52,14 +53,73 @@ impl Fixture {
             bridge,
         }
     }
-    fn cycle(&self, unit: &str) -> Value {
-        call(
-            &self.bridge,
-            "codex_run",
-            &json!({"project":"demo","unit":unit,"role":"terra","cwd":self.repo,"cycle":true}),
-        )["structuredContent"]
-            .clone()
+    fn dispatch(&self, args: Value) -> Value {
+        call(&self.bridge, "codex_run", &args)
     }
+
+    fn cycle(&self, unit: &str) -> Value {
+        self.dispatch(json!({"project":"demo","unit":unit,"role":"terra","cwd":self.repo,"cycle":true}))["structuredContent"].clone()
+    }
+}
+
+fn git(repo: &Path, args: &[&str]) -> String {
+    let out = base::proc::cmd("git").args(args).current_dir(repo).output().unwrap();
+    assert!(out.status.success(), "{args:?}: {out:?}");
+    String::from_utf8(out.stdout).unwrap().trim().to_owned()
+}
+
+fn verify_with_quality(store: &Path, unit: &str, command: &str) -> String {
+    let exe = std::env::current_exe().unwrap();
+    let request = store.join(format!("{unit}.quality-fixture"));
+    fs::write(&request, unit).unwrap();
+    let request = request.to_str().unwrap();
+    let exe = exe.to_str().unwrap();
+    let (assign, exe, sink) = if cfg!(windows) {
+        assert!(!request.contains(['"', '%']) && !exe.contains(['"', '%']));
+        (format!("set \"AXIOM_TEST_PROOF_REQUEST={request}\" &&"), format!("\"{exe}\""), "NUL")
+    } else {
+        let quote = |path: &str| format!("'{}'", path.replace('\'', "'\"'\"'"));
+        (format!("AXIOM_TEST_PROOF_REQUEST={}", quote(request)), quote(exe), "/dev/null")
+    };
+    format!("{command} && {assign} {exe} --exact seed_verify_quality --quiet > {sink}")
+}
+
+#[test]
+fn seed_verify_quality() {
+    let Some(request) = std::env::var_os("AXIOM_TEST_PROOF_REQUEST").map(PathBuf::from) else {
+        return;
+    };
+    let store = request.parent().unwrap();
+    let unit = fs::read_to_string(&request).unwrap();
+    let repo = std::env::current_dir().unwrap();
+    let brief = orch::unit_brief(store, &unit).unwrap();
+    let tree = orch::snapshot(&repo, &brief.scope);
+    assert!(!tree.is_empty());
+    let revision = git(&repo, &["rev-parse", "HEAD"]);
+    fixture_receipt(store, &unit, &revision, &tree);
+}
+
+fn proof_for_verify(store: &Path, unit: &str, revision: &str) {
+    let check = orch::evidence(store, unit).unwrap().into_iter()
+        .rfind(|row| row.kind == "verify").unwrap();
+    assert_eq!(check.exit_code, 0);
+    assert!(!check.commit.is_empty());
+    fixture_receipt(store, unit, revision, &check.commit);
+    orch::proof::gate(store, unit).unwrap();
+}
+
+fn fixture_receipt(store: &Path, unit: &str, revision: &str, tree: &str) {
+    let attempt = orch::current_attempt(store, unit).unwrap().unwrap_or_else(|| "1".into());
+    orch::proof::record(store, unit, &json!({
+        "v":1,"unit":unit,"attempt_id":attempt,"tree":tree,
+        "e01_revision":{"status":"PASS","commit":revision},
+        "e02_repro":{"status":"NOT_RUN"},
+        "e03_run":[{"kind":"types","command":"fixture types","status":"PASS","exit":0},
+                   {"kind":"lint","command":"axiom lint --code","status":"PASS","exit":0},
+                   {"kind":"matrix","command":"echo ok","status":"PASS","exit":0}],
+        "e04_proof":{"status":"PASS","kind":"log","artifact":format!("reports/{unit}.verify.txt")},
+        "e05_limits":{"status":"PASS","not_run":[]}
+    })).unwrap();
 }
 
 #[test]
@@ -91,11 +151,7 @@ fn cycle_requires_unit_and_schema() {
 fn success_and_plain_share_bounded_shape() {
     for cycle in [false, true] {
         let f = Fixture::new(&[("one", "echo ok")], "echo accepted");
-        let response = call(
-            &f.bridge,
-            "codex_run",
-            &json!({"project":"demo","unit":"one","role":"terra","cwd":f.repo,"cycle":cycle}),
-        );
+        let response = f.dispatch(json!({"project":"demo","unit":"one","role":"terra","cwd":f.repo,"cycle":cycle}));
         assert!(serde_json::to_vec(&response).unwrap().len() <= orch::summary::MAX_REPLY_BYTES);
         let r = &response["structuredContent"];
         assert_eq!(r["state"], "built", "{r}");
@@ -180,6 +236,8 @@ fn pending_resume_and_module_review() {
 #[test]
 fn lifecycle_resume_claim_and_changed_tree() {
     let f = Fixture::new(&[("one", "echo ok")], "echo ok");
+    let map = f.store.join("modules.md");
+    fs::write(&map, fs::read_to_string(&map).unwrap().replace("PATHS src/mod.py", "PATHS src/")).unwrap();
     fs::write(
         f.store.join("one.brief"),
         "GOAL build\nRISK trivial\nSCOPE src/\nVERIFY echo ok\n",
@@ -290,10 +348,10 @@ fn accept_lists_other_review_units_when_trigger_review_is_carried() {
         &json!({"status":"completed"}),
     )
     .unwrap();
-    let revision = proof_fixture::git_head(&f.repo);
-    proof_fixture::proof_for_verify(&f.store, "two", &revision);
+    let revision = git(&f.repo, &["rev-parse", "HEAD"]);
+    proof_for_verify(&f.store, "two", &revision);
     assert_eq!(orch::record_verify(&f.store, "one", &f.repo).unwrap().exit_code, 0);
-    proof_fixture::proof_for_verify(&f.store, "one", &revision);
+    proof_for_verify(&f.store, "one", &revision);
     let evidence = orch::evidence(&f.store, "one").unwrap();
     assert_eq!(evidence.last().and_then(orch::evidence::carried_by), Some(vec!["two".into()]));
     let r = f.cycle("one");
@@ -333,7 +391,7 @@ fn resume_rebuilds_pack_older_than_verify() {
 #[test]
 fn accept_error_keeps_next_from_recorded_evidence() {
     let f = Fixture::new(&[("one", "echo ok"), ("two", "echo ok")], "echo ok");
-    let revision = proof_fixture::git_head(&f.repo);
+    let revision = git(&f.repo, &["rev-parse", "HEAD"]);
     for unit in ["one", "two"] {
         fs::write(f.store.join(format!("{unit}.brief")),
             "GOAL build\nRISK trivial\nSCOPE src/mod.py\nVERIFY echo ok\n").unwrap();
@@ -352,7 +410,7 @@ fn accept_error_keeps_next_from_recorded_evidence() {
             &json!({"status":"completed"}),
         )
         .unwrap();
-        proof_fixture::proof_for_verify(&f.store, unit, &revision);
+        proof_for_verify(&f.store, unit, &revision);
     }
     let script = f.temp.path().join("accept.py");
     let second = f.store.join("reports/two.evidence.tsv");
@@ -449,13 +507,19 @@ fn cycle_preserves_pre_turn_gates() {
 #[test]
 fn cycle_fix_limit_and_goal_hold() {
     let f = Fixture::new(&[("one", "exit 1")], "echo ok");
-    assert_eq!(f.cycle("one")["next"], "fix");
-    assert_eq!(f.cycle("one")["next"], "fix");
+    let path = f.store.join("one.brief");
+    let brief = fs::read_to_string(&path).unwrap();
+    for _ in 0..2 {
+        let result = f.cycle("one");
+        assert_eq!(result["next"], "fix", "{result}");
+        fs::write(&path, common::brief_with_current_receipts(&f.store, brief.clone())).unwrap();
+    }
     assert_eq!(f.cycle("one")["error"]["kind"], "fix_limit");
     let f = Fixture::new(&[("one", "echo ok")], "echo ok");
     orch::record_stage(&f.store, "astra", "gpt-6-astra", true).unwrap();
     fs::create_dir_all(f.store.join("astra")).unwrap();
-    for name in ["plan.json", "review.json", "ruling.md", "plan-final.md"] {
+    fs::write(f.store.join("astra/plan.json"), r#"{"changes":[]}"#).unwrap();
+    for name in ["review.json", "ruling.md", "plan-final.md"] {
         fs::write(f.store.join("astra").join(name), "ok").unwrap();
     }
     let mut g = goal::open(

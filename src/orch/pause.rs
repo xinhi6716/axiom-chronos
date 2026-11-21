@@ -1,11 +1,9 @@
-use crate::base::{Failure, Res};
+use crate::base::Res;
 use serde_json::Value;
 use std::path::Path;
 pub fn pause(store: &Path) -> Res<Value> {
-    let _ = store;
-    Err(Failure::new("not_implemented", "not_implemented: pause"))
+    super::supervise::set_hold(store, true)
 }
 pub fn resume(store: &Path) -> Res<Value> {
-    let _ = store;
-    Err(Failure::new("not_implemented", "not_implemented: resume"))
+    super::supervise::set_hold(store, false)
 }

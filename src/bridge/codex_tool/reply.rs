@@ -1,13 +1,12 @@
-use super::{crash_point, ensure_review_requirements, Bridge};
+use super::{crash_point, unit_cycle, Bridge};
 use crate::{
-    base::{Failure, Res},
+    base::{self, Failure, Res},
     engine::policy::{self, ReviewerMode},
     goal, orch,
     orch::ReviewPackError,
     orch::summary::{self, Next, Outcome, ReviewItem},
     review::roles as review_roles,
 };
-use super::super::tools;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
@@ -31,6 +30,49 @@ pub(super) fn resumed_review_pack(
     orch::hooks::reviewer_start(store, &orch::hooks::UnitId::new(unit), repo).map(|pack| Some(pack.path))
 }
 
+fn ensure_review_requirements(root: &Path, unit: &str) -> Res<()> {
+    let policy = policy::load(root)?;
+    if policy.reviewer == ReviewerMode::Claude && !policy.pm_qa {
+        return Ok(());
+    }
+    let rows = orch::evidence(root, unit)?;
+    let Some(verify) = rows
+        .iter()
+        .rposition(|r| r.kind == "verify" && r.exit_code == 0)
+    else {
+        return Ok(());
+    };
+    let tree = &rows[verify].commit;
+    let mut required = Vec::new();
+    if matches!(policy.reviewer, ReviewerMode::Claude | ReviewerMode::Both) {
+        required.push("chronos:reviewer");
+    }
+    if matches!(policy.reviewer, ReviewerMode::AstraMax | ReviewerMode::Both) {
+        required.push("engine-astra:");
+    }
+    if policy.pm_qa {
+        required.push("chronos:pm-qa");
+    }
+    for reviewer in required {
+        if !rows[verify + 1..]
+            .iter()
+            .any(|r| r.kind == "require" && r.command == reviewer && r.commit == *tree)
+        {
+            orch::append_evidence(
+                root,
+                unit,
+                &orch::Evidence {
+                    kind: "require".into(),
+                    command: reviewer.into(),
+                    exit_code: 0,
+                    commit: tree.clone(),
+                    ts: base::now_iso(),
+                },
+            )?;
+        }
+    }
+    Ok(())
+}
 #[allow(clippy::too_many_arguments)]
 pub(super) fn unit_reply(
     b: &Bridge,
@@ -56,10 +98,12 @@ pub(super) fn unit_reply(
     let built = finished.state == "built" || reused;
     if !reused && built && finished.verify_exit == Some(0) && review_block.is_none() {
         if !orch::unit_brief(root, unit)?.test_matrix.is_empty() {
-            let id = attempt_id.as_str().map(str::to_owned)
+            let id = attempt_id
+                .as_str()
+                .map(str::to_owned)
                 .or(orch::current_attempt(root, unit)?)
                 .ok_or_else(|| Failure::new("red_invalid", "matrix row has no attempt"))?;
-            match crate::engine::self_check::finish_matrix(root, unit, repo, &id) {
+            match unit_cycle::final_matrix(root, unit, repo, &id) {
                 Ok(()) => {
                     let pack = orch::pack_path(root, unit);
                     if pack.is_file() {
@@ -72,8 +116,7 @@ pub(super) fn unit_reply(
             }
         }
     }
-    if !reused
-        && built
+    if built
         && finished.verify_exit == Some(0)
         && review_block.is_none()
         && !matches!(
@@ -85,16 +128,27 @@ pub(super) fn unit_reply(
             Some(id) => id.to_owned(),
             None => orch::current_attempt(root, unit)?.unwrap_or_default(),
         };
-        let check = crate::engine::self_check::run_settled(
-            b.codex()?.as_ref(),
-            b.home().ok(),
-            root,
-            unit,
-            &id,
-            repo,
-        )?;
-        if check.status != "pass" {
-            return Err(crate::engine::self_check::block(root, unit, &id, &check.tree)?);
+        if reused {
+            unit_cycle::require_selfcheck(root, unit, &id)?;
+        } else {
+            let check = crate::engine::self_check::run_settled(
+                b.codex()?.as_ref(),
+                b.home().ok(),
+                root,
+                unit,
+                &id,
+                repo,
+            )
+            .map_err(|e| {
+                if e.kind != "sandbox_unavailable" {
+                    return e;
+                }
+                unit_cycle::protected_unavailable(root, unit, &id, "selfcheck", &e.message)
+                    .unwrap_or_else(|e| e)
+            })?;
+            if check.status != "pass" {
+                return Err(crate::engine::self_check::block(root, unit, &id, &check.tree)?);
+            }
         }
     }
     if built && finished.verify_exit.is_some() && review_block.is_none() {
@@ -342,7 +396,6 @@ pub(super) fn unit_reply(
             result[key] = value.clone();
         }
         result["review"] = json!(review_reply);
-
     }
     if let Some(error) = review_block {
         result["error"] = error.to_json();
@@ -352,7 +405,7 @@ pub(super) fn unit_reply(
     // otherwise force the shared reply limiter to trim both samples equally.
     let ignored_len = result["scope_ignored"].as_array().map_or(0, Vec::len);
     while ignored_len > 0
-        && tools::bound_reply(result.clone())["scope_ignored"]
+        && crate::bridge::tools::bound_reply(result.clone())["scope_ignored"]
             .as_array()
             .map_or(0, Vec::len)
             < ignored_len
