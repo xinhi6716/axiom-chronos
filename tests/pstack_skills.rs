@@ -791,8 +791,12 @@ fn skill_and_select_are_the_only_paths_to_non_help_skills() {
         [
             "src/cli/compose.rs: help: crate::engine::pstack::help_command,",
             "src/cli/compose.rs: sharpen: crate::engine::pstack::sharpen_command,",
+            "src/hook/contract.rs: for selected in pstack::select(&attrs) {",
+            "src/hook/contract.rs: let attrs = pstack::UnitAttrs {",
+            "src/hook/contract.rs: let role_text = pstack::role(role).map_err(|e| e.message)?;",
+            "src/hook/contract.rs: let skill = pstack::skill(\"poteto-mode\").map_err(|e| e.message)?;",
         ],
-        "only help and sharpen reach Pstack skills from the CLI"
+        "the CLI exposes help and sharpen; hook contracts load selected skills and roles"
     );
 }
 
