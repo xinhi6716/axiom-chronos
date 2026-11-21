@@ -106,6 +106,7 @@ tests = [
   { fn = "tests/core_packet.rs::packet_cross_checks_latest_evidence", first = "beta1-red" },
   { fn = "tests/core_packet.rs::mapped_module_without_accept_keeps_dependents_waiting", first = "605ba544" },
   { fn = "tests/core_packet.rs::packet_rechecks_durable_review_when_unit_write_was_interrupted", first = "4b54a50b" },
+  { fn = "tests/core_packet.rs::cli_packet_rechecks_verified_evidence_in_the_wish_checkout", first = "3302b4c6" },
 ]
 
 [[entry]]

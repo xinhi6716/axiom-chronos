@@ -333,28 +333,17 @@ fn packet_cross_checks_latest_evidence() {
 
 #[test]
 fn mapped_module_without_accept_keeps_dependents_waiting() {
-    let (_home, store) = fixture("finish client");
-    fs::write(
-        store.join("modules.md"),
-        "## api\nPURPOSE api\nPATHS api/\nDEPENDS none\nCONTRACT api\nACCEPT test `check`\n\n## client\nPURPOSE client\nPATHS ui/\nDEPENDS api\nCONTRACT ui\nACCEPT test `check`\n",
-    )
-    .unwrap();
-    fs::write(
-        store.join("units.tsv"),
-        "id\ttrack\tstate\tbranch\tpr\tsha\tbrief\na\tapi\tverified\t\t\t\t\nc\tclient\tpending\t\t\t\t\n",
-    )
-    .unwrap();
-    fs::create_dir(store.join("reports")).unwrap();
+    let (_home, store, tree) = inherited_review_fixture("finish client", "verified");
     let evidence = store.join("reports/a.evidence.tsv");
-    let checks = "kind\tcommand\texit_code\tcommit\tts\nrun\tclaude-sonnet\t0\ttree:a\t1\nverify\tcheck\t0\ttree:a\t2\n";
-    let review = "review\tgpt-review\t0\ttree:a\t4\n";
+    let checks = format!("kind\tcommand\texit_code\tcommit\tts\nrun\tclaude-sonnet\t0\t{tree}\t1\nverify\tcheck\t0\t{tree}\t2\n");
+    let review = format!("review\tgpt-review\t0\t{tree}\t4\n");
     fs::write(&evidence, format!("{checks}{review}")).unwrap();
     let pending = orch::packet::packet(&store).unwrap();
     assert!(
         pending.contains("- client [waiting api]") && !pending.contains("- api [verified]"),
         "mapped module without ACCEPT keeps dependent work waiting\n{pending}"
     );
-    fs::write(&evidence, format!("{checks}accept\tcheck\t0\ttree:a\t3\n{review}")).unwrap();
+    fs::write(&evidence, format!("{checks}accept\tcheck\t0\t{tree}\t3\n{review}")).unwrap();
     let ready = orch::packet::packet(&store).unwrap();
     assert!(
         ready.contains("- api [verified]") && !ready.contains("- client [waiting api]"),
@@ -385,8 +374,8 @@ fn decision_text(store: &Path, repo: &Path) -> String {
     text
 }
 
-fn inherited_review_fixture() -> (tempfile::TempDir, PathBuf, String) {
-    let (home, store) = fixture("finish the remaining work");
+fn inherited_review_fixture(wish: &str, state: &str) -> (tempfile::TempDir, PathBuf, String) {
+    let (home, store) = fixture(wish);
     let repo = home.path().join("demo");
     let git = |args: &[&str]| {
         let out = axiom::base::proc::cmd("git").current_dir(&repo).args(args).output().unwrap();
@@ -401,7 +390,7 @@ fn inherited_review_fixture() -> (tempfile::TempDir, PathBuf, String) {
     fs::create_dir(store.join("briefs")).unwrap();
     let brief = store.join("briefs/a.md");
     fs::write(&brief, "GOAL fix api\nSCOPE api/\nVERIFY check\n").unwrap();
-    fs::write(store.join("units.tsv"), format!("id\ttrack\tstate\tbranch\tpr\tsha\tbrief\na\tapi\tbuilt\t\t\t\t{}\nc\tclient\tpending\t\t\t\t\n", brief.display())).unwrap();
+    fs::write(store.join("units.tsv"), format!("id\ttrack\tstate\tbranch\tpr\tsha\tbrief\na\tapi\t{state}\t\t\t\t{}\nc\tclient\tpending\t\t\t\t\n", brief.display())).unwrap();
     assert_eq!(orch::unit_brief(&store, "a").unwrap().scope, ["api/"]);
     let tree = orch::snapshot(&repo, &["api/".into()]);
     assert!(!tree.is_empty());
@@ -411,7 +400,7 @@ fn inherited_review_fixture() -> (tempfile::TempDir, PathBuf, String) {
 
 #[test]
 fn packet_rechecks_durable_review_when_unit_write_was_interrupted() {
-    let (home, store, tree) = inherited_review_fixture();
+    let (home, store, tree) = inherited_review_fixture("finish the remaining work", "built");
     let repo = home.path().join("demo");
     fs::write(store.join("reports/a.evidence.tsv"), format!("kind\tcommand\texit_code\tcommit\tts\nrun\tclaude-sonnet\t0\t{tree}\t1\nverify\tcheck\t0\t{tree}\t2\naccept\tcheck\t0\t{tree}\t3\nreview\tgpt-review\t0\t{tree}\t4\n")).unwrap();
     let recovered = decision_text(&store, &repo);
@@ -426,10 +415,7 @@ fn packet_rechecks_durable_review_when_unit_write_was_interrupted() {
 
 #[test]
 fn cli_packet_rechecks_verified_evidence_in_the_wish_checkout() {
-    let (home, store, tree) = inherited_review_fixture();
-    let units = store.join("units.tsv");
-    let verified = fs::read_to_string(&units).unwrap().replace("\tapi\tbuilt\t", "\tapi\tverified\t");
-    fs::write(units, verified).unwrap();
+    let (home, store, tree) = inherited_review_fixture("finish the remaining work", "verified");
     fs::write(store.join("reports/a.evidence.tsv"), format!("kind\tcommand\texit_code\tcommit\tts\nrun\tclaude-sonnet\t0\t{tree}\t1\nverify\tcheck\t0\t{tree}\t2\naccept\tcheck\t0\t{tree}\t3\nreview\tgpt-review\t0\t{tree}\t4\n")).unwrap();
     let current = cli_packet(home.path(), &store);
     assert!(current.contains("- api [verified]") && !current.contains("- client [waiting api]"));

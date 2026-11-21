@@ -256,6 +256,7 @@ fn build(
         true
     };
     let (goal_path, goal) = wish_record(store)?;
+    let repo = repo.or_else(|| goal.cwd.as_deref().map(Path::new));
     let state = status(store, &goal)?;
     let pending = optional(&store.join("adjudication.pending"))?.unwrap_or_default();
     let ticket = pending_ticket(store)?;
@@ -365,7 +366,7 @@ fn build(
             }
             if unit.state == "verified"
                 && (extras.stale_units.contains(&unit.id)
-                    || repo.is_some_and(|repo| !matches_checkout(repo, unit, &rows)))
+                    || repo.is_none_or(|repo| !matches_checkout(repo, unit, &rows)))
             {
                 unit.state = "reverted".into();
             }
