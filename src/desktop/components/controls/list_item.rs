@@ -3,6 +3,7 @@ use super::button::{hover_container, interaction_style, Interaction};
 use crate::desktop::components::tokens::{button_colors, radius, ButtonVariant, Radius, Tokens};
 use crate::desktop::motion::{self, Driver};
 use gpui_kit::component::button::{Button as KitButton, ButtonCustomVariant, ButtonVariants as _};
+use gpui_kit::component::list::ListItem as KitListItem;
 use gpui_kit::component::{Disableable as _, FocusableExt as _};
 use gpui_kit::{
     AnyElement, App, ClickEvent, ElementId, FocusHandle, InteractiveElement, IntoElement,
@@ -62,6 +63,10 @@ pub struct ListItem {
     on_click: Option<Handler>,
 }
 impl ListItem {
+    pub fn bare(id: impl Into<ElementId>) -> KitListItem {
+        KitListItem::new(id).w_full().px_0().py_0()
+    }
+
     pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>, tokens: &Tokens) -> Self {
         Self {
             id: id.into(),

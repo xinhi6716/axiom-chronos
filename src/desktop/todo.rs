@@ -1,6 +1,5 @@
 use super::run_view::run_icon;
-use crate::desktop::components::{Button, ButtonVariant};
-use gpui_kit::component::{list::ListItem, v_virtual_list};
+use crate::desktop::components::{Button, ButtonVariant, ListItem, VirtualList, VirtualListHandle};
 
 use super::i18n::{tr, Table};
 use super::model::{panel_state, AppState, GoalItem, MenuAction, MenuTarget, Module, Phase, Run, RunStatus, Selection, Unit, UnitState};
@@ -16,10 +15,8 @@ gpui_kit::actions!(chronos_checklist, [OpenChecklistMenu]);
 /// The checklist binds its own context-menu keys, so it names no other view's action.
 const CHECKLIST_CONTEXT: &str = "ChecklistList";
 
-use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{
     h_flex, v_flex, ElementExt as _, IconName, Selectable as _, Sizable as _,
-    VirtualListScrollHandle,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -722,11 +719,10 @@ fn fraction(tally: Tally) -> String {
 pub struct Todo {
     state: Entity<AppState>,
     focus: FocusHandle,
-    scroll: VirtualListScrollHandle,
+    scroll: VirtualListHandle,
     filter: Filter,
     expansion: Expansion,
     rows: Rc<Vec<Row>>,
-    sizes: Rc<Vec<Size<Pixels>>>,
     tally: Tally,
     goals_done: usize,
     goals_total: usize,

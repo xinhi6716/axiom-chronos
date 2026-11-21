@@ -125,12 +125,9 @@ impl Todo {
         let meta_right = RIGHT_PAD - f32::from(theme::space(d, Step::Xs));
         let arrival_offset = -ROW_DRIFT * (1.0 - arrival);
         let item =
-                ListItem::new(key.id())
+                ListItem::bare(key.id())
                     .selected(row.selected)
-                    .w_full()
                     .h(px(height))
-                    .px_0()
-                    .py_0()
                     .rounded(theme::RADIUS)
                     .shadow({ let mut shadows = theme::selection_glow(&t, glow); if ring { shadows.extend(theme::focus_ring(&t)); } shadows })
                     .accessibility_label(format!("{}: {}", row.title, tr(cx, T, row.progress.label())))
@@ -335,6 +332,7 @@ impl Todo {
         let painted = self.painted_scroll.clone();
         let handle = self.scroll.clone();
         let show_jump = !self.follow && self.target_visible(self.scroll_pos()) == Some(false);
+        self.row_bounds.borrow_mut().clear();
         div()
             .id("todo-list")
             .relative()
@@ -346,14 +344,12 @@ impl Todo {
             .on_key_down(cx.listener(Self::on_key))
             .on_action(cx.listener(Self::open_cursor_menu))
             .child(
-                v_virtual_list(cx.entity(), "todo-rows", self.sizes.clone(), |this, range, window, cx| {
-                    this.row_bounds.borrow_mut().clear();
-                    range.map(|index| this.render_row(index, window, cx)).collect::<Vec<_>>()
-                })
-                .track_scroll(&self.scroll)
-                .py(theme::space(d, Step::Xs)),
+                div().size_full().py(theme::space(d, Step::Xs)).child(
+                    VirtualList::for_entity("todo-rows", self.scroll.clone(), &t, cx.entity(), |this, index, window, cx| {
+                        this.render_row(index, window, cx)
+                    }).bare(),
+                ),
             )
-            .vertical_scrollbar(&self.scroll)
             .when(show_jump, |this| {
                 this.child(
                     h_flex().absolute().left_0().right_0().bottom(px(JUMP_BOTTOM)).justify_center().child(
@@ -363,7 +359,7 @@ impl Todo {
             })
             .on_prepaint(move |bounds, window, _| {
                 list_bounds.set(bounds);
-                painted.set(-f32::from(handle.offset().y));
+                painted.set(handle.offset());
                 let size = (f32::from(bounds.size.width), f32::from(bounds.size.height));
                 if viewport.get() != size {
                     viewport.set(size);

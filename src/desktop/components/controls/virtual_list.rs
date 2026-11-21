@@ -1,9 +1,10 @@
 //! Virtualized rows with uniform or variable heights.
 use super::toolbar::Toolbar;
 use crate::desktop::components::tokens::{space, Density, Step, Tokens};
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::{
-    div, list, px, AnyElement, App, Context, Div, ElementId, Entity, IntoElement, ListAlignment,
-    ListOffset, ListState, ParentElement, Pixels, RenderOnce, Styled, Window,
+    div, list, px, AnyElement, App, Context, Div, ElementId, Entity, InteractiveElement, IntoElement, ListAlignment,
+    ListOffset, ListSizingBehavior, ListState, ParentElement, Pixels, RenderOnce, Styled, Window,
 };
 use std::{ops::Range, rc::Rc};
 
@@ -141,6 +142,7 @@ pub struct VirtualList {
     tokens: Tokens,
     render: Box<RenderRow>,
     estimate_range: bool,
+    bare: bool,
     row_width: Option<Pixels>,
 }
 impl VirtualList {
@@ -161,6 +163,7 @@ impl VirtualList {
                 entity.update(cx, |view, cx| render(view, index, window, cx).into_any_element())
             }),
             estimate_range: false,
+            bare: false,
             row_width: None,
         }
     }
@@ -177,11 +180,16 @@ impl VirtualList {
             tokens: *tokens,
             render: Box::new(move |i, _, _| render(i).into_any_element()),
             estimate_range: true,
+            bare: false,
             row_width: None,
         }
     }
     pub fn row_width(mut self, width: Pixels) -> Self {
         self.row_width = Some(width);
+        self
+    }
+    pub fn bare(mut self) -> Self {
+        self.bare = true;
         self
     }
 }
@@ -220,16 +228,23 @@ impl RenderOnce for VirtualList {
         let render = self.render;
         let heights = self.handle.heights.clone();
         let row_width = self.row_width;
-        let rows = list(self.handle.state, move |i, window, cx| {
+        let state = self.handle.state;
+        let rows = list(state.clone(), move |i, window, cx| {
             build_row(|index| render(index, window, cx), &heights, &range, i, row_width)
                 .into_any_element()
         })
         .size_full();
+        if self.bare {
+            return div().id(self.id).relative().size_full()
+                .child(rows.with_sizing_behavior(ListSizingBehavior::Auto))
+                .vertical_scrollbar(&state)
+                .into_any_element();
+        }
         let toolbar = Toolbar::new(self.id, &self.tokens).child(rows);
         if self.estimate_range {
-            toolbar
+            toolbar.into_any_element()
         } else {
-            toolbar.fill_parent()
+            toolbar.fill_parent().into_any_element()
         }
     }
 }

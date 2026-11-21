@@ -397,10 +397,14 @@ fn inspect(
                         .filter(|e| {
                             e.path().contains(&panel_id) && e.path().len() > panel.path().len()
                         })
-                        .map(|e| e.bounds())
                         .collect();
-                    if let Err(e) = check_panel(panel.bounds(), &children) {
-                        failures.push(format!("panel {id}: {e}"));
+                    let child_bounds: Vec<_> = children.iter().map(|child| child.bounds()).collect();
+                    if let Err(e) = check_panel(panel.bounds(), &child_bounds) {
+                        let outside: Vec<_> = children.iter()
+                            .filter(|child| !contains(panel.bounds(), child.bounds()))
+                            .map(|child| (child.path().last(), child.bounds()))
+                            .collect();
+                        failures.push(format!("panel {id}: {e}; bounds {:?}; outside {outside:?}", panel.bounds()));
                     }
                 }
             }

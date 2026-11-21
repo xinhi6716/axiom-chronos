@@ -13,11 +13,10 @@ impl Todo {
         let mut this = Self {
             state,
             focus: cx.focus_handle().tab_stop(true),
-            scroll: VirtualListScrollHandle::new(),
+            scroll: VirtualListHandle::uniform(0, 0.),
             filter: Filter::from_key(settings::view_memory(cx, "checklist").filter.as_deref()),
             expansion: Expansion::default(),
             rows: Rc::default(),
-            sizes: Rc::default(),
             tally: Tally::default(),
             goals_done: 0,
             goals_total: 0,
@@ -48,13 +47,13 @@ impl Todo {
     }
 
     pub(super) fn scroll_pos(&self) -> f32 {
-        -f32::from(self.scroll.offset().y)
+        self.scroll.offset()
     }
 
     fn set_scroll(&self, position: f32) {
         let position = position.max(0.0);
-        self.scroll.set_offset(point(Pixels::ZERO, px(-position)));
-        self.painted_scroll.set(position.max(0.0));
+        self.scroll.set_offset(position);
+        self.painted_scroll.set(self.scroll.offset());
     }
 
     pub(super) fn target_visible(&self, scroll: f32) -> Option<bool> {
@@ -118,7 +117,7 @@ impl Todo {
         let state = self.state.read(cx);
         let Some(run) = state.run() else {
             self.rows = Rc::default();
-            self.sizes = Rc::default();
+            self.scroll = VirtualListHandle::uniform(0, 0.);
             self.tally = Tally::default();
             self.goals_total = 0;
             self.goals_done = 0;
@@ -173,7 +172,7 @@ impl Todo {
                 self.cursor = rows.get(was.min(rows.len().saturating_sub(1))).map(|r| r.key);
             }
         }
-        self.sizes = Rc::new(rows.iter().map(|r| size(Pixels::ZERO, px(r.height()))).collect());
+        self.scroll = VirtualListHandle::variable(rows.iter().map(Row::height).collect());
         self.rows = Rc::new(rows);
 
         if viewport > 0.0 {
