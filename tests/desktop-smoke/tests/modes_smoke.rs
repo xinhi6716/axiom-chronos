@@ -64,6 +64,12 @@ fn routine_fixture(denied: bool) -> RoutineFixture {
     let clock = Arc::new(FakeClock::new(0));
     let approval = if denied { FakeApproval::denying() } else { FakeApproval::approving() };
     routines::runner::tick(&store, &*clock, &[], &FailedLaunch, &approval).unwrap();
+    let log = store.state().unwrap().log;
+    assert!(matches!(log.as_slice(), [record] if match &record.outcome {
+        routines::store::Outcome::Denied => denied,
+        routines::store::Outcome::Failed { message } => !denied && message.contains("fixture launch failed"),
+        routines::store::Outcome::Launched { .. } => false,
+    }), "the initial slot must reach approval or the failing launcher: {log:?}");
     let launcher = Arc::new(FakeLauncher::new());
     let service = Arc::new(StoreRoutines::with_scheduler(home.path().into(), SchedulerConfig {
         clock,
