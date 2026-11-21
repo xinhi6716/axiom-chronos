@@ -108,6 +108,10 @@ mod common;
 fn default_worker_refuses_legacy_only_catalog() {
     use axiom::codex::routing::{for_attempt, snapshot_path};
     let d = common::temp();
+    std::fs::write(
+        d.path().join("units.tsv"),
+        "id\ttrack\tstate\tbranch\tpr\tsha\tbrief\nu\tm\tpending\t\t\t\t\n",
+    ).unwrap();
     let brief = axiom::orch::parse::parse_brief(
         "GOAL test\nSCOPE src/a\nVERIFY test\nRISK trivial\n",
     ).unwrap();
