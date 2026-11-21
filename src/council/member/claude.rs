@@ -1,27 +1,15 @@
 use super::{
-    add_dirs, checked, excerpt, json_in, quota, run_process, spawn_failure, Answer, Ask, End,
+    checked, excerpt, json_in, launch_member, quota, run_process, spawn_failure, Answer, Ask, End,
     Meter, Tools, READ_ONLY_TOOLS,
 };
 use crate::{
-    base::{proc, Failure, Res},
-    council::{evidence::{deny_claude_siblings, plain_path}, Status, FABLE_MODEL, ENV},
+    base::{proc::ReadScope, Failure, Res},
+    council::{evidence::{deny_claude_siblings, plain_path}, Status, FABLE_MODEL},
+    sandbox::provider::Provider,
     usage::{self, price},
 };
 use serde_json::Value;
 use std::{path::Path, sync::atomic::AtomicBool, time::Duration};
-
-/// Parent settings that would change a nested claude: the one-hour cache TTL bills cache
-/// writes at a higher rate, and the rest mark it as a child of the wish.
-const FABLE_ENV_CLEARED: [&str; 8] = [
-    "CLAUDECODE",
-    "CLAUDE_CODE_ENTRYPOINT",
-    "CLAUDE_CODE_PROMPT_CACHE_TTL",
-    "CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL",
-    ENV,
-    "AXIOM_HEADLESS",
-    "AXIOM_BIN",
-    "AXIOM_PROVENANCE",
-];
 
 /// The prompt goes on stdin.
 pub(in crate::council) fn ask_fable(
@@ -171,13 +159,15 @@ impl crate::seams::ClaudeCall for CouncilClaudeCall {
         &self,
         request: &crate::seams::ClaudeRequest,
     ) -> Res<(serde_json::Value, crate::seams::CallUsage)> {
+        let scope = ReadScope::new(&request.config_home, &request.cwd);
         let (value, usage, fields) = metered_claude_call(
             &Ok(request.command.clone()),
             &request.model,
             request.prompt.clone(),
-            &request.cwd,
+            &scope,
             &request.schema,
             request.timeout,
+            &request.data_home,
         )?;
         Ok((
             value,
@@ -200,7 +190,21 @@ pub fn claude_call(
     schema: &Value,
     timeout: Duration,
 ) -> Res<(Value, MemberUsage)> {
-    let (answer, usage, _) = metered_claude_call(command, model, prompt, cwd, schema, timeout)?;
+    let (scope, data_home) = crate::council::member_paths(cwd)?;
+    claude_call_scoped(command, model, prompt, &scope, schema, timeout, &data_home)
+}
+
+pub(crate) fn claude_call_scoped(
+    command: &Res<Vec<String>>,
+    model: &str,
+    prompt: String,
+    scope: &ReadScope,
+    schema: &Value,
+    timeout: Duration,
+    data_home: &Path,
+) -> Res<(Value, MemberUsage)> {
+    let (answer, usage, _) =
+        metered_claude_call(command, model, prompt, scope, schema, timeout, data_home)?;
     Ok((answer, usage))
 }
 
@@ -208,9 +212,10 @@ fn metered_claude_call(
     command: &Res<Vec<String>>,
     model: &str,
     prompt: String,
-    cwd: &Path,
+    scope: &ReadScope,
     schema: &Value,
     timeout: Duration,
+    data_home: &Path,
 ) -> Res<(Value, MemberUsage, ReportedTokens)> {
     if let Err(error) = command {
         return Err(error.clone());
@@ -227,12 +232,14 @@ fn metered_claude_call(
         command,
         Ask {
             prompt,
-            cwd,
+            cwd: &scope.cwd,
             readable: &[],
             schema,
             timeout,
             stop: &stop,
             raw_path: None,
+            scope,
+            data_home,
         },
         Tools::None,
         &mut meter,
@@ -260,7 +267,7 @@ fn metered_claude_call(
 
 fn ask_claude(
     command: &Res<Vec<String>>,
-    ask: Ask,
+    mut ask: Ask,
     tools: Tools,
     meter: &mut Meter,
     model: &str,
@@ -274,6 +281,9 @@ fn ask_claude(
         Ok(argv) => argv.clone(),
         Err(e) => return Answer::bad(Status::Missing, 0, e.message.clone()),
     };
+    let configured = argv.len();
+    let local = ask.cwd.join(".claude/settings.local.json");
+    let local = (tools == Tools::ReadOnly && local.is_file()).then_some(local);
     argv.extend(
         [
             "-p",
@@ -301,28 +311,24 @@ fn ask_claude(
                 ]
                 .map(String::from),
             );
-            add_dirs(&mut argv, ask.readable);
-            let local = ask.cwd.join(".claude/settings.local.json");
-            if local.is_file() {
-                argv.extend(["--settings".into(), local.to_string_lossy().into_owned()]);
+            if let Some(local) = &local {
+                argv.extend(["--settings".into(), plain_path(local).to_string_lossy().into_owned()]);
             }
             deny_claude_siblings(&mut argv, &ask, "fable");
         }
     }
-    let mut child = proc::command(&argv);
-    child.current_dir(plain_path(ask.cwd));
-    for name in FABLE_ENV_CLEARED {
-        child.env_remove(name);
-    }
+    let child = match launch_member(Provider::Claude, &argv, configured, &ask, local.as_deref()) {
+        Ok(child) => child,
+        Err(e) => return Answer::bad(if e.kind == "not_installed" { Status::Missing } else { Status::Failed }, 0, e.to_string()),
+    };
     let mut result: Option<Value> = None;
     let mut usage_in_this_run = false;
     let finished = run_process(
         child,
-        Some(ask.prompt),
+        Some(std::mem::take(&mut ask.prompt)),
         ask.timeout,
-        ask.stop,
         "fable",
-        ask.raw_path,
+        &ask,
         &mut |line| {
             let Ok(event) = serde_json::from_slice::<Value>(line) else {
                 return true;

@@ -283,7 +283,7 @@ fn wish(temp: &Path, project: &Path) -> (std::process::Output, Value) {
         .arg(project)
         .arg("check the record")
         .env("AXIOM_HOME", &home)
-        .env("AXIOM_DATA_HOME", &home)
+        .env_remove("AXIOM_DATA_HOME").env_remove("CLAUDE_PLUGIN_DATA")
         .env("FAKE_CLAUDE_RECORD", temp.join("claude.json"))
         .env("AXIOM_CLAUDE_CMD", fake_json("fake_claude"))
         .env("AXIOM_CODEX_CMD", fake_json("fake_codex"))
@@ -352,7 +352,7 @@ fn bridge_session(temp: &Path, extra_env: &[(&str, String)]) -> Value {
     let mut command = Command::new(env!("CARGO_BIN_EXE_axiom"));
     command
         .arg("bridge")
-        .env("AXIOM_DATA_HOME", temp)
+        .env("AXIOM_HOME", temp).env_remove("AXIOM_DATA_HOME").env_remove("CLAUDE_PLUGIN_DATA")
         .env("AXIOM_CODEX_CMD", fake_json("fake_codex"))
         .env_remove(provenance::ENV)
         .env_remove("CLAUDE_PLUGIN_ROOT")

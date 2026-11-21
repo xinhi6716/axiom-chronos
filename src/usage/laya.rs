@@ -1,7 +1,8 @@
+use super::tally::{add_count, add_measurement, known_total};
 use crate::base::{laya_dir, Failure, Res};
-use serde::{Deserialize, Serialize};
+use serde::{ser::SerializeMap, Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     fs::{File, OpenOptions},
     io::{BufRead, BufReader, Write},
     path::Path,
@@ -19,7 +20,7 @@ pub struct UsageEvent {
     pub compute_units: Option<f64>,
 }
 
-#[derive(Serialize, Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ModelUsage {
     pub model_version: String,
     pub events: u64,
@@ -29,6 +30,34 @@ pub struct ModelUsage {
     pub gpu_hours_unknown: u64,
     pub compute_units: f64,
     pub compute_units_unknown: u64,
+    overflowed: BTreeSet<&'static str>,
+}
+
+impl Serialize for ModelUsage {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut row = serializer.serialize_map(None)?;
+        row.serialize_entry("model_version", &self.model_version)?;
+        row.serialize_entry("events", &self.events)?;
+        row.serialize_entry(
+            "tokens",
+            &known_total(&self.overflowed, "tokens", self.tokens),
+        )?;
+        row.serialize_entry("tokens_unknown", &self.tokens_unknown)?;
+        row.serialize_entry(
+            "gpu_hours",
+            &known_total(&self.overflowed, "gpu_hours", self.gpu_hours),
+        )?;
+        row.serialize_entry("gpu_hours_unknown", &self.gpu_hours_unknown)?;
+        row.serialize_entry(
+            "compute_units",
+            &known_total(&self.overflowed, "compute_units", self.compute_units),
+        )?;
+        row.serialize_entry("compute_units_unknown", &self.compute_units_unknown)?;
+        if !self.overflowed.is_empty() {
+            row.serialize_entry("unknown", &self.overflowed)?;
+        }
+        row.end()
+    }
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
@@ -95,24 +124,33 @@ pub fn summarize(home: &Path) -> Res<LayaUsage> {
                 gpu_hours_unknown: 0,
                 compute_units: 0.0,
                 compute_units_unknown: 0,
+                overflowed: BTreeSet::new(),
             });
         model.events += 1;
         match event.tokens {
             Some(value) => {
-                model.tokens = model
-                    .tokens
-                    .checked_add(value)
-                    .ok_or_else(|| Failure::new("invalid_data", "Laya token total overflow"))?
+                add_count(&mut model.tokens, value, "tokens", &mut model.overflowed);
             }
             None => model.tokens_unknown += 1,
         }
-        match event.gpu_hours {
-            Some(value) => model.gpu_hours += value,
-            None => model.gpu_hours_unknown += 1,
-        }
-        match event.compute_units {
-            Some(value) => model.compute_units += value,
-            None => model.compute_units_unknown += 1,
+        for (field, total, unknown, value) in [
+            (
+                "gpu_hours",
+                &mut model.gpu_hours,
+                &mut model.gpu_hours_unknown,
+                event.gpu_hours,
+            ),
+            (
+                "compute_units",
+                &mut model.compute_units,
+                &mut model.compute_units_unknown,
+                event.compute_units,
+            ),
+        ] {
+            match value {
+                Some(value) => add_measurement(total, value, field, &mut model.overflowed),
+                None => *unknown += 1,
+            }
         }
     }
     Ok(LayaUsage {
@@ -121,10 +159,11 @@ pub fn summarize(home: &Path) -> Res<LayaUsage> {
     })
 }
 
-fn amount(value: impl std::fmt::Display, unknown: u64, events: u64) -> String {
-    if unknown == events {
-        "unknown".to_string()
-    } else if unknown > 0 {
+fn amount(value: Option<impl std::fmt::Display>, unknown: u64, events: u64) -> String {
+    let Some(value) = value.filter(|_| unknown < events) else {
+        return "unknown".to_string();
+    };
+    if unknown > 0 {
         format!("{value} (+{unknown} unknown)")
     } else {
         value.to_string()
@@ -137,10 +176,18 @@ pub fn render(u: &LayaUsage) -> String {
         text.push_str(&format!(
             "  {}: tokens {}, GPU hours {}, compute units {}\n",
             model.model_version,
-            amount(model.tokens, model.tokens_unknown, model.events),
-            amount(model.gpu_hours, model.gpu_hours_unknown, model.events),
             amount(
-                model.compute_units,
+                known_total(&model.overflowed, "tokens", model.tokens),
+                model.tokens_unknown,
+                model.events
+            ),
+            amount(
+                known_total(&model.overflowed, "gpu_hours", model.gpu_hours),
+                model.gpu_hours_unknown,
+                model.events
+            ),
+            amount(
+                known_total(&model.overflowed, "compute_units", model.compute_units),
                 model.compute_units_unknown,
                 model.events
             ),

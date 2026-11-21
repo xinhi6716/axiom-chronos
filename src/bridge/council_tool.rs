@@ -47,12 +47,17 @@ pub(super) fn cross(b: &Bridge, cwd: &str, store: &std::path::Path, request: &Cr
         raw: None,
         tokens: 0,
         model: None,
-        detail: Some(e.message),
+        detail: Some(if e.kind == council::sandbox_guard::SANDBOX_UNAVAILABLE { e.to_string() } else { e.message }),
     };
-    let server = match b.codex() {
-        Ok(server) => server,
+    let home = b.home().unwrap_or(store);
+    let mut scope = base::proc::ReadScope::new(home, std::path::Path::new(cwd));
+    scope.files.extend(extra_readable.iter().filter(|p| p.is_file()).cloned());
+    let args = match b.config.codex.clone() {
+        Ok(args) => args,
         Err(e) => return failed(e),
     };
+    let server = crate::codex::AppServer::in_home(args, home.to_owned())
+        .confined(Box::new(move |argv, args| council::sandbox_guard::launch_codex(argv, args, &scope)));
     let model = match server.resolve_model("astra") {
         Ok(model) => model,
         Err(e) => return failed(e),
@@ -72,18 +77,8 @@ pub(super) fn cross(b: &Bridge, cwd: &str, store: &std::path::Path, request: &Cr
         keep_plugins: vec![],
         web_search: false,
     };
-    let home = b.home().unwrap_or(store);
-    let mut readable = council::evidence_dirs(std::path::Path::new(cwd), home, Some(store), &request.prompt);
-    for dir in extra_readable { if dir.is_dir() && !readable.contains(dir) { readable.push(dir.clone()); } }
-    let program = crate::research_program::program_dir(store);
-    let mut denied = super::paper_tool::private_member_dirs(store).to_vec();
-    for member in ["fable", "argon"] {
-            denied.push(council::plain_path(&program.join(crate::research_program::Stage::Investigation.artifact()).join(member)));
-            denied.push(council::plain_path(&program.join(crate::research_program::Stage::Council.artifact()).join("council").join(member)));
-            denied.push(council::plain_path(&store.join("astra/council").join(member)));
-    }
     let mut report =
-        match server.run_reading(&run, Some(b.council_flags().1), &readable, &denied) {
+        match server.run_reading(&run, Some(b.council_flags().1), &[], &[]) {
             Ok(report) => report,
             Err(e) => return failed(e),
         };
@@ -136,22 +131,9 @@ struct ProgramMember<'a> {
     name: &'static str,
     bridge: &'a Bridge,
     setup: &'a council::Setup,
-    cwd: &'a std::path::Path,
+    scope: &'a base::proc::ReadScope,
+    data_home: &'a std::path::Path,
     store: &'a std::path::Path,
-    /// `council::evidence_dirs` for this program; Fable and Argon may read these, read-only.
-    evidence: &'a [PathBuf],
-}
-impl ProgramMember<'_> {
-    /// The call's own directories, then the program's evidence, each once.
-    fn readable(&self, call: &crate::research_program::investigation::MemberCall) -> Vec<PathBuf> {
-        let mut dirs: Vec<PathBuf> = Vec::new();
-        for dir in call.readable.iter().chain(self.evidence) {
-            if dir.is_dir() && !dirs.contains(dir) {
-                dirs.push(dir.clone());
-            }
-        }
-        dirs
-    }
 }
 
 impl crate::research_program::investigation::ResearchMember for ProgramMember<'_> {
@@ -193,7 +175,7 @@ impl crate::research_program::investigation::ResearchMember for ProgramMember<'_
             let reply = match self.name {
                 "astra" => cross(
                     self.bridge,
-                    &self.cwd.to_string_lossy(),
+                    &self.scope.cwd.to_string_lossy(),
                     self.store,
                     &CrossRequest {
                         prompt: format!(
@@ -204,27 +186,32 @@ impl crate::research_program::investigation::ResearchMember for ProgramMember<'_
                         timeout_s: call.timeout_s,
                         token_cap: u64::MAX,
                     },
-                    self.evidence,
+                    &call.readable,
                 ),
-                "fable" => council::ask_fable_once(
+                "fable" => council::ask_fable_scoped(
                     self.setup,
                     &call.prompt,
-                    self.cwd,
-                    &self.readable(call),
+                    self.scope,
+                    &call.readable,
                     &call.schema,
                     std::time::Duration::from_secs(call.timeout_s),
                     stop,
+                    self.data_home,
                 ),
-                _ => council::ask_agy_reading(
-                    &self.setup.argon,
-                    &call.prompt,
-                    self.cwd,
-                    &self.readable(call),
-                    &call.schema,
-                    &schema_path,
-                    std::time::Duration::from_secs(call.timeout_s),
-                    stop,
-                ),
+                _ => {
+                    let mut scope = self.scope.clone();
+                    scope.files.extend(call.readable.iter().filter(|path| path.is_file()).cloned());
+                    council::ask_agy_scoped(
+                        &self.setup.argon,
+                        &call.prompt,
+                        &scope,
+                        &call.schema,
+                        &schema_path,
+                        std::time::Duration::from_secs(call.timeout_s),
+                        stop,
+                        self.data_home,
+                    )
+                }
             };
             reply
         };
@@ -315,14 +302,14 @@ fn program(b: &Bridge, setup: &council::Setup, store: PathBuf, a: &Value) -> Res
     };
     // The program writes into its store anyway; create it now so the store is in the list.
     std::fs::create_dir_all(cfg.store.join("reports")).map_err(|e| Failure::new("io", e.to_string()))?;
-    let evidence = council::evidence_dirs(&cfg.cwd, &cfg.home, Some(&cfg.store), &cfg.question);
+    let scope = base::proc::ReadScope::new(&base::axiom_home()?, &cfg.cwd);
     let member = |name: &'static str| ProgramMember {
         name,
         bridge: b,
         setup,
-        cwd: &cfg.cwd,
+        scope: &scope,
+        data_home: &cfg.home,
         store: &cfg.store,
-        evidence: &evidence,
     };
     let (astra, fable, argon) = (member("astra"), member("fable"), member("argon"));
     let members = Members {
@@ -331,7 +318,7 @@ fn program(b: &Bridge, setup: &council::Setup, store: PathBuf, a: &Value) -> Res
         pre_mortem: &fable,
         synthesizer: &astra,
     };
-    let astra_cross = |request: &CrossRequest| cross(b, cwd, &cfg.store, request, &evidence);
+    let astra_cross = |request: &CrossRequest| cross(b, cwd, &cfg.store, request, &[]);
     let council = CouncilRunner {
         setup,
         astra: &astra_cross,

@@ -9,8 +9,9 @@ use crate::{
 };
 use std::path::{Path, PathBuf};
 
-pub fn default_models() -> Vec<String> {
-    default_models_for(&base::axiom_home()).unwrap_or_else(|_| base_models())
+pub fn default_models() -> Res<Vec<String>> {
+    let home = base::axiom_home()?;
+    Ok(default_models_for(&home).unwrap_or_else(|_| base_models()))
 }
 
 fn base_models() -> Vec<String> {
@@ -41,7 +42,7 @@ pub(super) fn command(args: &[String]) -> i32 {
     match action {
         "estimate" => {
             let models = match &args[1..] {
-                [] => match default_models_for(&base::axiom_home()) {
+                [] => match base::axiom_home().and_then(|home| default_models_for(&home)) {
                     Ok(models) => models,
                     Err(e) => { eprintln!("axiom: {}", e.message); return 1; }
                 },

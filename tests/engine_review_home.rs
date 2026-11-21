@@ -55,7 +55,8 @@ impl Fixture {
         codex.push(format!("--fake-script={}", self.script.display()));
         let mut child = Command::new(env!("CARGO_BIN_EXE_axiom"))
             .arg("bridge")
-            .env("AXIOM_DATA_HOME", self.home.path())
+            .env("AXIOM_TEST_FORBID_DEFAULT_HOME", "1")
+            .env_remove("AXIOM_DATA_HOME").env_remove("CLAUDE_PLUGIN_DATA")
             .env("AXIOM_HOME", self.home.path())
             .env("AXIOM_CODEX_CMD", serde_json::to_string(&codex).unwrap())
             .env("AXIOM_CLAUDE_CMD", serde_json::to_string(&common::fake("fake_claude")).unwrap())

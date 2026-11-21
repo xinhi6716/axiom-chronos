@@ -192,7 +192,7 @@ fn binary_installs_all_referenced_files() {
     let output = Command::new(env!("CARGO_BIN_EXE_axiom"))
         .args(["wish", "check installed assets"])
         .env("AXIOM_HOME", &home)
-        .env("AXIOM_DATA_HOME", &data)
+        .env("CLAUDE_PLUGIN_DATA", &data).env_remove("AXIOM_DATA_HOME")
         .env("FAKE_CLAUDE_RECORD", temp.path().join("claude.json"))
         .env(
             "AXIOM_CLAUDE_CMD",

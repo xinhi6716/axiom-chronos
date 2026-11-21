@@ -22,7 +22,7 @@ fn check(mut baseline: Value, mut after: Value, profile: bool) -> Value {
         .arg("--validate-unit").arg(root.join("unit.json"))
         .arg("--base-tree").arg(common::repo_root())
         .env("AXIOM_HOME", root.join("home"))
-        .env("AXIOM_DATA_HOME", root.join("home"))
+        .env_remove("AXIOM_DATA_HOME").env_remove("CLAUDE_PLUGIN_DATA")
         .output().unwrap();
     serde_json::from_slice(&output.stdout).unwrap_or_else(|_| panic!("numbers gate must emit JSON: {}", String::from_utf8_lossy(&output.stderr)))
 }

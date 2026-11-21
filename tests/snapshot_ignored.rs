@@ -1,4 +1,7 @@
 mod common;
+#[allow(dead_code)]
+#[path = "../src/orch/lifecycle/core/completion_fixture.rs"]
+mod proof_fixture;
 
 use axiom::orch::*;
 use serde_json::json;
@@ -26,19 +29,21 @@ struct Fixture {
     _temp: tempfile::TempDir,
     repo: PathBuf,
     store: PathBuf,
+    revision: String,
 }
 
 impl Fixture {
     fn new(scope: &str) -> Self {
+        proof_fixture::compose();
         let temp = common::temp();
         let repo = temp.path().join("repo");
         let store = temp.path().join("store");
-        fs::create_dir_all(&repo).unwrap();
+        proof_fixture::init_repo(&repo);
         fs::create_dir_all(store.join("inbox")).unwrap();
-        git(&repo, &["init", "-q"]);
         fs::write(repo.join(".gitignore"), "conf/local.toml\nsub/x.txt\n").unwrap();
         fs::write(repo.join("a.txt"), "old a\n").unwrap();
         git(&repo, &["add", "--", ".gitignore"]);
+        let revision = proof_fixture::revision(&repo);
         fs::write(
             store.join("units.tsv"),
             "id\ttrack\tstate\tbranch\tpr\tsha\tbrief\n",
@@ -70,6 +75,7 @@ impl Fixture {
             _temp: temp,
             repo,
             store,
+            revision,
         }
     }
 
@@ -90,6 +96,7 @@ impl Fixture {
             &json!({"status":"completed"}),
         )
         .unwrap();
+        proof_fixture::proof_for_verify(&self.store, "u", &self.revision);
     }
 
     fn verify_tree(&self) -> String {

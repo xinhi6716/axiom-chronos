@@ -228,7 +228,7 @@ struct Recheck {
 
 pub struct DoctorView {
     state: Entity<AppState>,
-    data_folder: PathBuf,
+    data_folder: crate::base::Res<PathBuf>,
     recheck: Option<Recheck>,
     budget_inputs: [Entity<InputState>;4],
     codex_limit: Entity<InputState>,
@@ -278,9 +278,10 @@ impl DoctorView {
         }).detach();
         // ux: begin initialize policy
         state.update(cx, |state, cx| extreme::install_policy(state, cx));
-        let page_feed = super::data::Feed::spawn("settings.page", adapter::SettingsSource(settings::axiom_home(), state.read(cx).ux.seams.turn_policy.clone()), super::components::POLL_INTERVAL, cx);
+        let data_folder = settings::axiom_home();
+        let page_feed = super::data::Feed::spawn("settings.page", adapter::SettingsSource(data_folder.clone(), state.read(cx).ux.seams.turn_policy.clone()), super::components::POLL_INTERVAL, cx);
         page_feed.observe(cx);
-        Self { state, data_folder: settings::axiom_home(), recheck: None, budget_inputs, codex_limit, storage_page: None, page_feed, panic_pending: false }
+        Self { state, data_folder, recheck: None, budget_inputs, codex_limit, storage_page: None, page_feed, panic_pending: false }
         // ux: end
     }
 
@@ -303,12 +304,15 @@ impl DoctorView {
     fn open_data_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let folder = self.data_folder.clone();
         cx.spawn_in(window, async move |_, cx| {
-            let target = folder.clone();
-            let made = cx.background_spawn(async move { adapter::ensure_folder(&target) }).await;
+            let made = cx.background_spawn(async move {
+                let path = folder.map_err(|e| e.to_string())?;
+                adapter::ensure_folder(&path).map_err(|e| e.to_string())?;
+                Ok::<_, String>(path)
+            }).await;
             let _ = cx.update(|window, cx| match made {
-                Ok(()) => cx.open_with_system(&folder),
+                Ok(path) => cx.open_with_system(&path),
                 Err(error) => {
-                    let message = fill(tr(cx, T, "Could not open the folder: {}"), &[&error.to_string()]);
+                    let message = fill(tr(cx, T, "Could not open the folder: {}"), &[&error]);
                     let t = cx.tokens();
                     super::components::notify(window, cx, Notification::new("folder-error", message, NotificationKind::Warning, &t));
                 }
@@ -398,7 +402,7 @@ impl DoctorView {
         let themes = [("theme-system", tr(cx, T, "System"), ThemeChoice::System), ("theme-light", tr(cx, T, "Light"), ThemeChoice::Light), ("theme-dark", tr(cx, T, "Dark"), ThemeChoice::Dark)];
         let boards = [("board-luna", tr(cx, T, "luna"), BoardChoice::Luna), ("board-haiku", tr(cx, T, "Haiku"), BoardChoice::Haiku), ("board-off", tr(cx, T, "Off"), BoardChoice::Off)];
         let densities = [("density-comfortable", tr(cx, T, "Comfortable"), Density::Comfortable), ("density-dense", tr(cx, T, "Dense"), Density::Dense)];
-        let folder: SharedString = self.data_folder.display().to_string().into();
+        let folder: SharedString = self.data_folder.as_ref().map_or_else(ToString::to_string, |path| path.display().to_string()).into();
         let error = Store::last_error(cx).map(|error| fill(tr(cx, T, "Settings could not be saved: {}"), &[&error]));
         card(&t, tr(cx, T, "Preferences"), None, d)
             // ux: begin storage and extreme preferences
@@ -446,7 +450,7 @@ impl DoctorView {
                     .on_change(move |on, _, cx| {
                         let home = home.clone(); let state = state.clone(); let feed = feed.clone();
                         cx.spawn(async move |cx| {
-                            let result = cx.background_spawn(async move { adapter::set_argon(&home, on) }).await;
+                            let result = cx.background_spawn(async move { home.and_then(|home| adapter::set_argon(&home, on)) }).await;
                             let _ = cx.update(|cx| {
                                 state.update(cx, |state, cx| {
                                     if let Err(error) = result { state.report(super::model::Action::Engine, None, error.message); }

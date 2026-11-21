@@ -11,6 +11,8 @@ struct Fixture {
 }
 impl Fixture {
     fn new(answer: Value, edit: &str) -> Self {
+        common::enable_sandbox_fixtures();
+        axiom::cli::compose::compose();
         std::env::set_var("FAKE_CODEX_MODELS", "gpt-6-sol,gpt-6-astra");
         let temp = common::temp();
         let repo = temp.path().join("repo");
@@ -121,15 +123,13 @@ fn finds_contract_mismatch() {
 #[test]
 fn read_only_judge_edit_fails_without_reverification() {
     let f = Fixture::new(pass_answer(), "src/test.py");
-    let check = f.check();
-    assert!(
-        check.as_ref().is_ok_and(|c| c.status == "fail" && c.changed && c.fixed == 0),
-        "an unreported in-scope edit must fail the self-check: {check:?}"
-    );
-    assert_eq!(f.report()["status"], "fail");
+    let before = fs::read(f.repo.join("src/test.py")).unwrap();
+    let err = f.check().unwrap_err();
+    assert_eq!(err.kind, "selfcheck");
+    assert!(err.message.contains("sandbox denied write"));
+    assert_eq!(fs::read(f.repo.join("src/test.py")).unwrap(), before);
     let evidence = orch::evidence(&f.store, "one").unwrap();
-    let outcomes: Vec<_> = evidence.iter().map(|r| (r.kind.as_str(), r.exit_code)).collect();
-    assert_eq!(outcomes, [("selfcheck", 1)], "a judge edit must never trigger VERIFY or matrix");
+    assert!(evidence.is_empty(), "a denied write must not produce passing evidence or cause reverification");
 }
 #[test]
 fn edit_outside_scope_fails() {
@@ -137,15 +137,11 @@ fn edit_outside_scope_fails() {
         json!({"status":"pass","changed":true,"fixed":1,"findings":[]}),
         "outside.txt",
     );
-    assert_eq!(f.run().status, "fail");
-    assert_eq!(
-        orch::evidence(&f.store, "one")
-            .unwrap()
-            .last()
-            .unwrap()
-            .exit_code,
-        1
-    );
+    let err = f.check().unwrap_err();
+    assert_eq!(err.kind, "selfcheck");
+    assert!(err.message.contains("sandbox denied write"));
+    assert!(!f.repo.join("outside.txt").exists());
+    assert!(orch::evidence(&f.store, "one").unwrap().is_empty());
 }
 #[test]
 fn model_and_effort_applied() {
@@ -303,10 +299,10 @@ fn gate_through_each_entry() {
         "e04_proof": {"kind":"log", "status":"PASS", "artifact":"reports/one.evidence.tsv"},
         "e05_limits": {"status":"PASS", "not_run":[]}
     })).unwrap();
+    let brief = f.store.join("one.brief");
+    fs::write(&brief, format!("{}\nFAKE_REVIEW {{\"verdict\":\"pass\",\"findings\":[]}}\n",
+        fs::read_to_string(&brief).unwrap())).unwrap();
     orch::review_pack(&f.store, "one", &f.repo).unwrap();
-    let pack = orch::pack_path(&f.store, "one");
-    fs::write(&pack, format!("{}\nFAKE_REVIEW {{\"verdict\":\"pass\",\"findings\":[]}}\n",
-        fs::read_to_string(&pack).unwrap())).unwrap();
     fs::write(orch::verdict_path(&f.store, "one"), json!({
         "unit":"one", "tree":tree, "verdict":"pass", "findings":[]
     }).to_string()).unwrap();
@@ -323,11 +319,11 @@ fn gate_through_each_entry() {
                     else { assert_eq!(result.unwrap_err().kind, "selfcheck_required", "{state:?}: {entry}"); }
                 }
                 "cli" => {
-                    let out = Command::new(env!("CARGO_BIN_EXE_axiom"))
+                    let mut command = Command::new(env!("CARGO_BIN_EXE_axiom"));
+                    let out = common::set_home(&mut command, home)
                         .args(["orch", "--store"]).arg(&f.store)
                         .args(["review", "one", "--reviewer", "chronos:reviewer", "--repo"])
                         .arg(&f.repo)
-                        .env("AXIOM_HOME", home).env("AXIOM_DATA_HOME", home)
                         .env_remove("ORCH_STORE").output().unwrap();
                     let error = String::from_utf8_lossy(&out.stderr);
                     assert_eq!(out.status.success(), allowed, "{state:?}: {entry}: {error}");
@@ -403,7 +399,7 @@ fn built_unit_resumes_only_selfcheck() {
     let command = format!("\"{}\" src/matrix.py", common::python());
     let brief = fs::read_to_string(f.store.join("one.brief")).unwrap()
         .replace("src/test.py::test_case | checks behavior | echo ok", &format!("src/matrix.py::test_case | checks behavior | {command}"));
-    fs::write(f.store.join("one.brief"), brief).unwrap();
+    install_quality_verify(&f, &brief);
     let wrapper = f._temp.path().join("wrapper.py");
     fs::write(&wrapper, "import os,runpy,sys\nos.environ['FAKE_CODEX_LOG']=sys.argv[1]\nos.environ['FAKE_CODEX_MODELS']='gpt-6-sol,gpt-6-astra,gpt-6-terra'\nsys.argv=sys.argv[2:]\nrunpy.run_path(sys.argv[0],run_name='__main__')\n").unwrap();
     let hook = format!(r#"
@@ -425,7 +421,7 @@ sys.stdin = Input()
 "#, marker=serde_json::to_string(&f.repo.join("src/implemented").to_string_lossy()).unwrap());
     let original = fs::read_to_string(&wrapper).unwrap();
     fs::write(&wrapper, original.replace("runpy.run_path", &(hook + "\nrunpy.run_path"))).unwrap();
-    let bridge = Bridge::new(Config { data_home: Some(f._temp.path().into()), codex: Ok(vec![common::python(), wrapper.to_string_lossy().into_owned(), f.log.to_string_lossy().into_owned(), common::repo_root().join("tests/fakes/fake_codex.py").to_string_lossy().into_owned()]), wsl: None, on_windows: false });
+    let bridge = Bridge::new(Config { data_home: Some(f._temp.path().into()), codex: Ok(vec![common::python(), wrapper.to_string_lossy().into_owned(), f.log.to_string_lossy().into_owned(), common::repo_root().join("tests/fakes/fake_codex.py").to_string_lossy().into_owned(), format!("--fake-log={}", f.log.display())]), wsl: None, on_windows: false });
     let args = json!({"project":"demo","unit":"one","role":"terra","cwd":f.repo,"cycle":false});
     let first = call(&bridge, "codex_run", &args)["structuredContent"].clone();
     assert_eq!(first["state"], "built", "{first}");
@@ -579,17 +575,52 @@ fn rerun_brief_answers_the_failed_check_of_the_same_attempt_and_files() {
     assert_eq!(self_check::previous_findings(&f.store, "one", "a1", &tree), "");
 }
 const MATRIX_TEST: &str = "import pathlib, unittest\nclass Matrix(unittest.TestCase):\n    def test_case(self):\n        self.assertTrue(pathlib.Path('src/implemented').exists())\nunittest.main(verbosity=2)\n";
+
+fn install_quality_verify(f: &Fixture, brief: &str) {
+    let executable = std::env::current_exe().unwrap();
+    let verify = format!(
+        "VERIFY \"{}\" --ignored --exact quality_evidence_for_verify",
+        executable.display(),
+    );
+    fs::write(f.store.join("one.brief"), brief.replace("VERIFY echo ok", &verify)).unwrap();
+}
+
+#[test]
+#[ignore = "subprocess for the self-check VERIFY fixture"]
+fn quality_evidence_for_verify() {
+    if !std::env::args().any(|arg| arg == "--exact") {
+        return;
+    }
+    let repo = std::env::current_dir().unwrap();
+    let store = orch::store_for(repo.parent().unwrap(), "demo").unwrap();
+    assert!(repo.join("src/implemented").is_file());
+    assert!(store.join("one.brief").is_file());
+    let tree = orch::snapshot(&repo, &["src/".into()]);
+    for (kind, command) in [("types", "fixture type check"), ("lint", "axiom lint --code")] {
+        orch::append_evidence(&store, "one", &orch::Evidence {
+            kind: kind.into(),
+            command: command.into(),
+            exit_code: 0,
+            commit: tree.clone(),
+            ts: axiom::base::now_iso(),
+        }).unwrap();
+    }
+}
+
 fn built_through_bridge(f: &Fixture) -> (axiom::bridge::Bridge, Value) {
     built_through_bridge_with(f, MATRIX_TEST)
 }
 fn built_through_bridge_with(f: &Fixture, matrix_test: &str) -> (axiom::bridge::Bridge, Value) {
     use axiom::bridge::{call, Bridge, Config};
     let matrix = f.repo.join("src/matrix.py");
-    fs::write(&matrix, matrix_test).unwrap();
+    let matrix_runs = serde_json::to_string(&f._temp.path().join("matrix-runs")).unwrap();
+    fs::write(&matrix, format!(
+        "import pathlib\nif pathlib.Path('src/implemented').exists():\n    with open({matrix_runs}, 'a') as log:\n        log.write('run\\n')\n{matrix_test}"
+    )).unwrap();
     let command = format!("\"{}\" src/matrix.py", common::python());
     let brief = fs::read_to_string(f.store.join("one.brief")).unwrap()
         .replace("src/test.py::test_case | checks behavior | echo ok", &format!("src/matrix.py::test_case | checks behavior | {command}"));
-    fs::write(f.store.join("one.brief"), brief).unwrap();
+    install_quality_verify(f, &brief);
     let wrapper = f._temp.path().join("wrapper.py");
     let hook = format!(r#"
 import json,pathlib
@@ -609,7 +640,7 @@ class Input:
 sys.stdin = Input()
 "#, marker=serde_json::to_string(&f.repo.join("src/implemented").to_string_lossy()).unwrap());
     fs::write(&wrapper, format!("import os,runpy,sys\nos.environ['FAKE_CODEX_LOG']=sys.argv[1]\nos.environ['FAKE_CODEX_MODELS']='gpt-6-sol,gpt-6-astra,gpt-6-terra'\nsys.argv=sys.argv[2:]\n{hook}\nrunpy.run_path(sys.argv[0],run_name='__main__')\n")).unwrap();
-    let bridge = Bridge::new(Config { data_home: Some(f._temp.path().into()), codex: Ok(vec![common::python(), wrapper.to_string_lossy().into_owned(), f.log.to_string_lossy().into_owned(), common::repo_root().join("tests/fakes/fake_codex.py").to_string_lossy().into_owned()]), wsl: None, on_windows: false });
+    let bridge = Bridge::new(Config { data_home: Some(f._temp.path().into()), codex: Ok(vec![common::python(), wrapper.to_string_lossy().into_owned(), f.log.to_string_lossy().into_owned(), common::repo_root().join("tests/fakes/fake_codex.py").to_string_lossy().into_owned(), format!("--fake-log={}", f.log.display())]), wsl: None, on_windows: false });
     let first = call(&bridge, "codex_run", &json!({"project":"demo","unit":"one","role":"terra","cwd":f.repo,"cycle":false}))["structuredContent"].clone();
     (bridge, first)
 }
@@ -638,6 +669,8 @@ fn orch_selfcheck_reruns_a_failed_selfcheck_without_a_worker() {
     let rows = || orch::evidence(&f.store, "one").unwrap();
     let count = |kind: &str| rows().iter().filter(|r| r.kind == kind).count();
     let (runs, matrices) = (count("run"), count("matrix"));
+    let matrix_runs = || fs::read_to_string(f._temp.path().join("matrix-runs")).unwrap().lines().count();
+    let executions_before_rerun = matrix_runs();
     let args = json!({"project":"demo","args":["selfcheck","one","--repo",f.repo]});
     // The checker now passes the unit: one re-run records a passing self-check.
     set_answer(&f, &answer("untested"), &pass_answer());
@@ -656,7 +689,8 @@ fn orch_selfcheck_reruns_a_failed_selfcheck_without_a_worker() {
     assert_eq!(last.exit_code, 0);
     assert!(last.command.starts_with(&format!("{attempt}|engine-selfcheck:")), "{}", last.command);
     // No worker ran; the matrix gate ran each row again before the check.
-    assert_eq!((count("run"), count("matrix")), (runs, matrices + 1));
+    assert_eq!(matrix_runs(), executions_before_rerun + 1);
+    assert_eq!((count("run"), count("matrix")), (runs, matrices));
     let turns = logged_turns(&f);
     assert_eq!(turns.len(), 1, "only the self-check turn");
     assert_eq!(turns[0]["params"]["outputSchema"]["title"], "axiom.self_check.v1");
@@ -727,7 +761,7 @@ fn orch_selfcheck_refuses_a_matrix_row_that_ran_no_test() {
     assert_eq!(orch::derive_state(&rows(), false), "built");
     assert_eq!(orch::selfcheck_state(&f.store, "one").unwrap(), orch::SelfCheckState::Missing);
     let tree = orch::snapshot(&f.repo, &["src/".into()]);
-    assert!(rows().iter().any(|r| r.kind == "matrix" && r.exit_code == 0 && r.commit == tree), "the vacuous row exited 0 on the current files");
+    assert!(rows().iter().any(|r| r.kind == "matrix-not-run" && r.exit_code == 0 && r.commit == tree), "the vacuous row exited 0 on the current files");
     // The recovery runs the matrix gate again, which refuses the vacuous row: no self-check.
     fs::write(&f.log, "").unwrap();
     let refused = call(&bridge, "orch", &json!({"project":"demo","args":["selfcheck","one","--repo",f.repo]}))["structuredContent"].clone();
@@ -754,10 +788,10 @@ fn orch_selfcheck_refuses_units_it_cannot_judge() {
     assert!(stale["error"]["message"].as_str().unwrap().contains(r#"orch ["verify", "one", "--repo", <dir>]"#), "{stale}");
     assert!(logged_turns(&f).is_empty());
     // The CLI has no Codex app server and points at the bridge instead.
-    let out = Command::new(env!("CARGO_BIN_EXE_axiom"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_axiom"));
+    let out = common::set_home(&mut command, f._temp.path())
         .args(["orch", "--store"]).arg(&f.store)
         .args(["selfcheck", "one", "--repo"]).arg(&f.repo)
-        .env("AXIOM_HOME", f._temp.path()).env("AXIOM_DATA_HOME", f._temp.path())
         .env_remove("ORCH_STORE").output().unwrap();
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("bridge orch tool"), "{}", String::from_utf8_lossy(&out.stderr));

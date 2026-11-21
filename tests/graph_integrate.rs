@@ -13,7 +13,7 @@ fn cli(home: &Path, project: &Path, args: &[&str]) -> Output {
         .args(args)
         .current_dir(project)
         .env("AXIOM_HOME", home)
-        .env("AXIOM_DATA_HOME", home)
+        .env_remove("AXIOM_DATA_HOME").env_remove("CLAUDE_PLUGIN_DATA")
         .env_remove("ORCH_STORE")
         .env(
             "AXIOM_CLAUDE_CMD",

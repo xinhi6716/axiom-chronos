@@ -241,17 +241,13 @@ fn hanging_rpc_times_out() {
     let dir = common::temp();
     let server = AppServer::with_request_timeout(
         common::fake("fake_codex"),
-        Some(Duration::from_millis(300)),
+        Some(Duration::from_secs(3)),
     )
     .with_slots_home(dir.path().into());
     let start = Instant::now();
-    assert_eq!(
-        server
-            .run(&request(dir.path(), "HANGREQ"))
-            .unwrap_err()
-            .kind,
-        "timeout"
-    );
+    let error = server.run(&request(dir.path(), "HANGREQ")).unwrap_err();
+    assert_eq!(error.kind, "timeout", "{error}");
+    assert!(error.message.contains("turn/start"), "{error}");
     assert!(start.elapsed() < Duration::from_secs(30));
 }
 #[test]

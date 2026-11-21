@@ -1,0 +1,3 @@
+{"type":"init","session_id":"usage-test","model":"gemini-3-pro","timestamp":"2026-11-16T00:00:00Z"}
+{"type":"message","role":"assistant","content":"fixture only"}
+{"type":"result","status":"success","timestamp":"2026-11-16T00:01:00Z","stats":{"input_tokens":200,"cached":70,"output_tokens":35,"thoughts_tokens":12,"total_tokens":247}}

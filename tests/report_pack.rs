@@ -1,9 +1,11 @@
+#[path = "../src/orch/lifecycle/core/completion_fixture.rs"]
+mod proof_fixture;
+
 use axiom::orch::*;
 use serde_json::{json, Value};
 use std::{
     fs,
     path::{Path, PathBuf},
-    process::Command,
 };
 
 struct Fixture {
@@ -12,27 +14,21 @@ struct Fixture {
     store: PathBuf,
 }
 
-fn git(repo: &Path, args: &[&str]) {
-    assert!(Command::new("git")
-        .args(args)
-        .current_dir(repo)
-        .status()
-        .unwrap()
-        .success());
-}
 fn numbered(n: usize) -> String {
     (1..=n).map(|i| format!("line {i}\n")).collect()
 }
 impl Fixture {
     fn new() -> Self {
+        proof_fixture::compose();
         let temp = tempfile::tempdir().unwrap();
         let repo = temp.path().join("repo");
         let store = temp.path().join("store");
         fs::create_dir_all(&repo).unwrap();
         fs::create_dir_all(store.join("inbox")).unwrap();
-        git(&repo, &["init", "-q"]);
+        proof_fixture::init_repo(&repo);
         fs::write(repo.join("a.txt"), numbered(200)).unwrap();
         fs::write(repo.join("outside.txt"), "outside text\n").unwrap();
+        proof_fixture::baseline(&repo);
         fs::write(
             store.join("modules.md"),
             "## m\nPURPOSE x\nPATHS a.txt new.txt big.txt\nDEPENDS none\nCONTRACT the module promises\nACCEPT test `echo ok`\n\n## n\nPURPOSE y\nPATHS b.txt\nDEPENDS none\nCONTRACT other\nACCEPT test `echo ok`\n",
@@ -75,7 +71,7 @@ impl Fixture {
             panic!("unit was reused");
         };
         change(&self.repo);
-        finish_unit(
+        let finished = finish_unit(
             &self.store,
             unit,
             &attempt_id,
@@ -85,6 +81,13 @@ impl Fixture {
             &report,
         )
         .unwrap();
+        if finished.verify_exit == Some(0) {
+            self.prove_verify(unit);
+            hooks::reviewer_start(&self.store, &hooks::UnitId::new(unit), &self.repo).unwrap();
+        }
+    }
+    fn prove_verify(&self, unit: &str) {
+        proof_fixture::proof_for_verify(&self.store, unit, &proof_fixture::git_head(&self.repo));
     }
     fn built(&self) {
         self.add("u", "m", "a.txt new.txt");
@@ -135,6 +138,18 @@ fn run_row_keeps_the_scope_as_it_was_before_the_worker() {
     let verify = rows.iter().find(|r| r.kind == "verify").unwrap();
     assert_ne!(run.commit, verify.commit);
     assert_eq!(base_snapshot(&f.repo, &["missing.txt".into()]).len(), 45);
+}
+
+#[test]
+fn review_pack_manifest_names_only_verified_tree_files() {
+    let f = Fixture::new();
+    f.built();
+    let pack = review_pack(&f.store, "u", &f.repo).unwrap();
+    let manifest = fs::read_to_string(f.store.join("reports/u.review.files.json")).ok();
+    assert!(manifest.is_some(), "review pack must publish a structured file manifest");
+    let manifest: Value = serde_json::from_str(&manifest.unwrap()).unwrap();
+    assert_eq!(manifest["tree"], pack.tree);
+    assert_eq!(manifest["files"], json!(["a.txt", "new.txt"]));
 }
 
 #[test]
@@ -467,6 +482,7 @@ fn an_old_verdict_cannot_pass_a_new_pack() {
     );
     fs::write(f.repo.join("a.txt"), "rewritten after the first review\n").unwrap();
     assert_eq!(record_verify(&f.store, "u", &f.repo).unwrap().exit_code, 0);
+    f.prove_verify("u");
     record_accept(&f.store, "m", &f.repo).unwrap();
     let second = review_pack(&f.store, "u", &f.repo).unwrap().tree;
     assert_ne!(first, second);

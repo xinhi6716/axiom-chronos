@@ -528,21 +528,6 @@ fn title_style(text: &str) -> TitleStyle {
     TitleStyle { family: title_family(text), fallback: TITLE_FALLBACK, bold: text.chars().any(is_cjk), size: 22.0 }
 }
 
-const LABEL_SIZE: f32 = 12.0;
-
-fn label_text(text: &str) -> String {
-    let caps = tracked(&section_caps(text));
-    let mut spaced = String::new();
-    let mut previous_latin = false;
-    for c in caps.chars() {
-        let latin = c.is_ascii_alphabetic();
-        if previous_latin && latin { spaced.push('\u{2009}'); }
-        spaced.push(c);
-        previous_latin = latin;
-    }
-    spaced
-}
-
 pub fn page_title(t: &Tokens, text: impl Into<SharedString>) -> Div {
     let text = text.into();
     let style = title_style(&text);
@@ -813,7 +798,6 @@ mod tests {
         assert_eq!(section_caps("中a文2é"), "中A文2é");
         assert_eq!(tracked("Alpha 12"), "Alpha 12");
         assert_eq!(tracked("中文標題"), "中\u{200a}文\u{200a}標\u{200a}題");
-        assert_eq!(label_text("中文標題"), "中\u{200a}文\u{200a}標\u{200a}題");
         assert_eq!(tracked("中文A測試2"), "中\u{200a}文A測\u{200a}試2");
         assert_eq!(title_family("Alpha"), "Constantia");
         assert_eq!(title_family("中文"), "Microsoft JhengHei");
@@ -829,9 +813,6 @@ mod tests {
             assert!((20.0..=24.0).contains(&style.size));
             assert_eq!(style.fallback, TITLE_FALLBACK);
         }
-        assert!(LABEL_SIZE >= 12.0);
-        assert_eq!(label_text("alpha 中文"), "A\u{2009}L\u{2009}P\u{2009}H\u{2009}A 中\u{200a}文");
-        assert_eq!(label_text("中a文2é"), tracked(&section_caps("中a文2é")));
     }
 
     #[test]

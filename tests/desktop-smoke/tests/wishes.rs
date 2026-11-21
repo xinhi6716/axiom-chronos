@@ -23,7 +23,7 @@ fn narrow_wishes_panel_contains_observed_children(cx: &mut TestAppContext) {
         gpui_kit::init(cx);
         theme::apply(ThemeMode::Dark, None, cx);
         i18n::set(i18n::Lang::En, cx);
-        cx.set_global(Store::open(true));
+        cx.set_global(Store::open(true).unwrap());
     });
     let mut initial = demo::state();
     initial.view = Screen::Wishes;
@@ -78,7 +78,7 @@ fn wishes_show_fraction_and_hide_empty_progress(cx: &mut TestAppContext) {
         gpui_kit::init(cx);
         theme::apply(ThemeMode::Dark, None, cx);
         cx.set_global(i18n::Lang::ZhTw);
-        cx.set_global(Store::open(true));
+        cx.set_global(Store::open(true).unwrap());
     });
     let mut initial = demo::state();
     let sample = wish_run("demo-progress-partial", "Partially verified wish");
@@ -135,7 +135,7 @@ fn running_wish_wraps_above_its_folder(cx: &mut TestAppContext) {
         gpui_kit::init(cx);
         theme::apply(ThemeMode::Dark, None, cx);
         cx.set_global(i18n::Lang::ZhTw);
-        cx.set_global(Store::open(true));
+        cx.set_global(Store::open(true).unwrap());
     });
     let title = concat!(
         "全面盤點電阻式記憶體的研究資料並建立可追溯的資料集，提出可實驗驗證的製程方案。",
@@ -245,7 +245,7 @@ fn long_wish_titles_end_in_ellipsis(cx: &mut TestAppContext) {
             gpui_kit::init(cx);
             theme::apply(ThemeMode::Dark, None, cx);
             i18n::set(lang, cx);
-            cx.set_global(Store::open(true));
+            cx.set_global(Store::open(true).unwrap());
         });
         let title = format!("{prefix}{}", sentence.repeat(30));
         assert!(!title.contains('…') && !short_title.contains('…'));
@@ -308,7 +308,7 @@ fn wishes_virtualizes_snapshot_rows(cx: &mut TestAppContext) {
         gpui_kit::init(cx);
         theme::apply(ThemeMode::Dark, None, cx);
         i18n::set(i18n::Lang::En, cx);
-        cx.set_global(Store::open(true));
+        cx.set_global(Store::open(true).unwrap());
     });
     let mut initial = demo::state();
     initial.runs = (0..SESSION_COUNT).map(|index|
@@ -419,7 +419,7 @@ fn wishes_target_opens_prepared_states_and_refuses_foreign_openings(cx: &mut Tes
         gpui_kit::init(cx);
         theme::apply(ThemeMode::Dark, None, cx);
         i18n::set(i18n::Lang::En, cx);
-        cx.set_global(Store::open(true));
+        cx.set_global(Store::open(true).unwrap());
         gpui_kit::open_window(Default::default(), cx, |window, cx| {
             cx.new(|cx| Shell::new(shell_state, false, window, cx))
         })
@@ -520,7 +520,7 @@ mod approval_submit {
             gpui_kit::init(cx);
             theme::apply(ThemeMode::Dark, None, cx);
             i18n::set(i18n::Lang::En, cx);
-            cx.set_global(Store::open(true));
+            cx.set_global(Store::open(true).unwrap());
         });
         initial.view = Screen::Run;
         let state = cx.new(|_| initial);

@@ -44,12 +44,12 @@ pub fn login_start_row(state: &Entity<AppState>, cx: &App) -> impl IntoElement {
     let state = state.clone();
     let argon_state = state.clone();
     let home = axiom_home();
-    let argon_on = facade::usage::argon_every_round(&home);
+    let argon_on = home.as_ref().is_ok_and(|home| facade::usage::argon_every_round(home));
     let argon_label = i18n::tr(cx, TEXT, "Argon every round");
     div().flex().flex_col()
         .child(div().child(argon_label).child(
             Toggle::new(ARGON_EVERY_ROUND_ID, argon_label, tokens).checked(argon_on).on_change(move |on, _, cx| {
-                let result = facade::usage::set_argon_every_round(&home, on);
+                let result = home.as_ref().map_err(Clone::clone).and_then(|home| facade::usage::set_argon_every_round(home, on));
                 argon_state.update(cx, |state, cx| {
                     if let Err(error) = result { state.report(super::model::Action::Engine, None, error.message); }
                     cx.notify();

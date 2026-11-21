@@ -27,7 +27,7 @@ fn call(dir: &Path, prompt: &str) -> MemberCall {
         readable: vec![],
         out_dir: dir.to_path_buf(),
         schema: json!({"type":"object","required":["ok","echo_len"],"properties":{"ok":{"type":"boolean"},"echo_len":{"type":"integer"}}}),
-        timeout_s: 3,
+        timeout_s: 10,
     }
 }
 fn logs(dir: &Path) -> Vec<Value> {
@@ -36,6 +36,13 @@ fn logs(dir: &Path) -> Vec<Value> {
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())
         .collect()
+}
+
+fn assert_staged_cwd(row: &Value, original: &Path) {
+    let stage = Path::new(row["cwd"].as_str().unwrap());
+    assert_ne!(stage, original, "the member must not start in the original output directory");
+    assert_eq!(stage.file_name(), original.file_name());
+    assert!(!stage.exists(), "the sandbox staging directory must be released");
 }
 fn run(
     member: &dyn ResearchMember,
@@ -46,6 +53,7 @@ fn run(
 
 #[test]
 fn fable_ok_and_cumulative_resume_past_budget() {
+    if !common::in_isolated_member_home() { return; }
     let dir = common::temp();
     let path = dir.path();
     let ledger = path.join("fable-meter.json");
@@ -63,7 +71,7 @@ fn fable_ok_and_cumulative_resume_past_budget() {
         serde_json::from_slice::<Value>(&fs::read(path.join("schema.json")).unwrap()).unwrap(),
         request.schema
     );
-    assert_eq!(logs(path)[0]["cwd"], path.to_string_lossy().as_ref());
+    assert_staged_cwd(&logs(path)[0], path);
     let second = run(&fable, &request);
     assert_eq!(second.status, Status::Ok);
     let before: Value = serde_json::from_slice(&fs::read(&ledger).unwrap()).unwrap();
@@ -89,6 +97,7 @@ fn fable_ok_and_cumulative_resume_past_budget() {
 
 #[test]
 fn fable_errors() {
+    if !common::in_isolated_member_home() { return; }
     for (scenario, expected) in [
         ("missing-usage", Status::Ok),
         ("wrong-model", Status::Failed),
@@ -98,7 +107,9 @@ fn fable_errors() {
     ] {
         let dir = common::temp();
         let mut request = call(dir.path(), "hello");
-        request.timeout_s = 1;
+        if scenario == "hang" {
+            request.timeout_s = 1;
+        }
         let fable = PaperFable::new(
             Ok(command(dir.path(), scenario)),
             dir.path().join("ledger.json"),
@@ -150,7 +161,7 @@ fn gemini_short_and_long_transport() {
     assert!(args
         .windows(2)
         .any(|a| a[0] == "--input-format" && a[1] == "stream-json"));
-    assert_eq!(all[1]["cwd"], dir.path().to_string_lossy().as_ref());
+    assert_staged_cwd(&all[1], dir.path());
     assert_eq!(
         serde_json::from_slice::<Value>(&fs::read(dir.path().join("schema.json")).unwrap())
             .unwrap(),

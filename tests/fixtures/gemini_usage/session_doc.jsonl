@@ -1,0 +1,1 @@
+{"sessionId":"usage-test","startTime":"2026-11-16T00:03:00Z","messages":[{"type":"user","content":"fixture only"},{"type":"gemini","model":"gemini-2.5-flash","timestamp":"2026-11-16T00:03:00Z","tokens":{"input":50,"cached":5,"output":9,"thoughts":3}}]}

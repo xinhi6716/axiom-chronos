@@ -604,7 +604,6 @@ fn reviewer_is_isolated() {
     let input = paper_dir(c.store()).join("review/input");
     assert_eq!(call.member, "reviewer");
     assert_eq!(call.stage, "paper-review");
-    assert_eq!(call.readable, vec![input.clone()]);
     assert_eq!(call.out_dir, paper_dir(c.store()).join("review"));
     assert_eq!(call.timeout_s, c.cfg.timeout_s);
     let mut legacy_schema: Value =
@@ -616,6 +615,11 @@ fn reviewer_is_isolated() {
         .retain(|category| category != "contribution_novelty");
     assert_eq!(call.schema, legacy_schema, "legacy reviewer schema changed");
     let files = review::input_files(c.store()).unwrap();
+    assert_eq!(
+        call.readable,
+        files.iter().map(|(name, _)| input.join(name)).collect::<Vec<_>>(),
+        "the reviewer may open only the named input files"
+    );
     assert_eq!(
         files.iter().map(|x| x.0.as_str()).collect::<Vec<_>>(),
         vec![
@@ -651,7 +655,7 @@ fn reviewer_is_isolated() {
         let bytes = fs::read(source).unwrap();
         if name == "manuscript.pdf" {
             expected_prompt.push_str(&format!(
-                "=== manuscript.pdf === sha256 {}, file in the input directory",
+                "=== manuscript.pdf === sha256 {}, staged as input/manuscript.pdf",
                 axiom::seams::sha256_hex(&bytes)
             ));
         } else {
@@ -947,12 +951,8 @@ fn failed_charge_leaves_no_review() {
     fs::remove_file(&path).unwrap();
     fs::create_dir(&path).unwrap();
     let f = Fake::new("ready", json!([]));
-    assert_eq!(
-        review::review(&c.cfg, &f, &mut budget, &c.stop)
-            .unwrap_err()
-            .kind,
-        "budget_exceeded"
-    );
+    let error = review::review(&c.cfg, &f, &mut budget, &c.stop).unwrap_err();
+    assert!(error.message.starts_with("io: "), "failed charge must preserve the I/O cause: {error}");
     assert_eq!(f.calls.lock().unwrap().len(), 1);
     c.no_review();
 }
