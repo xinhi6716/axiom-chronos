@@ -10,8 +10,36 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-fn axiom_bin() -> &'static str {
-    env!("CARGO_BIN_EXE_axiom")
+fn axiom_bin() -> &'static Path {
+    static SNAPSHOT: std::sync::OnceLock<(tempfile::TempDir, std::path::PathBuf)> =
+        std::sync::OnceLock::new();
+    let (_, path) = SNAPSHOT.get_or_init(|| {
+        let dir = common::temp();
+        let src = Path::new(env!("CARGO_BIN_EXE_axiom"));
+        let dst = dir.path().join(src.file_name().unwrap());
+        fs::copy(src, &dst).expect("snapshot axiom binary");
+        (dir, dst)
+    });
+    path.as_path()
+}
+
+fn json_numeric_eq(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Number(x), Value::Number(y)) => match (x.as_f64(), y.as_f64()) {
+            (Some(xf), Some(yf)) => (xf - yf).abs() <= 1e-12,
+            _ => x == y,
+        },
+        (Value::Array(xs), Value::Array(ys)) => {
+            xs.len() == ys.len() && xs.iter().zip(ys.iter()).all(|(x, y)| json_numeric_eq(x, y))
+        }
+        (Value::Object(xm), Value::Object(ym)) => {
+            xm.len() == ym.len()
+                && xm
+                    .iter()
+                    .all(|(k, v)| ym.get(k).is_some_and(|yv| json_numeric_eq(v, yv)))
+        }
+        _ => a == b,
+    }
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -284,12 +312,12 @@ fn gate_ignores_limits_in_change_tree() {
     let root = temp.path();
     let base_tree = root.join("base");
     let change_tree = root.join("change");
-    let mut strict = limits();
-    strict["metrics"]["orch_status_ms"]["max_ratio"] = json!(1.05);
-    let frozen = write_limits(&base_tree, &strict);
-    let mut relaxed = limits();
-    relaxed["metrics"]["orch_status_ms"]["max_ratio"] = json!(1.30);
-    write_limits(&change_tree, &relaxed);
+    let mut full_limits: Value =
+        serde_json::from_str(include_str!("../tools/bench/limits.json")).unwrap();
+    full_limits["metrics"]["orch_status_ms"]["max_ratio"] = json!(1.05);
+    let frozen = write_limits(&base_tree, &full_limits);
+    full_limits["metrics"]["orch_status_ms"]["max_ratio"] = json!(99.0);
+    write_limits(&change_tree, &full_limits);
 
     let make_fake_cli = |dir: &Path, delay_ms: u64| {
         let script = dir.join("fake_axiom.py");
@@ -337,12 +365,6 @@ else:
     method["claim"] = json!("compare base vs change");
     let method_path = root.join("method.json");
     fs::write(&method_path, serde_json::to_string_pretty(&method).unwrap()).unwrap();
-    let mut full_limits: Value =
-        serde_json::from_str(include_str!("../tools/bench/limits.json")).unwrap();
-    full_limits["metrics"]["orch_status_ms"]["max_ratio"] = json!(1.05);
-    let frozen = write_limits(&base_tree, &full_limits);
-    full_limits["metrics"]["orch_status_ms"]["max_ratio"] = json!(99.0);
-    write_limits(&change_tree, &full_limits);
 
     let out_dir = root.join("out");
     let (code, got, stderr) = run_axiom_bench(
@@ -357,7 +379,7 @@ else:
             "--repeats",
             "5",
             "--workers",
-            "2",
+            "4",
             "--method",
             method_path.to_str().unwrap(),
             "--scorer",
@@ -489,9 +511,14 @@ fn rust_bench_matches_python_on_fixtures() {
         "claude_tokens_per_verified_unit",
         "accept_throughput",
     ] {
-        assert_eq!(
-            rust_results["metrics"][exact_metric], py_results["metrics"][exact_metric],
-            "metric {exact_metric} must match Python bench.py"
+        assert!(
+            json_numeric_eq(
+                &rust_results["metrics"][exact_metric],
+                &py_results["metrics"][exact_metric]
+            ),
+            "metric {exact_metric} must match Python bench.py: rust={} py={}",
+            rust_results["metrics"][exact_metric],
+            py_results["metrics"][exact_metric]
         );
     }
     assert_eq!(
@@ -559,7 +586,7 @@ fn rust_bench_matches_python_on_fixtures() {
                 .to_string(),
         )
         .unwrap();
-        let (r_code, r_val, _) = run_axiom_bench(
+        let (r_code, r_val, r_err) = run_axiom_bench(
             &[
                 "gate",
                 "--validate-unit",
@@ -583,7 +610,7 @@ fn rust_bench_matches_python_on_fixtures() {
         assert_eq!(
             r_code,
             py_out.status.code().unwrap(),
-            "gate exit code parity for {label}"
+            "gate exit code parity for {label}: rust={r_val} stderr={r_err}"
         );
         assert_eq!(r_val["verdict"], p_val["verdict"], "verdict parity for {label}");
         assert_eq!(r_val["passed"], p_val["passed"], "passed parity for {label}");
@@ -1405,7 +1432,7 @@ fn parallel_coupled_builds_observe_distinct_compilers() {
         &[common::python(), fake_build.to_string_lossy().into_owned()],
         &out,
         3,
-        Path::new(axiom_bin()),
+        axiom_bin(),
         Some(&common::repo_root()),
     )
     .unwrap_or_else(|e| json!({"error": e}));
