@@ -20,11 +20,19 @@ fn dual(
     store: &Path,
     cwd: &Path,
     kind: dual_core::Kind,
+    fix_unit: Option<&str>,
     choice: &str,
     reason: &str,
 ) -> Res<Option<Value>> {
     if !policy::load(store)?.dual_core {
         return Ok(None);
+    }
+    if kind == dual_core::Kind::FixRounds {
+        let unit = fix_unit.ok_or_else(|| Failure::new("invalid_argument", "missing FixRounds unit"))?;
+        let receipt = orch::premise::require_standing_receipt(store, unit, Some(cwd))?;
+        if receipt.unit != unit {
+            return Err(Failure::new("premise_check", format!("FixRounds must target standing unit {}", receipt.unit)));
+        }
     }
     let decision = dual_core::Decision {
         kind,
@@ -353,7 +361,8 @@ pub fn dispatch(b: &Bridge, n: &str, a: &Value) -> Res<Value> {
                 ));
             }
             let dual_result = if let (Some(kind), Some(cwd)) = (dual_kind, cwd) {
-                dual(b, &path, cwd, kind, &args.join(" "), &args.join(" "))?
+                let request = args.join(" ");
+                dual(b, &path, cwd, kind, args.get(1).map(String::as_str), &request, &request)?
             } else {
                 None
             };
@@ -397,15 +406,17 @@ pub fn dispatch(b: &Bridge, n: &str, a: &Value) -> Res<Value> {
             if let Some(v) = dual_result {
                 result["dual_core"] = v;
             }
-            if r.exit_code != 0
-                && (r.stderr.contains("fix_rounds") || r.stdout.contains("fix_rounds"))
-            {
-                if let Some(cwd) = cwd {
+            if r.exit_code != 0 && r.stderr.lines().any(|line| line.starts_with("error: fix_rounds:")) {
+                if let (Some(cwd), Some(unit)) = (
+                    cwd,
+                    args.iter().position(|x| x == "--fixes").and_then(|i| args.get(i + 1)),
+                ) {
                     if let Some(v) = dual(
                         b,
                         &path,
                         cwd,
                         dual_core::Kind::FixRounds,
+                        Some(unit),
                         "adjudicate",
                         &r.stderr,
                     )? {
@@ -419,14 +430,7 @@ pub fn dispatch(b: &Bridge, n: &str, a: &Value) -> Res<Value> {
                             return Ok(result);
                         }
                     }
-                }
-                if policy::load(&path)?.adjudicator.enabled {
-                    if let (Some(cwd), Some(unit)) = (
-                        cwd,
-                        args.iter()
-                            .position(|x| x == "--fixes")
-                            .and_then(|i| args.get(i + 1)),
-                    ) {
+                    if policy::load(&path)?.adjudicator.enabled {
                         match adjudicate(b, &path, cwd, &Case::FixRounds { unit: unit.clone() })? {
                             Outcome::Ruled(r) => result["adjudication"] = ruling(&r),
                             Outcome::Person { reason } => {
@@ -526,6 +530,7 @@ pub fn dispatch(b: &Bridge, n: &str, a: &Value) -> Res<Value> {
                         &path,
                         cwd,
                         dual_core::Kind::GoalClose,
+                        None,
                         v,
                         note.as_deref().unwrap_or(v),
                     )?;
