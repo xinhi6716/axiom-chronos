@@ -714,7 +714,7 @@ groups!(
     overlays: "3.0.0-beta.1: overlays view migration is unfinished; the official 3.0.0 re-enables this test",
     run,
     mesh,
-    wishes: "3.0.0-beta.1: wishes view migration is unfinished; the official 3.0.0 re-enables this test",
+    wishes,
     panels,
     mini: "3.0.0-beta.1: mini view migration is unfinished; the official 3.0.0 re-enables this test",
     sessions_settings,

@@ -568,18 +568,18 @@ macro_rules! group {
 }
 group!(root {});
 group!(shell {
-    run => "run": "3.0.0-beta.1: run page migration is unfinished; the official 3.0.0 re-enables this test",
+    run => "run",
     memory => "memory",
-    usage => "usage": "3.0.0-beta.1: usage page migration is unfinished; the official 3.0.0 re-enables this test",
+    usage => "usage",
 });
 group!(overlays {
-    palette => "palette": "3.0.0-beta.1: overlays view migration is unfinished; the official 3.0.0 re-enables this test",
-    composer => "composer": "3.0.0-beta.1: overlays view migration is unfinished; the official 3.0.0 re-enables this test",
+    palette => "palette",
+    composer => "composer",
     dialog_close => "dialog.close": "3.0.0-beta.1: overlays view migration is unfinished; the official 3.0.0 re-enables this test",
-    dialog_control => "dialog.control": "3.0.0-beta.1: overlays view migration is unfinished; the official 3.0.0 re-enables this test",
-    dialog_interjection => "dialog.interjection": "3.0.0-beta.1: overlays view migration is unfinished; the official 3.0.0 re-enables this test",
-    dialog_composer => "dialog.composer": "3.0.0-beta.1: overlays view migration is unfinished; the official 3.0.0 re-enables this test",
-    dialog_evolve => "dialog.evolve": "3.0.0-beta.1: overlays view migration is unfinished; the official 3.0.0 re-enables this test",
+    dialog_control => "dialog.control",
+    dialog_interjection => "dialog.interjection",
+    dialog_composer => "dialog.composer",
+    dialog_evolve => "dialog.evolve",
 });
 group!(run {});
 group!(mesh {});
@@ -588,7 +588,7 @@ group!(wishes {
 });
 group!(panels {});
 group!(mini {
-    mini => "mini": "3.0.0-beta.1: mini view migration is unfinished; the official 3.0.0 re-enables this test",
+    mini => "mini",
     focus_graph => "focus.graph": "3.0.0-beta.1: mini view migration is unfinished; the official 3.0.0 re-enables this test",
     focus_checklist => "focus.checklist": "3.0.0-beta.1: mini view migration is unfinished; the official 3.0.0 re-enables this test",
 });
@@ -597,10 +597,10 @@ group!(research { research => "research", research_map => "research.map", resear
 group!(paper { paper => "paper", paper_form => "paper.form", paper_shortlist => "paper.shortlist", paper_estimate => "paper.estimate", paper_progress => "paper.progress", paper_changelog => "paper.changelog", paper_preview => "paper.preview", paper_readiness => "paper.readiness" });
 group!(modes {
     storage => "storage",
-    chat => "chat": "3.0.0-beta.1: modes view migration is unfinished; the official 3.0.0 re-enables this test",
-    quick => "quick": "3.0.0-beta.1: modes view migration is unfinished; the official 3.0.0 re-enables this test",
-    plaza => "plaza": "3.0.0-beta.1: modes view migration is unfinished; the official 3.0.0 re-enables this test",
-    routine => "routine": "3.0.0-beta.1: modes view migration is unfinished; the official 3.0.0 re-enables this test",
+    chat => "chat",
+    quick => "quick",
+    plaza => "plaza",
+    routine => "routine",
 });
 group!(data {});
 group!(layout {});
