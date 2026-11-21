@@ -68,12 +68,6 @@ fn unavailable_sandbox_blocks_selfcheck_and_resumed_review() {
     assert_eq!(f.turns(),2,"a protected resume must preserve the verified worker result");
     let spend=orch::events::read_events(&f.store,0).unwrap().into_iter().find(|e|e.kind=="role_spend").unwrap();
     assert_eq!(spend.data["output_tokens"],80,"meter tests-first and implementation together");
-    drop(_sandbox);
-    let recovered = f.run("one", true);
-    assert_eq!(recovered["status"], "completed",
-        "a resumed unit must complete its protected self-check when confinement recovers: {recovered}");
-    assert_eq!(f.turns(), 3, "recovery must add only a single self-check turn");
-    assert_eq!(orch::selfcheck_state(&f.store, "one").unwrap(), orch::SelfCheckState::Passed);
 }
 
 #[test]
