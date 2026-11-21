@@ -8,6 +8,8 @@ use std::{
 
 mod common;
 
+const CRITERIA: [&str; 3] = ["correctness", "clarity", "depth"];
+
 const FAKE: &str = r#"
 import json, sys, time
 from pathlib import Path
@@ -42,6 +44,21 @@ print(json.dumps({'type':'result','subtype':'success','is_error':False,'result':
                   'usage': {'input_tokens': 4, 'output_tokens': 2}}), flush=True)
 "#;
 
+const FAKE_AGY: &str = r#"
+import json, sys
+from pathlib import Path
+root = Path(sys.argv[1])
+model = sys.argv[sys.argv.index('--model') + 1]
+with (root / 'agy.log').open('a') as log:
+    log.write(model + '\n')
+replies = json.loads((root / 'replies.json').read_text(encoding='utf-8'))
+reply = replies.get(model, replies.get(Path.cwd().name))
+if reply is None:
+    sys.exit(6)
+result = {'error':reply['error']} if 'error' in reply else {'response':reply,'usage':{'totalTokenCount':6}}
+print(json.dumps({'event':'result','result':result} if '--input-format' in sys.argv else result))
+"#;
+
 struct Case {
     root: tempfile::TempDir,
 }
@@ -54,6 +71,7 @@ impl Case {
         fs::create_dir(case.path().join("store")).unwrap();
         fs::create_dir(case.path().join("settings")).unwrap();
         fs::write(case.path().join("provider.py"), FAKE).unwrap();
+        fs::write(case.path().join("agy.py"), FAKE_AGY).unwrap();
         case.write(
             "settings/models.json",
             json!({"models": {
@@ -64,7 +82,7 @@ impl Case {
         }, "version": 1}),
         );
         case.write("task.json", task);
-        case.write("rubric.json", json!(["correctness"]));
+        case.write("rubric.json", json!(CRITERIA));
         case.write("replies.json", replies);
         case
     }
@@ -88,6 +106,7 @@ impl Case {
         let provider = self.path().join("provider.py").to_str().unwrap().to_owned();
         let invocation = json!([python, "-I", provider, self.path()]);
         let missing = json!([self.path().join("absent-binary")]);
+        let agy = json!([python, "-I", self.path().join("agy.py"), self.path()]);
         let codex_script = self.path().join("codex.json");
         let codex = if codex_script.is_file() {
             json!(common::fake_codex(&[
@@ -109,7 +128,7 @@ impl Case {
             .env_remove("CLAUDE_PLUGIN_DATA")
             .env("AXIOM_CLAUDE_CMD", invocation.to_string())
             .env("AXIOM_CODEX_CMD", codex.to_string())
-            .env("AXIOM_AGY_CMD", missing.to_string());
+            .env("AXIOM_AGY_CMD", agy.to_string());
         cmd
     }
 
@@ -164,9 +183,9 @@ fn answer(artifact: &str) -> Value {
 }
 
 fn scores(candidates: &[&str]) -> Vec<Value> {
-    candidates.iter().map(|candidate| json!({
-        "candidate":candidate,"criterion":"correctness","score":2,"reason":"inspected the artifact"
-    })).collect()
+    candidates.iter().flat_map(|candidate| CRITERIA.map(|criterion| json!({
+        "candidate":candidate,"criterion":criterion,"score":2,"reason":"inspected the artifact"
+    }))).collect()
 }
 
 fn synthesis(base: &str, candidates: &[&str]) -> Value {
@@ -177,6 +196,84 @@ fn synthesis(base: &str, candidates: &[&str]) -> Value {
 
 fn two() -> Value {
     json!({"candidate-0":answer("First design"),"candidate-1":answer("Second design")})
+}
+
+#[test]
+fn rubric_requires_three_to_six_criteria() {
+    for criteria in [json!(["one"]), json!(["a","b","c","d","e","f","g"])] {
+        let case = Case::new(json!({"brief":"Explore"}), two(), "opus", json!([]));
+        case.write("rubric.json", criteria);
+        let out = case.start("design", &["--runners", "opus"]);
+        assert!(!out.status.success() && detail(&out).contains("3–6"), "rubric bounds enforced before dispatch: {}", detail(&out));
+        assert!(!case.run_dir().exists());
+    }
+}
+
+#[test]
+fn task_rejects_unknown_fields() {
+    let case = Case::new(json!({"brief":"Explore","oneWayDoor":true}), two(), "opus", json!([]));
+    let out = case.start("design", &["--runners", "opus"]);
+    assert!(!out.status.success() && detail(&out).contains("oneWayDoor"), "a misspelled one-way-door flag fails closed: {}", detail(&out));
+    assert!(!case.run_dir().exists());
+}
+
+#[test]
+fn novel_and_prototype_require_different_runner_families() {
+    for kind in ["design", "prototype"] {
+        let case = Case::new(json!({"brief":"Explore","novel":true}), two(), "opus", json!([]));
+        let out = case.start(kind, &["--runners", "opus,sonnet"]);
+        assert!(out.status.success(), "retain the submitted arms for inspection: {}", detail(&out));
+        let out = case.close(synthesis("candidate-0", &["candidate-0", "candidate-1"]));
+        assert!(!out.status.success() && detail(&out).contains("different families"), "two different artifacts from Claude alone do not qualify for {kind}: {}", detail(&out));
+        assert!(case.record().is_none());
+    }
+}
+
+#[test]
+fn same_vendor_judge_refused() {
+    let mut replies = two();
+    replies["judge"] = json!({"base":"candidate-0","reason":"prefer first",
+        "scores":scores(&["candidate-0","candidate-1"]),"reframe":false});
+    let case = Case::new(json!({"brief":"Explore"}), replies, "opus", json!(["claude-fable-5-2"]));
+    case.write("settings/models.json", json!({"version":1,"models":{
+        "core":{"planning":"opus","model":"gpt-6-astra"},"cross_judge_pool":["claude-fable-5-2"]
+    }}));
+    let out = case.start("design", &["--runners", "opus,claude-fable-5-2"]);
+    assert!(out.status.success(), "arena starts with the planning picker: {}", detail(&out));
+    assert!(!case.run_dir().join("judge/invocations").exists(), "an available Fable judge cannot judge an Opus picker");
+}
+
+#[test]
+fn judge_vendor_differs_from_coordinator_vendor() {
+    let model = "gemini-4-neon-high";
+    let mut replies = two();
+    replies[model] = json!({"base":"candidate-0","reason":"prefer first",
+        "scores":scores(&["candidate-0","candidate-1"]),"reframe":false});
+    let case = Case::new(json!({"brief":"Explore"}), replies, "opus", json!(["claude-fable-5-2", model]));
+    let out = case.start("design", &["--runners", "opus,claude-fable-5-2"]);
+    assert!(out.status.success(), "named cross-vendor judge can run: {}", detail(&out));
+    assert_eq!(fs::read_to_string(case.path().join("agy.log")).ok().as_deref().map(str::trim), Some(model), "the named Gemini model is actually passed to agy");
+    let out = case.close(synthesis("candidate-0", &["candidate-0", "candidate-1"]));
+    assert!(out.status.success(), "named judge's assessment is usable: {}", detail(&out));
+    assert_eq!(case.record().unwrap()["judge"]["model"], model);
+}
+
+#[test]
+fn advertised_gemini_replacement_is_used_and_recorded() {
+    let refused = "gemini-4-unavailable";
+    let replacement = "gemini-4-neon-low";
+    let case = Case::new(json!({"brief":"Explore"}), json!({
+        refused:{"error":{"code":"model_not_found","message":"unknown model",
+            "available_models":["claude-fable-5-2","gemini-4-neon-fast",replacement]}},
+        replacement:answer("Gemini candidate"),
+        "opus":answer("Claude candidate"),
+    }), "opus", json!([]));
+    let out = case.start("design", &["--runners", "gemini-4-unavailable,opus"]);
+    assert!(out.status.success(), "runner refusal is handled: {}", detail(&out));
+    assert_eq!(fs::read_to_string(case.path().join("agy.log")).ok().as_deref(), Some("gemini-4-unavailable\ngemini-4-neon-low\n"), "only a valid advertised same-family seat replaces the refusal");
+    let out = case.close(synthesis("candidate-0", &["candidate-0", "candidate-1"]));
+    assert!(out.status.success(), "replacement submitted a usable arm: {}", detail(&out));
+    assert_eq!(case.record().unwrap()["candidates"][0]["seat"]["model"], replacement);
 }
 
 #[test]

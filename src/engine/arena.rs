@@ -342,6 +342,8 @@ fn call(model: &str, cwd: &Path, prompt: &str, schema: &Value) -> Res<(Value, Va
                 model: model.into(),
                 prompt: prompt.into(),
                 cwd: cwd.to_owned(),
+                config_home: base::axiom_home()?,
+                data_home: base::data_home()?,
                 schema: schema.clone(),
                 timeout: Duration::MAX,
             })?;
