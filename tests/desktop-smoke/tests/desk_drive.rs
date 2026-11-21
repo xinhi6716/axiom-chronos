@@ -318,6 +318,25 @@ fn prototype_cli_refuses_mismatched_scope_before_spawning() {
         "the real prototype command must reject a mismatched arena before spawning: {error}");
 }
 
+#[cfg(windows)]
+#[test]
+fn running_command_holds_the_session_lease() {
+    let dir = tempfile::tempdir().unwrap();
+    let lease = std::fs::File::options().read(true).write(true).create_new(true)
+        .open(dir.path().join(".desk-drive.lock")).unwrap();
+    lease.lock().unwrap();
+    let result = || {
+        let output = axiom::base::proc::cmd(tool()).arg("--session").arg(dir.path())
+            .args(["health", "cleanup"]).output().unwrap();
+        String::from_utf8(output.stderr).unwrap()
+    };
+    let blocked = result();
+    assert!(blocked.contains("session_busy"),
+        "a concurrent desk-drive process must refuse to mutate a leased session: {blocked}");
+    drop(lease);
+    assert!(result().contains("no desk-drive session"), "dropping the lease permits a retry");
+}
+
 #[test]
 fn verify_skill_is_complete_and_its_map_resolves() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("verify-chronos");
