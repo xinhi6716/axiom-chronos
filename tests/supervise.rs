@@ -697,7 +697,9 @@ fn failed_verify_is_dispatched_with_a_new_lease() {
 fn failed_implementation_rpc_is_dispatched_with_a_new_lease() {
     let f = PoolFixture::new(1, 1, "real_ready");
     f.reject_first_implementation_rpc();
-    let (last, result) = f.run_until(|s| s["steps"]["u0"]["stage"] == "done");
+    let (last, result) = f.run_until(|s| {
+        s["steps"]["u0"]["stage"] == "done" || !pending_adjudications(&f).is_empty()
+    });
     result.unwrap();
     assert!(
         f.temp.path().join("fake_request_failure.rejected").is_file(),
@@ -830,6 +832,25 @@ fn oversized_supervised_brief_requires_adjudication_before_any_rpc() {
     let padding = "a".repeat(axiom::seams::contracts::CODEX_INPUT_LIMIT);
     fs::write(path, format!("{brief}CONTEXT\n{padding}\n")).unwrap();
     assert_deterministic_failure(&f, "input_too_large", 0, 0);
+}
+
+#[test]
+fn an_out_of_scope_write_requires_adjudication_before_verify() {
+    let f = PoolFixture::new(1, 1, "real_ready");
+    let path = f.store.join("u0.brief");
+    let brief = fs::read_to_string(&path).unwrap();
+    fs::write(path, brief.replace("FAKE_WRITE u0.txt", "FAKE_WRITE outside.txt")).unwrap();
+    let (last, result) = f.run_until(|s| {
+        s["steps"]["u0"]["lease"]["fence"] == 2
+            || (s["steps"]["u0"]["stage"] == "failed" && !pending_adjudications(&f).is_empty())
+    });
+    result.unwrap();
+    let pending = pending_adjudications(&f);
+    assert_eq!(pending.len(), 1, "a scope violation must reach adjudication before a new attempt");
+    assert_eq!(pending[0].data["attempt"], last["steps"]["u0"]["lease"]["attempt_id"]);
+    assert_eq!(pending[0].data["fence"], 1, "adjudication must preserve the lease that wrote outside scope");
+    assert!(pending[0].data["reason"].as_str().is_some_and(|reason| reason.contains("outside.txt")));
+    assert!(axiom::orch::evidence(&f.store, "u0").unwrap().iter().all(|row| row.kind != "verify"));
 }
 
 #[test]
