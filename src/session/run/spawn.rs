@@ -167,14 +167,35 @@ pub(super) fn spawn_internal(
             }
         })
         .unwrap()?;
+    if let (Some(id), Some(root)) = (&fresh, root) {
+        let cwd = project
+            .to_str()
+            .ok_or_else(|| failure("project path is not UTF-8"))?;
+        let g = goal::open(&config.home, id, text.trim(), Some(cwd))?;
+        let bind = (|| -> Res<()> {
+            if let Some(need) = start_need {
+                goal::record_need(&config.home, id, need)?;
+            }
+            register_worktree(&config.home, root, &worktree_owner(Some(&g)))
+        })();
+        if let Err(error) = bind {
+            goal::interrupt(&config.home, id, &error.message)?;
+            return Err(error);
+        }
+        *session.lock().unwrap_or_else(|e| e.into_inner()) = Some(id.clone());
+    }
     let provenance = provenance::of_session(
         config.claude.as_deref().unwrap_or(&[]),
         &config.bin,
         &plugin,
         project,
     );
-    log.write_all(provenance.log_line().as_bytes())
-        .map_err(failure)?;
+    if let Err(error) = log.write_all(provenance.log_line().as_bytes()) {
+        if let Some(id) = &fresh {
+            goal::interrupt(&config.home, id, &error.to_string())?;
+        }
+        return Err(failure(error));
+    }
     let mut child = base::proc::command(&argv);
     if base::test_home_guard() {
         child
@@ -207,29 +228,16 @@ pub(super) fn spawn_internal(
     } else {
         child.env_remove("AXIOM_WISH_START_NEED_BYTES");
     }
-    let mut child = child
-        .spawn()
-        .map_err(|e| Failure::new("process", e.to_string()))?;
-    let tree = ProcessTree::of(&child);
-    if let (Some(id), Some(root)) = (&fresh, root) {
-        let bound = (|| -> Res<()> {
-            let cwd = project
-                .to_str()
-                .ok_or_else(|| failure("project path is not UTF-8"))?;
-            let g = goal::open(&config.home, id, text.trim(), Some(cwd))?;
-            register_worktree(&config.home, root, &worktree_owner(Some(&g)))?;
-            if let Some(need) = start_need {
-                goal::record_need(&config.home, id, need)?;
+    let mut child = match child.spawn() {
+        Ok(child) => child,
+        Err(error) => {
+            if let Some(id) = &fresh {
+                goal::interrupt(&config.home, id, &error.to_string())?;
             }
-            Ok(())
-        })();
-        if let Err(error) = bound {
-            tree.kill(&mut child);
-            goal::interrupt(&config.home, id, &error.message)?;
-            return Err(error);
+            return Err(Failure::new("process", error.to_string()));
         }
-        *session.lock().unwrap_or_else(|e| e.into_inner()) = Some(id.clone());
-    }
+    };
+    let tree = ProcessTree::of(&child);
     let mut stdin = BudgetStdin {
         stdin: child.stdin.take().unwrap(),
         home: config.home.clone(),

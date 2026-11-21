@@ -239,6 +239,10 @@ import json, os, pathlib, sqlite3, sys
 home = pathlib.Path(os.environ.get('AXIOM_DATA_HOME') or os.environ['CLAUDE_PLUGIN_DATA'])
 with sqlite3.connect(home / 'storage' / 'ledger.sqlite3') as db:
     owner = db.execute("SELECT project, wish FROM ledger_entries WHERE class='worktree'").fetchone()
+if '--version' in sys.argv:
+    (home / 'observed-version.json').write_text(json.dumps(owner))
+    print('fixture 1.0.0')
+    sys.exit(0)
 session = sys.argv[sys.argv.index('--session-id') + 1] if '--session-id' in sys.argv else None
 (home / 'observed.json').write_text(json.dumps([owner, session]))
 sys.stdin.readline()
@@ -272,6 +276,9 @@ print(json.dumps({'type':'result','subtype':'success','result':'finished'}))
         .unwrap()
         .unwrap();
     assert_eq!(seen[0][1].as_str(), g.wish_id.as_deref());
+    let probe: serde_json::Value =
+        serde_json::from_slice(&fs::read(home.join("observed-version.json")).unwrap()).unwrap();
+    assert_eq!(probe, seen[0], "the version probe also sees the persisted wish owner");
     assert_eq!(g.wish, "repair checkout");
     let entry = ledger.get(&tree).unwrap().unwrap();
     assert_eq!(entry.id, prior.id);
