@@ -412,6 +412,29 @@ fn ready_reports_unit_dependencies_and_project_holds() {
 }
 
 #[test]
+fn composed_scheduler_observes_pause_and_resume() {
+    let f = Fixture::new(&[("a", "src/", "none")]);
+    f.unit("a1", "a", "src/lib", "");
+    let next = || f.schedule(&["schedule", "next", "--timeout", "0"]);
+    assert_eq!(next()["start"], json!(["a"]));
+    orch::events::append_event(&f.store, "interjection_classified", None, None,
+        json!({"id": "ij-1", "kind": "pause_batch"})).unwrap();
+    let paused = next();
+    assert_eq!(paused["held"], "interjection ij-1 paused",
+        "the real scheduler must query the installed pause provider");
+    assert_eq!(paused["running"], json!(["a"]));
+    assert_eq!(paused["start"], json!([]));
+    assert_eq!(paused["units_ready"], json!([]));
+    assert_eq!(f.schedule(&["ready"])["waiting"][0]["next"], "hold interjection ij-1 paused");
+    let claim = f.cli(&["schedule", "claim", "a"]);
+    assert!(!claim.status.success());
+    assert!(String::from_utf8_lossy(&claim.stderr).contains("interjection ij-1 paused"));
+    orch::events::append_event(&f.store, "interjection_applied", None, None,
+        json!({"id": "ij-1"})).unwrap();
+    assert_eq!(next()["units_ready"], json!(["a1"]));
+}
+
+#[test]
 fn unit_ready_when_own_inputs_verified() {
     let f = Fixture::new(&[]);
     f.unit("out", "main", "out", "DEPENDS input\n");

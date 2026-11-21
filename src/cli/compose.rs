@@ -22,7 +22,7 @@ pub fn compose() {
         crate::orch::ext::install_lint(lint);
         crate::orch::ext::install_setup(super::orch_upper);
         orch::dag::install_ports(orch::dag::SchedulePorts {
-            pause: crate::engine::interjections::paused,
+            pause: |_| Ok(None),
             checkpoint_required: |store, map| {
                 crate::playbook::checkpoint_state(store, "goal.json", (map, None))
                     .map(|state| state == crate::playbook::Checkpoint::Required)
