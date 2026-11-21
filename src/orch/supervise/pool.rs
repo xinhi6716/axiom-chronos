@@ -524,6 +524,20 @@ fn settle(
     writer: bool,
     result: Res<()>,
 ) -> Res<()> {
+    let security = result
+        .as_ref()
+        .err()
+        .filter(|e| {
+            e.kind == "security_403"
+                || (e.kind == "codex_rpc"
+                    && (e.message.split(": ").nth(1) == Some("403")
+                        || e.message.contains("403 Forbidden")))
+        })
+        .map(|e| Failure::new("security_403", e.message.clone()));
+    if let Some(error) = &security {
+        state::set_stopped(store, true)?;
+        orch::events::append_event(store, "supervisor_alert", None, Some(unit), error.to_json())?;
+    }
     let (target, end) = match &result {
         Ok(()) => (Stage::Done, AttemptEnd::Completed),
         Err(e) if e.kind == "worker_bootstrap_exited" => {
@@ -556,14 +570,7 @@ fn settle(
         adjudicate_cut(store, unit, lease, message.as_deref())?;
     }
     state::transition(store, unit, lease, Stage::Settling, target, message)?;
-    if let Err(e) = result {
-        if e.kind == "security_403" {
-            state::set_stopped(store, true)?;
-            orch::events::append_event(store, "supervisor_alert", None, Some(unit), e.to_json())?;
-            return Err(e);
-        }
-    }
-    Ok(())
+    security.map_or(Ok(()), Err)
 }
 
 fn adjudicate_cut(store: &Path, unit: &str, lease: &Lease, message: Option<&str>) -> Res<()> {
@@ -687,22 +694,32 @@ fn worker(
         env.extend(lane.env());
         roots.push(lane.dir.clone());
     }
-    cycle::tests_first(store, unit, &attempt, repo, &mut req, |req| {
+    let implementation = cycle::tests_first(store, unit, &attempt, repo, &mut req, |req| {
         let report =
             server.run_unit_turns(req, store, Some(stop), &env, &roots, &mut |_| Ok(None))?;
         *usage = meter(&req.model, &report, price);
         Ok(report)
-    })?;
-    *usage = Usage::default();
-    let mut report = cycle::implementation_with_lint(
-        &server,
-        &req,
-        store,
-        Some(stop),
-        &env,
-        &roots,
-        &mut || (resources.lint)(store, unit, repo),
-    )?;
+    })
+    .and_then(|()| {
+        *usage = Usage::default();
+        cycle::implementation_with_lint(&server, &req, store, Some(stop), &env, &roots, &mut || {
+            (resources.lint)(store, unit, repo)
+        })
+    });
+    if let Err(error) = &implementation {
+        if error.kind == codex::version::PROTOCOL_MISMATCH
+            && (error.message.contains("Raw error: turn/start: missing turn id")
+                || error.message.contains("Raw error: turn/start: missing result"))
+        {
+            release.3 = false;
+            let mut reason = error.message.clone();
+            if let Err(e) = lifecycle::suspend_claim(store, unit, &attempt) {
+                reason.push_str(&format!("; could not suspend claim: {e}"));
+            }
+            return Err(Failure::new("interrupted", reason));
+        }
+    }
+    let mut report = implementation?;
     if report["status"] == "completed" {
         resources.checkin(&command, server);
         free();

@@ -167,17 +167,6 @@ pub(super) fn release_ready(store: &Path, unit: &str, entry: &Entry) -> Res<bool
     if !matches!(ready.as_str(), "pending" | "failed") {
         return Ok(false);
     }
-    if entry.stage == Stage::Failed {
-        let prior = entry
-            .lease
-            .attempt_id
-            .split_once('-')
-            .and_then(|(ordinal, _)| ordinal.parse::<usize>().ok());
-        let observed = rows.iter().filter(|row| row.kind == "run").count();
-        if prior.is_none_or(|ordinal| observed < ordinal) {
-            return Ok(false);
-        }
-    }
     release(store, unit, entry)
 }
 

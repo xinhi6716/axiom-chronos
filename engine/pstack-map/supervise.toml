@@ -10,7 +10,7 @@ deviation = "The engine owns the process and the router chooses the worker. No b
 [[mechanism]]
 rows = ["PL-009", "PL-038", "PL-090", "PL-111", "PR-14"]
 implementation = "src/orch/supervise/state.rs"
-tests = "tests/supervise.rs::supervised_worker_uses_the_lease_attempt, tests/supervise.rs::killed_launcher_leaves_real_units_progressing, tests/supervise.rs::stale_token_finish_refused, tests/supervise.rs::interrupted_commit_marked_interrupted_not_retried, tests/supervise.rs::completed_verify_resumes_at_accept_only, tests/supervise.rs::lost_active_turn_requires_adjudication_without_verify, tests/supervise.rs::failed_verify_is_dispatched_with_a_new_lease, tests/supervise.rs::adjudication_releases_only_its_interrupted_lease"
+tests = "tests/supervise.rs::supervised_worker_uses_the_lease_attempt, tests/supervise.rs::killed_launcher_leaves_real_units_progressing, tests/supervise.rs::stale_token_finish_refused, tests/supervise.rs::interrupted_commit_marked_interrupted_not_retried, tests/supervise.rs::completed_verify_resumes_at_accept_only, tests/supervise.rs::lost_active_turn_requires_adjudication_without_verify, tests/supervise.rs::failed_verify_is_dispatched_with_a_new_lease, tests/supervise.rs::failed_implementation_rpc_is_dispatched_with_a_new_lease, tests/supervise.rs::unacknowledged_implementation_rpc_requires_adjudication, tests/supervise.rs::adjudication_releases_only_its_interrupted_lease"
 deviation = "The supervisor lease, lifecycle reservation, writer checkout and single settled worker receipt use the same attempt identity."
 
 [[mechanism]]
