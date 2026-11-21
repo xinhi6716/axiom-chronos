@@ -490,6 +490,7 @@ mod views;
 use views::*;
 
 mod cli;
+mod map_amend;
 pub use cli::run;
 
 #[cfg(test)]

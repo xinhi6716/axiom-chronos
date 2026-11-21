@@ -219,6 +219,23 @@ fn writer_path(store: &Path, unit: &str) -> PathBuf {
     ledger::normalize(&store.join("writer-worktrees").join(unit))
 }
 
+pub(super) fn registered_writer_base(store: &Path, repo: &Path, module: &str) -> Res<Option<String>> {
+    let path = ledger::normalize(repo);
+    let root = ledger::normalize(&store.join("writer-worktrees"));
+    let Ok(relative) = path.strip_prefix(root) else { return Ok(None) };
+    let unit = relative.to_str().filter(|unit| base::require_slug("unit", unit).is_ok())
+        .ok_or_else(|| Failure::new("registry_base", "repository is not an engine writer root"))?;
+    if !super::read_units(store)?.iter().any(|row| row.id == unit && row.track == module && row.superseded_by().is_none()) {
+        return Err(Failure::new("registry_base", "the writer must belong to the current module"));
+    }
+    let (home, _) = store::storage_context(store)?;
+    let base = Ledger::open(&home)?.get(&path)?
+        .filter(|entry| entry.state == EntryState::Present && entry.meta["engine_created"] == true)
+        .and_then(|entry| entry.meta["writer_base"].as_str().filter(|base| oid(base)).map(str::to_owned))
+        .ok_or_else(|| Failure::new("registry_base", "restore the engine writer's recorded original base"))?;
+    Ok(Some(base))
+}
+
 struct HeldWriter {
     attempt: Option<String>,
     _file: File,

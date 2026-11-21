@@ -28,6 +28,8 @@ struct Row {
     provenance: Vec<String>,
     pre_ref: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    attempt_base: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     land_commit: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     reason: Option<String>,
@@ -48,6 +50,7 @@ fn rows(store: &Path) -> Res<Vec<Row>> {
                 || !oid(&row.tip)
                 || !oid(&row.candidate_tree)
                 || !oid(&row.pre_ref)
+                || row.attempt_base.as_deref().is_some_and(|base| !oid(base))
                 || row.land_commit.as_deref().is_some_and(|c| !oid(c))
                 || row.provenance.iter().any(|c| !oid(c))
             {
@@ -107,15 +110,13 @@ pub fn enqueue(
     }
     let tip = commit(repo, &reference)?;
     let units = read_units(store)?;
-    if !units
+    let unit = units
         .iter()
-        .any(|u| u.track == module && u.state == "verified" && u.branch == branch && u.sha == tip)
-    {
-        return Err(Failure::new(
+        .find(|u| u.track == module && u.state == "verified" && u.branch == branch && u.sha == tip)
+        .ok_or_else(|| Failure::new(
             "candidate_unverified",
             "verified unit must name the exact branch tip",
-        ));
-    }
+        ))?;
     if provenance.last() != Some(&tip) || provenance.iter().any(|c| !oid(c)) {
         return Err(Failure::new(
             "candidate_provenance",
@@ -144,6 +145,13 @@ pub fn enqueue(
     {
         return serde_json::to_value(existing).map_err(io);
     }
+    let pre_ref = ctx.head(repo)?;
+    let writer = Ledger::open(&ctx.home)?.get(&writer_path(store, &unit.id))?;
+    let attempt_base = match writer.as_ref().filter(|entry| entry.meta["engine_created"] == true) {
+        Some(entry) => entry.meta["writer_base"].as_str().filter(|base| oid(base))
+            .ok_or_else(|| Failure::new("registry_base", "the writer has no valid original attempt base"))?,
+        None => &pre_ref,
+    };
     record(
         store,
         &Row {
@@ -154,7 +162,8 @@ pub fn enqueue(
             tip,
             state: State::Queued,
             provenance: provenance.to_vec(),
-            pre_ref: ctx.head(repo)?,
+            attempt_base: Some(attempt_base.to_owned()),
+            pre_ref,
             land_commit: None,
             reason: None,
         },
@@ -426,6 +435,11 @@ pub fn merge_next_space(
     }
     disk(space, store)?;
     let checkout = Checkout::new(&ctx, store, repo, &current)?;
+    let attempt_base = row.attempt_base.clone().or_else(|| history.iter().rev()
+        .find(|queued| queued.state == State::Queued && queued.module == row.module
+            && queued.branch == row.branch && queued.tip == row.tip)
+        .map(|queued| queued.pre_ref.clone()))
+        .ok_or_else(|| Failure::new("registry_base", "queue has no original candidate base"))?;
     row.state = State::Building;
     row.pre_ref = current;
     row.reason = None;
@@ -439,6 +453,10 @@ pub fn merge_next_space(
         disk(space, &checkout.path)?;
         build(&checkout.path, &row.candidate_tree)?;
         clean_checkout(&checkout.path, &head)?;
+        crate::orch::hooks::check_registry_candidate(&checkout.path, &attempt_base)?;
+        if attempt_base != row.pre_ref {
+            crate::orch::hooks::check_registry_candidate(&checkout.path, &row.pre_ref)?;
+        }
         gate(store, &checkout.path, &row.candidate_tree)?;
         clean_checkout(&checkout.path, &head)?;
         Ok(head)

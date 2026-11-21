@@ -95,6 +95,22 @@ pub(crate) fn current_review_pack(store: &Path, unit: &str, tree: &str) -> Res<S
 pub fn on_registry_change(repo: &Path, change: &Value) -> Res<()> {
     registry::check_change(repo, change)
 }
+
+pub(super) fn on_registry_change_at(repo: &Path, base: &str, change: &Value) -> Res<()> {
+    registry::check_change_at(repo, base, change)
+}
+
+pub(super) fn check_registry_candidate(repo: &Path, base: &str) -> Res<()> {
+    let path = "engine/registry/gates.json";
+    let original = super::report::git(repo, &["ls-tree", "--name-only", base, "--", path])?;
+    if !original.is_empty()
+        || repo.join(path).try_exists().map_err(|e| Failure::new("io", e.to_string()))?
+    {
+        on_registry_change_at(repo, base, &json!({"op":"diff"}))?;
+    }
+    Ok(())
+}
+
 pub fn accept_once(
     store: &Path,
     k: &ValidationKey,
