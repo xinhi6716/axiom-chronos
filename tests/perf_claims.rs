@@ -1445,6 +1445,72 @@ fn invalid_deadline_is_a_cli_error() {
 }
 
 #[test]
+fn measure_preserves_existing_registration() {
+    let temp = common::temp();
+    let root = temp.path();
+    let (fake_axiom, fake_score, _, tariff) = write_fake_bench_scripts(root);
+    let out = root.join("out");
+    fs::create_dir(&out).unwrap();
+    let registration = out.join("registration.json");
+    fs::write(&registration, "{}\n").unwrap();
+    let result = bench::measure(&MeasureOptions {
+        axiom: vec![common::python(), fake_axiom.to_string_lossy().into_owned()],
+        out: out.clone(),
+        repeats: 1,
+        workers: 1,
+        method: json!({"run_timeout_s": 0.01}),
+        scorer_path: Some(fake_score),
+        tariff_path: Some(tariff),
+        claim: None,
+        repo_root: Some(common::repo_root()),
+    });
+    assert_eq!(
+        fs::read_to_string(&registration).unwrap(), "{}\n",
+        "an output retry must preserve the previous benchmark registration"
+    );
+    assert!(result.is_err());
+    assert!(!out.join("run-000").exists());
+}
+
+#[test]
+fn measure_reports_call_log_write_failure() {
+    let temp = common::temp();
+    let root = temp.path();
+    let (fake_axiom, fake_score, _, tariff) = write_fake_bench_scripts(root);
+    let original = fs::read_to_string(&fake_axiom).unwrap();
+    fs::write(
+        &fake_axiom,
+        format!(
+            r#"import sys
+from pathlib import Path
+if sys.argv[-1] == "init":
+    (Path.cwd().parent / "calls.jsonl").mkdir()
+{original}"#
+        ),
+    )
+    .unwrap();
+    let result = bench::measure(&MeasureOptions {
+        axiom: vec![common::python(), fake_axiom.to_string_lossy().into_owned()],
+        out: root.join("out"),
+        repeats: 1,
+        workers: 1,
+        method: json!({}),
+        scorer_path: Some(fake_score),
+        tariff_path: Some(tariff),
+        claim: None,
+        repo_root: Some(common::repo_root()),
+    })
+    .unwrap();
+    assert!(
+        result["errors"].as_array().unwrap().iter().any(|row| {
+            row["command"] == "init"
+                && row["error"].as_str().is_some_and(|e| e.contains("calls.jsonl"))
+        }),
+        "an unwritable call log must be reported against the affected command"
+    );
+}
+
+#[test]
 fn missing_scorer_is_explicit() {
     let temp = common::temp();
     let root = temp.path();
@@ -1526,8 +1592,38 @@ fn compiler_probe_refuses_previous_run_evidence() {
         Some(&repo),
     );
     assert!(
-        !second.as_ref().is_ok_and(|result| result["passed"] == true),
+        second.as_ref().map_or(true, |result| result["passed"] == false),
         "a probe with no new compiler activity must not pass on a prior run: {second:?}"
+    );
+}
+
+#[test]
+fn compiler_probe_supplies_lockfile_for_generated_crate() {
+    let temp = common::temp();
+    let root = temp.path();
+    let (_, _, fake_build, _) = write_fake_bench_scripts(root);
+    let out = root.join("probe");
+    let manifest_check = r#"
+import runpy, sys, tomllib
+from pathlib import Path
+manifest = tomllib.loads(Path("Cargo.toml").read_text(encoding="utf-8"))
+lock = tomllib.loads(Path("Cargo.lock").read_text(encoding="utf-8"))
+assert lock["version"] == 4
+assert lock["package"] == [manifest["package"]]
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+"#;
+    let result = bench::parallel_builds(
+        &[common::python(), "-c".into(), manifest_check.into(), fake_build.to_string_lossy().into_owned()],
+        &out,
+        2,
+        axiom_bin(),
+        Some(&common::repo_root()),
+    )
+    .unwrap();
+    assert_eq!(
+        result["passed"], true,
+        "a locked probe must provide a lockfile matching the generated crate before spawning: {result}"
     );
 }
 
