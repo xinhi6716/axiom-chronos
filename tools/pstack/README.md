@@ -76,7 +76,8 @@ Each needs its approved owner, `release = "3.1"`, and `ruling = "PB-51"` or
 | --- | --- | --- | --- |
 | PL-034 | ab-run | 3.1 | PB-51 |
 
-Release still fails for any planned row outside the approved 3.1 scope.
+Release fails for any planned map row outside the approved 3.1 scope and for
+any readiness row without a corresponding approved planned map entry.
 
 The source matrix and independent 944-unit Appendix A fixture are frozen inputs.
 PB-11's separate Potato check runs with `cargo test --locked --offline --test

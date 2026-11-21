@@ -537,7 +537,7 @@ pub fn check_release(root: &Path, maps: &Path, repo: &Path) -> Vec<String> {
         .replace("\r\n", "\n");
     let reds = section(&readiness, "Fail-first evidence");
     let adoption = section(&readiness, "Pstack adoption");
-    let deferrals = section(&readiness, "Planned (3.1)");
+    let mut deferrals = release_scope::readiness_rows(&readiness);
     let rulings = list(main.metadata.get("rulings"));
     match potato::read_rows(repo) {
         Ok(rows) => {
@@ -547,12 +547,13 @@ pub fn check_release(root: &Path, maps: &Path, repo: &Path) -> Vec<String> {
                 rows.iter()
                     .filter(|row| string(row, "state") == "planned")
                     .filter_map(|row| {
+                        let id = string(row, "id");
                         release_scope::check_deferral(
-                            string(row, "id"),
+                            id,
                             string(row, "owner"),
                             row,
                             &rulings,
-                            deferrals,
+                            deferrals.remove(id).flatten(),
                         )
                     }),
             );
@@ -566,7 +567,7 @@ pub fn check_release(root: &Path, maps: &Path, repo: &Path) -> Vec<String> {
                 string(entry, "module"),
                 entry,
                 &rulings,
-                deferrals,
+                deferrals.remove(id).flatten(),
             ));
             continue;
         }
@@ -640,5 +641,10 @@ pub fn check_release(root: &Path, maps: &Path, repo: &Path) -> Vec<String> {
             }
         }
     }
+    findings.extend(
+        deferrals
+            .into_keys()
+            .map(|id| format!("{id}: Planned (3.1) readiness row has no approved planned entry")),
+    );
     findings
 }
