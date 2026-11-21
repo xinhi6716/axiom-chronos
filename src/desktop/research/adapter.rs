@@ -284,7 +284,7 @@ enum Command {
         PathBuf,
         Option<PathBuf>,
         Vec<MapSignal>,
-        Option<(mpsc::Sender<dto::OpenEvent>, i64)>,
+        Option<OpenObserver>,
     ),
     Action(
         dto::ActionRequest,
@@ -301,6 +301,13 @@ enum Command {
     View(dto::Tab, dto::TabView, bool),
     Filters(dto::Tab, Vec<dto::Filter>),
 }
+
+struct OpenObserver {
+    events: mpsc::Sender<dto::OpenEvent>,
+    now: i64,
+    writes: Option<Arc<OpenWrites>>,
+}
+
 impl ResearchAdapter {
     pub fn new(
         seams: ResearchSeams,
@@ -437,8 +444,34 @@ impl ResearchAdapter {
     pub(super) fn view_saved(&self, tab: dto::Tab, view: dto::TabView) {
         self.send(Command::View(tab, view, false));
     }
-    pub(super) fn report_preference_error(&self, error: Failure) {
-        self.outputs.preference_notices.replace(vec![error.message]);
+    fn start_open(&self, root: PathBuf, store: Option<PathBuf>, observer: Option<OpenObserver>) {
+        let signals = std::mem::take(
+            &mut *self
+                .outputs
+                .preview_waiters
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()),
+        );
+        self.send(Command::Open(root, store, signals, observer));
+    }
+    pub(super) fn open_workbench(
+        &self,
+        reference: &dto::ResearchRef,
+        now: i64,
+        events: mpsc::Sender<dto::OpenEvent>,
+        queue: Option<mpsc::Sender<SessionCommand>>,
+    ) -> Option<Arc<OpenWrites>> {
+        let writes = queue.map(|queue| Arc::new(OpenWrites::new(queue, self.outputs.clone())));
+        self.start_open(
+            reference.root.clone(),
+            reference.store.clone(),
+            Some(OpenObserver {
+                events,
+                now,
+                writes: writes.clone(),
+            }),
+        );
+        writes
     }
     #[cfg(test)]
     pub(super) fn flush(&self) {
@@ -452,20 +485,15 @@ impl ResearchAdapter {
     #[cfg(test)]
     pub(super) fn before_index(&self, probe: impl FnOnce() + Send + 'static) {
         self.send(Command::Probe(Box::new(move || {
-            worker::BEFORE_INDEX.with(|slot| slot.replace(Some(Box::new(probe))));
+            worker::BEFORE_INDEX.with(|slot| {
+                *slot.borrow_mut() = Some(Box::new(probe));
+            });
         })));
     }
 }
 impl dto::ResearchPort for ResearchAdapter {
     fn open(&self, root: PathBuf, store: Option<PathBuf>) {
-        let signals = std::mem::take(
-            &mut *self
-                .outputs
-                .preview_waiters
-                .lock()
-                .unwrap_or_else(|e| e.into_inner()),
-        );
-        self.send(Command::Open(root, store, signals, None));
+        self.start_open(root, store, None);
     }
     fn open_observed(
         &self,
@@ -474,14 +502,15 @@ impl dto::ResearchPort for ResearchAdapter {
         now: i64,
         events: mpsc::Sender<dto::OpenEvent>,
     ) {
-        let signals = std::mem::take(
-            &mut *self
-                .outputs
-                .preview_waiters
-                .lock()
-                .unwrap_or_else(|e| e.into_inner()),
+        self.start_open(
+            root,
+            store,
+            Some(OpenObserver {
+                events,
+                now,
+                writes: None,
+            }),
         );
-        self.send(Command::Open(root, store, signals, Some((events, now))));
     }
     fn remember(&self, prefs: &mut dto::SessionPrefs, reference: dto::ResearchRef) {
         remember(prefs, reference);
@@ -720,7 +749,7 @@ pub(super) fn receipt_poll_interval() -> Duration {
 use crate::research_workspace::stages::ResearchMap;
 mod session;
 use session::session_update;
-pub(super) use session::{remember, session_queue, SessionCommand, SessionUpdate};
+pub(super) use session::{remember, session_queue, OpenWrites, SessionCommand, SessionUpdate};
 
 #[cfg(test)]
 mod persistence_accept;

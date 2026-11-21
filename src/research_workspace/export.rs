@@ -93,14 +93,25 @@ fn within(path: &Path, root: &Path) -> bool {
 }
 #[cfg(feature = "app")]
 pub(crate) fn home_is_separate_from_sources(l: &Located, home: &Path) -> bool {
+    separate_home(l, home).is_ok()
+}
+
+#[cfg(feature = "app")]
+pub(crate) fn separate_home(l: &Located, home: &Path) -> Res<PathBuf> {
     if !home.is_absolute() || home.components().any(|part| part == Component::ParentDir) {
-        return false;
+        return Err(Failure::new("invalid_argument", "invalid research home"));
     }
-    let Ok(home) = canonical_future(home) else {
-        return false;
-    };
-    source_boundaries(l)
-        .all(|root| root.is_ok_and(|root| !within(&home, &root) && !within(&root, &home)))
+    let home = canonical_future(home)?;
+    for root in source_boundaries(l) {
+        let root = root?;
+        if within(&home, &root) || within(&root, &home) {
+            return Err(Failure::new(
+                "invalid_argument",
+                "research home overlaps source",
+            ));
+        }
+    }
+    Ok(home)
 }
 pub fn check_dest(l: &Located, dest: &Path) -> Res<PathBuf> {
     let dest = canonical_future(dest)?;

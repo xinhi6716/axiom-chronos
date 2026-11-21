@@ -125,7 +125,7 @@ impl Worker {
             if safe_home(home, ix) {
                 #[cfg(test)]
                 persistence_accept::before_write();
-                self.prefs = session_update(home, change)?;
+                self.prefs = session_update(home, ix.located().clone(), change)?;
             }
         }
         Ok(())
@@ -143,7 +143,7 @@ impl Worker {
     fn open(
         &mut self,
         mut preview_signals: Vec<MapSignal>,
-        observer: Option<(mpsc::Sender<dto::OpenEvent>, i64)>,
+        observer: Option<OpenObserver>,
     ) {
         let Some(reference) = self.current.clone() else {
             return;
@@ -158,7 +158,7 @@ impl Worker {
                     orch_home: self.seams.orch_home.clone(),
                 },
             )?);
-            if let Some((events, _)) = &observer {
+            if let Some(OpenObserver { events, .. }) = &observer {
                 let source = match &located.source {
                     engine::manifest::ManifestSource::File { .. } => dto::ManifestSource::File,
                     engine::manifest::ManifestSource::Adapter { name } => {
@@ -188,12 +188,12 @@ impl Worker {
                 }
             }
             Self::notify_preview(&mut preview_signals);
-            if let Some((events, _)) = &observer {
+            if let Some(OpenObserver { events, .. }) = &observer {
                 let preview = self.outputs.dataset.snapshot().unwrap_or_default();
                 let _ = events.send(dto::OpenEvent::Preview(preview));
             }
             let progress = self.outputs.clone();
-            let events = observer.as_ref().map(|(events, _)| events.clone());
+            let events = observer.as_ref().map(|observer| observer.events.clone());
             #[cfg(test)]
             BEFORE_INDEX.with(|slot| {
                 if let Some(probe) = slot.take() {
@@ -212,7 +212,10 @@ impl Worker {
         Self::notify_preview(&mut preview_signals);
         match result {
             Err(e) => {
-                if let Some((events, _)) = &observer {
+                if let Some(OpenObserver { events, writes, .. }) = &observer {
+                    if let Some(writes) = writes {
+                        writes.complete(None);
+                    }
                     let _ = events.send(dto::OpenEvent::Failed(e.clone()));
                 }
                 *self.outputs.load.lock().unwrap_or_else(|p| p.into_inner()) =
@@ -236,6 +239,7 @@ impl Worker {
                     if safe_home(home, &ix) {
                         let result = session_update(
                             home,
+                            ix.located().clone(),
                             SessionUpdate::Remember(dto::ResearchRef {
                                 root: reference.root,
                                 store: reference.store,
@@ -255,7 +259,10 @@ impl Worker {
                     }
                 }
                 drop(views);
-                if let Some((events, now)) = &observer {
+                if let Some(OpenObserver { events, now, writes }) = &observer {
+                    if let Some(writes) = writes {
+                        writes.complete(Some(ix.located().clone()));
+                    }
                     let map = stages::research_map(&ix, *now);
                     let safe = self
                         .seams

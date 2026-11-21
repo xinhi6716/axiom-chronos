@@ -128,10 +128,18 @@ fn session_update_preserves_unreadable_preferences() {
     let file = home.path().join("session.json");
     let original = br#"{"views":{"rawonly":{"tab":"evidence"}}"#;
     std::fs::write(&file, original).unwrap();
+    let source = Arc::new(
+        locate(
+            &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/research/rawonly"),
+            &LocateOptions::default(),
+        )
+        .unwrap(),
+    );
 
     let update = || {
         session_update(
             home.path(),
+            source.clone(),
             SessionUpdate::Tab("rawonly".into(), "dataset".into()),
         )
     };

@@ -1,12 +1,92 @@
 use super::*;
+use engine::manifest::Located;
 use std::sync::OnceLock;
 
 pub(in crate::desktop::research) enum SessionCommand {
     Load(mpsc::Sender<dto::SessionPrefs>),
     #[cfg(test)]
     Save(dto::SessionPrefs),
-    Update(SessionUpdate, mpsc::Sender<Res<SessionPrefs>>),
+    Update(Arc<Located>, SessionUpdate, UpdateReply),
 }
+
+type UpdateReply = Box<dyn FnOnce(Res<SessionPrefs>) + Send>;
+
+pub(in crate::desktop::research) struct OpenWrites {
+    queue: mpsc::Sender<SessionCommand>,
+    outputs: Arc<Outputs>,
+    state: Mutex<OpenWritesState>,
+}
+
+enum OpenWritesState {
+    Indexing(Vec<SessionUpdate>),
+    Ready(Arc<Located>),
+    Closed,
+}
+
+impl OpenWrites {
+    pub(super) fn new(queue: mpsc::Sender<SessionCommand>, outputs: Arc<Outputs>) -> Self {
+        Self {
+            queue,
+            outputs,
+            state: Mutex::new(OpenWritesState::Indexing(Vec::new())),
+        }
+    }
+
+    pub(in crate::desktop::research) fn save(&self, change: SessionUpdate) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        match &mut *state {
+            OpenWritesState::Indexing(pending) => pending.push(change),
+            OpenWritesState::Ready(source) => self.enqueue(source, change),
+            OpenWritesState::Closed => {}
+        }
+    }
+
+    pub(super) fn complete(&self, source: Option<Arc<Located>>) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let OpenWritesState::Indexing(pending) = &mut *state else {
+            return;
+        };
+        *state = if let Some(source) = source {
+            for change in std::mem::take(pending) {
+                self.enqueue(&source, change);
+            }
+            OpenWritesState::Ready(source)
+        } else {
+            OpenWritesState::Closed
+        };
+    }
+
+    pub(in crate::desktop::research) fn layout_safe(&self, home: &Path) -> bool {
+        let source = {
+            let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let OpenWritesState::Ready(source) = &*state else {
+                return false;
+            };
+            source.clone()
+        };
+        engine::export::home_is_separate_from_sources(&source, home)
+            && engine::export::home_is_separate_from_sources(&source, &home.join("desktop"))
+    }
+
+    fn enqueue(&self, source: &Arc<Located>, change: SessionUpdate) {
+        let outputs = self.outputs.clone();
+        let report = Box::new(move |result: Res<SessionPrefs>| {
+            if let Err(error) = result {
+                outputs.preference_notices.replace(vec![error.message]);
+            }
+        });
+        if self
+            .queue
+            .send(SessionCommand::Update(source.clone(), change, report))
+            .is_err()
+        {
+            self.outputs
+                .preference_notices
+                .replace(vec!["session writer stopped".into()]);
+        }
+    }
+}
+
 pub(in crate::desktop::research) fn session_queue(home: &Path) -> mpsc::Sender<SessionCommand> {
     static QUEUES: OnceLock<Mutex<HashMap<PathBuf, mpsc::Sender<SessionCommand>>>> =
         OnceLock::new();
@@ -22,8 +102,8 @@ pub(in crate::desktop::research) fn session_queue(home: &Path) -> mpsc::Sender<S
             std::thread::spawn(move || {
                 for command in rx {
                     match command {
-                        SessionCommand::Update(change, reply) => {
-                            let _ = reply.send(apply_update(&home, change));
+                        SessionCommand::Update(source, change, reply) => {
+                            reply(apply_update(&home, &source, change));
                         }
                         SessionCommand::Load(reply) => {
                             let _ = reply.send(display_prefs(&engine::session::load(&home)));
@@ -40,8 +120,9 @@ pub(in crate::desktop::research) fn session_queue(home: &Path) -> mpsc::Sender<S
         .clone()
 }
 
-fn apply_update(home: &Path, change: SessionUpdate) -> Res<SessionPrefs> {
-    let mut prefs = engine::session::load_for_update(home)?;
+fn apply_update(home: &Path, source: &Located, change: SessionUpdate) -> Res<SessionPrefs> {
+    let resolved_home = engine::export::separate_home(source, home)?;
+    let mut prefs = engine::session::load_for_update(&resolved_home)?;
     match change {
         SessionUpdate::Remember(reference) => {
             engine::session::remember(&mut prefs, engine_ref(&reference))
@@ -56,7 +137,13 @@ fn apply_update(home: &Path, change: SessionUpdate) -> Res<SessionPrefs> {
                 .insert(tab, engine_view(&view));
         }
     }
-    engine::session::save(home, &prefs)?;
+    if engine::export::separate_home(source, home)? != resolved_home {
+        return Err(Failure::new(
+            "invalid_argument",
+            "research home changed during save",
+        ));
+    }
+    engine::session::save(&resolved_home, &prefs)?;
     Ok(prefs)
 }
 
@@ -130,10 +217,20 @@ pub(in crate::desktop::research) enum SessionUpdate {
     View(String, String, dto::TabView),
 }
 
-pub(super) fn session_update(home: &Path, change: SessionUpdate) -> Res<SessionPrefs> {
+pub(super) fn session_update(
+    home: &Path,
+    source: Arc<Located>,
+    change: SessionUpdate,
+) -> Res<SessionPrefs> {
     let (reply, response) = mpsc::channel();
     session_queue(home)
-        .send(SessionCommand::Update(change, reply))
+        .send(SessionCommand::Update(
+            source,
+            change,
+            Box::new(move |result| {
+                let _ = reply.send(result);
+            }),
+        ))
         .map_err(|_| Failure::new("session_save", "session writer stopped"))?;
     response.recv().map_err(|_| {
         Failure::new(

@@ -65,7 +65,7 @@ mod production_seams_tests;
 use crate::desktop::ux::seams::research::OpenEvent;
 #[cfg(test)]
 use crate::research_workspace::index::Index;
-use adapter::{session_queue, Clock, SessionCommand, SessionUpdate};
+use adapter::{session_queue, Clock, OpenWrites, SessionCommand, SessionUpdate};
 
 fn restore_tab(prefs: &SessionPrefs, id: &str) -> Tab {
     prefs
@@ -103,7 +103,6 @@ pub struct Workbench {
     pub interjections: Option<Arc<dyn Interjections>>,
     pub located: Option<crate::desktop::ux::seams::research::ResearchInfo>,
     blocker: Option<(Option<String>, Option<String>)>,
-    persistence_safe: bool,
     pub load: LoadState,
     pub tab: Tab,
     target_tab: Option<Tab>,
@@ -114,7 +113,7 @@ pub struct Workbench {
     loading_prefs: bool,
     generation: u64,
     saves: Option<mpsc::Sender<SessionCommand>>,
-    pending_saves: Vec<SessionUpdate>,
+    open_writes: Option<Arc<OpenWrites>>,
     notice_text: Option<String>,
 }
 impl Workbench {
@@ -179,7 +178,6 @@ impl Workbench {
             interjections,
             located: None,
             blocker: None,
-            persistence_safe: false,
             load: LoadState::NoResearch,
             tab: Tab::Map,
             target_tab: None,
@@ -190,49 +188,20 @@ impl Workbench {
             loading_prefs,
             generation: 0,
             saves,
-            pending_saves: Vec::new(),
+            open_writes: None,
             notice_text: None,
         }
     }
-    fn save(&mut self, change: SessionUpdate, cx: &mut Context<Self>) {
-        let Some(queue) = &self.saves else {
-            return;
-        };
-        if !self.persistence_safe {
-            if matches!(self.load, LoadState::Indexing { .. }) {
-                self.pending_saves.push(change);
-            }
-            return;
+    fn save(&self, change: SessionUpdate) {
+        if let Some(writes) = &self.open_writes {
+            writes.save(change);
         }
-        let (reply, response) = mpsc::channel();
-        let sent = queue.send(SessionCommand::Update(change, reply));
-        let adapter = self.map_adapter.clone();
-        cx.background_spawn(async move {
-            let result = if sent.is_err() {
-                Err(crate::base::Failure::new(
-                    "session_save",
-                    "session writer stopped",
-                ))
-            } else {
-                response.recv().unwrap_or_else(|_| {
-                    Err(crate::base::Failure::new(
-                        "session_save",
-                        "session writer did not acknowledge the save",
-                    ))
-                })
-            };
-            if let Err(error) = result {
-                adapter.report_preference_error(error);
-            }
-        })
-        .detach();
     }
     pub fn open_paths(&mut self, root: PathBuf, store: Option<PathBuf>, cx: &mut Context<Self>) {
         self.open(ResearchRef { root, store }, cx);
     }
     pub fn open(&mut self, r: ResearchRef, cx: &mut Context<Self>) {
         self.notice_text = None;
-        self.pending_saves.clear();
         self.map_pending = true;
         if self.loading_prefs {
             self.pending = Some(r);
@@ -244,8 +213,8 @@ impl Workbench {
             .map_adapter
             .after_preview(cx.background_executor().is_test());
         let (tx, rx) = mpsc::channel();
-        self.port
-            .open_observed(r.root.clone(), r.store.clone(), self.clock.now_ms(), tx);
+        self.open_writes =
+            self.map_adapter.open_workbench(&r, self.clock.now_ms(), tx, self.saves.clone());
         self.generation = self.generation.wrapping_add(1);
         let generation = self.generation;
         cx.spawn(async move |this, cx| {
@@ -291,7 +260,6 @@ impl Workbench {
         self.current = Some(r.clone());
         self.located = None;
         self.blocker = None;
-        self.persistence_safe = false;
         self.tab = Tab::Map;
         self.load = LoadState::Opening;
         self.port.remember(&mut self.prefs, r);
@@ -345,17 +313,12 @@ impl Workbench {
                             OpenEvent::Ready {
                                 blocker_en,
                                 blocker_zh,
-                                safe,
+                                ..
                             } => {
                                 this.blocker = Some((blocker_en, blocker_zh));
-                                this.persistence_safe = safe;
                                 this.load = LoadState::Ready;
-                                for change in std::mem::take(&mut this.pending_saves) {
-                                    this.save(change, cx);
-                                }
                             }
                             OpenEvent::Failed(e) => {
-                                this.pending_saves.clear();
                                 this.load = LoadState::Failed {
                                     kind: e.kind,
                                     message: e.message,
@@ -390,7 +353,7 @@ impl Workbench {
         self.tab = t;
         if let Some(l) = &self.located {
             self.prefs.views.entry(l.id.clone()).or_default().tab = t.key().into();
-            self.save(SessionUpdate::Tab(l.id.clone(), t.key().into()), cx);
+            self.save(SessionUpdate::Tab(l.id.clone(), t.key().into()));
         }
         cx.notify();
     }
@@ -420,7 +383,7 @@ impl Workbench {
             update_view(&mut self.prefs, &l.id, t, f);
             let id = l.id.clone();
             let view = self.view(t);
-            self.save(SessionUpdate::View(id, t.key().into(), view.clone()), cx);
+            self.save(SessionUpdate::View(id, t.key().into(), view.clone()));
             self.map_adapter.view_saved(t, view);
             self.refresh_tab_feeds(cx);
             cx.notify();
@@ -462,7 +425,12 @@ impl Workbench {
         self.set_tab(Tab::Evidence, cx);
     }
     pub(crate) fn layout_persistence_safe(&self) -> bool {
-        self.persistence_safe
+        matches!(self.load, LoadState::Ready)
+            && self
+                .open_writes
+                .as_ref()
+                .zip(self.seams.research_home.as_deref())
+                .is_some_and(|(writes, home)| writes.layout_safe(home))
     }
     pub(crate) fn show_evidence_rows(&mut self, id: &str, cx: &mut Context<Self>) {
         self.show_rows(
