@@ -77,6 +77,9 @@ pub(super) fn run_scratch(
                 crate::orch::validation::lease_build_lane(repo, module, &mut env)?
             }
         };
+        if matches!(build, Build::Accept(_)) {
+            env.push(("ORCH_STORE".into(), store.canonicalize().map_err(io)?.to_string_lossy().into_owned()));
+        }
         let run = match build {
             Build::Shared | Build::Accept(_) => crate::orch::validation::run_portable_text,
             Build::Lane(_) => base::proc::run_shell_env,

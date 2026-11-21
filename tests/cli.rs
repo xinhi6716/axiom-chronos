@@ -210,3 +210,79 @@ fn default_home_guard_refuses_storage_before_creating_state() {
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+#[test]
+fn offered_generation_accept_requires_retained_pass() {
+    use std::{fs, path::Path};
+    use serde_json::json;
+
+    let home = common::temp();
+    let repo = home.path().join("repo");
+    let store = home.path().join("orchestrate/prove");
+    let inherited = home.path().join("orchestrate/other");
+    fs::create_dir_all(repo.join(".axiom")).unwrap();
+    fs::create_dir_all(&store).unwrap();
+    fs::write(store.join("units.tsv"), "id\ttrack\tstate\tbranch\tpr\tsha\tbrief\n").unwrap();
+
+    let git = |args: &[&str]| {
+        let output = axiom::base::proc::cmd("git").current_dir(&repo).args(args).output().unwrap();
+        assert!(output.status.success(), "{args:?}: {}", String::from_utf8_lossy(&output.stderr));
+    };
+    git(&["init", "-q"]);
+    git(&["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+        "commit", "--allow-empty", "-qm", "fixture"]);
+
+    let python = common::python();
+    let script = "import json, os, pathlib, sys\nif sys.argv[1] == 'evidence':\n pathlib.Path(os.environ['AXIOM_VERIFY_OUT'], 'proof').write_text('observed')\n print(json.dumps({'end_state':'open','writes':False}))\n";
+    let command = |stage| json!([python, "-I", "-c", script, stage]);
+    let mut declaration = json!({
+        "mode":"change", "surface":"cli", "artifact":"proof",
+        "features":{"open":{"name":"Open","purpose":"Open","entry":"Run open"}},
+        "commands":{"launch":command("launch"), "doctor":command("doctor"),
+            "drive":command("drive"), "evidence":command("evidence"), "cleanup":command("cleanup")}
+    });
+    let spec = repo.join(".axiom/verify-project.json");
+    // Derive the acceptance command from the harness offer before the driver is present.
+    let offered = axiom::verify_harness::generation_module(&repo).unwrap().unwrap();
+    fs::write(store.join("modules.md"), &offered).unwrap();
+    let module = axiom::orch::parse_map(&offered).unwrap().modules.remove(0);
+    assert_eq!(module.accept_command, "axiom orch setup prove --repo .");
+    fs::write(&spec, declaration.to_string()).unwrap();
+    let seed = axiom::setup::start(&inherited, &repo).unwrap();
+    assert!(seed.iter().any(|status| status.id == "verify-harness" && status.state == "succeeded"), "{seed:?}");
+    let other = home.path().join("orchestrate/conflicting");
+    let spec = repo.join(".axiom/verify/driver.json");
+
+
+    let executable = Path::new(env!("CARGO_BIN_EXE_axiom"));
+    let path = std::env::join_paths(std::iter::once(executable.parent().unwrap().to_owned())
+        .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap()))).unwrap();
+    let entry = |args: &[&str], inherited_store: Option<&Path>| {
+        let mut cmd = axiom::base::proc::cmd(executable);
+        common::set_home(&mut cmd, home.path()).current_dir(&repo)
+            .env("PATH", &path).env_remove("ORCH_STORE")
+            .arg("orch").arg("--store").arg(&store).args(args);
+        if let Some(inherited) = inherited_store {
+            cmd.env("ORCH_STORE", inherited);
+        }
+        cmd.output().unwrap()
+    };
+    let args = ["accept", &module.id, "--repo", "."];
+    for source in [None, Some(other.as_path())] {
+        let out = entry(&args, source);
+        assert!(out.status.success(), "offered ACCEPT must run setup prove: {out:?}");
+        let retained = axiom::verify_harness::proof(&store).unwrap().unwrap();
+        assert_eq!(retained["e04_proof"]["status"], "PASS");
+        assert!(!other.join("verify/proof.json").exists());
+    }
+    let doctor = declaration["commands"]["doctor"].take();
+    fs::write(&spec, declaration.to_string()).unwrap();
+    assert!(!entry(&args, None).status.success(), "ACCEPT must refuse a missing journey stage");
+    declaration["commands"]["doctor"] = doctor;
+    declaration["commands"]["evidence"] = json!([python, "-c", "raise SystemExit(2)"]);
+    fs::write(&spec, declaration.to_string()).unwrap();
+    assert!(!entry(&args, None).status.success(), "ACCEPT must refuse a failing journey");
+    let ordinary = entry(&["setup", "start", "--repo", "."], None);
+    assert!(ordinary.status.success(), "setup start must still return its status list");
+    assert!(serde_json::from_slice::<serde_json::Value>(&ordinary.stdout).unwrap().is_array());
+}
