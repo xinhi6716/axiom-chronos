@@ -49,6 +49,14 @@ fn research_rail_opens_and_tracks_the_page(cx: &mut TestAppContext) {
     assert_eq!(state.read_with(cx, |s, _| s.ux.page.clone()), Some(Page::Research));
     assert!(shown(cx, "research.page"), "the Research page renders after opening from the rail");
     assert!(highlighted(cx, "nav-research"), "Research is highlighted while its page is open");
+    cx.update_window(window, |_, window, _| {
+        assert!(
+            window.elements().iter().any(|element| {
+                element.label() == Some("Research") && element.selected() == Some(true)
+            }),
+            "Research navigation must be present and selected on the Research page",
+        );
+    }).unwrap();
     assert!(!highlighted(cx, "nav-run"), "the underlying Run view is no longer highlighted");
     cx.update_window(window, |_, w, cx| w.press("escape", cx)).unwrap();
     frame(cx);
