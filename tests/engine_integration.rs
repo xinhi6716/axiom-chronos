@@ -148,7 +148,8 @@ impl Fixture {
 fn rows(path: &Path) -> Vec<Value> {
     match fs::read_to_string(path) {
         Ok(text) => text
-            .lines()
+            .split_inclusive('\n')
+            .take_while(|line| line.ends_with('\n'))
             .map(|line| serde_json::from_str(line).unwrap())
             .collect(),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
@@ -1382,34 +1383,31 @@ fn a_cold_core_decision_is_replayed_after_the_real_supervisor_is_killed() {
     fs::write(
         &script,
         r#"import json, sys, time
-from pathlib import Path
-entered, release = [Path(p) for p in sys.argv[1:3]]
-prompt = sys.stdin.read()
-with entered.open("a", encoding="utf-8") as log:
-    log.write("call\n")
-until = time.monotonic() + 60
-while not release.exists() and time.monotonic() < until:
-    time.sleep(0.02)
+sys.stdin.read()
+phase = sys.argv[1]
+print('AXIOM_FAKE_TRANSCRIPT ' + json.dumps({'phase': phase}), file=sys.stderr, flush=True)
+if phase == 'hold':
+    time.sleep(60)
 print(json.dumps({"type":"result","subtype":"success","is_error":False,
     "result":json.dumps({"decision":"continue","reason":"fixture recovery"})}))
 "#,
     )
     .unwrap();
-    let entered = f.home.join("decision-calls");
-    let release = f.home.join("decision-release");
-    let command = json!([common::python(), "-I", script, entered, release]).to_string();
-    let start = || {
+    let entered = f.home.join("decision-calls.jsonl");
+    let flag = format!("--fake-log={}", entered.display());
+    let start = |phase| {
         let mut cli = f.orch();
-        cli.env("AXIOM_CLAUDE_CMD", &command);
+        cli.env(
+            "AXIOM_CLAUDE_CMD",
+            json!([common::python(), "-I", script, phase, flag]).to_string(),
+        );
         f.start_supervisor(1, cli)
     };
-    let mut first = start();
-    let open = wait_until(Instant::now() + Duration::from_secs(30), || {
-        (entered.is_file() || first.0.try_wait().unwrap().is_some()).then(|| entered.is_file())
+    let mut first = start("hold");
+    let open = wait_until(Instant::now() + Duration::from_secs(60), || {
+        let observed = rows(&entered).iter().any(|row| row["phase"] == "hold");
+        (observed || first.0.try_wait().unwrap().is_some()).then_some(observed)
     });
-    if open != Some(true) {
-        fs::write(&release, "release fixture").unwrap();
-    }
     assert_eq!(
         open,
         Some(true),
@@ -1426,10 +1424,8 @@ print(json.dumps({"type":"result","subtype":"success","is_error":False,
     );
     first.0.kill().unwrap();
     first.0.wait().unwrap();
-    fs::write(&release, "allow resumed decision").unwrap();
-    let mut second = start();
+    let mut second = start("resume");
     let recovered = wait_until(Instant::now() + Duration::from_secs(60), || {
-        let count = fs::read_to_string(&entered).unwrap().lines().count();
         let events = base::events::read_events(&f.store, 0).unwrap();
         let terminal = events
             .iter()
@@ -1439,7 +1435,8 @@ print(json.dumps({"type":"result","subtype":"success","is_error":False,
                     && event.data["status"] == "DONE"
             })
             .count();
-        (terminal > 0 || second.0.try_wait().unwrap().is_some()).then_some((count, terminal))
+        (terminal > 0 || second.0.try_wait().unwrap().is_some())
+            .then_some((rows(&entered).len(), terminal))
     });
     orch::supervise::stop(&f.store).unwrap();
     let exit = wait_until(Instant::now() + Duration::from_secs(30), || {
