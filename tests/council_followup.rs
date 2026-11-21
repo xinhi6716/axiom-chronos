@@ -384,6 +384,278 @@ print(json.dumps(reply) + "\nAXIOM_CURL_STATUS:200", end="")
         } else {
             assert_eq!(argon.get("input_tokens"), Some(&serde_json::Value::Null), "{scenario}");
             assert_eq!(argon.get("usd"), Some(&serde_json::Value::Null), "{scenario}");
+            assert_eq!(argon.get("unpriced_tokens"), Some(&serde_json::Value::Null), "unknown Gemini turn tokens must be null: {scenario}");
+            assert_eq!(saved["cost"]["unpriced_tokens"], serde_json::Value::Null, "unknown council summary tokens must be null: {scenario}");
         }
+    }
+}
+
+#[test]
+fn council_cache_tracks_the_effective_gemini_settings() {
+    use axiom::council::{self, CrossReply, Request, Status};
+    use std::sync::atomic::AtomicBool;
+    if !common::in_isolated_member_home() { return; }
+    let temp = common::temp();
+    let plan = temp.path().join("plan.json");
+    let schema = temp.path().join("schema.json");
+    fs::write(&plan, r#"{"changes":[]}"#).unwrap();
+    fs::write(&schema, r#"{"type":"object","properties":{"changes":{"type":"array"}}}"#).unwrap();
+    std::env::set_var(council::ENV, "1");
+    std::env::set_var("AXIOM_COUNCIL_GEMINI_TRANSPORT", "agy");
+    std::env::remove_var("AXIOM_COUNCIL_ARGON_MODEL");
+    let request = Request {
+        brief: "verify the cache identity".into(), cwd: temp.path().to_owned(),
+        plan_path: plan, schema_path: schema,
+    };
+    let run = || {
+        let mut setup = council::Setup::from_env().unwrap().unwrap();
+        setup.fable = Err(axiom::base::Failure::new("fixture_offline", "Fable unavailable"));
+        setup.rounds = 1;
+        council::run(&setup, &request, &|_| CrossReply {
+            status: Status::Ok, output: Some(json!({"stances":[]})), raw: None,
+            tokens: 0, model: None, detail: None,
+        }, &AtomicBool::new(false)).unwrap()
+    };
+    run();
+    assert_eq!(run()["reused"], true, "identical settings must reuse the decision");
+    for (model, transport) in [
+        ("gemini-4-neon-high", "agy"),
+        ("gemini-4-argon-high", "agy"),
+        ("gemini-4-argon-high", "api"),
+    ] {
+        std::env::set_var("AXIOM_COUNCIL_ARGON_MODEL", model);
+        std::env::set_var("AXIOM_COUNCIL_GEMINI_TRANSPORT", transport);
+        assert_eq!(run()["reused"], false,
+            "a different Gemini model, effort or transport must reopen the council: {model} {transport}");
+    }
+}
+
+#[test]
+fn research_gemini_sends_only_explicit_evidence_or_fails() {
+    use axiom::{base::Failure, bridge::{self, Bridge, Config}, council};
+    if !common::in_isolated_member_home() { return; }
+    let temp = common::temp();
+    let cwd = temp.path().join("project");
+    fs::create_dir(&cwd).unwrap();
+    fs::write(cwd.join("declared.txt"), "declared fixture body").unwrap();
+    fs::write(cwd.join("private.txt"), "private fixture body").unwrap();
+    let trace = temp.path().join("capture.txt");
+    let script = temp.path().join("curl.py");
+    fs::write(&script, r#"
+import json, os, pathlib, sys
+pathlib.Path(os.environ["AXIOM_TEST_EVIDENCE_CURL"]).write_text(sys.stdin.read(), encoding="utf-8")
+print(json.dumps({"candidates":[{"finishReason":"STOP","content":{"parts":[{"text":json.dumps({"items":[]})}]}}]}))
+print("AXIOM_CURL_STATUS:200", end="")
+"#).unwrap();
+    std::env::set_var(council::ENV, "1");
+    std::env::set_var("GEMINI_API_KEY", "fixture-only-key");
+    std::env::remove_var("AXIOM_COUNCIL_GEMINI_TRANSPORT");
+    std::env::set_var("AXIOM_TEST_EVIDENCE_CURL", &trace);
+    std::env::set_var("AXIOM_CURL_CMD", json!([common::python(), "-I", script]).to_string());
+    axiom::cli::compose::compose();
+    let home = axiom::base::axiom_home().unwrap();
+    let run = |project, source| {
+        let mut setup = council::Setup::from_env().unwrap().unwrap();
+        let offline = Failure::new("fixture_offline", "fixture member unavailable");
+        setup.fable = Err(offline.clone());
+        let bridge = Bridge::new(Config { data_home: Some(home.clone()), codex: Err(offline),
+            wsl: None, on_windows: cfg!(windows) }).with_council(setup);
+        bridge::call(&bridge, "council", &json!({"action":"program","project":project,
+            "cwd":cwd,"brief":"Review declared evidence","sources":[source]}))
+    };
+    run("gemini-evidence", "declared.txt");
+    let sent = fs::read_to_string(&trace).unwrap_or_default();
+    assert!(sent.contains("declared fixture body"), "Gemini must receive the declared evidence bytes: {sent}");
+    assert!(!sent.contains("private fixture body"), "ambient files must stay outside the API packet");
+    fs::remove_file(&trace).unwrap();
+    run("gemini-missing", "missing.txt");
+    assert!(!trace.exists(), "missing declared evidence must prevent the API call");
+    let store = axiom::orch::store_for(&home, "gemini-missing").unwrap();
+    let state = axiom::research_program::state::load(&store).unwrap().unwrap();
+    assert!(state.stages[0].detail.as_deref().is_some_and(|detail| detail.contains("missing.txt")),
+        "the failed evidence path must be recorded: {:?}", state.stages[0]);
+}
+
+mod research_regressions {
+    use super::common;
+    use axiom::{
+        base::{proc, Res},
+        council::Status,
+        research_program::{
+            adjudication::{Adjudication, Adjudicator, Finding, Ruling, RulingDecision},
+            history, investigation::{MemberCall, MemberReply, ResearchMember},
+            runner::{self, CouncilStage, Members, ProgramConfig}, state, Stage,
+        },
+    };
+    use serde_json::{json, Value};
+    use std::{fs, path::Path, sync::{atomic::AtomicBool, Mutex}};
+
+    struct Member<'a> {
+        name: &'a str,
+        location: &'a str,
+        cite: bool,
+        prompts: &'a Mutex<Vec<String>>,
+    }
+
+    impl ResearchMember for Member<'_> {
+        fn name(&self) -> &str { self.name }
+        fn call(&self, call: &MemberCall, _: &AtomicBool) -> MemberReply {
+            let output = match call.stage.as_str() {
+                "investigate" => json!({"items":[{"claim":"a claim","source":"unknown.txt","confidence":"high","evidence":"fixture"}]}),
+                "red_team" => json!({"verdict":"revise","findings":[{"check":"complexity","item":"C1","reason":"wide change"}]}),
+                "pre_mortem" => json!({"failures":[]}),
+                "synthesis" => {
+                    self.prompts.lock().unwrap().push(call.prompt.clone());
+                    let mut change = json!({"id":"C1","area":"tests","location":self.location,
+                        "evidence":"no record","problem":"risk","change":"original wide change","verify":"run test",
+                        "tier":"sol","effort":"high","risk":"standard","reason":"regression","user":"caller",
+                        "justification":"catch regressions","baseline":"legacy suite","raw_material":[],
+                        "outside_check":"existing integration suite"});
+                    if self.cite {
+                        change["principles"] = json!([{"id":"boundary-discipline","decision_changed":"confine the caller"}]);
+                    }
+                    json!({"summary":"s","conclusions":[],"open_questions":[],"priority_checks":[],
+                        "plan":{"schema_version":2,"summary":"s","restated_goal":"cover src/a","problem":"risk",
+                        "restated_problem":"regression","done_predicate":"run test","rigor":{"level":"high","reason":"regression"},
+                        "coverage":{"read":["src/a"],"not_read":[]},"changes":[change],"out_of_scope":[]}})
+                }
+                _ => unreachable!(),
+            };
+            MemberReply { status: Status::Ok, output: Some(output), raw: None, model: None,
+                provider: self.name.into(), usd: Some(0.01), tokens: 5, detail: None }
+        }
+    }
+
+    struct Decisions(RulingDecision, bool);
+    impl CouncilStage for Decisions {
+        fn debate(&self, _: &Path, _: &Path, _: &str, _: f64, _: &AtomicBool) -> Res<Value> {
+            Ok(json!({"cost":{"usd":0.1,"total_tokens":10}}))
+        }
+    }
+    impl Adjudicator for Decisions {
+        fn adjudicate(&self, _: &Value, findings: &[Finding], _: &AtomicBool) -> Res<Adjudication> {
+            Ok(Adjudication {
+                model: "fixture".into(),
+                rulings: findings.iter().map(|f| Ruling {
+                    finding: f.id.clone(), decision: self.0, reason: "fixture".into(),
+                }).collect(),
+                dropped_changes: if self.1 { vec!["C1".into()] } else { vec![] },
+            })
+        }
+    }
+
+    fn config(root: &Path) -> ProgramConfig {
+        let cwd = root.join("repo");
+        fs::create_dir(&cwd).unwrap();
+        ProgramConfig { cwd, home: root.join("home"), store: root.join("store"),
+            question: "study the proposed change".into(), sources: vec![], initial_cap_usd: 10. }
+    }
+
+    fn run(cfg: &ProgramConfig, member: &Member<'_>, decision: &Decisions) -> Res<Value> {
+        let other = Member { name: "other", ..*member };
+        runner::run(cfg, &Members { investigators: vec![member, &other], red_team: member,
+            pre_mortem: member, synthesizer: member }, decision, decision, &AtomicBool::new(false))
+    }
+
+    fn rewind_completion(cfg: &ProgramConfig) {
+        let mut saved = state::load(&cfg.store).unwrap().unwrap();
+        assert!(saved.complete);
+        saved.complete = false;
+        state::save(&cfg.store, &saved).unwrap();
+    }
+
+    #[test]
+    fn synthesis_citations_are_bound_to_the_packet_that_produced_the_plan() {
+        if !common::in_isolated_member_home() { return; }
+        let temp = common::temp();
+        let mut cfg = config(temp.path());
+        let leaf = "third_party/pstack/skills/principle-boundary-discipline/SKILL.md";
+        let path = cfg.cwd.join(leaf);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, "The full declared principle leaves a distinctive trace.").unwrap();
+        let prompts = Mutex::new(vec![]);
+        let member = Member { name: "synth", location: "src/a", cite: true, prompts: &prompts };
+        let decision = Decisions(RulingDecision::Overruled, false);
+        let missing = run(&cfg, &member, &decision).unwrap_err();
+        assert_eq!(missing.kind, "malformed");
+        assert!(!cfg.store.join("astra/plan.json").exists());
+        cfg.sources.push(leaf.into());
+        let result = run(&cfg, &member, &decision);
+        assert!(result.is_ok(), "a citation with the full producing packet leaf must publish: {result:?}");
+        assert!(prompts.lock().unwrap().last().unwrap().contains("The full declared principle leaves a distinctive trace."));
+        assert!(cfg.store.join("astra/plan.json").is_file());
+        rewind_completion(&cfg);
+        fs::write(&path, "changed after synthesis").unwrap();
+        let error = run(&cfg, &member, &decision).unwrap_err();
+        assert!(error.message.contains("leaf hash"), "publication must verify the original leaf hash: {error:?}");
+        assert!(!cfg.store.join("astra/plan.json").exists());
+        let synthesis = research_path(&cfg).join(Stage::Synthesis.artifact());
+        let artifact: Value = serde_json::from_slice(&fs::read(synthesis).unwrap()).unwrap();
+        let session = artifact["packet_session"].as_str().unwrap();
+        fs::remove_file(cfg.store.join("packets").join(format!("{session}.json"))).unwrap();
+        let error = run(&cfg, &member, &decision).unwrap_err();
+        assert!(error.message.contains("session packet missing"), "publication must reject a missing packet: {error:?}");
+    }
+
+    fn research_path(cfg: &ProgramConfig) -> std::path::PathBuf {
+        axiom::research_program::program_dir(&cfg.store)
+    }
+
+    #[test]
+    fn a_narrowed_complexity_ruling_cannot_publish_the_original_change() {
+        if !common::in_isolated_member_home() { return; }
+        let temp = common::temp();
+        let cfg = config(temp.path());
+        let prompts = Mutex::new(vec![]);
+        let member = Member { name: "synth", location: "src/a", cite: false, prompts: &prompts };
+        let result = run(&cfg, &member, &Decisions(RulingDecision::Narrowed, false));
+        assert!(result.as_ref().is_err_and(|error| error.kind == "malformed"),
+            "a narrowed ruling must block the unchanged original: {result:?}");
+        assert!(!cfg.store.join("astra/plan.json").exists());
+        run(&cfg, &member, &Decisions(RulingDecision::Narrowed, true)).unwrap();
+        let plan: Value = serde_json::from_slice(&fs::read(cfg.store.join("astra/plan.json")).unwrap()).unwrap();
+        assert_eq!(plan["changes"], json!([]), "dropping the original must satisfy the ruling");
+    }
+
+    #[test]
+    fn new_draft_locations_reach_history_from_a_git_subdirectory() {
+        if !common::in_isolated_member_home() { return; }
+        let temp = common::temp();
+        let mut cfg = config(temp.path());
+        let git = |args: &[&str]| {
+            let output = proc::cmd("git").current_dir(&cfg.cwd).args(args).output().unwrap();
+            assert!(output.status.success(), "{args:?}: {}", String::from_utf8_lossy(&output.stderr));
+        };
+        fs::create_dir_all(cfg.cwd.join("nested/src")).unwrap();
+        fs::write(cfg.cwd.join("nested/src/a"), "the line\n").unwrap();
+        git(&["init", "-q"]);
+        git(&["add", "nested/src/a"]);
+        git(&["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+            "-c", "commit.gpgsign=false", "commit", "-qm", "reason reachable from subdirectory"]);
+        cfg.cwd.push("nested");
+        let prompts = Mutex::new(vec![]);
+        let member = Member { name: "synth", location: "src/a:1", cite: false, prompts: &prompts };
+        run(&cfg, &member, &Decisions(RulingDecision::Overruled, false)).unwrap();
+        let prompts = prompts.lock().unwrap();
+        assert!(prompts.iter().skip(1).any(|p| p.contains("reason reachable from subdirectory")),
+            "the revised draft must receive the subdirectory file's commit reason: {prompts:?}");
+    }
+
+    #[test]
+    fn a_restart_after_the_history_write_keeps_one_sample() {
+        if !common::in_isolated_member_home() { return; }
+        let temp = common::temp();
+        let cfg = config(temp.path());
+        let prompts = Mutex::new(vec![]);
+        let member = Member { name: "synth", location: "src/a", cite: false, prompts: &prompts };
+        let decision = Decisions(RulingDecision::Overruled, false);
+        run(&cfg, &member, &decision).unwrap();
+        rewind_completion(&cfg);
+        assert_eq!(history::read(&cfg.home).unwrap().len(), 1);
+        let count = prompts.lock().unwrap().len();
+        assert_eq!(run(&cfg, &member, &decision).unwrap()["complete"], true);
+        assert_eq!(prompts.lock().unwrap().len(), count, "recovery must reuse the persisted synthesis");
+        assert_eq!(history::read(&cfg.home).unwrap().len(), 1,
+            "recovery between history and completion writes must keep one sample");
     }
 }
