@@ -285,4 +285,13 @@ fn offered_generation_accept_requires_retained_pass() {
     let ordinary = entry(&["setup", "start", "--repo", "."], None);
     assert!(ordinary.status.success(), "setup start must still return its status list");
     assert!(serde_json::from_slice::<serde_json::Value>(&ordinary.stdout).unwrap().is_array());
+
+    declaration["commands"]["evidence"] = json!([
+        python, "-I", "-c", script.replace("'end_state':'open'", "'end_state':''"), "evidence"
+    ]);
+    fs::write(&spec, declaration.to_string()).unwrap();
+    assert!(!entry(&args, None).status.success(), "ACCEPT must refuse an invalid journey observation");
+    fs::rename(repo.join(".axiom/verify"), home.path().join("missing-harness-fixture")).unwrap();
+    fs::remove_file(repo.join(".axiom/verify-project.json")).unwrap();
+    assert!(!entry(&args, None).status.success(), "ACCEPT must refuse when the harness is absent");
 }

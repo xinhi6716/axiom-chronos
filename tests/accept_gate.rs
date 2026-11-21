@@ -3668,3 +3668,24 @@ fn report_states_skipped_judge_and_excludes_other_scope() {
     let filtered = orch::digest(store, repo.path(), Some("a")).unwrap();
     assert!(filtered.contains("Arena first") && !filtered.contains("Arena other"), "{filtered}");
 }
+
+#[test]
+fn prototype_decision_reported_with_artifact_hash() {
+    axiom::install_arena_records().unwrap();
+    let store = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    let brief = store.path().join("trial.brief");
+    fs::write(&brief, "GOAL prototype fixture\nKIND prototype\nSCOPE prototype.txt\nVERIFY echo ok\n").unwrap();
+    fs::write(store.path().join("units.tsv"), format!(
+        "id\ttrack\tstate\tbranch\tpr\tsha\tbrief\ntrial\tm\tpending\t\t\t\t{}\n", brief.display()
+    )).unwrap();
+    let captured = arena_fixture::closed_arena(store.path(), "trial", "trial", "prototype",
+        &[("opus", "first"), ("claude-fable-5-2", "second")], &[]);
+    assert!(captured.status.success(), "{}", String::from_utf8_lossy(&captured.stderr));
+    let digest = orch::digest(store.path(), repo.path(), Some("m")).unwrap();
+    let hash = axiom::base::sha256_hex(b"fixture observation");
+    assert!(digest.contains(&format!("keep the observed interaction (observation.txt sha256 {hash})")), "{digest}");
+    fs::write(&brief, "GOAL revised prototype\nKIND prototype\nSCOPE prototype.txt\nVERIFY echo ok\n").unwrap();
+    let digest = orch::digest(store.path(), repo.path(), Some("m")).unwrap();
+    assert!(digest.contains("parked: prototype trial has no closed current decision"), "{digest}");
+}
