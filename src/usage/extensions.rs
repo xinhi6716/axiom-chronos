@@ -2,6 +2,7 @@ use super::tally::{add_count, add_measurement, known_total};
 use crate::base::{Failure, Res};
 use crate::usage::price::{self, CodexUsage};
 use serde::{ser::SerializeMap, Deserialize, Serialize};
+use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, File, OpenOptions},
@@ -19,6 +20,42 @@ pub enum Tier {
     #[default]
     Normal,
     Extreme,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Counter {
+    InputTokens,
+    CachedInputTokens,
+    OutputTokens,
+    GpuSeconds,
+    ComputeUnits,
+}
+
+impl Counter {
+    const ALL: [Self; 5] = [
+        Self::InputTokens,
+        Self::CachedInputTokens,
+        Self::OutputTokens,
+        Self::GpuSeconds,
+        Self::ComputeUnits,
+    ];
+
+    fn field(self) -> &'static str {
+        match self {
+            Self::InputTokens => "input_tokens",
+            Self::CachedInputTokens => "cached_input_tokens",
+            Self::OutputTokens => "output_tokens",
+            Self::GpuSeconds => "gpu_seconds",
+            Self::ComputeUnits => "compute_units",
+        }
+    }
+
+    fn is_token_count(self) -> bool {
+        matches!(
+            self,
+            Self::InputTokens | Self::CachedInputTokens | Self::OutputTokens
+        )
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
@@ -50,6 +87,9 @@ pub struct ExtRecord {
     pub compute_units: f64,
     #[serde(default)]
     pub usd: Option<f64>,
+    /// Counters persisted as null. Their corresponding numeric fields carry no measurement.
+    #[serde(skip)]
+    pub unknown_counters: BTreeSet<Counter>,
 }
 
 fn io_failure(path: &Path, error: std::io::Error) -> Failure {
@@ -59,8 +99,12 @@ fn io_failure(path: &Path, error: std::io::Error) -> Failure {
 pub fn append(home: &Path, record: &ExtRecord) -> Res<()> {
     let path = path(home);
     let dir = home.join("usage");
-    let mut line =
-        serde_json::to_vec(record).map_err(|error| Failure::new("json", error.to_string()))?;
+    let json_failure = |error: serde_json::Error| Failure::new("json", error.to_string());
+    let mut row = serde_json::to_value(record).map_err(json_failure)?;
+    for counter in &record.unknown_counters {
+        row[counter.field()] = Value::Null;
+    }
+    let mut line = serde_json::to_vec(&row).map_err(json_failure)?;
     line.push(b'\n');
     fs::create_dir_all(&dir).map_err(|error| io_failure(&dir, error))?;
     let mut file = OpenOptions::new()
@@ -75,6 +119,29 @@ pub fn append(home: &Path, record: &ExtRecord) -> Res<()> {
         .map_err(|error| io_failure(&path, error));
     let unlock_result = file.unlock().map_err(|error| io_failure(&path, error));
     write_result.and(unlock_result)
+}
+
+fn decode_record(line: &[u8]) -> serde_json::Result<ExtRecord> {
+    let mut row: Value = serde_json::from_slice(line)?;
+    let mut unknown_counters = BTreeSet::new();
+    if let Some(fields) = row.as_object_mut() {
+        let has_turn = fields.get("turn").is_some_and(Value::is_string);
+        for counter in Counter::ALL {
+            let field = counter.field();
+            let unknown = match fields.get(field) {
+                Some(value) if counter.is_token_count() => !value.is_u64(),
+                Some(value) => !value.is_number(),
+                None => has_turn && counter.is_token_count(),
+            };
+            if unknown {
+                fields.remove(field);
+                unknown_counters.insert(counter);
+            }
+        }
+    }
+    let mut record: ExtRecord = serde_json::from_value(row)?;
+    record.unknown_counters = unknown_counters;
+    Ok(record)
 }
 
 pub fn read(home: &Path) -> Res<(Vec<ExtRecord>, usize)> {
@@ -97,7 +164,7 @@ pub fn read(home: &Path) -> Res<(Vec<ExtRecord>, usize)> {
         {
             break;
         }
-        match serde_json::from_slice(&line) {
+        match decode_record(&line) {
             Ok(record) => records.push(record),
             Err(_) => skipped += 1,
         }
@@ -115,7 +182,7 @@ pub struct Totals {
     pub compute_units: f64,
     pub priced_usd: f64,
     pub unpriced_records: u64,
-    overflowed: BTreeSet<&'static str>,
+    unknown: BTreeSet<&'static str>,
 }
 
 impl Serialize for Totals {
@@ -127,15 +194,15 @@ impl Serialize for Totals {
             ("cached_input_tokens", self.cached_input_tokens),
             ("output_tokens", self.output_tokens),
         ] {
-            row.serialize_entry(field, &known_total(&self.overflowed, field, value))?;
+            row.serialize_entry(field, &known_total(&self.unknown, field, value))?;
         }
         for (field, value) in [
             ("gpu_seconds", self.gpu_seconds),
             ("compute_units", self.compute_units),
         ] {
-            row.serialize_entry(field, &known_total(&self.overflowed, field, value))?;
+            row.serialize_entry(field, &known_total(&self.unknown, field, value))?;
         }
-        let subtotal = known_total(&self.overflowed, "priced_usd", self.priced_usd);
+        let subtotal = known_total(&self.unknown, "priced_usd", self.priced_usd);
         let all_priced = self.unpriced_records == 0;
         row.serialize_entry("usd", &subtotal.filter(|_| all_priced))?;
         row.serialize_entry(
@@ -143,8 +210,8 @@ impl Serialize for Totals {
             &subtotal.filter(|_| all_priced || self.records > self.unpriced_records),
         )?;
         row.serialize_entry("unpriced_records", &self.unpriced_records)?;
-        if !self.overflowed.is_empty() {
-            row.serialize_entry("unknown", &self.overflowed)?;
+        if !self.unknown.is_empty() {
+            row.serialize_entry("unknown", &self.unknown)?;
         }
         row.end()
     }
@@ -157,6 +224,8 @@ impl Totals {
 
     fn add(&mut self, record: &ExtRecord) {
         self.records += 1;
+        self.unknown
+            .extend(record.unknown_counters.iter().map(|counter| counter.field()));
         for (field, total, value) in [
             ("input_tokens", &mut self.input_tokens, record.input_tokens),
             (
@@ -170,26 +239,26 @@ impl Totals {
                 record.output_tokens,
             ),
         ] {
-            add_count(total, value, field, &mut self.overflowed);
+            add_count(total, value, field, &mut self.unknown);
         }
         add_measurement(
             &mut self.gpu_seconds,
             record.gpu_seconds,
             "gpu_seconds",
-            &mut self.overflowed,
+            &mut self.unknown,
         );
         add_measurement(
             &mut self.compute_units,
             record.compute_units,
             "compute_units",
-            &mut self.overflowed,
+            &mut self.unknown,
         );
         match record.usd {
             Some(usd) => add_measurement(
                 &mut self.priced_usd,
                 usd,
                 "priced_usd",
-                &mut self.overflowed,
+                &mut self.unknown,
             ),
             None => self.unpriced_records += 1,
         }
