@@ -438,12 +438,20 @@ pub fn cli(args: &[String]) -> i32 {
         eprintln!("axiom: laya: {LAYA_USAGE}");
         return 2;
     }
-    let Some(home) = std::env::var_os("AXIOM_DATA_HOME")
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-    else {
-        eprintln!("axiom: laya: AXIOM_DATA_HOME required");
-        return 2;
+    let home = if crate::base::test_home_guard() {
+        match crate::base::axiom_home() {
+            Ok(home) => home,
+            Err(error) => {
+                eprintln!("axiom: laya: {error}");
+                return 2;
+            }
+        }
+    } else {
+        let Some(home) = std::env::var_os("AXIOM_DATA_HOME").filter(|value| !value.is_empty()) else {
+            eprintln!("axiom: laya: AXIOM_DATA_HOME required");
+            return 2;
+        };
+        PathBuf::from(home)
     };
     match cli_inner(&home, sub, &args[1..]) {
         Ok(()) => 0,
@@ -496,16 +504,24 @@ mod lock_tests {
             date: "2026-11-20".into(), dry_run: false,
         };
         let trainer = Probe { home, available: RefCell::default() };
-        let run_train = || run(&spec, &trainer, &|_| unreachable!(), None).unwrap().steps;
+        let run_train = |trainer: &Probe<'_>| run(&spec, trainer, &|_| unreachable!(), None).unwrap().steps;
 
         let held = lock_store(&dir).unwrap();
-        let blocked = run_train();
+        let (blocked, trainer) = std::thread::scope(|scope| {
+            scope.spawn(move || {
+                let blocked = crate::base::locks::with_test_tick(
+                    std::time::Duration::from_millis(1), || run_train(&trainer),
+                );
+                (blocked, trainer)
+            }).join().unwrap()
+        });
         assert_eq!(blocked[1].status, "failed", "usage lock failure must be reported by the train step");
         assert!(blocked[2..].iter().all(|step| step.status == "skipped"));
         assert!(summarize(home).unwrap().models.is_empty());
         drop(held);
 
-        assert_eq!(run_train()[1].status, "ok");
+        let steps = run(&spec, &trainer, &|_| unreachable!(), None).unwrap().steps;
+        assert_eq!(steps[1].status, "ok");
         assert_eq!(*trainer.available.borrow(), [false, true], "training must run before acquiring the usage lock");
         let models = summarize(home).unwrap().models;
         assert_eq!((models[0].events, models[0].tokens_unknown), (1, 0));

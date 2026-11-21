@@ -364,7 +364,7 @@ fn happy_path_records_prompts_events_files_and_state() {
         assert_eq!(record.pass, PassId::ALL[n - 1]);
         assert_eq!(record.evidence_hash, c.bundle.hash);
         assert_eq!(call.stage, format!("paper-pass-{n}"));
-        assert_eq!(call.readable, vec![dir.clone()]);
+        assert!(call.readable.is_empty(), "the pass uses the prompt without opening its output directory");
         assert_eq!(call.out_dir, dir);
         assert_eq!(call.schema, schema);
         assert_eq!(call.timeout_s, c.cfg.timeout_s);

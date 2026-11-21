@@ -58,6 +58,7 @@ class RustFile:
         self.inline = {}
         self.declarations = {}
         self.test_ranges = []
+        self.exported_macros = set()
         attributes = {}
         i = 0
         while i + 1 < len(tokens):
@@ -67,13 +68,17 @@ class RustFile:
             start = i
             test = False
             path = None
+            macro_export = False
             while i + 1 < len(tokens) and tokens[i].text == "#" and tokens[i + 1].text == "[":
                 end = pairs.get(i + 1, i + 1)
                 body = tokens[i + 2:end]
                 test |= test_attribute([t.text for t in body])
+                macro_export |= bool(body and body[0].text == "macro_export")
                 if len(body) == 3 and [t.text for t in body[:2]] == ["path", "="]:
                     path = body[2].literal
                 i = end + 1
+            if macro_export and [t.text for t in tokens[i:i + 2]] == ["macro_rules", "!"]:
+                self.exported_macros.add(name(tokens[i + 2]))
             header = []
             j = i
             while j < len(tokens) and tokens[j].text not in ("{", ";"):
@@ -365,6 +370,8 @@ def module_graph(repo, sources, top_modules, scanner):
                 defining_files.setdefault(module + inline, file)
     modules = set(top_modules)
     root_items, imports = root_bindings(infos.get("src/lib.rs"))
+    for file in lib_files:
+        root_items.update(infos[file].exported_macros)
     errors = []
     uses = []
     bin_uses = []

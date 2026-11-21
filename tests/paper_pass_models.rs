@@ -234,6 +234,10 @@ fn process_members(c: &Case, scenario: &str) -> (PaperFable, PaperGemini) {
         c._dir.path().join("calls.jsonl").display()
     ));
     command.push("--fake-paper-output=1".into());
+    for pass in 1..=4 {
+        let input = common::repo_root().join(format!("tests/fixtures/paper/runner/pass{pass}.json"));
+        command.push(format!("--fake-input-paper-{pass}={}", input.display()));
+    }
     command.push(format!("--fake-scenario={scenario}"));
     (
         PaperFable::new(Ok(command.clone()), c._dir.path().join("meter.json"), 5.0),

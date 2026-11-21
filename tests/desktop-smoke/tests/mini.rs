@@ -15,7 +15,7 @@ fn press(cx: &mut TestAppContext, window: AnyWindowHandle, key: &str) {
     frame(cx, window);
 }
 fn open(cx: &mut TestAppContext, chinese: bool) -> (AnyWindowHandle, Entity<AppState>) {
-    cx.update(|cx| { gpui_kit::init(cx); theme::apply(ThemeMode::Dark, None, cx); i18n::set(i18n::Lang::En, cx); cx.set_global(Store::open(true)); });
+    cx.update(|cx| { gpui_kit::init(cx); theme::apply(ThemeMode::Dark, None, cx); i18n::set(i18n::Lang::En, cx); cx.set_global(Store::open(true).unwrap()); });
     let state = cx.new(|_| demo::state());
     let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(Bounds { origin: Point::default(), size: size(px(1440.), px(900.)) })), ..Default::default() };
     let shell_state = state.clone();
@@ -97,7 +97,7 @@ fn tab_focus_and_enter_controls(cx: &mut TestAppContext) {
     press(cx, mini, "tab");
     result.push(focus_border(cx, mini, "mini-pin".into()));
     press(cx, mini, "enter");
-    let pin_prior = Undoable::Setting(Store::open(true).settings.set_mini_on_top(true));
+    let pin_prior = Undoable::Setting(Store::open(true).unwrap().settings.set_mini_on_top(true));
     result.push(cx.update(|cx| Store::current(cx).mini_on_top) && state.read_with(cx, |s, _| s.undo.clone().pop() == Some(pin_prior)));
     let (mini, state) = open(&mut back_app, false);
     press(&mut back_app, mini, "tab");
@@ -107,7 +107,7 @@ fn tab_focus_and_enter_controls(cx: &mut TestAppContext) {
     let undo = state.read_with(&back_app, |s, _| s.undo.len());
     press(&mut back_app, mini, "enter");
     let mini_mode = axiom::desktop::parse_options(&["--mode".into(), "mini".into()]).unwrap().mode.unwrap();
-    let mut preferences = Store::open(true).settings;
+    let mut preferences = Store::open(true).unwrap().settings;
     preferences.mode = mini_mode;
     let back_prior = Undoable::Setting(preferences.set_mode(mini_mode));
     result.push(back_app.update(|cx| format!("{:?}", Store::current(cx).mode)) == "Full" && state.read_with(&back_app, |s, _| s.undo.len() == undo + 1 && s.undo.clone().pop() == Some(back_prior)));

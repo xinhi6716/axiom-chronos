@@ -1,4 +1,7 @@
 mod common;
+#[allow(dead_code)]
+#[path = "../src/orch/lifecycle/core/completion_fixture.rs"]
+mod proof_fixture;
 
 use axiom::{
     bridge::{call, tools, Bridge, Config},
@@ -91,6 +94,7 @@ fn tool_contract_and_rewrite_evidence() {
 
 #[test]
 fn legacy_second_review_evidence_remains_readable() {
+    proof_fixture::compose();
     let temp = common::temp();
     let store = temp.path();
     fs::create_dir_all(store.join("reports")).unwrap();

@@ -347,7 +347,7 @@ fn every_paper_target_prepares_and_opens_each_declared_state(cx: &mut TestAppCon
         gpui_kit::init(cx);
         theme::apply(gpui_kit::component::ThemeMode::Dark, None, cx);
         axiom::desktop::i18n::set(Lang::En, cx);
-        cx.set_global(Store::open(true));
+        cx.set_global(Store::open(true).unwrap());
     });
     let fake = Arc::new(FakePaper::new());
     let (initial, _) = state(&fake, false);
@@ -509,13 +509,13 @@ fn scored_paper(home: &Home, session: &str) -> (SessionPaper, PathBuf) {
     )
     .unwrap();
     let store = axiom::orch::store_for_goal(&home.path, &goal).unwrap();
-    let prior = std::env::var_os("AXIOM_DATA_HOME");
-    std::env::set_var("AXIOM_DATA_HOME", &home.path);
+    let prior = std::env::var_os("CLAUDE_PLUGIN_DATA");
+    std::env::set_var("CLAUDE_PLUGIN_DATA", &home.path);
     let paper = SessionPaper::new(&home.path);
     if let Some(prior) = prior {
-        std::env::set_var("AXIOM_DATA_HOME", prior);
+        std::env::set_var("CLAUDE_PLUGIN_DATA", prior);
     } else {
-        std::env::remove_var("AXIOM_DATA_HOME");
+        std::env::remove_var("CLAUDE_PLUGIN_DATA");
     }
 
     let write = |path: &Path, bytes: &[u8]| {

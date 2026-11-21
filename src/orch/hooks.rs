@@ -41,6 +41,9 @@ pub fn on_claim(store: &Path, a: &AttemptOpen) -> Res<()> {
 pub fn on_settle(store: &Path, attempt: &str, end: AttemptEnd, u: &Usage) -> Res<()> {
     attempts::settle(store, attempt, end, u)
 }
+#[cfg(test)]
+#[path = "lifecycle/core/recovery_tests.rs"]
+pub(crate) mod recovery_tests;
 pub fn before_review(store: &Path, unit: &str, repo: &Path) -> Res<Vec<Value>> {
     #[cfg(test)]
     if let Some(rows) = review_fixes::review_rows(unit) {
@@ -135,8 +138,11 @@ pub(crate) fn accept_run(store: &Path, module: &str, repo: &Path) -> Res<ShellRu
         &k,
         &|k| Ok(validation::key_for(store, module, repo)? == *k),
         &mut || {
-            let result = super::record_accept(store, module, repo)?;
-            let value = json!({"exit_code": result.exit_code, "output": result.output, "timed_out": result.timed_out});
+            let (result, lane) = super::evidence::record_accept_with_lane(store, module, repo)?;
+            let value = json!({
+                "exit_code": result.exit_code, "output": result.output,
+                "timed_out": result.timed_out, "lane": lane
+            });
             ran = Some(result);
             Ok(value)
         },
@@ -252,6 +258,13 @@ mod review_fixes {
             let repo = root.path().join("repo");
             fs::create_dir_all(&store).unwrap();
             fs::create_dir(&repo).unwrap();
+            for args in [
+                &["init", "-q"][..],
+                &["-c", "user.name=Test", "-c", "user.email=test@example.test", "commit", "--allow-empty", "-qm", "fixture"],
+            ] {
+                let output = crate::base::proc::cmd("git").args(args).current_dir(&repo).output().unwrap();
+                assert!(output.status.success(), "{output:?}");
+            }
             let mut units = String::from("id\ttrack\tstate\tbranch\tpr\tsha\tbrief\n");
             for (unit, track) in [("a", "m"), ("other", "n"), ("b", "m")] {
                 let brief = store.join(format!("{unit}.brief"));
@@ -321,8 +334,13 @@ mod review_fixes {
         let id = f.begin();
         lifecycle::suspend_claim(&f.store, "a", &id).unwrap();
         assert_eq!(f.begin(), id);
+        let checkpoint: Value = serde_json::from_slice(&fs::read(f.checkpoint()).unwrap()).unwrap();
+        let resumed_id = checkpoint["receipt_id"].as_str().expect("resumed accounting ID");
+        assert_ne!(resumed_id, id, "each ownership period must have a distinct accounting ID");
         orch::release_claim(&f.store, "a", &id).unwrap();
-        assert_eq!(OPENED.take().len(), 1, "re-begin must not re-open the same attempt");
+        let opened = OPENED.take();
+        let opened_ids: Vec<_> = opened.iter().map(|row| row.attempt_id.as_str()).collect();
+        assert_eq!(opened_ids, [id.as_str(), resumed_id], "each accounting ID must open exactly once");
     }
 
     #[test]

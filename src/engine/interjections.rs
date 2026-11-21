@@ -1,5 +1,5 @@
 use crate::{
-    base::{Failure, Res},
+    base::{Failure, Res, locks::Rank},
     goal::{self, Goal},
     orch::{
         self,
@@ -32,7 +32,7 @@ fn invalid(message: &str) -> Failure {
 fn lock(home: &Path) -> Res<orch::StoreLock> {
     let dir = home.join("goals").join("interjections");
     std::fs::create_dir_all(&dir).map_err(|e| Failure::new("io", e.to_string()))?;
-    orch::lock_store(&dir)
+    Rank::Interjection.for_store_lock(|| orch::lock_store(&dir))
 }
 
 fn store(home: &Path, session: &str) -> Res<PathBuf> {

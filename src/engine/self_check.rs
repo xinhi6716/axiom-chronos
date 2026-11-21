@@ -283,6 +283,14 @@ pub fn run(
         return Err(Failure::new("selfcheck", "cannot read diff"));
     }
     let settings = policy::effective_models(home, store)?.models.self_check;
+    let mut scope = crate::base::proc::ReadScope::new(match home {
+        Some(home) => home,
+        None => codex.slot_home()?,
+    }, repo);
+    scope.tree = orch::report::verified_files(repo, &judged)?;
+    let codex = codex.confined(Box::new(move |argv, args| {
+        crate::seams::launch_codex(argv, args, &scope)
+    }));
     let model = codex.resolve_model(&settings.tier)?;
     let schema = json!({"title":"axiom.self_check.v1","type":"object","additionalProperties":false,"required":["status","changed","fixed","findings"],"properties":{"status":{"type":"string","enum":["pass","fail"]},"changed":{"type":"boolean"},"fixed":{"type":"integer","minimum":0},"findings":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["kind","reference","detail","fixed"],"properties":{"kind":{"type":"string","enum":["untested","vacuous_check","contract_mismatch"]},"reference":{"type":"string"},"detail":{"type":"string"},"fixed":{"type":"boolean"}}}}}});
     let req = RunRequest {
@@ -430,6 +438,15 @@ pub fn block(store: &Path, unit: &str, attempt_id: &str, tree: &str) -> Res<Fail
     )
 }
 
+pub(crate) fn finish_matrix(store: &Path, unit: &str, repo: &Path, attempt_id: &str) -> Res<()> {
+    if orch::selfcheck_state(store, unit)? == orch::SelfCheckState::Failed {
+        let brief = orch::unit_brief(store, unit)?;
+        let tree = orch::snapshot(repo, &brief.scope);
+        return Err(block(store, unit, attempt_id, &tree)?);
+    }
+    orch::lifecycle::final_matrix(store, unit, repo, attempt_id)
+}
+
 /// Re-runs the self-check of a built unit for its current attempt without a worker: the
 /// recovery for a unit blocked by a failed, stale or missing self-check. The unit's latest
 /// VERIFY must have passed on its current scope tree, with no standing review and no
@@ -488,17 +505,20 @@ pub fn rerun(
     }
     refuse_spent(store, unit, &attempt_id, &tree)?;
     budgets::check(store, budgets::Role::Dispatcher, "selfcheck")?;
-    orch::lifecycle::final_matrix(store, unit, repo, &attempt_id)?;
+    let matrix_rerun = orch::lifecycle::check_final_matrix(store, unit, repo, &attempt_id)?;
     let check = run_settled(codex, home, store, unit, &attempt_id, repo)?;
     let state = orch::selfcheck_state(store, unit)?;
     let block = if matches!(state, orch::SelfCheckState::NotRequired | orch::SelfCheckState::Passed) {
+        if matrix_rerun {
+            orch::hooks::reviewer_start(store, &orch::hooks::UnitId::new(unit), repo)?;
+        }
         None
     } else {
         Some(block(store, unit, &attempt_id, &check.tree)?)
     };
     Ok(Rerun {
         attempt_id,
-        matrix_rerun: !brief.test_matrix.is_empty(),
+        matrix_rerun,
         check: Some(check),
         state,
         block,

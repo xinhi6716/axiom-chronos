@@ -1,0 +1,632 @@
+[
+  {
+    "file": "src/base/events.rs",
+    "line": 215,
+    "snippet": "std::thread::sleep( timeout .saturating_sub(start.elapsed()) .min(Duration::from_millis(100)), )",
+    "class": "event_poll"
+  },
+  {
+    "file": "src/base/ipc.rs",
+    "line": 190,
+    "snippet": "std::thread::sleep( Duration::from_millis(5).min(timeout.saturating_sub(start.elapsed())), )",
+    "class": "event_poll"
+  },
+  {
+    "file": "src/base/ipc.rs",
+    "line": 456,
+    "snippet": "std::thread::sleep( Duration::from_millis(5).min(timeout.saturating_sub(start.elapsed())), )",
+    "class": "event_poll"
+  },
+  {
+    "file": "src/base/mod.rs",
+    "line": 252,
+    "snippet": "std::thread::sleep(Duration::from_millis(10))",
+    "class": "retry_backoff"
+  },
+  {
+    "file": "src/board/real.rs",
+    "line": 199,
+    "snippet": "thread::sleep( Duration::from_millis(50) .min(deadline.saturating_duration_since(Instant::now())), )",
+    "class": "event_poll"
+  },
+  {
+    "file": "src/bridge/council_tool.rs",
+    "line": 353,
+    "snippet": "std::thread::sleep(HEARTBEAT_TICK)",
+    "class": "event_poll"
+  },
+  {
+    "file": "src/bridge/council_tool.rs",
+    "line": 419,
+    "snippet": "std::thread::sleep(HEARTBEAT_TICK)",
+    "class": "event_poll"
+  },
+  {
+    "file": "src/cli/status.rs",
+    "line": 141,
+    "snippet": "std::thread::sleep(Duration::from_millis(FALLBACK_MS))",
+    "class": "event_poll"
+  },
+  {
+    "file": "src/cli/workshop.rs",
+    "line": 169,
+    "snippet": "thread::sleep(Duration::from_millis(200))",
+    "class": "event_poll"
+  },
+  {
+    "file": "src/codex/run.rs",
+    "line": 260,
+    "snippet": "std::thread::sleep(Duration::from_millis(300))",
+    "class": "event_poll"
+  },
+  {
+    "file": "src/codex/slots.rs",
+    "line": 204,
+    "snippet": "std::thread::sleep(Duration::from_millis(50))",
+    "class": "event_poll"
+  },
+  {
+    "file": "src/compute/colab.rs",
+    "line": 191,
+    "snippet": "std::thread::sleep(c.poll)",
+    "class": "event_poll"
+  },
+  {
+    "file": "src/compute/local.rs",
+    "line": 159,
+    "snippet": "std::thread::sleep(c.poll)",
+    "class": "event_poll"
+  },
+  {
+    "file": "src/council/member.rs",
+    "line": 513,
+    "snippet": "std::thread::sleep(Duration::from_millis(20))",
+    "class": "event_poll"
+  },
+  {
+    "file": "src/council/member.rs",
+    "line": 519,
+    "snippet": "std::thread::sleep(Duration::from_millis(10))",
+    "class": "event_poll"
+  },
+  {
+    "file": "src/desktop/components/controls/notification.rs",
+    "line": 107,
+    "snippet": "cx.background_executor().timer(duration).await",
+    "class": "event_poll"
+  },
+  {
+    "file": "src/desktop/composer.rs",
+    "line": 1603,
+    "snippet": "cx.background_executor().timer(Duration::from_millis(1500)).await",
+    "class": "event_poll"
+  },
+  {
+    "file": "src/desktop/composer/panel.rs",
+    "line": 493,
+    "snippet": "std::thread::sleep(Duration::from_millis(150))",
+    "class": "test_only"
+  },
+  {
+    "file": "src/desktop/composer/panel.rs",
+    "line": 508,
+    "snippet": "std::thread::sleep(Duration::from_millis(150))",
+    "class": "test_only"
+  },
+  {
+    "file": "src/desktop/control.rs",
+    "line": 542,
+    "snippet": "cx.background_executor().timer(PENDING_TIMEOUT).await",
+    "class": "event_poll"
+  },
+  {
+    "file": "src/desktop/control.rs",
+    "line": 759,
+    "snippet": "cx.background_executor().timer(components::tokens::LOG_SETTLE).await",
+    "class": "event_poll"
+  },
+  {
+    "file": "src/desktop/control.rs",
+    "line": 767,
+    "snippet": "cx.background_executor().timer(components::tokens::POLL_INTERVAL).await",
+    "class": "event_poll"
+  },
+  {
+    "file": "src/desktop/control/interjection.rs",
+    "line": 341,
+    "snippet": "cx.background_executor() .timer(super::super::components::tokens::POLL_INTERVAL) .await",
+    "class": "event_poll"
+  },
+  {
+    "file": "src/desktop/control/interjection_accept.rs",
+    "line": 103,
+    "snippet": "std::thread::sleep(std::time::Duration::from_millis(1))",
+    "class": "test_only"
+  },
+  {
+    "file": "src/desktop/control/interjection_accept.rs",
+    "line": 121,
+    "snippet": "std::thread::sleep(std::time::Duration::from_millis(1))",
+    "class": "test_only"
+  },
+  {
+    "file": "src/desktop/control/interjection_accept.rs",
+    "line": 157,
+    "snippet": "std::thread::sleep(std::time::Duration::from_millis(1))",
+    "class": "test_only"
+  },
+  {
+    "file": "src/desktop/control/interjection_accept.rs",
+    "line": 168,
+    "snippet": "std::thread::sleep(std::time::Duration::from_millis(1))",
+    "class": "test_only"
+  },
+  {
+    "file": "src/desktop/control/interjection_accept.rs",
+    "line": 239,
+    "snippet": "std::thread::sleep(std::time::Duration::from_millis(1))",
+    "class": "test_only"
+  },
+  {
+    "file": "src/desktop/data/accept.rs",
+    "line": 128,
+    "snippet": "std::thread::sleep(Duration::from_millis(5))",
+    "class": "test_only"
+  },
+  {
+    "file": "src/desktop/data/feed.rs",
+    "line": 224,
+    "snippet": "cx.background_executor() .timer( next.saturating_duration_since(Instant::now()) .min(Duration::from_millis(WAIT_SLICE_MS)), ) .await",
+    "class": "event_poll"
+  },
+  {
+    "file": "src/desktop/data/feed.rs",
+    "line": 236,
+    "snippet": "cx.background_executor().timer(delay).await",
+    "class": "event_poll"
+  },
+  {
+    "file": "src/desktop/data/outbox.rs",
+    "line": 81,
+    "snippet": "thread::sleep(Duration::from_millis( 10u64.saturating_mul(1u64 << attempt.min(6)), ))",
+    "class": "retry_backoff"
+  },
+  {
+    "file": "src/desktop/detail.rs",
+    "line": 490,
+    "snippet": "cx.background_executor().timer(RESUME_SETTLE).await",
+    "class": "event_poll"
+  },
+  {
+    "file": "src/desktop/detail/approvals.rs",
+    "line": 34,
+    "snippet": "std::thread::sleep(std::time::Duration::from_millis(POLL_MS))",
+    "class": "event_poll"
+  },
+  {
+    "file": "src/desktop/doctor.rs",
+    "line": 293,
+    "snippet": "cx.background_executor().timer(wait).await",
+    "class": "event_poll"
+  },
+  {
+    "file": "src/desktop/doctor/storage.rs",
+    "line": 165,
+    "snippet": "cx.background_executor().timer(super::super::components::Dur::Gentle.get()).await",
+    "class": "event_poll"
+  },
+  {
+    "file": "src/desktop/layout/accept.rs",
+    "line": 356,
+    "snippet": "std::thread::sleep(Duration::from_millis(10))",
+    "class": "test_only"
+  },
+  {
+    "file": "src/desktop/live.rs",
+    "line": 3787,
+    "snippet": "std::thread::sleep(Duration::from_millis(50))",
+    "class": "test_only"
+  },
+  {
+    "file": "src/desktop/live.rs",
+    "line": 3813,
+    "snippet": "std::thread::sleep(Duration::from_millis(40))",
+    "class": "test_only"
+  },
+  {
+    "file": "src/desktop/live/accept.rs",
+    "line": 349,
+    "snippet": "std::thread::sleep(Duration::from_millis(50))",
+    "class": "test_only"
+  },
+  {
+    "file": "src/desktop/live/accept.rs",
+    "line": 520,
+    "snippet": "std::thread::sleep(Duration::from_millis(50))",
+    "class": "test_only"
+  },
+  {
+    "file": "src/desktop/mod.rs",
+    "line": 369,
+    "snippet": "cx.background_executor().timer(Duration::from_secs(seconds)).await",
+    "class": "event_poll"
+  },
+  {
+    "file": "src/desktop/mod.rs",
+    "line": 387,
+    "snippet": "cx.background_executor().timer(Duration::from_secs(seconds)).await",
+    "class": "event_poll"
+  },
+  {
+    "file": "src/desktop/model/facade/settings.rs",
+    "line": 754,
+    "snippet": "cx.background_executor().timer(SAVE_DELAY).await",
+    "class": "event_poll"
+  },
+  {
+    "file": "src/desktop/model/facade/work.rs",
+    "line": 768,
+    "snippet": "cx.background_executor().timer(delay).await",
+    "class": "event_poll"
+  },
+  {
+    "file": "src/desktop/ornament.rs",
+    "line": 883,
+    "snippet": "std::thread::sleep(std::time::Duration::from_millis(20))",
+    "class": "test_only"
+  },
+  {
+    "file": "src/desktop/perf.rs",
+    "line": 255,
+    "snippet": "std::thread::sleep(std::time::Duration::from_millis(10))",
+    "class": "test_only"
+  },
+  {
+    "file": "src/desktop/research/actions.rs",
+    "line": 169,
+    "snippet": "cx.background_executor() .timer(super::adapter::receipt_poll_interval()) .await",
+    "class": "event_poll"
+  },
+  {
+    "file": "src/desktop/research/adapter/accept.rs",
+    "line": 570,
+    "snippet": "cx.background_executor() .timer(Duration::from_millis(20)) .await",
+    "class": "test_only"
+  },
+  {
+    "file": "src/desktop/shell.rs",
+    "line": 515,
+    "snippet": "cx.background_executor().timer(delay).await",
+    "class": "event_poll"
+  },
+  {
+    "file": "src/desktop/shell.rs",
+    "line": 629,
+    "snippet": "cx.background_executor() .timer(Duration::from_millis(MODE_APPLY_DELAY_MS)) .await",
+    "class": "event_poll"
+  },
+  {
+    "file": "src/desktop/shell.rs",
+    "line": 638,
+    "snippet": "cx.background_executor() .timer(Duration::from_millis(SCENE_DELAY_MS)) .await",
+    "class": "event_poll"
+  },
+  {
+    "file": "src/desktop/shell.rs",
+    "line": 1457,
+    "snippet": "cx.background_executor().timer(STOP_DEADLINE).await",
+    "class": "event_poll"
+  },
+  {
+    "file": "src/desktop/shell.rs",
+    "line": 1531,
+    "snippet": "cx.background_executor() .timer(Duration::from_millis(SCENE_FREEZE_DELAY_MS)) .await",
+    "class": "event_poll"
+  },
+  {
+    "file": "src/desktop/shell/modes/adapter.rs",
+    "line": 75,
+    "snippet": "std::thread::sleep(crate::desktop::components::Dur::Quick.get() / 24)",
+    "class": "event_poll"
+  },
+  {
+    "file": "src/desktop/todo.rs",
+    "line": 1543,
+    "snippet": "cx.background_executor().timer(std::time::Duration::from_millis(1500)).await",
+    "class": "event_poll"
+  },
+  {
+    "file": "src/desktop/ux/real/approvals.rs",
+    "line": 227,
+    "snippet": "std::thread::sleep(Duration::from_millis(SETTLE_RECHECK_MS))",
+    "class": "event_poll"
+  },
+  {
+    "file": "src/desktop/ux/real/approvals_accept.rs",
+    "line": 25,
+    "snippet": "std::thread::sleep(std::time::Duration::from_millis(5))",
+    "class": "test_only"
+  },
+  {
+    "file": "src/desktop/ux/real/background_accept.rs",
+    "line": 94,
+    "snippet": "std::thread::sleep(Duration::from_millis(50))",
+    "class": "test_only"
+  },
+  {
+    "file": "src/desktop/ux/real/extreme_accept.rs",
+    "line": 93,
+    "snippet": "std::thread::sleep(Duration::from_millis(20))",
+    "class": "test_only"
+  },
+  {
+    "file": "src/desktop/ux/real/interjections_accept.rs",
+    "line": 117,
+    "snippet": "std::thread::sleep(Duration::from_millis(50))",
+    "class": "test_only"
+  },
+  {
+    "file": "src/desktop/ux/real/interjections_accept.rs",
+    "line": 145,
+    "snippet": "std::thread::sleep(Duration::from_millis(50))",
+    "class": "test_only"
+  },
+  {
+    "file": "src/desktop/ux/real/interjections_accept.rs",
+    "line": 161,
+    "snippet": "std::thread::sleep(Duration::from_millis(50))",
+    "class": "test_only"
+  },
+  {
+    "file": "src/desktop/ux/real/interjections_accept.rs",
+    "line": 185,
+    "snippet": "std::thread::sleep(Duration::from_millis(50))",
+    "class": "test_only"
+  },
+  {
+    "file": "src/desktop/ux/real/interjections_accept.rs",
+    "line": 303,
+    "snippet": "std::thread::sleep(Duration::from_millis(5))",
+    "class": "test_only"
+  },
+  {
+    "file": "src/desktop/ux/real/interjections_accept.rs",
+    "line": 317,
+    "snippet": "std::thread::sleep(Duration::from_millis(5))",
+    "class": "test_only"
+  },
+  {
+    "file": "src/desktop/ux/real/modes_accept.rs",
+    "line": 286,
+    "snippet": "std::thread::sleep(Duration::from_millis(10))",
+    "class": "test_only"
+  },
+  {
+    "file": "src/desktop/ux/real/paper_accept.rs",
+    "line": 355,
+    "snippet": "std::thread::sleep(Duration::from_millis(20))",
+    "class": "test_only"
+  },
+  {
+    "file": "src/desktop/ux/real/paper_accept.rs",
+    "line": 374,
+    "snippet": "std::thread::sleep(Duration::from_millis(20))",
+    "class": "test_only"
+  },
+  {
+    "file": "src/desktop/ux/real/paper_accept.rs",
+    "line": 535,
+    "snippet": "std::thread::sleep(Duration::from_millis(20))",
+    "class": "test_only"
+  },
+  {
+    "file": "src/desktop/ux/real/sessions_accept.rs",
+    "line": 115,
+    "snippet": "std::thread::sleep(Duration::from_millis(40))",
+    "class": "test_only"
+  },
+  {
+    "file": "src/desktop/ux/real/storage_accept.rs",
+    "line": 56,
+    "snippet": "std::thread::sleep(Duration::from_millis(10))",
+    "class": "test_only"
+  },
+  {
+    "file": "src/desktop/ux/real/unit_actions_accept.rs",
+    "line": 105,
+    "snippet": "std::thread::sleep(Duration::from_millis(5))",
+    "class": "test_only"
+  },
+  {
+    "file": "src/desktop/ux/real/unit_actions_accept.rs",
+    "line": 131,
+    "snippet": "std::thread::sleep(Duration::from_millis(5))",
+    "class": "test_only"
+  },
+  {
+    "file": "src/desktop/ux/real/wiring_accept.rs",
+    "line": 303,
+    "snippet": "std::thread::sleep(Duration::from_millis(5))",
+    "class": "test_only"
+  },
+  {
+    "file": "src/desktop/wishes.rs",
+    "line": 650,
+    "snippet": "cx.background_executor().timer(delay).await",
+    "class": "event_poll"
+  },
+  {
+    "file": "src/goal/batch.rs",
+    "line": 119,
+    "snippet": "std::thread::sleep(left.min(STOP_CHECK))",
+    "class": "event_poll"
+  },
+  {
+    "file": "src/laya/train/mod.rs",
+    "line": 159,
+    "snippet": "std::thread::sleep(Duration::from_millis(50))",
+    "class": "event_poll"
+  },
+  {
+    "file": "src/linux/mod.rs",
+    "line": 64,
+    "snippet": "std::thread::sleep(Duration::from_millis(10))",
+    "class": "event_poll"
+  },
+  {
+    "file": "src/orch/store.rs",
+    "line": 666,
+    "snippet": "std::thread::sleep(Duration::from_millis(pause))",
+    "class": "retry_backoff"
+  },
+  {
+    "file": "src/orch/store.rs",
+    "line": 1255,
+    "snippet": "std::thread::sleep(std::time::Duration::from_millis(5))",
+    "class": "retry_backoff"
+  },
+  {
+    "file": "src/orch/store.rs",
+    "line": 1268,
+    "snippet": "std::thread::sleep(std::time::Duration::from_millis(20))",
+    "class": "retry_backoff"
+  },
+  {
+    "file": "src/orch/store.rs",
+    "line": 2569,
+    "snippet": "std::thread::sleep(Duration::from_millis(700))",
+    "class": "test_only"
+  },
+  {
+    "file": "src/orch/store.rs",
+    "line": 2715,
+    "snippet": "std::thread::sleep(Duration::from_millis(1))",
+    "class": "test_only"
+  },
+  {
+    "file": "src/paper/http.rs",
+    "line": 191,
+    "snippet": "std::thread::sleep(d)",
+    "class": "retry_backoff"
+  },
+  {
+    "file": "src/service/client.rs",
+    "line": 66,
+    "snippet": "std::thread::sleep(Duration::from_millis(30))",
+    "class": "event_poll"
+  },
+  {
+    "file": "src/service/server.rs",
+    "line": 279,
+    "snippet": "thread::sleep(Duration::from_millis(20))",
+    "class": "event_poll"
+  },
+  {
+    "file": "src/service/server.rs",
+    "line": 683,
+    "snippet": "thread::sleep(Duration::from_millis(30))",
+    "class": "event_poll"
+  },
+  {
+    "file": "src/session/run.rs",
+    "line": 852,
+    "snippet": "std::thread::sleep(Duration::from_millis(250))",
+    "class": "event_poll"
+  },
+  {
+    "file": "src/session/run.rs",
+    "line": 1432,
+    "snippet": "std::thread::sleep(Duration::from_millis(50))",
+    "class": "event_poll"
+  },
+  {
+    "file": "src/session/wait.rs",
+    "line": 112,
+    "snippet": "std::thread::sleep(Duration::from_millis(1))",
+    "class": "event_poll"
+  },
+  {
+    "file": "src/session/wait.rs",
+    "line": 523,
+    "snippet": "std::thread::sleep(RUN_END_CHECK / 4)",
+    "class": "test_only"
+  },
+  {
+    "file": "src/session/wait.rs",
+    "line": 616,
+    "snippet": "std::thread::sleep(Duration::from_millis(750))",
+    "class": "test_only"
+  },
+  {
+    "file": "src/setup/mod.rs",
+    "line": 216,
+    "snippet": "thread::sleep(Duration::from_millis(10))",
+    "class": "retry_backoff"
+  },
+  {
+    "file": "src/setup/mod.rs",
+    "line": 399,
+    "snippet": "thread::sleep(Duration::from_millis(10))",
+    "class": "event_poll"
+  },
+  {
+    "file": "src/setup/mod.rs",
+    "line": 563,
+    "snippet": "thread::sleep(Duration::from_millis(10))",
+    "class": "retry_backoff"
+  },
+  {
+    "file": "src/storage/archive.rs",
+    "line": 143,
+    "snippet": "std::thread::sleep(Duration::from_millis(10))",
+    "class": "retry_backoff"
+  },
+  {
+    "file": "src/storage/lane.rs",
+    "line": 201,
+    "snippet": "std::thread::sleep(std::time::Duration::from_millis(200))",
+    "class": "event_poll"
+  },
+  {
+    "file": "src/storage/ledger.rs",
+    "line": 248,
+    "snippet": "std::thread::sleep(Duration::from_millis(10))",
+    "class": "retry_backoff"
+  },
+  {
+    "file": "src/storage/preflight.rs",
+    "line": 384,
+    "snippet": "std::thread::sleep(Duration::from_millis(10))",
+    "class": "retry_backoff"
+  },
+  {
+    "file": "src/workshop/api.rs",
+    "line": 56,
+    "snippet": "thread::sleep(Duration::from_millis(20))",
+    "class": "event_poll"
+  },
+  {
+    "file": "src/workshop/host.rs",
+    "line": 384,
+    "snippet": "thread::sleep(Duration::from_millis(200))",
+    "class": "event_poll"
+  },
+  {
+    "file": "src/workshop/host.rs",
+    "line": 448,
+    "snippet": "thread::sleep(Duration::from_millis(20))",
+    "class": "event_poll"
+  },
+  {
+    "file": "src/workshop/services.rs",
+    "line": 282,
+    "snippet": "std::thread::sleep(Duration::from_millis(20))",
+    "class": "event_poll"
+  },
+  {
+    "file": "src/workshop/services.rs",
+    "line": 292,
+    "snippet": "std::thread::sleep(Duration::from_millis(10))",
+    "class": "event_poll"
+  }
+]

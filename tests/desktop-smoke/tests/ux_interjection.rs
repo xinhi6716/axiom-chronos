@@ -105,7 +105,7 @@ fn panel_receipts_pause_replan_and_recovery(cx: &mut TestAppContext) {
             lang
         ));
         std::env::set_var("AXIOM_HOME", &settings_dir);
-        cx.update(|cx| cx.set_global(Store::open(false)));
+        cx.update(|cx| cx.set_global(Store::open(false).unwrap()));
         click(cx, window, "open-interjection");
         cx.update_window(window, |_, window, _| {
             let send = window.try_find("action:dialog.interjection.send");
@@ -156,7 +156,7 @@ fn panel_receipts_pause_replan_and_recovery(cx: &mut TestAppContext) {
         cx.executor().advance_clock(Duration::from_secs(2));
         cx.run_until_parked();
         assert!(settings_dir.join("app-settings.json").exists());
-        cx.update(|cx| cx.set_global(Store::open(false)));
+        cx.update(|cx| cx.set_global(Store::open(false).unwrap()));
         click(cx, window, "open-interjection");
         assert!(shows(cx, window, "interject-preview", "recover my draft"));
         click(cx, window, "interject-pause-first");
@@ -306,7 +306,7 @@ fn panel_receipts_pause_replan_and_recovery(cx: &mut TestAppContext) {
         let calls_at_final = seam.calls.load(Ordering::SeqCst);
         tick(cx, window);
         assert_eq!(seam.calls.load(Ordering::SeqCst), calls_at_final);
-        cx.update(|cx| cx.set_global(Store::open(true)));
+        cx.update(|cx| cx.set_global(Store::open(true).unwrap()));
         std::fs::remove_dir_all(settings_dir).unwrap();
     }
     if let Some(home) = previous_home {

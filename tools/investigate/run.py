@@ -84,6 +84,9 @@ def run(args):
     fin_score, beta_score = ab.score(fin, tariff), ab.score(beta, tariff)
     if digest(args.ab_dir / "score.py") != score_hash or digest(args.ab_dir / "tariff.json") != tariff_hash:
         raise ValueError("scorer changed during recomputation; rerun against stable dependency")
+    review_bytes = events.REVIEW_FILE.read_bytes()
+    classes_bytes = events.RELEASE_CLASSES_FILE.read_bytes()
+    releases = events.release_table(args.beta, json.loads(review_bytes), json.loads(classes_bytes)["rows"])
     write(output, "fin-score.json", fin_score)
     write(output, "beta-score.json", beta_score)
     log_calls = logs.calls(args.logs)
@@ -100,7 +103,7 @@ def run(args):
         lint_distinct_diagnostics=len({tuple(row["diagnostic_sources"]) for row in p5 if row["pre_review_lint_candidate"]}),
         lint_distinct_matched_gates=len({row["matched_gate"] for row in p5 if row["pre_review_lint_candidate"]}),
         caveat="transitions may share one ACCEPT failure; diagnostic rule classes are hypotheses, not capability labels"))
-    write(output, "beta-releases.json", events.release_table(args.beta))
+    write(output, "beta-releases.json", releases)
     wishes = {e.get("wish") for e in fin.events if e.get("wish")}
     if len(wishes) != 1:
         raise ValueError("fin evidence must identify exactly one wish")
@@ -151,7 +154,7 @@ def run(args):
         inventory=command_inventory, inventory_source=["src/orch/store.rs:1686", "src/orch/commands.rs:78"],
         controlled_150_unit_profile="NOT_RUN", preserved_architect_ranges_ms={"status": [58, 71],
             "frontier show": [50, 65], "module-context": [161, 184]},
-        preserved_source="planb/investigation.md:193", preserved_raw_samples="NOT_PRESENT_IN_EVIDENCE_COPY"))
+        preserved_source="planb/investigation.md:192", preserved_raw_samples="NOT_PRESENT_IN_EVIDENCE_COPY"))
     measured = xcheck.measure(args.repo)
     write(output, "source-crosscheck.json", measured)
     write(output, "ruled-layer-crosscheck.json", layers.classify(measured,
@@ -172,9 +175,11 @@ def run(args):
     write(output, "inputs.json", dict(inputs=hashes, scorer_sha256=score_hash,
         tariff_sha256=tariff_hash, matrix_sha256=digest(args.matrix),
         tool_sha256={p.name: digest(p) for p in sorted(Path(__file__).parent.glob("*.py"))},
+        review_file_sha256=hashlib.sha256(review_bytes).hexdigest(),
+        release_classes_sha256=hashlib.sha256(classes_bytes).hexdigest(),
         repo_commit=subprocess.check_output(["git", "-C", str(args.repo), "rev-parse", "HEAD"], text=True).strip(),
         evidence_kind="descriptive_reconstruction_no_independent_causal_validation"))
-    print(json.dumps(dict(p5=dict(counts), p5_classes=dict(classes), beta_releases=len(events.release_table(args.beta)["rows"]),
+    print(json.dumps(dict(p5=dict(counts), p5_classes=dict(classes), beta_releases=len(releases["rows"]),
         unknown_usage=fin_score["unknown_usage"], p7_ratio=sessions.codex_analysis(fin, args.fin)["input_output_ratio"],
         p9_samples=len(samples)), indent=2))
 

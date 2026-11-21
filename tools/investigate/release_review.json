@@ -167,7 +167,7 @@
     },
     "1367": {
       "reason_sha256": "daa11303c3ba58105c6a227e4bcd6413a22be3b5779746731565c7c0b4a5b798",
-      "immediate_refusal": "red_tampered",
+      "immediate_refusal": "stop_rule (self-check edited test after RED)",
       "contributing_cause": "self-check edited test_ab.py (T43) after RED for a coverage gap only",
       "reviewer_class": "self_check",
       "reviewer_disposition": "agree",

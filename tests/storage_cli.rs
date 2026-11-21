@@ -14,7 +14,7 @@ use std::{
 fn command(home: &Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_axiom"))
         .env("AXIOM_HOME", home)
-        .env("AXIOM_DATA_HOME", home)
+        .env_remove("AXIOM_DATA_HOME").env_remove("CLAUDE_PLUGIN_DATA")
         .env_remove("AXIOM_FAKE_DISK")
         .args(args)
         .stdin(Stdio::null())
@@ -167,7 +167,7 @@ fn disk_command(home: &Path, free: u64, args: &[&str]) -> Output {
     fs::write(&disk, json!({"free_bytes": free}).to_string()).unwrap();
     Command::new(env!("CARGO_BIN_EXE_axiom"))
         .env("AXIOM_HOME", home)
-        .env("AXIOM_DATA_HOME", home)
+        .env_remove("AXIOM_DATA_HOME").env_remove("CLAUDE_PLUGIN_DATA")
         .env("AXIOM_FAKE_DISK", disk)
         .args(args)
         .stdin(Stdio::null())
@@ -262,7 +262,7 @@ fn wish_need_space_exits_75() {
         }
         let mut child = Guard(Command::new(env!("CARGO_BIN_EXE_axiom"))
             .env("AXIOM_HOME", t.path())
-            .env("AXIOM_DATA_HOME", t.path())
+            .env_remove("AXIOM_DATA_HOME").env_remove("CLAUDE_PLUGIN_DATA")
             .env("AXIOM_FAKE_DISK", &disk)
             .env("AXIOM_DISK_POLL_MS", "50")
             .env(

@@ -67,17 +67,24 @@ fn sitting(council: &Council) -> usize {
 
 /// The line for the Astra stage.
 pub fn stage_note(council: &Council) -> String {
-    if sitting(council) < 2 {
-        return "ordinary wish: no council".to_owned();
-    }
     let (agreed, majority, disputed) = counts(council);
-    let mut note = format!(
+    let mut note = if sitting(council) < 2 {
+        "ordinary wish: no council".to_owned()
+    } else { format!(
         "{agreed} of {} claims agreed, {} disputed",
         council.claims.len(),
         majority + disputed
-    );
-    if council.degraded {
+    ) };
+    if council.degraded && sitting(council) >= 2 {
         note.push_str(&format!("; {} of 3 members", sitting(council)));
+    }
+    let opted_out: Vec<_> = council.members.iter().filter(|m| m.sandbox.as_deref() == Some("opted_out"))
+        .map(|m| m.name.as_str()).collect();
+    if !opted_out.is_empty() {
+        note.push_str(&format!("; sandbox: opted_out ({})", opted_out.join(", ")));
+    }
+    if let Some(reason) = &council.sandbox_unavailable {
+        note.push_str(&format!("; sandbox_unavailable: {reason}"));
     }
     note
 }
@@ -262,6 +269,14 @@ pub fn digest(council: &Council, path: &std::path::Path, reused: bool) -> Value 
         "omitted_agreed": settled.len().saturating_sub(AGREED_MAX),
         "council_path": path,
     });
+    for (row, member) in result["members"].as_array_mut().unwrap().iter_mut().zip(&council.members) {
+        if member.usage_unknown {
+            row["tokens"] = Value::Null;
+            row["usage_unknown"] = json!(true);
+        }
+        if let Some(mode) = &member.sandbox { row["sandbox"] = json!(mode); }
+    }
+    if let Some(alert) = &council.owner_alert { result["owner_alert"] = json!(alert); }
     bound_digest(&mut result);
 
     result

@@ -366,7 +366,7 @@ fn retry_recovers_the_saved_request_after_a_process_exits_during_approval() {
         .args(["--exact", "retry_recovers_the_saved_request_after_a_process_exits_during_approval"])
         .env(CHILD_HOME, home.path())
         .env("AXIOM_HOME", home.path())
-        .env("AXIOM_DATA_HOME", home.path())
+        .env_remove("AXIOM_DATA_HOME").env_remove("CLAUDE_PLUGIN_DATA")
         .status()
         .unwrap();
     assert_eq!(child.code(), Some(APPROVAL_EXIT), "child must exit at the approval boundary");

@@ -452,7 +452,7 @@ impl SessionPaper {
         self.spawn(
             session,
             move |s, stop| {
-                let bridge = Bridge::new(Config::from_env());
+                let bridge = Bridge::new(Config::from_env()?);
                 let setup = council::Setup::new(
                     base::resolve_command("AXIOM_CLAUDE_CMD", "claude"),
                     base::resolve_command("AXIOM_AGY_CMD", "agy"),

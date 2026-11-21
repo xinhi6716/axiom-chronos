@@ -440,7 +440,9 @@ impl DatasetPanel {
                     if cx.try_global::<persist::LayoutState>().is_some()
                         && this.wb.read(cx).layout_persistence_safe()
                     {
-                        persist::remember("research.dataset", next, cx);
+                        if let Err(error) = persist::remember("research.dataset", next, cx) {
+                            eprintln!("axiom: {error}");
+                        }
                     }
                     cx.notify();
                 })

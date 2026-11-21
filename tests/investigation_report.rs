@@ -192,8 +192,8 @@ fn derived_evidence_keeps_every_transition_and_missing_usage() {
     );
     let releases = read("beta-releases.json");
     assert_eq!(releases["rows"].as_array().unwrap().len(), 32);
-    assert_eq!(releases["counts"]["shared_tree"], 9);
-    assert_eq!(releases["counts"]["red_gate"], 11);
+    assert_eq!(releases["counts"]["shared_tree"], 9, "scripted shared_tree count");
+    assert_eq!(releases["counts"]["red_gate"], 11, "scripted red_gate count");
     let score = read("fin-score.json");
     assert!(
         score["unknown_usage"]
@@ -315,7 +315,6 @@ fn release_rows_match_by_sequence_with_reader_columns() {
             .find(|r| r["seq"] == seq)
             .unwrap_or_else(|| panic!("release seq {seq} missing"));
         assert_eq!(row["scripted_class"], scripted, "scripted class of seq {seq}");
-        assert_eq!(row["historical_class"], scripted, "historical class of seq {seq}");
         assert_eq!(row["reviewer_class"], reader, "reader class of seq {seq}");
         assert_eq!(row["reviewer_disposition"], disposition, "disposition of seq {seq}");
         for column in ["immediate_refusal", "contributing_cause", "reviewer_note"] {
@@ -337,6 +336,78 @@ fn release_rows_match_by_sequence_with_reader_columns() {
     assert_eq!(summary["both_agree_dominant"], 22, "rows both dominant and equal");
     assert_eq!(summary["disposition"]["disagree"], 5, "disagreements kept");
     assert_eq!(summary["disposition"]["ambiguous"], 2, "ambiguous rows kept ambiguous");
+}
+
+fn historical_release_class(seq: u64, scripted: &str) -> &str {
+    match seq {
+        1377 => "red_gate",
+        1422 => "shared_tree",
+        _ => scripted,
+    }
+}
+
+#[test]
+fn release_history_matches_the_frozen_taxonomy() {
+    let releases = data("beta-releases.json");
+    let rows = releases["rows"].as_array().unwrap();
+    for (seq, scripted, _, _) in RELEASES {
+        let row = rows.iter().find(|r| r["seq"] == seq).unwrap();
+        assert_eq!(
+            row["historical_class"],
+            historical_release_class(seq, scripted),
+            "frozen historical class of seq {seq}"
+        );
+    }
+}
+
+#[test]
+fn release_adjudication_matches_round_four_by_sequence() {
+    let releases = data("beta-releases.json");
+    let rows = releases["rows"].as_array().unwrap();
+    for (seq, scripted, _, _) in RELEASES {
+        let row = rows.iter().find(|r| r["seq"] == seq).unwrap();
+        let adjudicated = match seq {
+            369 | 941 => "fix_rounds",
+            878 => "scope_gate",
+            981 | 1422 | 1446 => "ambiguous(red_gate|shared_tree)",
+            _ => historical_release_class(seq, scripted),
+        };
+        assert_eq!(row["adjudicated_class"], adjudicated, "adjudicated class of seq {seq}");
+    }
+    let summary = &releases["review_summary"];
+    assert_eq!(
+        summary["adjudicated_counts"],
+        serde_json::json!({
+            "red_gate": 8, "shared_tree": 6, "self_check": 7,
+            "ambiguous(red_gate|shared_tree)": 3, "fix_rounds": 3,
+            "scope_gate": 2, "ledger": 1, "domain_ruling": 1, "input_limit": 1
+        }),
+        "round-four class counts"
+    );
+    assert_eq!(summary["adjudicated_dominant"], 24, "adjudicated dominant total");
+    assert_eq!(summary["single_class_dominant"], 21, "single dominant class total");
+}
+
+#[test]
+fn release_stop_rule_and_red_refusal_stay_distinct() {
+    let releases = data("beta-releases.json");
+    let rows = releases["rows"].as_array().unwrap();
+    let review_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tools/investigate/release_review.json");
+    let review: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(review_path).unwrap()).unwrap();
+    for (seq, refusal) in [
+        (1367, "stop_rule (self-check edited test after RED)"),
+        (1021, "red_tampered"),
+    ] {
+        let row = rows.iter().find(|r| r["seq"] == seq).unwrap();
+        assert_eq!(row["immediate_refusal"], refusal, "derived immediate refusal of seq {seq}");
+        assert_eq!(
+            review["rows"][seq.to_string()]["immediate_refusal"],
+            refusal,
+            "recorded immediate refusal of seq {seq}"
+        );
+    }
 }
 
 #[test]
@@ -581,5 +652,82 @@ fn second_family_review_is_recorded_in_the_report() {
     assert!(
         !report_section("Corrections").contains("still NOT_RUN"),
         "corrections no longer say NOT_RUN"
+    );
+}
+
+#[test]
+fn report_explains_round_four_release_adjudication() {
+    let p5 = report_section("P5 classification");
+    for needle in [
+        "frozen investigation.md:62-69",
+        "module's own earlier attempt is red_gate",
+        "another module, or a whole-tree self-check, is shared_tree",
+        "ambiguous(red_gate|shared_tree)",
+        "independent on 28 rows",
+        "three families each read all 32 reasons",
+        "a6cc04a4",
+    ] {
+        assert!(p5.contains(needle), "P5 classification lacks {needle}");
+    }
+}
+
+#[test]
+fn new_causes_uses_the_adjudicated_dominant_share() {
+    let section = report_section("New causes");
+    let qualification = "the scripted 27/32 is not supported";
+    assert!(
+        !section.replace(qualification, "").contains("27/32"),
+        "New causes has an unqualified scripted 27/32"
+    );
+    assert!(
+        section.contains("24/32 adjudicated (21 single-class, 3 ambiguous between red_gate and shared_tree; ruling-r4)")
+            && section.contains(qualification),
+        "New causes reports the adjudicated total and ambiguity"
+    );
+}
+
+#[test]
+fn report_separates_observed_and_final_lock_order() {
+    let p3 = report_section("P3 ");
+    assert!(
+        p3.contains("Claims → store was the deddcbde code order reproduced here; D1 final (ruling-r3.md:39) is store → events → runs → routing → claims (leaf)."),
+        "P3 distinguishes the observed lock order from final D1"
+    );
+    assert!(
+        !report_section("New causes").contains("D1 for round 3"),
+        "Outstanding evidence does not describe D1 as pending round 3"
+    );
+}
+
+#[test]
+fn corrections_close_unidentifiable_comparisons() {
+    let corrections = report_section("Corrections");
+    for sentence in corrections.split('.') {
+        let describes_closed_comparison = ["decision tokens", "resumed-session comparison"]
+            .iter()
+            .any(|needle| sentence.contains(needle));
+        assert!(
+            !describes_closed_comparison || !sentence.contains("remain open"),
+            "Corrections must not say decision tokens or resumed-session comparison remain open"
+        );
+    }
+    assert!(
+        corrections.contains("decision tokens and the resumed-session comparison are closed as unidentifiable from this export"),
+        "Corrections records both unknowns as unidentifiable"
+    );
+}
+
+#[test]
+fn p9_preserved_range_citation_and_profile_owner_match() {
+    assert_eq!(
+        data("p9-timings.json")["preserved_source"],
+        "planb/investigation.md:192",
+        "P9 preserved_source cites the warm range"
+    );
+    assert!(
+        report_section("P9 ").contains(
+            "The controlled profile is the bench/ab-run obligation under Evidence; not run here."
+        ),
+        "P9 records the existing controlled-profile owner"
     );
 }

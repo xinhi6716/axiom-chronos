@@ -111,7 +111,8 @@ impl ChatPage {
                     let context = this.adapter.handoff.lock().unwrap().take();
                     if let Some(context) = context {
                         this.state.update(cx, |s, cx| {
-                            s.open_mode(ModeKind::QuickTask, Some(context), cx)
+                            s.ux.composer_prefill = Some(context);
+                            s.open_mode(ModeKind::QuickTask, None, cx);
                         });
                     }
                 }
