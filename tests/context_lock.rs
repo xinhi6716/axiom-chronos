@@ -71,8 +71,18 @@ fn in_dispatcher(mut e: Value) -> Value {
     e["agent_type"] = json!("chronos:dispatcher");
     e
 }
+fn checked(r: &Run, event: &Value) -> Option<Value> {
+    let result = hook::handle(event, Some(&r.home), false);
+    for entry in fs::read_dir(r.home.join("goals")).unwrap() {
+        let entry = entry.unwrap();
+        if entry.file_name().to_string_lossy().starts_with(".poll-") {
+            fs::remove_file(entry.path()).unwrap();
+        }
+    }
+    result
+}
 fn refusal(r: &Run, e: &Value) -> Option<String> {
-    hook::handle(e, Some(&r.home), false).and_then(|v| {
+    checked(r, e).and_then(|v| {
         (v["hookSpecificOutput"]["permissionDecision"] == "deny").then(|| {
             v["hookSpecificOutput"]["permissionDecisionReason"]
                 .as_str()
@@ -144,37 +154,37 @@ fn dispatcher_lock_applies_to_every_tool_and_only_past_the_limit() {
         reviewer["agent_type"] = json!("chronos:reviewer");
         transcript(&r.own, &[30_000, 149_999]);
         let baseline = [core.clone(), reviewer.clone(), dispatcher.clone()]
-            .map(|e| hook::handle(&e, Some(&r.home), false));
+            .map(|e| checked(&r, &e));
         assert!(
             !refusal(&r, &dispatcher).is_some_and(|reason| reason.contains("handoff")),
             "below limit {name}"
         );
         transcript(&r.own, &[30_000, 160_000]);
         assert_eq!(
-            hook::handle(&core, Some(&r.home), false),
+            checked(&r, &core),
             baseline[0],
             "core {name}"
         );
         assert_eq!(
-            hook::handle(&reviewer, Some(&r.home), false),
+            checked(&r, &reviewer),
             baseline[1],
             "reviewer {name}"
         );
         transcript(&r.own, &[75_000, 160_000]);
         assert_eq!(
-            hook::handle(&dispatcher, Some(&r.home), false),
+            checked(&r, &dispatcher),
             baseline[2],
             "near-limit start {name}"
         );
         fs::write(&r.own, "not a transcript\n").unwrap();
         assert_eq!(
-            hook::handle(&dispatcher, Some(&r.home), false),
+            checked(&r, &dispatcher),
             baseline[2],
             "unreadable {name}"
         );
         fs::remove_file(&r.own).unwrap();
         assert_eq!(
-            hook::handle(&dispatcher, Some(&r.home), false),
+            checked(&r, &dispatcher),
             baseline[2],
             "missing {name}"
         );
@@ -186,7 +196,7 @@ fn dispatcher_lock_applies_to_every_tool_and_only_past_the_limit() {
         .into_iter()
         .map(|(name, input, _)| {
             let event = in_dispatcher(tool(&r, name, input));
-            (event.clone(), hook::handle(&event, Some(&r.home), false))
+            (event.clone(), checked(&r, &event))
         })
         .collect();
     drop(handoff);
@@ -194,7 +204,7 @@ fn dispatcher_lock_applies_to_every_tool_and_only_past_the_limit() {
     for (event, result) in disabled {
         assert_eq!(
             result,
-            hook::handle(&event, Some(&r.home), false),
+            checked(&r, &event),
             "disabled {event}"
         );
     }
@@ -240,8 +250,10 @@ fn pre_tool_use_routes_every_tool() {
 fn newly_routed_tools_do_not_fail_closed_on_an_unreadable_goal() {
     let r = run();
     fs::write(r.home.join("goals/s.json"), "not json").unwrap();
-    for name in ["Grep", "Glob", "WebFetch", ORCH, "unknown_tool"] {
+    for name in ["Grep", "Glob", "WebFetch", "unknown_tool"] {
         let event = in_dispatcher(tool(&r, name, json!({})));
         assert_eq!(hook::handle(&event, Some(&r.home), false), None, "{name}");
     }
+    let orch = in_dispatcher(tool(&r, ORCH, json!({"args":["status"]})));
+    assert!(refusal(&r, &orch).is_some_and(|reason| reason.contains("goal could not be read")));
 }

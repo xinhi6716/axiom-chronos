@@ -17,9 +17,11 @@ import re
 import sys
 import time
 import threading
+from uuid import uuid4
 
 sys.stdin.reconfigure(encoding='utf-8')
 sys.stdout.reconfigure(encoding='utf-8')
+sys.stderr.reconfigure(encoding='utf-8')
 
 
 def option(name, default=''):
@@ -64,6 +66,12 @@ def log_record(method, params):
     path = option('log') or os.getenv('FAKE_CODEX_LOG')
     if not path:
         return
+    record = json.dumps({'method': method, 'params': params, 'time': time.monotonic()})
+    if os.getenv('AXIOM_FAKE_CONFINED'):
+        if option('log'):
+            with log_lock:
+                print('AXIOM_FAKE_TRANSCRIPT ' + record, file=sys.stderr, flush=True)
+        return
     with log_lock:
         deadline = time.monotonic() + 10
         while True:
@@ -76,7 +84,7 @@ def log_record(method, params):
                 time.sleep(0.01)
         try:
             with open(path, 'a', encoding='utf-8') as log:
-                log.write(json.dumps({'method': method, 'params': params, 'time': time.monotonic()}) + '\n')
+                log.write(record + '\n')
         finally:
             os.close(fd)
             os.unlink(path + '.lock')
@@ -160,7 +168,7 @@ for line in sys.stdin:
         send({'id': message['id'], 'result': {'config': {'mcp_servers': servers}, 'origins': {}}})
     elif method == 'thread/start':
         threads += 1
-        thread_id = f'thread-{threads}'
+        thread_id = str(uuid4()) if os.getenv('AXIOM_FAKE_CONFINED') else f'thread-{threads}'
         models[thread_id] = params.get('model')
         config = params.get('config') or {}
         configs[thread_id] = config
@@ -314,14 +322,23 @@ for line in sys.stdin:
                     target.write_text("import pathlib,unittest\nclass Seed(unittest.TestCase):\n def test_seed_result(self):\n  self.assertEqual(pathlib.Path(" + repr(source) + ").read_text(), 'fake-written\\n')\nunittest.main(verbosity=2)\n", encoding='utf-8')
                     (cwd / source).write_text('stub\n', encoding='utf-8')
             if selfcheck:
+                read_path = directive(text, 'FAKE_SELFCHECK_READ')
+                if read_path and (cwd / read_path).read_text(encoding='utf-8').strip() != 'fake-written':
+                    complete(thread_id, turn_id, 'failed', {'message':'self-check did not receive the verified file'})
+                    return
                 write_path = directive(text, 'FAKE_SELFCHECK_WRITE')
                 if write_path:
                     target = cwd / write_path
                     if not permitted(target):
                         denied(target)
                         return
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    target.write_text('fake-written\n', encoding='utf-8')
+                    try:
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        target.write_text('fake-written\n', encoding='utf-8')
+                    except PermissionError:
+                        if not directive(text, 'FAKE_SELFCHECK_EXPECT_DENIED'):
+                            denied(target)
+                            return
                 final = json.dumps(json.loads(directive(text, 'FAKE_SELFCHECK') or '{}'))
                 item(thread_id, turn_id, {'type': 'agentMessage', 'id': 'm', 'text': final})
                 complete(thread_id, turn_id)
@@ -352,7 +369,8 @@ for line in sys.stdin:
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_text('fake-shell\n', encoding='utf-8')
             item(thread_id, turn_id, {'type': 'commandExecution', 'id': 'c', 'command': 'pytest -q', 'status': 'completed', 'exitCode': 0})
-            paths = re.findall(r'^FAKE_WRITE[ \t]+([^\r\n]+)\s*$', text, flags=re.M)
+            reviewing = os.getenv('AXIOM_FAKE_CONFINED') and text.startswith('AXIOM-ENGINE reviewer review\n')
+            paths = [] if reviewing else re.findall(r'^FAKE_WRITE[ \t]+([^\r\n]+)\s*$', text, flags=re.M)
             if paths:
                 for path in paths:
                     target = cwd / path

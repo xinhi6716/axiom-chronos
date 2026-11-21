@@ -17,7 +17,8 @@ use std::time::Duration;
 pub use crate::codex::slots::{Runtime, DEFAULT, parse, load_runtime, save_runtime};
 pub use crate::engine::policy::Models;
 
-pub fn axiom_home() -> PathBuf { crate::base::axiom_home() }
+#[track_caller]
+pub fn axiom_home() -> crate::base::Res<PathBuf> { crate::base::axiom_home() }
 pub fn command_exists(var: &str, cmd: &str) -> bool { crate::base::resolve_command(var, cmd).is_ok() }
 pub fn on_path(cmd: &str) -> Option<String> { crate::base::on_path(cmd) }
 
@@ -707,9 +708,10 @@ fn resolve_none_motion(captured: Option<bool>, _current: bool) -> bool {
 }
 
 impl Store {
-    pub fn open(ephemeral: bool) -> Self {
-        let path = (!ephemeral).then(|| crate::base::axiom_home().join(FILE_NAME));
-        Self::at(path)
+    #[track_caller]
+    pub fn open(ephemeral: bool) -> crate::base::Res<Self> {
+        let path = if ephemeral { None } else { Some(axiom_home()?.join(FILE_NAME)) };
+        Ok(Self::at(path))
     }
 
     pub fn at(path: Option<PathBuf>) -> Self {

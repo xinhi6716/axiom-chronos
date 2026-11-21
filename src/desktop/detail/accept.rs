@@ -97,7 +97,7 @@ mod composer_super {
 
     #[test]
     fn composer_and_switch_use_theme_sizes_and_radii() {
-        for source in [include_str!("../composer.rs"), include_str!("../superswitch.rs")] {
+        for source in [concat!(include_str!("../composer/render.rs"), include_str!("../composer.rs")), include_str!("../superswitch.rs")] {
             assert_eq!(literal_hits(production(source)), 0);
         }
         assert_eq!(literal_hits(".text_size(px(13.)).rounded(px(4.))"), 2);
@@ -105,7 +105,7 @@ mod composer_super {
 
     #[test]
     fn composer_buttons_have_their_own_tooltips() {
-        let source = production(include_str!("../composer.rs"));
+        let source = production(concat!(include_str!("../composer/render.rs"), include_str!("../composer.rs")));
         assert_eq!(source.matches("Button::new(").count(), 6);
         assert_eq!(buttons_without_tooltips(source), Vec::<usize>::new());
         assert_eq!(buttons_without_tooltips("Button::new(\"missing\"); Button::new(\"ok\").tooltip(\"tip\")"), vec![1]);

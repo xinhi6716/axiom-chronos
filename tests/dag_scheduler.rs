@@ -137,6 +137,20 @@ fn releasing_last_unit_claim_notifies_a_verified_module() {
         "unit\tattempt\tscope\tstarted\tmodule\twish\tpid\tpeers\nu\ta1\tx\tt\tm\tdemo\t0\t\n",
     )
     .unwrap();
+    orch::hooks::on_claim(
+        &store,
+        &orch::attempts::AttemptOpen {
+            unit: Some("u".into()),
+            attempt_id: "a1".into(),
+            stage: "codex".into(),
+            role: "terra".into(),
+            model: "gpt-6.1-terra".into(),
+            effort: "high".into(),
+            reason: "fixture".into(),
+            claimed_ms: 100,
+        },
+    )
+    .unwrap();
     for (kind, command) in [
         ("run", "terra"),
         ("verify", "verify"),
@@ -200,9 +214,10 @@ fn verified_fast_module_unlocks_while_slow_worker_is_running() {
             .success());
     }
     let mut units = String::from("id\ttrack\tstate\tbranch\tpr\tsha\tbrief\n");
+    let release_slow = temp.path().join("release-slow");
     for (unit, delay) in [
         ("fast", 100),
-        ("slow", 4000),
+        ("slow", 0),
         ("later", 100),
         ("rogue", 100),
     ] {
@@ -212,7 +227,12 @@ fn verified_fast_module_unlocks_while_slow_worker_is_running() {
         } else {
             format!("{unit}.txt")
         };
-        fs::write(&brief, format!("GOAL build\nSCOPE {unit}.txt\nVERIFY echo ok\nRISK trivial\nFAKE_DELAY_MS {delay}\nFAKE_WRITE {write}\n")).unwrap();
+        let gate = if unit == "slow" {
+            format!("FAKE_GATE {}\n", release_slow.display())
+        } else {
+            String::new()
+        };
+        fs::write(&brief, format!("GOAL build\nSCOPE {unit}.txt\nVERIFY echo ok\nRISK trivial\nFAKE_DELAY_MS {delay}\nFAKE_WRITE {write}\n{gate}")).unwrap();
         units.push_str(&format!(
             "{unit}\t{unit}\tpending\t\t\t\t{}\n",
             brief.display()
@@ -298,6 +318,8 @@ fn verified_fast_module_unlocks_while_slow_worker_is_running() {
     .unwrap();
     let accept = call(&bridge, "orch", &json!({"project":"demo","args":["--json","accept","fast","--repo",repo]}))["structuredContent"].clone();
     assert_eq!(accept["status"], "completed", "{accept}");
+    let pack = call(&bridge, "orch", &json!({"project":"demo","args":["--json","review-pack","fast","--repo",repo]}))["structuredContent"].clone();
+    assert_eq!(pack["status"], "completed", "{pack}");
     let verdict = store.join("fast.verdict.json");
     fs::write(
         &verdict,
@@ -313,6 +335,7 @@ fn verified_fast_module_unlocks_while_slow_worker_is_running() {
         !slow.is_finished(),
         "slow module finished before dependent was started"
     );
+    fs::write(release_slow, "release").unwrap();
     let rogue = spawn("rogue").join().unwrap();
     assert_eq!(rogue["error"]["kind"], "outside_scope", "{rogue}");
     assert_eq!(rogue["outside_scope"], json!(["outside.txt"]));
@@ -724,6 +747,7 @@ fn scheduled_workers_respect_codex_slot_cap() {
 
 #[test]
 fn setup_commands_route_through_the_bridge() {
+    axiom::cli::compose::compose();
     let temp = common::temp();
     let home = temp.path();
     let repo = home.join("repo");

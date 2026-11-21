@@ -1,6 +1,5 @@
 use crate::{
-    base::{Failure, Res},
-    goal,
+    base::{goal::accept_hold, Failure, Res},
     graph::conflicts,
     orch::{self, events},
 };
@@ -72,7 +71,7 @@ fn hold(store: &Path) -> Res<Option<String>> {
         .parent()
         .and_then(Path::parent)
         .ok_or_else(|| Failure::new("invalid_argument", "invalid store path"))?;
-    goal::accept_hold(home, project)
+    accept_hold(home, project)
 }
 /// Each module's latest claim, release or verified event. A release made while the module was
 /// ready (its dispatcher stopped without `module_done`) stays `module_released`, listed in `stuck`

@@ -1,17 +1,27 @@
 use super::{answers, gates, hillclimb, records::*, Playbook};
 use crate::base::{Failure, Res};
 use serde::Deserialize;
-use std::{collections::BTreeMap, path::Path};
+use std::{collections::BTreeMap, path::Path, sync::OnceLock};
 
 type Fields = BTreeMap<String, String>;
+type NarratorProseCheck = fn(&str, &str) -> bool;
+
+static NARRATOR_PROSE_CHECK: OnceLock<NarratorProseCheck> = OnceLock::new();
+
+/// Install the digest check once before resolving replies that use narrator text.
+pub fn install_narrator_prose_check(check: NarratorProseCheck) {
+    NARRATOR_PROSE_CHECK
+        .set(check)
+        .expect("narrator prose check already installed");
+}
 
 pub fn resolved_reply(store: &Path) -> Res<Vec<(&'static str, String)>> {
-    resolve_with_lint(store, crate::prose::against_digest)
+    resolve_with_lint(store, NARRATOR_PROSE_CHECK.get().copied())
 }
 
 fn resolve_with_lint(
     store: &Path,
-    against_digest: fn(&str, &str) -> Vec<crate::prose::Hit>,
+    narrator_prose_check: Option<NarratorProseCheck>,
 ) -> Res<Vec<(&'static str, String)>> {
     let goal = Goal::load(store)?;
     let entry = goal.entry()?;
@@ -31,12 +41,18 @@ fn resolve_with_lint(
             .get(key)
             .filter(|s| nonempty(s) && nonempty(&digest) && !engine_only(entry.playbook, key))
         {
+            let check = narrator_prose_check.ok_or_else(|| {
+                Failure::new(
+                    "reply_prose_unavailable",
+                    "narrator prose check is not installed",
+                )
+            })?;
             let prior = result
                 .iter()
                 .map(|(k, v)| format!("{k}: {v}"))
                 .collect::<Vec<_>>()
                 .join("\n");
-            if against_digest(&format!("{prior}\n{key}: {text}"), &digest).is_empty() {
+            if check(&format!("{prior}\n{key}: {text}"), &digest) {
                 result.push((key, text.clone()));
             } else {
                 return Err(Failure::new(
@@ -225,23 +241,20 @@ mod tests {
         fs::write(p.join("reply-digest.md"), "fixture digest").unwrap();
         let narrator = p.join("reply-narrator.json");
         fs::write(&narrator, r#"{"design_decisions":"unsupported claim"}"#).unwrap();
+        assert_eq!(
+            resolve_with_lint(p, None).unwrap_err().kind,
+            "reply_prose_unavailable",
+            "narrator text requires an installed prose check"
+        );
         let lint = |text: &str, digest: &str| {
             assert_eq!(digest, "fixture digest", "lint uses the goal's digest");
             assert!(
                 text.starts_with("summary: built a skill\ndesign_decisions: "),
                 "lint sees the preceding evidence and current field together"
             );
-            if text.ends_with("unsupported claim") {
-                vec![crate::prose::Hit {
-                    rule: "unsupported".into(),
-                    line: 2,
-                    excerpt: "unsupported claim".into(),
-                }]
-            } else {
-                Vec::new()
-            }
+            !text.ends_with("unsupported claim")
         };
-        let reply = resolve_with_lint(p, lint);
+        let reply = resolve_with_lint(p, Some(lint));
         assert_eq!(
             reply.as_ref().err().map(|e| e.kind.as_str()),
             Some("reply_prose_refused"),
@@ -249,7 +262,7 @@ mod tests {
         );
         assert!(reply.unwrap_err().message.contains("design_decisions"));
         fs::write(narrator, r#"{"design_decisions":"use the fixture"}"#).unwrap();
-        let reply = resolve_with_lint(p, lint).unwrap();
+        let reply = resolve_with_lint(p, Some(lint)).unwrap();
         assert!(
             reply.contains(&("design_decisions", "use the fixture".into())),
             "a clean narrator field is included in the reply"

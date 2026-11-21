@@ -25,7 +25,7 @@ fn with_app(test: impl FnOnce(&mut App) + Send + 'static) {
         let outcome = result.clone();
         gpui_kit::platform::headless().run(move |cx| {
             let result = catch_unwind(AssertUnwindSafe(|| {
-                cx.set_global(Store::open(true));
+                cx.set_global(Store::open(true).unwrap());
                 i18n::set(Lang::En, cx);
                 test(cx);
             }));

@@ -37,5 +37,6 @@
   "codex_input_per_verified_module": 900000.0,
   "codex_uncached_per_verified_module": 725000.0,
   "claude_tokens_per_verified_module": 196500.0,
-  "idle_tokens": null
+  "idle_tokens": null,
+  "provisional_tariff_models": []
 }

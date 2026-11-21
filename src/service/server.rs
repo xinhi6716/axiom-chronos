@@ -1,8 +1,9 @@
 use super::{
     lock, login,
-    protocol::{HostedWish, LogRecord, Snapshot, StartRequest, WireEvent},
+    protocol::{HostedWish, LogRecord, Snapshot, StartRequest, SteerMessage, WireEvent},
     recover,
     scheduler::{self, SchedulerConfig},
+    steer::Steering,
     tray,
 };
 use crate::{
@@ -71,6 +72,7 @@ impl RunningService {
 struct Item {
     view: HostedWish,
     wish: Option<host::Wish>,
+    steering: Steering,
     request: Option<StartRequest>,
     user_stopped: bool,
     recovered: bool,
@@ -157,6 +159,7 @@ impl Server {
             items.push(Item {
                 view,
                 wish: None,
+                steering: Steering::default(),
                 request: None,
                 user_stopped: rec.user_stopped,
                 recovered: rec.recovered,
@@ -396,6 +399,7 @@ impl State {
         self.items.push(Item {
             view,
             wish,
+            steering: Steering::default(),
             request: Some(req),
             user_stopped: false,
             recovered: false,
@@ -409,6 +413,7 @@ impl State {
         if self.items[i].wish.as_ref().is_some_and(|w| w.is_running()) {
             return Err(Failure::new("running", "wish is already running"));
         }
+        self.pump();
         let result = if let Some(id) = self.items[i].view.session.clone() {
             host::Wish::resume((self.config)(), &id, note, None)
         } else if let Some(req) = self.items[i].request.as_ref() {
@@ -510,6 +515,7 @@ impl State {
                     ("disk_paused", json!({"line":line}), None)
                 }
                 host::Event::Exited { code } => {
+                    item.steering = Steering::default();
                     if item.view.state != "waiting_for_space" {
                         item.view.state = "ended".into();
                     }
@@ -518,6 +524,7 @@ impl State {
                     ("exited", json!({"code":code}), None)
                 }
                 host::Event::Failed(e) => {
+                    item.steering = Steering::default();
                     item.view.state = "ended".into();
                     item.view.ended_at = Some(base::now_iso());
                     item.view.ending = e.message.clone();
@@ -568,6 +575,19 @@ fn command(s: &mut State, v: &Value) -> Res<Value> {
             Ok(json!({"version":1}))
         }
         "status" | "snapshot" => Ok(json!({"snapshot":s.snapshot()})),
+        "attach_steer" | "inject_interjection" | "release_to_daemon" => {
+            let message: SteerMessage = serde_json::from_value(v.clone())
+                .map_err(|e| Failure::new("invalid_argument", e.to_string()))?;
+            let i = s.index(message.request.wish())?;
+            let item = &mut s.items[i];
+            let session = item
+                .view
+                .session
+                .as_deref()
+                .filter(|_| item.wish.as_ref().is_some_and(host::Wish::is_running));
+            let reply = item.steering.handle(&s.home, session, &message)?;
+            serde_json::to_value(reply).map_err(io)
+        }
         "start" => {
             let req: StartRequest = serde_json::from_value(v.clone())
                 .map_err(|e| Failure::new("invalid_argument", e.to_string()))?;

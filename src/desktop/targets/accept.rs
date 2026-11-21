@@ -37,9 +37,32 @@ fn prepare_rejects_unfilled_pairs() {
  let target = find("paper.preview").unwrap(); assert_eq!(prepare(&target,CaptureState::Action,&mut state),Err(Unregistered { target: target.id.into(), state: CaptureState::Action }));
 }
 #[test]
-fn routine_production_is_explicitly_unsupported() {
- let home = tempfile::tempdir().unwrap(); let seams = crate::desktop::ux::real::wiring::production(home.path(),home.path());
- assert_eq!(seams.routines.unwrap().list().err().unwrap().kind,"unsupported");
+fn routine_production_reads_the_configured_store() {
+    use crate::desktop::ux::seams::RoutineRow;
+
+    let home = tempfile::tempdir().unwrap();
+    let production = || {
+        crate::desktop::ux::real::wiring::production(home.path(), home.path())
+            .routines
+            .expect("production must register Routine")
+    };
+    let routines = production();
+    let initial = routines.list();
+    assert!(matches!(&initial, Ok(rows) if rows.is_empty()), "a fresh Routine store must list no rows: {initial:?}");
+    routines.put(&RoutineRow {
+        id: "audit".into(),
+        name: "Review changes".into(),
+        enabled: false,
+        schedule: "every 10 min".into(),
+        next_run_ms: None,
+        last_run_ms: None,
+        last_outcome: None,
+        last_error: None,
+    }).expect("production must save Routine configuration");
+    let saved = production().list().expect("production must reopen the Routine store");
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].id, "audit");
+    assert_eq!(saved[0].schedule, "every 10 min");
 }
 #[test]
 fn screen_empty_and_error_use_existing_feed_states() {

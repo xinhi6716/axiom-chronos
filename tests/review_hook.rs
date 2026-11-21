@@ -1,3 +1,7 @@
+#[allow(dead_code)]
+#[path = "../src/orch/lifecycle/core/completion_fixture.rs"]
+mod proof_fixture;
+
 use axiom::{goal, hook, orch::*};
 use serde_json::{json, Value};
 use std::{
@@ -47,18 +51,14 @@ fn row(kind: &str, command: &str, commit: &str) -> Evidence {
 impl Fx {
     /// Units `a` and `b` of track `m`, both built and verified on the current tree.
     fn new(worker: &str) -> Self {
+        proof_fixture::compose();
         let t = tempfile::tempdir().unwrap();
         let home = t.path().join("home");
         let repo = t.path().join("repo");
-        fs::create_dir_all(&repo).unwrap();
-        assert!(Command::new("git")
-            .args(["init", "-q"])
-            .current_dir(&repo)
-            .status()
-            .unwrap()
-            .success());
+        proof_fixture::init_repo(&repo);
         fs::write(repo.join("a.txt"), "one").unwrap();
         fs::write(repo.join("b.txt"), "one").unwrap();
+        let revision = proof_fixture::baseline(&repo);
         let g = goal::open(&home, "s", "wish", Some(repo.to_str().unwrap())).unwrap();
         let store = store_for(&home, g.project.as_deref().unwrap()).unwrap();
         fs::create_dir_all(store.join("reports")).unwrap();
@@ -74,6 +74,7 @@ impl Fx {
             append_evidence(&store, id, &row("run", worker, "")).unwrap();
             let tree = snapshot(&repo, &[file.into()]);
             append_evidence(&store, id, &row("verify", "echo ok", &tree)).unwrap();
+            proof_fixture::proof_for_verify(&store, id, &revision);
             review_pack(&store, id, &repo).unwrap();
         }
         Self {
@@ -498,7 +499,7 @@ fn stdin_entrypoint_accepts_post_tool_use() {
     f.verdict("a", json!([]));
     let mut child = Command::new(env!("CARGO_BIN_EXE_axiom"))
         .arg("hook")
-        .env("AXIOM_DATA_HOME", &f.home)
+        .env("AXIOM_HOME", &f.home).env_remove("AXIOM_DATA_HOME").env_remove("CLAUDE_PLUGIN_DATA")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

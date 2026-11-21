@@ -279,6 +279,7 @@ fn append_round_trip_through_old_and_new_paths() {
         vec![
             std::ffi::OsString::from("events.jsonl"),
             std::ffi::OsString::from("events.lock"),
+            std::ffi::OsString::from("timestamp.lock"),
             std::ffi::OsString::from("timestamp.ms"),
         ]
     );
@@ -331,8 +332,8 @@ fn progress_kinds_round_trip() {
 }
 
 #[test]
-fn append_progress_is_a_no_op() {
-    use axiom::base::events::{append_progress, Progress, ProgressKind};
+fn append_progress_persists_event_fields() {
+    use axiom::base::events::{append_progress, read_events, Progress, ProgressKind};
 
     let root = tempfile::tempdir().unwrap();
     let store = root.path().join("store");
@@ -343,16 +344,15 @@ fn append_progress_is_a_no_op() {
         attempt: Some("attempt".into()),
         detail: serde_json::json!({"turn": 1}),
     };
-    assert_eq!(append_progress(&store, &progress), Ok(None));
-    assert!(!file.exists());
-    assert!(!store.exists());
-    std::fs::create_dir(&store).unwrap();
-    assert_eq!(append_progress(&store, &progress), Ok(None));
-    assert!(!file.exists());
-    let bytes = b"existing event bytes\n";
-    std::fs::write(&file, bytes).unwrap();
-    assert_eq!(append_progress(&store, &progress), Ok(None));
-    assert_eq!(std::fs::read(&file).unwrap(), bytes);
+    let first = append_progress(&store, &progress).unwrap().unwrap();
+    assert_eq!(first.kind, "codex_turn");
+    assert_eq!(first.unit.as_deref(), Some("unit"));
+    assert_eq!(first.data, serde_json::json!({"attempt":"attempt", "detail":{"turn":1}}));
+    let bytes = std::fs::read(&file).unwrap();
+    let second = append_progress(&store, &progress).unwrap().unwrap();
+    assert_eq!(second.seq, first.seq + 1);
+    assert!(std::fs::read(&file).unwrap().starts_with(&bytes));
+    assert_eq!(read_events(&store, 0).unwrap(), vec![first, second]);
 }
 
 #[test]
@@ -370,10 +370,9 @@ fn s2_goal_closure_moved_to_base() {
     ));
     problems.extend(absent("src/goal/mod.rs", "pub struct Goal {"));
     problems.extend(absent("src/goal/mod.rs", "pub struct Interjection {"));
-    problems.extend(missing(
-        "src/goal/mod.rs",
-        &["pub use crate::base::goal::{Goal, Interjection};"],
-    ));
+    let _: fn(axiom::goal::Goal) -> axiom::base::goal::Goal = |goal| goal;
+    let _: fn(axiom::goal::Interjection) -> axiom::base::goal::Interjection =
+        |interjection| interjection;
     problems.extend(absent("src/goal/batch.rs", "pub struct Batch {"));
     problems.extend(absent("src/goal/batch.rs", "pub enum BatchEnd {"));
     problems.extend(absent("src/goal/batch.rs", "pub struct Waited {"));

@@ -5,6 +5,8 @@
 //! including unknown JSON fields and completed work, must remain field-equal or byte-identical.
 //! Verified work must never be executed or charged again.
 mod common;
+#[path = "../src/orch/lifecycle/core/completion_fixture.rs"]
+mod completion_fixture;
 
 use axiom::{
     app::Poller,
@@ -330,8 +332,7 @@ fn cycle(home: &Path, store: &Path, id: &str, project: &str, completed: Option<&
     for _ in 0..2 {
         let wrapper = home.join("fake-claude-wrapper.py");
         fs::write(&wrapper, format!("import os,runpy,sys,json,pathlib\nos.environ['FAKE_CLAUDE_SCENARIO']='resume'\nos.environ['FAKE_CLAUDE_SESSION']={}\nos.environ['FAKE_CLAUDE_RECORD']={}\nwrite=pathlib.Path.write_text\ndef pause(path,data,*args,**kwargs):\n if path.parent.name=='goals' and path.name==os.environ['FAKE_CLAUDE_SESSION']+'.json':\n  goal=json.loads(data); goal['status']='blocked'; goal['reason']='interrupted'; data=json.dumps(goal)\n return write(path,data,*args,**kwargs)\npathlib.Path.write_text=pause\nsys.argv=sys.argv[1:]\nrunpy.run_path(sys.argv[0],run_name='__main__')\n", json!(id), json!(home.join("fake-claude.json").to_string_lossy()))).unwrap();
-        let mut cfg = session::Config::from_env();
-        cfg.home = home.into();
+        let mut cfg = session::Config::with_home(home.into());
         cfg.bin = home.join("axiom");
         let fake = common::fake("fake_claude");
         cfg.claude = Ok(vec![
@@ -661,6 +662,9 @@ fn verified_unit_with_run_evidence_is_not_reexecuted_after_tree_change() {
 // cause from passing reruns without those missing diagnostics.
 fn verified_unit_checkpoint_resumes_only_after_worker_done() {
     let (temp, store) = fixture("synthetic");
+    let repo = temp.path().join("project");
+    completion_fixture::init_repo(&repo);
+    completion_fixture::baseline(&repo);
     let units = store.join("units.tsv");
     let original = fs::read_to_string(&units).unwrap();
     fs::write(&units, original.replace("\tverified\t", "\tpending\t")).unwrap();

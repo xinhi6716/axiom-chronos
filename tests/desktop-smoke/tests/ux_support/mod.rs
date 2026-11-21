@@ -157,7 +157,7 @@ pub fn open(
         gpui_kit::init(cx);
         theme::apply(ThemeMode::Dark, None, cx);
         i18n::set(lang, cx);
-        cx.set_global(Store::open(true));
+        cx.set_global(Store::open(true).unwrap());
     });
     state.view = screen;
     let state = cx.new(|_| state);

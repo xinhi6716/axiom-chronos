@@ -218,8 +218,12 @@ pub fn observe_interjection(home: &Path, session: &str, claude_kind: &str) {
 }
 pub fn observe_verdict(store: &Path, v: &crate::orch::Verdict) {
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let Some(home) = crate::laya::home_from_env() else {
-            return;
+        let home = match crate::laya::home_from_env() {
+            Ok(home) => home,
+            Err(error) => {
+                eprintln!("axiom: {error}");
+                return;
+            }
         };
         let observer = target(&home);
         for f in &v.findings {

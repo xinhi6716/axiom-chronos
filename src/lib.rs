@@ -40,3 +40,15 @@ pub mod prose;
 pub mod verify_harness;
 pub mod slop;
 pub mod sandbox;
+
+/// Assembles evidence providers at the crate boundary for the CLI composition root.
+fn install_cli_evidence_gates() {
+    crate::install_accept_gates!(
+        crate::engine::policy,
+        crate::engine::pstack,
+        crate::playbook,
+        crate::prose,
+        crate::linux::run_validation
+    )
+    .expect("install the CLI evidence gates");
+}

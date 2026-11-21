@@ -8,21 +8,21 @@ mod claude_call_tests;
 #[cfg(test)]
 mod reading_tests;
 
-pub(super) use agy::{ask_agy, ask_agy_stdin, ask_argon};
+pub(super) use agy::{ask_agy, ask_agy_stdin, ask_argon, ask_argon_with_leaves};
 pub(super) use claude::{ask_fable, ask_fable_model};
 pub use claude::{claude_call, MemberUsage};
+pub(crate) use claude::claude_call_scoped;
 
-use super::{evidence::plain_path, Status};
+use super::Status;
 use crate::{
-    base::{proc, schema, Failure, Res},
+    base::{schema, Failure, Res},
     usage::price,
 };
 use serde_json::{json, Value};
 use std::{
     collections::HashMap,
-    io::{BufRead, BufReader, Read, Write},
+    io::{BufRead, BufReader, Write},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
     sync::{
         atomic::{AtomicBool, Ordering},
         mpsc, Arc, Mutex, OnceLock,
@@ -81,6 +81,18 @@ struct Call {
     observed: bool,
     usage_unknown: bool,
 }
+
+fn revised_count(total: u64, before: u64, after: u64) -> Option<u64> {
+    total.checked_sub(before)?.checked_add(after)
+}
+
+fn revise_field(row: &mut Value, field: &str, before: u64, after: u64) -> bool {
+    let total = row.get(field).map_or(Some(0), Value::as_u64);
+    let result = total.and_then(|v| revised_count(v, before, after));
+    row[field] = json!(result);
+    result.is_some()
+}
+
 impl Meter {
     pub fn open(ledger: &Path, key: &str, cap_usd: f64) -> Res<Self> {
         let failure = |e: &dyn std::fmt::Display| {
@@ -166,7 +178,18 @@ impl Meter {
         let old = *call;
         call.usage_unknown = usage.is_none();
         call.usage.merge(&usage.unwrap_or_default());
-        call.tokens = call.usage.context() + call.usage.output;
+        call.usage.cache_write_1h = call.usage.cache_write_1h.min(call.usage.cache_write);
+        let fields = [call.usage.input, call.usage.cache_read, call.usage.cache_write, call.usage.output];
+        let tokens = fields.into_iter().try_fold(0u64, u64::checked_add);
+        match tokens.and_then(|n| revised_count(self.tokens, old.tokens, n).map(|sum| (n, sum))) {
+            Some((n, sum)) => { call.tokens = n; self.tokens = sum; }
+            None => {
+                call.usage_unknown = true;
+                call.usage = Default::default();
+                call.tokens = 0;
+                self.tokens -= old.tokens;
+            }
+        }
         let outcome = if call.usage_unknown {
             price::PriceOutcome::Unknown { unpriced_tokens: 0 }
         } else if model.starts_with("claude-") {
@@ -195,12 +218,17 @@ impl Meter {
         let new = *call;
         let old_unknown = u64::from(old.observed && !old.priced);
         let new_unknown = u64::from(!new.priced);
-        self.unpriced_calls = self.unpriced_calls + new_unknown - old_unknown;
+        if let Some(count) = revised_count(self.unpriced_calls, old_unknown, new_unknown) {
+            self.unpriced_calls = count;
+        } else {
+            call.usage_unknown = true;
+        }
         self.spent_usd += new.usd - old.usd;
-        self.unpriced_tokens += new.unpriced;
-        self.unpriced_tokens -= old.unpriced;
-        self.tokens += new.tokens;
-        self.tokens -= old.tokens;
+        if let Some(n) = revised_count(self.unpriced_tokens, old.unpriced, new.unpriced) {
+            self.unpriced_tokens = n;
+        } else {
+            call.usage_unknown = true;
+        }
         if let Some(ledger) = &self.ledger {
             let saved = (|| -> std::io::Result<()> {
                 let lock = std::fs::OpenOptions::new()
@@ -224,17 +252,12 @@ impl Meter {
                     .unwrap_or(0.0)
                     + new.usd
                     - old.usd;
-                let unknown =
-                    record["unpriced_tokens"].as_u64().unwrap_or(0) + new.unpriced - old.unpriced;
-                let unknown_calls = record["unpriced_calls"].as_u64().unwrap_or_else(|| {
-                    u64::from(record["unpriced_tokens"].as_u64().unwrap_or(0) > 0)
-                }) + new_unknown
-                    - old_unknown;
-                record["unpriced_calls"] = json!(unknown_calls);
+                if record.get("unpriced_calls").is_none() {
+                    record["unpriced_calls"] = json!(u64::from(record["unpriced_tokens"].as_u64().unwrap_or(0) > 0));
+                }
+                let mut totals_known = revise_field(&mut record, "unpriced_calls", old_unknown, new_unknown);
+                totals_known &= revise_field(&mut record, "unpriced_tokens", old.unpriced, new.unpriced);
                 record["priced_usd"] = json!(usd);
-                record["usd"] = json!((unknown_calls == 0).then_some(usd));
-                record["price"] = json!(if unknown_calls == 0 { "known" } else { "unknown" });
-                record["unpriced_tokens"] = json!(unknown);
                 for (field, before, after) in [
                     ("tokens", old.tokens, new.tokens),
                     ("input_tokens", old.usage.context(), new.usage.context()),
@@ -250,8 +273,11 @@ impl Meter {
                     ),
                     ("output_tokens", old.usage.output, new.usage.output),
                 ] {
-                    record[field] = json!(record[field].as_u64().unwrap_or(0) + after - before);
+                    totals_known &= revise_field(&mut record, field, before, after);
                 }
+                let priced = totals_known && record["unpriced_calls"] == 0;
+                record["usd"] = json!(priced.then_some(usd));
+                record["price"] = json!(if priced { "known" } else { "unknown" });
                 if !record["receipts"].is_object() {
                     record["receipts"] = json!({});
                 }
@@ -388,10 +414,19 @@ pub(super) fn answer_receipt(
     answer: &Answer,
     model: &str,
 ) -> std::collections::BTreeMap<String, Value> {
-    let r = crate::usage::receipt::UsageReceipt::from_raw(answer.raw.as_deref(), model, answer.tokens);
+    let r = turn_usage(answer, model);
     let mut r = serde_json::to_value(r).unwrap();
     r.as_object_mut().unwrap().remove("detail");
     serde_json::from_value(r).unwrap()
+}
+
+pub(super) fn turn_usage(answer: &Answer, model: &str) -> crate::usage::receipt::UsageReceipt {
+    let mut receipt = crate::usage::receipt::UsageReceipt::from_raw(answer.raw.as_deref(), model, answer.tokens);
+    if receipt.input_tokens.checked_add(receipt.output_tokens).is_none() {
+        receipt.usage_unknown = true;
+        receipt.usd = None;
+    }
+    receipt
 }
 
 enum End {
@@ -407,40 +442,24 @@ struct Finished {
 }
 
 fn run_process(
-    mut command: Command,
+    mut launch: crate::sandbox::provider::Child,
     stdin: Option<String>,
     timeout: Duration,
-    stop: &AtomicBool,
     member: &str,
-    raw_path: Option<&Path>,
+    ask: &Ask<'_>,
     on_line: &mut dyn FnMut(&[u8]) -> bool,
 ) -> std::io::Result<Finished> {
-    command
-        .stdin(if stdin.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let mut child = command.spawn().map_err(|e| {
-        std::io::Error::new(
-            e.kind(),
-            format!(
-                "spawn in {}: {e}",
-                command.get_current_dir().unwrap_or(Path::new(".")).display()
-            ),
-        )
-    })?;
+    let child = &mut launch.process;
     // Reporting failure must not abort a paid call or invent an occupancy.
-    let _running = super::running::Member::start(&crate::codex::slots::home(), member).ok();
+    let _running = super::running::Member::start(ask.data_home, member).ok();
     if let (Some(text), Some(mut pipe)) = (stdin, child.stdin.take()) {
         std::thread::spawn(move || {
             let _ = pipe.write_all(text.as_bytes());
         });
     }
     let stdout = child.stdout.take().unwrap();
-    let mut stderr_pipe = child.stderr.take().unwrap();
+    let stderr_pipe = child.stderr.take().unwrap();
+    let fixture_log = launch.fixture_log.take();
     let (tx, lines) = mpsc::channel();
     std::thread::spawn(move || {
         let mut reader = BufReader::new(stdout);
@@ -455,15 +474,21 @@ fn run_process(
     let kept = Arc::new(Mutex::new(Vec::new()));
     let sink = Arc::clone(&kept);
     let errors = std::thread::spawn(move || {
-        let mut chunk = [0u8; 4096];
-        while let Ok(n) = stderr_pipe.read(&mut chunk) {
+        let mut stderr_pipe = BufReader::new(stderr_pipe);
+        let mut line = Vec::new();
+        while let Ok(n) = stderr_pipe.read_until(b'\n', &mut line) {
             if n == 0 {
                 break;
             }
+            if fixture_log.as_ref().is_some_and(|log| log.record(String::from_utf8_lossy(&line).trim_end())) {
+                line.clear();
+                continue;
+            }
             let mut kept = sink.lock().unwrap_or_else(|e| e.into_inner());
-            kept.extend_from_slice(&chunk[..n]);
+            kept.extend_from_slice(&line);
             let excess = kept.len().saturating_sub(STDERR_KEEP);
             kept.drain(..excess);
+            line.clear();
         }
     });
     let start = Instant::now();
@@ -471,17 +496,17 @@ fn run_process(
     let mut raw_file: Option<std::fs::File> = None;
     let mut exited_at = None;
     let end = loop {
-        if stop.load(Ordering::SeqCst) {
-            proc::kill_tree(&mut child);
+        if ask.stop.load(Ordering::SeqCst) {
+            let _ = child.kill();
             break End::Stopped;
         }
         if start.elapsed() >= timeout {
-            proc::kill_tree(&mut child);
+            let _ = child.kill();
             break End::Timeout;
         }
         match lines.recv_timeout(Duration::from_millis(50)) {
             Ok(line) => {
-                if let Some(path) = raw_path {
+                if let Some(path) = ask.raw_path {
                     let write = (|| -> std::io::Result<()> {
                         if raw_file.is_none() {
                             raw_file = Some(std::fs::File::create(path)?);
@@ -489,13 +514,13 @@ fn run_process(
                         raw_file.as_mut().unwrap().write_all(&line)
                     })();
                     if let Err(e) = write {
-                        proc::kill_tree(&mut child);
+                        let _ = child.kill();
                         return Err(e);
                     }
                 }
                 stdout.extend_from_slice(&line);
                 if !on_line(&line) {
-                    proc::kill_tree(&mut child);
+                    let _ = child.kill();
                     break End::MeterBroken;
                 }
             }
@@ -514,6 +539,7 @@ fn run_process(
             },
         }
     };
+    let _ = child.wait();
     let waited = Instant::now();
     while !errors.is_finished() && waited.elapsed() < Duration::from_millis(500) {
         std::thread::sleep(Duration::from_millis(10));
@@ -525,6 +551,19 @@ fn run_process(
         stdout,
         stderr,
     })
+}
+
+fn launch_member(
+    provider: crate::sandbox::provider::Provider,
+    argv: &[String],
+    configured: usize,
+    ask: &Ask<'_>,
+    config: Option<&Path>,
+) -> Res<crate::sandbox::provider::Child> {
+    let mut scope = ask.scope.clone();
+    scope.files.extend(ask.readable.iter().filter(|p| p.is_file()).cloned());
+    scope.files.extend(config.map(Path::to_path_buf));
+    crate::council::sandbox_guard::launch(provider, &argv[..configured], &argv[configured..], &scope)
 }
 
 fn quota(text: &str) -> bool {
@@ -578,28 +617,24 @@ fn spawn_failure(error: std::io::Error) -> Answer {
 pub(super) struct Ask<'a> {
     pub prompt: String,
     pub cwd: &'a Path,
-    /// Directories the member may read besides `cwd`; each becomes an `--add-dir`.
+    /// Individual packet inputs declared by the caller.
     pub readable: &'a [PathBuf],
     pub schema: &'a Value,
     pub timeout: Duration,
     pub stop: &'a AtomicBool,
     pub raw_path: Option<&'a Path>,
+    pub scope: &'a crate::base::proc::ReadScope,
+    pub data_home: &'a Path,
 }
 
 /// What a Claude member may use. There is no variant that writes or runs commands.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Tools {
     None,
-    /// Read, Glob and Grep, confined by `--restricted` to `cwd` and the `--add-dir` list.
+    /// Read, Glob and Grep within the confined packet workspace.
     ReadOnly,
 }
 pub(super) const READ_ONLY_TOOLS: &str = "Read,Glob,Grep";
-
-fn add_dirs(argv: &mut Vec<String>, readable: &[PathBuf]) {
-    for dir in readable {
-        argv.extend(["--add-dir".to_owned(), plain_path(dir).to_string_lossy().into_owned()]);
-    }
-}
 
 /// The start of a reply, on one line, so a failure says what the member answered instead.
 fn excerpt(text: &str) -> String {

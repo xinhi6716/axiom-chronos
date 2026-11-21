@@ -44,7 +44,10 @@ fn listing(args: &[String]) -> i32 {
             _ => return super::usage(format!("storage: unrecognized argument: {arg}")),
         }
     }
-    let home = base::axiom_home();
+    let home = match base::axiom_home() {
+        Ok(home) => home,
+        Err(e) => return failure(e),
+    };
     let now = now();
     let result = (|| -> Res<_> {
         let ledger = Ledger::open(&home)?;
@@ -79,7 +82,10 @@ fn clean(args: &[String]) -> i32 {
             _ => return super::usage(format!("storage clean: unrecognized argument: {arg}")),
         }
     }
-    let home = base::axiom_home();
+    let home = match base::axiom_home() {
+        Ok(home) => home,
+        Err(e) => return failure(e),
+    };
     let now = now();
     let result = (|| -> Res<_> {
         let policy = Policy::load(&home)?;
@@ -141,7 +147,10 @@ fn clean(args: &[String]) -> i32 {
     }
 }
 fn worktrees(args: &[String]) -> i32 {
-    let home = base::axiom_home();
+    let home = match base::axiom_home() {
+        Ok(home) => home,
+        Err(e) => return failure(e),
+    };
     let now = now();
     if args.first().is_some_and(|a| a == "remove") {
         let mut path = None;

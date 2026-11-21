@@ -1,4 +1,6 @@
 use axiom::orch::*;
+#[path = "../../src/orch/lifecycle/core/completion_fixture.rs"]
+mod proof_fixture;
 use std::{fs, path::Path, process::Command};
 
 fn temp() -> std::path::PathBuf {
@@ -146,20 +148,25 @@ fn snapshot_tracks_worktree() {
 }
 #[test]
 fn records_and_gates() {
-    let p = temp();
+    proof_fixture::compose();
+    let home = tempfile::tempdir().unwrap();
+    let (p, repo) = proof_fixture::goal_repo(home.path());
+    proof_fixture::baseline(&repo);
     setup(&p);
     append_evidence(&p, "u", &row("run", "gpt-worker", 0, "", "2000-01-01")).unwrap();
-    append_evidence(&p, "u", &row("verify", "test", 0, "", "2000-01-02")).unwrap();
+    let tree = snapshot(&repo, &["file.txt".into()]);
+    append_evidence(&p, "u", &row("verify", "test", 0, &tree, "2000-01-02")).unwrap();
+    proof_fixture::proof_for_verify(&p, "u", &proof_fixture::git_head(&repo));
     assert_eq!(
-        record_review(&p, &["u".into()], "gpt-review", true, &p)
+        record_review(&p, &["u".into()], "gpt-review", true, &repo)
             .unwrap_err()
             .kind,
         "same_family"
     );
-    assert_eq!(record_accept(&p, "m", &p).unwrap().exit_code, 0);
+    assert_eq!(record_accept(&p, "m", &repo).unwrap().exit_code, 0);
     assert_eq!(evidence(&p, "u").unwrap().last().unwrap().kind, "accept");
-    assert_eq!(record_full(&p, &p, Some("exit 7")).unwrap().exit_code, 7);
-    assert_eq!(record_full(&p, &p, None).unwrap().exit_code, 0);
+    assert_eq!(record_full(&p, &repo, Some("exit 7")).unwrap().exit_code, 7);
+    assert_eq!(record_full(&p, &repo, None).unwrap().exit_code, 0);
     assert_eq!(done_gate(&p, false).unwrap_err().kind, "not_done");
     assert_eq!(astra_gate(&p).unwrap_err().kind, "astra_gate");
     record_stage(&p, "astra", "gpt-6-astra", true).unwrap();
@@ -176,37 +183,48 @@ fn records_and_gates() {
     assert_eq!(astra_gate(&p).unwrap_err().message, "empty astra/ruling.md");
     fs::write(p.join("astra/ruling.md"), "ruling").unwrap();
     assert!(astra_gate(&p).is_ok());
-    set_unit_state(&p, "u", "verified").unwrap();
+    record_review(&p, &["u".into()], "claude-review", true, &repo).unwrap();
     append_evidence(&p, "_full", &row("full", "test", 0, "", "1999")).unwrap();
+    proof_fixture::write_full(&p, &repo, || "1999".into());
     assert_eq!(done_gate(&p, false).unwrap_err().kind, "not_done");
-    append_evidence(&p, "_full", &row("full", "test", 0, "", "9999")).unwrap();
+    proof_fixture::full_passes_after(&p, &repo, &latest_full_timestamp(&p));
     append_evidence(&p, "_stages", &row("rewrite", "x", 1, "", "9999")).unwrap();
-    assert!(done_gate(&p, false).is_ok());
+    done_gate(&p, false).unwrap();
     fs::remove_dir_all(p).unwrap();
 }
 
 #[test]
 fn external_failure_blocks_done_until_a_later_pass() {
-    let p = temp();
+    proof_fixture::compose();
+    let home = tempfile::tempdir().unwrap();
+    let (p, repo) = proof_fixture::goal_repo(home.path());
+    proof_fixture::baseline(&repo);
     setup(&p);
     append_evidence(&p, "u", &row("run", "gpt-worker", 0, "", "2000-01-01")).unwrap();
-    set_unit_state(&p, "u", "verified").unwrap();
-    assert_eq!(record_full(&p, &p, None).unwrap().exit_code, 0);
-    assert!(done_gate(&p, true).is_ok());
+    assert_eq!(record_verify(&p, "u", &repo).unwrap().exit_code, 0);
+    proof_fixture::proof_for_verify(&p, "u", &proof_fixture::git_head(&repo));
+    assert_eq!(record_accept(&p, "m", &repo).unwrap().exit_code, 0);
+    record_review(&p, &["u".into()], "claude-review", true, &repo).unwrap();
+    proof_fixture::full_passes(&p, &repo, axiom::base::now_iso);
+    done_gate(&p, true).unwrap();
     let log = p.join("ci.log");
     fs::write(&log, "failing job").unwrap();
-    let recorded = record_external_full(&p, &p, "ci-run-7", 2, &log).unwrap();
+    let recorded = record_external_full(&p, &repo, "ci-run-7", 2, &log).unwrap();
     assert_eq!(recorded.exit_code, 2);
     let error = done_gate(&p, true).unwrap_err();
-    assert_eq!(
-        (error.kind.as_str(), error.message.as_str()),
-        ("not_done", "missing successful, current full test")
-    );
-    assert_eq!(record_full(&p, &p, Some("exit 3")).unwrap().exit_code, 3);
+    assert_eq!(error.kind, "not_done");
+    assert!(error.message.contains("full test must be newer than a failed full test"), "{error}");
+    assert_eq!(record_full(&p, &repo, Some("exit 3")).unwrap().exit_code, 3);
     assert_eq!(done_gate(&p, true).unwrap_err().kind, "not_done");
-    assert_eq!(record_full(&p, &p, None).unwrap().exit_code, 0);
-    assert!(done_gate(&p, true).is_ok());
+    proof_fixture::full_passes_after(&p, &repo, &latest_full_timestamp(&p));
+    done_gate(&p, true).unwrap();
     fs::remove_dir_all(p).unwrap();
+}
+
+fn latest_full_timestamp(store: &Path) -> String {
+    let journal = fs::read_to_string(store.join("reports/_full.evidence.tsv")).unwrap();
+    journal.lines().skip(1).filter_map(|row| row.rsplit_once('\t'))
+        .map(|(_, timestamp)| timestamp).max().unwrap().to_owned()
 }
 
 #[test]

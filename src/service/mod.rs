@@ -41,16 +41,18 @@ pub fn serve_command(args: &[String]) -> i32 {
             }
         }
     }
-    let home = crate::base::axiom_home();
+    let home = match crate::base::axiom_home() {
+        Ok(home) => home,
+        Err(e) => {
+            eprintln!("axiom: {e}");
+            return 1;
+        }
+    };
     let cfg_home = home.clone();
     let (tx, rx) = mpsc::channel();
     let options = server::ServerOptions {
         home,
-        config: std::sync::Arc::new(move || {
-            let mut c = crate::session::Config::from_env();
-            c.home = cfg_home.clone();
-            c
-        }),
+        config: std::sync::Arc::new(move || crate::session::Config::with_home(cfg_home.clone())),
         tray: tray::platform_tray(tx),
         desktop: tray::platform_desktop(),
         login: login::platform(),

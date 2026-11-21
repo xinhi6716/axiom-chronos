@@ -22,7 +22,20 @@ pub struct Selected {
 
 pub fn skill(name: &str) -> Res<String> {
     skill_asset(name)
-        .map(|(_, text)| text.to_owned())
+        .map(|(_, text)| text)
+        .or_else(|| {
+            let (skill, reference) = name.split_once("/references/")?;
+            if !valid_skill_name(skill)
+                || !reference.split('/').all(|part| {
+                    !matches!(part, "" | "." | "..")
+                        && part.bytes().all(|ch| ch.is_ascii_alphanumeric() || b"-_.".contains(&ch))
+                })
+            {
+                return None;
+            }
+            asset(&format!("pstack/skills/{name}"))
+        })
+        .map(str::to_owned)
         .ok_or_else(|| Failure::new("unknown_skill", format!("unknown skill: {name}")))
 }
 
@@ -192,12 +205,13 @@ fn asset(path: &str) -> Option<&'static str> {
         .map(|(_, text)| *text)
 }
 
+fn valid_skill_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.bytes().all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == b'-')
+}
+
 fn skill_asset(name: &str) -> Option<(&'static str, &'static str)> {
-    if name.is_empty()
-        || !name
-            .bytes()
-            .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == b'-')
-    {
+    if !valid_skill_name(name) {
         return None;
     }
     let paths = [

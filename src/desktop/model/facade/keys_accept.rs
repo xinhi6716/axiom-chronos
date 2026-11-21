@@ -90,7 +90,7 @@ fn command_variants_match() {
         tree.items.iter().find_map(|item| match item { syn::Item::Enum(e) if e.ident == "Command" => Some(e.variants.len()), _ => None }).unwrap()
     }
     assert_eq!(ours.len(), count(include_str!("keys.rs")));
-    assert_eq!(old.len(), count(include_str!("../../palette.rs")));
+    assert_eq!(old.len(), count(include_str!("../../palette/search.rs")));
     assert_eq!(ours.len(), old.len()); for (a,b) in ours.iter().zip(old) { assert_eq!(format!("{a:?}"),format!("{b:?}")); }
 }
 

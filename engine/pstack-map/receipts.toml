@@ -1,0 +1,76 @@
+[[entry]]
+id = "PL-086"
+module = "receipts"
+today = "partial"
+state = "mechanism"
+adds_change = true
+code = ["src/orch/attempts.rs::open", "src/orch/attempts.rs::settle", "src/orch/receipts.rs::compute", "src/orch/lifecycle/core/claims_impl.rs::begin_inner"]
+tests = [
+  { fn = "tests/attempt_receipts.rs::killed_attempt_settles_crashed_after_reconcile", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/attempt_receipts.rs::timeout_failed_and_interrupted_settle_once", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "src/orch/lifecycle/core/recovery_tests.rs::restart_reconciles_dead_periods_while_preserving_live_owners", first = "140a3904", platforms = ["windows", "linux"] },
+]
+
+[[entry]]
+id = "GD-05"
+module = "receipts"
+today = "partial"
+state = "mechanism"
+adds_change = true
+code = ["src/orch/attempts.rs::price_usage", "src/base/metering.rs::attempt_summary"]
+tests = [
+  { fn = "tests/attempt_receipts.rs::unpriced_model_reported_unknown_not_zero", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/attempt_receipts.rs::provider_totals_match_fixture_without_allocating_non_unit_attempts", first = "ccc84306", platforms = ["windows", "linux"] },
+  { fn = "tests/attempt_receipts.rs::unknown_provider_preserves_unrecognized_models_and_partial_totals", first = "ccc84306", platforms = ["windows", "linux"] },
+  { fn = "tests/attempt_receipts.rs::claude_cache_write_uses_reported_tariff_and_preserves_token_counts", first = "c8606995", platforms = ["windows", "linux"] },
+  { fn = "tests/attempt_receipts.rs::claude_cache_write_missing_keeps_other_tokens_and_marks_cost_unknown", first = "c8606995", platforms = ["windows", "linux"] },
+]
+deviation = { reason = "The owner forbids cutting work for budget; the receipt path meters usage without enforcing spend caps.", evidence = ["src/orch/attempts.rs", "tests/attempt_receipts.rs"], ruling = "R13" }
+
+[[entry]]
+id = "PL-041"
+module = "receipts"
+today = "partial"
+state = "mechanism"
+adds_change = true
+code = ["src/orch/attempts.rs::record_experiment"]
+tests = [
+  { fn = "tests/attempt_receipts.rs::hillclimb_attempt_records_delta", first = "beta1-red", platforms = ["windows", "linux"] },
+]
+
+[[entry]]
+id = "PL-096"
+module = "receipts"
+today = "absent"
+state = "mechanism"
+adds_change = true
+code = ["src/orch/attempts.rs::record_experiment"]
+tests = [
+  { fn = "tests/attempt_receipts.rs::perf_attempt_records_before_after", first = "beta1-red", platforms = ["windows", "linux"] },
+]
+
+[[entry]]
+id = "PR-14"
+module = "receipts"
+today = "partial"
+state = "mechanism"
+adds_change = true
+code = ["src/orch/attempts.rs::reconcile", "src/orch/lifecycle/core/reservation.rs::recover_period"]
+tests = [
+  { fn = "tests/attempt_receipts.rs::killed_attempt_reconciles_once_as_crashed", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/attempt_receipts.rs::open_row_with_corrupt_claim_pid_is_reconciled_by_its_own_owner", first = "r14-review2-red", platforms = ["windows", "linux"] },
+  { fn = "tests/attempt_receipts.rs::reconcile_distinguishes_reused_pids_from_live_and_transferred_owners", first = "ccc84306", platforms = ["windows", "linux"] },
+  { fn = "src/orch/lifecycle/core/recovery_tests.rs::restart_after_claim_before_open_dispatches_once_for_the_reserved_work", first = "18820fec", platforms = ["windows", "linux"] },
+  { fn = "src/orch/lifecycle/core/recovery_tests.rs::cached_worker_usage_is_charged_only_to_the_period_that_ran_it", first = "92c8c307", platforms = ["windows", "linux"] },
+]
+
+[[entry]]
+id = "PL-158"
+module = "receipts"
+today = "absent"
+state = "mechanism"
+adds_change = true
+code = ["src/orch/attempts.rs::record_experiment", "src/orch/attempts.rs::grounded"]
+tests = [
+  { fn = "tests/attempt_receipts.rs::hypothesis_without_grounded_mechanism_refused", first = "beta1-red", platforms = ["windows", "linux"] },
+]

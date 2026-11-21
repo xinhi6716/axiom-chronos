@@ -49,7 +49,7 @@ fn codex_cli() -> Check {
 }
 
 fn codex_parallel() -> Check {
-    let result = codex::slots::from_env().and_then(|cap| codex::slots::in_use(&codex::slots::home()).map(|used| format!("{used} / {cap} slots in use")));
+    let result = codex::slots::from_env().and_then(|cap| codex::slots::home().and_then(|home| codex::slots::in_use(&home)).map(|used| format!("{used} / {cap} slots in use")));
     let (ok, detail) = match result { Ok(s) => (true, s), Err(e) => (false, e.message) };
     Check { label: "codex parallel", ok, required: true, detail }
 }
@@ -131,7 +131,10 @@ fn sqlite() -> Check {
 }
 
 fn state() -> Check {
-    let home = base::axiom_home();
+    let home = match base::axiom_home() {
+        Ok(home) => home,
+        Err(e) => return Check { label: "state", ok: false, required: true, detail: e.message },
+    };
     let result = std::fs::create_dir_all(&home).and_then(|()| {
         let probe = home.join(format!(".write-probe-{}", base::unique()));
         let mut file = std::fs::OpenOptions::new()
@@ -156,13 +159,16 @@ fn state() -> Check {
 }
 
 fn graph_index() -> Check {
-    let result = std::env::current_dir().map_err(|e| e.to_string()).and_then(|cwd| crate::graph::code::health(&base::axiom_home(), &cwd).map_err(|e| e.message));
+    let result = base::axiom_home().and_then(|home| {
+        let cwd = std::env::current_dir().map_err(|e| base::Failure::new("io", e.to_string()))?;
+        crate::graph::code::health(&home, &cwd)
+    });
     let (ok, detail) = match result {
         Ok(h) => {
             let hint = if h.state == "missing" { "; run `axiom graph refresh`" } else { "" };
             (h.state == "ready", format!("{}: {}; parser {}; schema {:?}, FTS {}, integrity {}; index version {:?}; last sync {:?}; files {}; coverage {:?}; parse failures {}; unresolved {}; freshness {} ({} stale files){}", h.state, h.detail, h.parser, h.schema_version, h.fts_ok, h.integrity_ok, h.index_version, h.last_sync, h.files, h.coverage, h.parse_failures, h.unresolved, h.state, h.stale_files, hint))
         }
-        Err(e) => (false, e),
+        Err(e) => (false, e.message),
     };
     Check { label: "graph index", ok, required: false, detail }
 }

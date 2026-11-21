@@ -188,8 +188,14 @@ fn scan(root: &Path, files: &ScanFiles) -> Vec<Hit> {
         for (offset, span) in spans {
             for (id, pattern) in &patterns {
                 for found in pattern.find_iter(span) {
-                    if *id == "sk" && found.as_bytes() == b"sk-as-a-verb-phrase-pr-id"
-                        && span[..found.start()].ends_with(b"playbook:multi-phase-plan#ta") {
+                    let doc_anchor = [
+                        ("sk-as-a-verb-phrase-pr-id", "playbook:multi-phase-plan#ta"),
+                        ("sk-how-without-starting-the-work", "guide:10-recipes-and-pitfalls#a"),
+                    ];
+                    if *id == "sk" && doc_anchor.iter().any(|(text, prefix)| {
+                        found.as_bytes() == text.as_bytes()
+                            && span[..found.start()].ends_with(prefix.as_bytes())
+                    }) {
                         continue;
                     }
                     let location = if binary { offset + found.start() } else {
@@ -261,6 +267,7 @@ fn scan_negative_controls() {
         ("slack", ["xo", "xb-"].concat()),
         ("private-key", ["-----BE", "GIN RSA PRIVATE KEY-----"].concat()),
         ("bearer", format!("{}{}", "bear", format!("er {}", "a".repeat(20)))),
+        ("sk", ["sk-", "how-without-starting-the-work"].concat()),
     ];
     let cases: Vec<_> = cases.into_iter().flat_map(|(id, value)| {
         let upper = value.to_ascii_uppercase();
