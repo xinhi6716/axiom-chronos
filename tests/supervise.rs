@@ -503,16 +503,18 @@ from pathlib import Path
 
 rejected = Path(__file__).with_suffix('.rejected')
 method, response = json.loads(Path(__file__).with_suffix('.json').read_text(encoding='utf-8'))
+repeat = response.pop('repeat', 1) if response is not None else 1
 class Requests:
     def reconfigure(self, **args):
         sys.__stdin__.reconfigure(**args)
     def __iter__(self):
         for line in sys.__stdin__:
             row = json.loads(line)
-            if row.get('method') == method and not rejected.exists() and (
+            seen = int(rejected.read_text(encoding='ascii')) if rejected.exists() else 0
+            if row.get('method') == method and seen < repeat and (
                 method != 'turn/start' or not row['params']['input'][0]['text'].startswith('TESTS-FIRST')
             ):
-                rejected.touch()
+                rejected.write_text(str(seen + 1), encoding='ascii')
                 if response is None:
                     raise SystemExit(1)
                 if 'completed_error' in response:
@@ -766,16 +768,23 @@ fn deterministic_worker_failure_is_not_retried_as_verify_failure() {
 fn reported_transport_failure_retries_with_a_new_lease() {
     let f = PoolFixture::new(1, 1, "reported_transport");
     f.respond_to_first_implementation_rpc(json!({
+        "repeat": 2,
         "completed_error":{"message":"fixture disconnected transport","codexErrorInfo":"transport"}
     }));
-    let (last, result) = f.run_until(|s| s["steps"]["u0"]["stage"] == "done");
+    let run_rows = || axiom::orch::evidence(&f.store, "u0").unwrap().iter()
+        .filter(|row| row.kind == "run").count();
+    let (last, result) = f.run_until(|s| {
+        let stage = &s["steps"]["u0"]["stage"];
+        stage == "done" || (stage == "failed" && run_rows() >= 2)
+    });
     result.unwrap();
-    assert_eq!(last["steps"]["u0"]["stage"], "done", "a known transport failure must retry: {last}");
-    assert_eq!(last["steps"]["u0"]["lease"]["fence"], 2);
+    assert_eq!(last["steps"]["u0"]["stage"], "done", "known transport failures must not exhaust the VERIFY fix rounds: {last}");
+    assert_eq!(last["steps"]["u0"]["lease"]["fence"], 3);
     assert!(pending_adjudications(&f).is_empty());
     let calls = f.calls.lock().unwrap();
-    assert_eq!(calls.failed_messages, [json!("fixture disconnected transport")],
+    assert_eq!(calls.failed_messages, [json!("fixture disconnected transport"), json!("fixture disconnected transport")],
         "settlement must retain the transport cause when VERIFY was never run");
+    assert_eq!(run_rows(), 1);
 }
 
 fn pending_adjudications(f: &PoolFixture) -> Vec<axiom::orch::events::Event> {
