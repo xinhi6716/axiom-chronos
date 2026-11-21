@@ -193,13 +193,22 @@ fn review_round_3_hook_reports_the_missing_platform() {
     let temp = tempfile::tempdir().unwrap();
     let fixture = Fixture::new(temp.path());
     fixture.legacy_pass();
-    let [windows, _] = fixture.passes();
-    fixture.full(&[windows]);
+    let [_, linux] = fixture.passes();
+    fixture.full(&[linux]);
     let stop = fixture.stop_reason();
     assert!(
-        stop.contains("Completion blocker:") && stop.contains("linux"),
-        "the production stop hook must name the missing Linux pass: {stop}"
+        stop.contains("Completion blocker:") && stop.contains("windows"),
+        "the production stop hook must name the missing Windows pass: {stop}"
     );
+}
+
+#[test]
+fn am122_goal_and_hook_complete_with_only_windows_evidence() {
+    let temp = tempfile::tempdir().unwrap();
+    let f = Fixture::new(temp.path());
+    let [windows, _] = f.passes();
+    f.full(&[windows]);
+    f.completed();
 }
 
 #[test]

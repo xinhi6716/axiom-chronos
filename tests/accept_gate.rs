@@ -216,7 +216,7 @@ fn review_round_ci_requires_independent_full_run_provenance() {
 }
 
 #[test]
-fn integration_gate_refuses_windows_only_and_red_linux() {
+fn am122_integration_requires_windows_evidence_on_the_candidate() {
     let work = tempfile::tempdir().unwrap();
     let store = tempfile::tempdir().unwrap();
     let tree = repo(work.path());
@@ -224,17 +224,27 @@ fn integration_gate_refuses_windows_only_and_red_linux() {
     let windows = full_row(&tree, "windows", 0);
     record_full_rows(store.path(), std::slice::from_ref(&windows));
     let windows_only = validation::integration_gate(store.path(), work.path(), &tree);
-    let mut rows = vec![windows, full_row(&tree, "linux", 0)];
-    record_full_rows(store.path(), &rows);
-    let both = validation::integration_gate(store.path(), work.path(), &tree);
-    rows.push(full_row(&tree, "linux", 1));
-    record_full_rows(store.path(), &rows);
+    record_full_rows(store.path(), &[windows, full_row(&tree, "linux", 1)]);
+    validation::record_ci_observation(store.path(), &tree, "linux", "linux-red", 1, "cargo test", "fixture toolchain", true).unwrap();
     let linux_red = validation::integration_gate(store.path(), work.path(), &tree);
-    assert_eq!(
-        (windows_only.is_err(), both.is_ok(), linux_red.is_err()),
-        (true, true, true),
-        "integration needs the latest result green on both platforms"
+    assert!(
+        windows_only.is_ok() && linux_red.is_ok(),
+        "current Windows pass must authorize merge despite absent or red Linux evidence: {windows_only:?}, {linux_red:?}"
     );
+    for windows in [
+        vec![full_row(&tree, "windows", 0), full_row(&tree, "windows", 1)],
+        vec![],
+        vec![full_row("tree:other", "windows", 0)],
+    ] {
+        let mut rows = vec![full_row(&tree, "linux", 0)];
+        rows.extend(windows);
+        record_full_rows(store.path(), &rows);
+        assert!(
+            validation::integration_gate(store.path(), work.path(), &tree)
+                .is_err_and(|e| e.message.contains("passing windows full test")),
+            "red, missing or wrong-tree Windows evidence must refuse merge: {rows:?}"
+        );
+    }
 }
 
 #[test]
@@ -1706,6 +1716,15 @@ fn review_round_fulltest_setup_failure_revokes_an_earlier_pass() {
 
 #[test]
 fn review_round_fulltest_retries_infra_once_on_the_same_tree() {
+    assert_fulltest_infra_retry("internal compiler error", "real");
+}
+
+#[test]
+fn am122_fulltest_keeps_different_infra_failures() {
+    assert_fulltest_infra_retry("No space left on device", "infra");
+}
+
+fn assert_fulltest_infra_retry(second_output: &str, second_class: &str) {
     let work = tempfile::tempdir().unwrap();
     let store = tempfile::tempdir().unwrap();
     fulltest_fixture(work.path(), store.path());
@@ -1717,10 +1736,11 @@ fn review_round_fulltest_retries_infra_once_on_the_same_tree() {
         Some("linux"),
         &|_, command, _| {
             if command == "cargo build --locked --offline" {
-                attempts.set(attempts.get() + 1);
+                let attempt = attempts.get();
+                attempts.set(attempt + 1);
                 return Ok(axiom::base::proc::ShellRun {
                     exit_code: 1,
-                    output: "internal compiler error".into(),
+                    output: if attempt == 0 { "internal compiler error" } else { second_output }.into(),
                     timed_out: false,
                 });
             }
@@ -1736,8 +1756,9 @@ fn review_round_fulltest_retries_infra_once_on_the_same_tree() {
         result.is_err() && attempts.get() == 2 && rows.len() == 2
             && rows.iter().all(|row| row["tree"] == tree && row["platform"] == "linux")
             && rows[0]["class"] == "infra"
-            && rows[1]["class"] == "real" && rows[1]["status"] == "fail",
-        "FULL TEST must record one same-tree retry and classify the repeated failure as real: {rows:?}"
+            && rows[1]["class"] == second_class
+            && rows[1]["status"] == if second_class == "real" { "fail" } else { "infra" },
+        "FULL TEST must record one same-tree retry and preserve distinct infra causes: {rows:?}"
     );
 
     let git = |args: &[&str]| {
@@ -1983,7 +2004,7 @@ fn wait_for_accept_marker(path: &Path) {
     }
 }
 
-fn assert_candidate_change_during_publication_is_refused(with_review: bool) {
+fn assert_candidate_change_during_publication_is_refused(with_review: bool, edit_filter: bool) {
     let root = tempfile::tempdir().unwrap();
     let work = root.path().join("repo");
     fs::create_dir(&work).unwrap();
@@ -2018,6 +2039,8 @@ fn assert_candidate_change_during_publication_is_refused(with_review: bool) {
         "from pathlib import Path\nimport sys\ncontent = sys.stdin.buffer.read()\nif Path('release').exists():\n    Path('snapshotted').touch()\nsys.stdout.buffer.write(content)\n",
     )
     .unwrap();
+    let initial_tree = orch::snapshot(&work, &["candidate.txt".into()]);
+    assert!(!initial_tree.is_empty());
     fs::write(
         work.join("accept.py"),
         "from pathlib import Path\nimport time\nPath('running').touch()\nend = time.monotonic() + 15\nwhile not Path('release').exists():\n    assert time.monotonic() < end\n    time.sleep(.015)\n",
@@ -2034,9 +2057,20 @@ fn assert_candidate_change_during_publication_is_refused(with_review: bool) {
         let lock = orch::lock_store(&store).unwrap();
         fs::write(work.join("release"), "").unwrap();
         wait_for_accept_marker(&work.join("snapshotted"));
-        fs::write(work.join("candidate.txt"), "edited during publication wait").unwrap();
+        if edit_filter {
+            fs::write(
+                work.join("filter.py"),
+                "import sys\nsys.stdout.buffer.write(sys.stdin.buffer.read() + b'new tree')\n",
+            )
+            .unwrap();
+        } else {
+            fs::write(work.join("candidate.txt"), "edited during publication wait").unwrap();
+        }
         drop(lock);
         let result = publisher.join().unwrap();
+        if edit_filter {
+            assert_ne!(orch::snapshot(&work, &["candidate.txt".into()]), initial_tree);
+        }
         assert!(
             result.as_ref().is_err_and(|error| error.kind == "validation_key_stale")
                 && !store.join("reports/m.accept.txt").exists()
@@ -2049,11 +2083,57 @@ fn assert_candidate_change_during_publication_is_refused(with_review: bool) {
 
 #[test]
 fn review_round_accept_checks_the_tree_after_waiting_for_publication() {
-    assert_candidate_change_during_publication_is_refused(false);
-    assert_candidate_change_during_publication_is_refused(true);
+    assert_candidate_change_during_publication_is_refused(false, false);
+    assert_candidate_change_during_publication_is_refused(true, false);
 }
 
-fn cli_accept_failure(stale: bool) -> (String, i32, Vec<Value>, Option<String>) {
+#[test]
+fn am122_accept_refuses_changed_clean_filter_outside_paths() {
+    assert_candidate_change_during_publication_is_refused(false, true);
+}
+
+#[test]
+fn am122_accept_refuses_verify_during_its_command() {
+    let root = tempfile::tempdir().unwrap();
+    let work = root.path().join("repo");
+    fs::create_dir(&work).unwrap();
+    let tree = repo(&work);
+    let store = report_store(root.path());
+    unit_with_run(&store, "candidate.txt", "echo verified", &tree);
+    let python = common::python().replace('\\', "/");
+    fs::write(
+        work.join("accept.py"),
+        "from pathlib import Path\nimport time\nPath('running').touch()\nend = time.monotonic() + 15\nwhile not Path('release').exists():\n    assert time.monotonic() < end\n    time.sleep(.015)\n",
+    )
+    .unwrap();
+    fs::write(
+        store.join("modules.md"),
+        format!("## m\nPURPOSE p\nPATHS candidate.txt\nDEPENDS none\nCONTRACT c\nACCEPT t `\x22{python}\x22 accept.py`\n"),
+    )
+    .unwrap();
+    let output = store.join("reports/m.accept.txt");
+    assert!(!output.exists());
+    std::thread::scope(|scope| {
+        let publisher = scope.spawn(|| orch::record_accept(&store, "m", &work));
+        wait_for_accept_marker(&work.join("running"));
+        let verify = orch::record_verify(&store, "u", &work).unwrap();
+        assert_eq!(verify.exit_code, 0, "fixture must publish VERIFY");
+        let rows = orch::evidence(&store, "u").unwrap();
+        assert!(rows.iter().any(|row| row.kind == "verify"));
+        let units = fs::read(store.join("units.tsv")).unwrap();
+        fs::write(work.join("release"), "").unwrap();
+        let result = publisher.join().unwrap();
+        assert!(
+            result.as_ref().is_err_and(|error| error.kind == "conflict")
+                && !output.exists()
+                && orch::evidence(&store, "u").unwrap() == rows
+                && fs::read(store.join("units.tsv")).unwrap() == units,
+            "a VERIFY during ACCEPT must preserve the new history and unit state without publishing ACCEPT"
+        );
+    });
+}
+
+fn cli_accept_failure(stale: bool, change_cause: bool) -> (String, i32, Vec<Value>, Option<String>) {
     let root = tempfile::tempdir().unwrap();
     let work = root.path().join("repo");
     fs::create_dir(&work).unwrap();
@@ -2063,7 +2143,7 @@ fn cli_accept_failure(stale: bool) -> (String, i32, Vec<Value>, Option<String>) 
     let python = common::python().replace('\\', "/");
     fs::write(
         work.join("accept.py"),
-        "from pathlib import Path\nimport sys\nif Path('stale').exists():\n    print('  --> other/file.rs:8:1')\nelse:\n    print('internal compiler error')\nsys.exit(1)\n",
+        "from pathlib import Path\nimport sys\nif Path('stale').exists():\n    print('  --> other/file.rs:8:1')\nelif Path('second-cause').exists():\n    print('No space left on device')\nelse:\n    print('internal compiler error')\n    if Path('change-cause').exists():\n        Path('second-cause').touch()\nsys.exit(1)\n",
     )
     .unwrap();
     fs::write(
@@ -2073,6 +2153,9 @@ fn cli_accept_failure(stale: bool) -> (String, i32, Vec<Value>, Option<String>) 
     .unwrap();
     if stale {
         fs::write(work.join("stale"), "").unwrap();
+    }
+    if change_cause {
+        fs::write(work.join("change-cause"), "").unwrap();
     }
     let result = orch::run(
         &store,
@@ -2091,7 +2174,7 @@ fn cli_accept_failure(stale: bool) -> (String, i32, Vec<Value>, Option<String>) 
 
 #[test]
 fn review_round_cli_accept_records_infra_retry() {
-    let (output, exit, rows, _) = cli_accept_failure(false);
+    let (output, exit, rows, _) = cli_accept_failure(false, false);
     assert!(
         exit != 0 && rows.len() == 2
             && rows[0]["key"] == rows[1]["key"]
@@ -2101,8 +2184,20 @@ fn review_round_cli_accept_records_infra_retry() {
 }
 
 #[test]
+fn am122_cli_accept_keeps_different_infra_failures() {
+    let (output, exit, rows, _) = cli_accept_failure(false, true);
+    assert!(
+        exit != 0 && rows.len() == 2
+            && rows[0]["key"] == rows[1]["key"]
+            && rows.iter().all(|row| row["result"] == "infra" && row["class"] == "infra")
+            && rows[0]["log_sha256"] != rows[1]["log_sha256"],
+        "CLI ACCEPT must retain both distinct infra failures after exactly one retry: {rows:?}, {output}"
+    );
+}
+
+#[test]
 fn review_round_cli_accept_reports_stale_base() {
-    let (output, exit, _, class) = cli_accept_failure(true);
+    let (output, exit, _, class) = cli_accept_failure(true, false);
     assert!(
         exit != 0 && output.contains("rebase before fixing") && class.as_deref() == Some("stale_base"),
         "CLI ACCEPT outside module PATHS must request a rebase: {output}",
