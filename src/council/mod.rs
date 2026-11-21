@@ -105,10 +105,10 @@ pub struct Member {
     pub usage_unknown: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
-    #[serde(default, skip_serializing_if = "is_zero")]
-    pub unpriced_tokens: u64,
+    #[serde(default = "known_zero")]
+    pub unpriced_tokens: Option<u64>,
 }
-fn is_zero(n: &u64) -> bool { *n == 0 }
+fn known_zero() -> Option<u64> { Some(0) }
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Position {
     pub member: String,
@@ -183,8 +183,8 @@ pub struct Cost {
     #[serde(default, deserialize_with = "read_cost_usd")]
     pub usd: f64,
     pub cap_usd: f64,
-    #[serde(default)]
-    pub unpriced_tokens: u64,
+    #[serde(default = "known_zero")]
+    pub unpriced_tokens: Option<u64>,
     #[serde(default)]
     pub usage_unknown: bool,
     pub cut: Vec<String>,
@@ -194,9 +194,10 @@ fn read_cost_usd<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f64, D::Error
 }
 impl Serialize for Cost {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        json!({"usd":(!self.usage_unknown && self.unpriced_tokens == 0).then_some(self.usd),
+        let priced = !self.usage_unknown && self.unpriced_tokens == Some(0) && self.usd.is_finite();
+        json!({"usd":priced.then_some(self.usd),
             "usage_unknown":self.usage_unknown,
-            "price":if self.usage_unknown || self.unpriced_tokens > 0 { "unknown" } else { "known" },
+            "price":if priced { "known" } else { "unknown" },
             "cap_usd":self.cap_usd, "unpriced_tokens":self.unpriced_tokens,
             "cut":self.cut}).serialize(s)
     }
@@ -395,13 +396,12 @@ pub(crate) fn ask_gemini_reading(
     stop: &AtomicBool,
 ) -> CrossReply {
     let model = setup.gemini_model();
-    let (mut scope, data_home) = match member_paths(cwd) {
+    let (scope, data_home) = match member_paths(cwd) {
         Ok(paths) => paths,
         Err(error) => return member_setup_error(model, error),
     };
-    scope.files.extend(readable.iter().filter(|path| path.is_file()).cloned());
     let ask = Ask {
-        prompt: prompt.to_owned(), cwd, readable: &[], schema, timeout, stop,
+        prompt: prompt.to_owned(), cwd, readable, schema, timeout, stop,
         raw_path: None, scope: &scope, data_home: &data_home,
     };
     let answer = member::gemini::ask(setup, ask, schema_path, "");
@@ -557,7 +557,7 @@ struct Seat {
     tokens: u64,
     usd: Option<f64>,
     detail: Option<String>,
-    unpriced_tokens: u64,
+    unpriced_tokens: Option<u64>,
     usage_unknown: bool,
 }
 impl Seat {
@@ -575,7 +575,7 @@ impl Seat {
             tokens: 0,
             usd: Some(0.0),
             detail: None,
-            unpriced_tokens: 0,
+            unpriced_tokens: Some(0),
             usage_unknown: false,
         }
     }

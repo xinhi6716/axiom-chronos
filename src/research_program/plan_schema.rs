@@ -44,13 +44,31 @@ fn evidence_citation(text: &str) -> bool {
         || text.strip_prefix("memory:").is_some_and(valid_segment)
 }
 
-fn in_tree_file(root: &Path, relative: &Path) -> Option<std::path::PathBuf> {
+pub(super) fn in_tree_file(root: &Path, relative: &Path) -> Option<std::path::PathBuf> {
     if relative.components().any(|p| !matches!(p, Component::Normal(_))) {
         return None;
     }
     let root = root.canonicalize().ok()?;
     let path = root.join(relative).canonicalize().ok()?;
     (path.starts_with(root) && path.is_file()).then_some(path)
+}
+
+pub(super) fn synthesis_pack(
+    store: &Path, vendored_root: &Path, sources: &[String], session: &str, prompt: &str,
+) -> Res<String> {
+    let mut paths = Vec::new();
+    for source in sources {
+        let Ok(relative) = Path::new(source).strip_prefix("third_party/pstack/skills") else { continue; };
+        let Some(id) = relative.parent().and_then(Path::to_str).and_then(|p| p.strip_prefix("principle-")) else { continue; };
+        if relative.file_name().is_some_and(|name| name == "SKILL.md") && valid_segment(id) {
+            let leaf = Path::new("skills").join(relative);
+            let path = in_tree_file(vendored_root, &leaf)
+                .ok_or_else(|| invalid(format!("principles: declared leaf unavailable: {source}")))?;
+            paths.push(path);
+        }
+    }
+    crate::council::packet::build_member_pack(store, session, prompt, &paths, Some(vendored_root))
+        .map(|pack| pack.prompt)
 }
 
 fn packet_manifest(context: &PacketContext<'_>) -> Res<PacketManifest> {

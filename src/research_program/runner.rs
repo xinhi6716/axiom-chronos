@@ -302,14 +302,20 @@ fn validate_rulings(a: &Adjudication, f: &[Finding], plan: &Value) -> Res<()> {
         return Err(Failure::new("malformed", "missing ruling for finding"));
     }
     if plan.get("schema_version").is_some() {
-        for finding in f.iter().filter(|f| f.check.as_deref() == Some("complexity")) {
-            let upheld = a.rulings.iter().any(|r| r.finding == finding.id
-                && r.decision == super::adjudication::RulingDecision::Upheld);
+        use super::adjudication::RulingDecision;
+        for ruling in &a.rulings {
+            let decision = match ruling.decision {
+                RulingDecision::Upheld => "upheld",
+                RulingDecision::Narrowed => "narrowed",
+                RulingDecision::Overruled => continue,
+            };
+            let Some(finding) = f.iter().find(|f| f.id == ruling.finding
+                && f.check.as_deref() == Some("complexity")) else { continue; };
             let in_plan = plan["changes"].as_array().into_iter().flatten()
                 .any(|change| change["id"].as_str() == Some(&finding.item));
-            if upheld && in_plan && !a.dropped_changes.contains(&finding.item) {
+            if in_plan && !a.dropped_changes.contains(&finding.item) {
                 return Err(Failure::new("malformed", format!(
-                    "upheld complexity finding {} leaves {} unchanged", finding.id, finding.item)));
+                    "{decision} complexity finding {} leaves {} unchanged", finding.id, finding.item)));
             }
         }
     }
@@ -347,8 +353,14 @@ fn remove_published(store: &Path) -> Res<()> {
     }
     Ok(())
 }
-fn publish(store: &Path, project: &Path, plan: &Value, red: &Value, adjudication: &Adjudication) -> Res<()> {
-    super::plan_schema::validate_audit(plan, project, None)?;
+fn publish(cfg: &ProgramConfig, synthesis: &Value, red: &Value, adjudication: &Adjudication) -> Res<()> {
+    let plan = &synthesis["plan"];
+    let vendored_root = cfg.cwd.join("third_party/pstack");
+    let packet = synthesis["packet_session"].as_str().map(|session| super::plan_schema::PacketContext {
+        store: &cfg.store, session, vendored_root: &vendored_root,
+    });
+    super::plan_schema::validate_audit(plan, &cfg.cwd, packet)?;
+    let store = &cfg.store;
     let dir = store.join("astra");
     fs::create_dir_all(&dir).map_err(io)?;
     let mut ruling = String::new();
@@ -615,16 +627,32 @@ pub fn run(
                     let scratch = dir.join("scratch").join(stage.as_str());
                     let mut call_dir = scratch.clone();
                     let mut prompt = context.clone();
+                    let vendored_root = cfg.cwd.join("third_party/pstack");
                     let (value, reported) = loop {
                         if stop.load(Ordering::Relaxed) { return Err(Failure::new("interrupted", "research interrupted")); }
-                        let reply = call_member(member, stage.as_str(), prompt, shape.clone(), &call_dir, &budget, &failure, stop)?;
-                        if stage != Stage::Synthesis { break reply; }
-                        let plan = &reply.0["plan"];
-                        super::plan_schema::validate_audit(plan, &cfg.cwd, None)?;
+                        let session = if stage == Stage::Synthesis {
+                            let session = format!("research-{}", base::unique());
+                            prompt = super::plan_schema::synthesis_pack(
+                                &cfg.store, &vendored_root, &cfg.sources, &session, &prompt,
+                            )?;
+                            Some(session)
+                        } else {
+                            None
+                        };
+                        let (mut value, detail) = call_member(member, stage.as_str(), prompt, shape.clone(), &call_dir, &budget, &failure, stop)?;
+                        let Some(session) = session else { break (value, detail); };
+                        let plan = &value["plan"];
+                        let packet = super::plan_schema::PacketContext {
+                            store: &cfg.store, session: &session, vendored_root: &vendored_root,
+                        };
+                        super::plan_schema::validate_audit(plan, &cfg.cwd, Some(packet))?;
                         let named = location_history::locations(plan["changes"].as_array().into_iter().flatten()
                             .map(|change| &change["location"]));
                         let new: BTreeSet<_> = named.difference(&seen).cloned().collect();
-                        if new.is_empty() { break reply; }
+                        if new.is_empty() {
+                            value["packet_session"] = json!(session);
+                            break (value, detail);
+                        }
                         let evidence = location_history::for_locations(&cfg.cwd, &new)?;
                         seen.extend(new);
                         context.push_str(&format!("\nAdditional source history (evidence): {evidence}\n"));
@@ -695,10 +723,11 @@ pub fn run(
                 .map_err(|e| Failure::new("malformed", e.to_string()))?;
         validate_rulings(&a, &findings(&red, &pre), &synth["plan"])?;
         let completed = (|| {
-            publish(&cfg.store, &cfg.cwd, &synth["plan"], &red, &a)?;
+            publish(cfg, &synth, &red, &a)?;
             budget.lock().unwrap().refresh()?;
-            history::append(
+            history::append_once(
                 &cfg.home,
+                &cfg.store,
                 &budget.lock().unwrap().summary(PROGRAM_TYPE, &models, true),
             )?;
             state.complete = true;

@@ -8,7 +8,7 @@ use axiom::{
     research_program::history::{self, ProviderSpend, RunSummary},
     seams::sha256_hex,
 };
-use std::{collections::BTreeMap, fs};
+use std::{collections::BTreeMap, fs, path::Path};
 use tempfile::tempdir;
 
 fn models(names: &[&str]) -> Vec<String> {

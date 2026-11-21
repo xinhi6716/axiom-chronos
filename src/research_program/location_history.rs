@@ -105,20 +105,38 @@ pub(super) fn locations<'a>(values: impl Iterator<Item = &'a Value>) -> BTreeSet
 }
 
 pub(super) fn for_locations(project: &Path, sources: &BTreeSet<String>) -> Res<Value> {
-    let checkout = project.join(".git").try_exists().map_err(unavailable)?;
-    let has_head = if checkout && !sources.is_empty() {
-        let head = git(project).args(["rev-parse", "--verify", "--quiet", "HEAD"]).output().map_err(unavailable)?;
-        match head.status.code() {
-            Some(0) => true,
-            Some(1) => false,
-            _ => return Err(unavailable(String::from_utf8_lossy(&head.stderr))),
+    if sources.is_empty() {
+        return Ok(json!({"locations":[],"pull_requests":[]}));
+    }
+    let mut checkout = None;
+    for ancestor in project.ancestors() {
+        match std::fs::symlink_metadata(ancestor.join(".git")) {
+            Ok(_) => {
+                let info = output(git(project).args(["rev-parse", "--show-toplevel", "--show-prefix"]))?;
+                let (root, prefix) = info.split_once('\n')
+                    .ok_or_else(|| unavailable("Git did not return a worktree root and prefix"))?;
+                let root = Path::new(root.trim_end_matches('\r')).to_path_buf();
+                let head = git(&root).args(["rev-parse", "--verify", "--quiet", "HEAD"])
+                    .output().map_err(unavailable)?;
+                match head.status.code() {
+                    Some(0) => checkout = Some((root, prefix.trim_end_matches(['\r', '\n']).to_owned())),
+                    Some(1) if head.stderr.is_empty() => {}
+                    _ => return Err(unavailable(String::from_utf8_lossy(&head.stderr))),
+                }
+                break;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(unavailable(error)),
         }
-    } else { false };
+    }
     let mut locations = Vec::new();
     let mut commits = String::new();
     for source in sources {
         let Some((path, range)) = location(source) else { continue; };
-        let records = if has_head { history(project, path, range)? } else { String::new() };
+        let records = match &checkout {
+            Some((root, prefix)) => history(root, &format!("{prefix}{path}"), range)?,
+            None => String::new(),
+        };
         commits.push_str(&records);
         commits.push('\n');
         locations.push(json!({"source":source, "history":if records.is_empty() { "no record" } else { &records }}));

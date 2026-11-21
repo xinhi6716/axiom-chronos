@@ -258,6 +258,10 @@ impl Meter {
                 }
                 let mut totals_known = revise_field(&mut record, "unpriced_calls", old_unknown, new_unknown);
                 totals_known &= revise_field(&mut record, "unpriced_tokens", old.unpriced, new.unpriced);
+                if new.usage_unknown {
+                    record["unpriced_tokens"] = Value::Null;
+                    totals_known = false;
+                }
                 record["priced_usd"] = json!(usd);
                 for (field, before, after) in [
                     ("tokens", old.tokens, new.tokens),
@@ -287,7 +291,7 @@ impl Meter {
                     "cached_input_tokens":new.usage.cache_read,
                     "uncached_input_tokens":new.usage.input + new.usage.cache_write,
                     "output_tokens":new.usage.output, "usd":new.priced.then_some(new.usd),
-                    "unpriced_tokens":new.unpriced,
+                    "unpriced_tokens":(!new.usage_unknown).then_some(new.unpriced),
                 });
                 if new.usage_unknown {
                     for field in ["input_tokens", "cached_input_tokens", "uncached_input_tokens", "output_tokens"] {
@@ -351,9 +355,8 @@ impl Meter {
         self.runs + 1
     }
     pub(super) fn receipt_since(&self, run: u64) -> std::collections::BTreeMap<String, Value> {
-        let mut u = price::CallUsage::default();
+        let mut totals = Some((0_u64, 0_u64, 0_u64, 0_u64));
         let mut cost = 0.0;
-        let mut unknown = 0;
         let mut observed = false;
         let mut priced = true;
         let mut usage_unknown = false;
@@ -365,24 +368,22 @@ impl Meter {
             observed = true;
             priced &= c.priced;
             usage_unknown |= c.usage_unknown;
-            u.input += c.usage.input;
-            u.cache_read += c.usage.cache_read;
-            u.cache_write += c.usage.cache_write;
-            u.output += c.usage.output;
+            totals = totals.and_then(|(input, cached, output, unpriced)| Some((
+                input.checked_add(c.usage.checked_context()?)?,
+                cached.checked_add(c.usage.cache_read)?,
+                output.checked_add(c.usage.output)?,
+                unpriced.checked_add(c.unpriced)?,
+            )));
             cost += c.usd;
-            unknown += c.unpriced;
         }
-        let mut r = receipt(
-            &self.model,
-            u.context(),
-            u.cache_read,
-            u.output,
-            (observed && priced).then_some(cost),
-            unknown,
-        );
-        if usage_unknown || !observed {
+        usage_unknown |= totals.is_none() || !observed;
+        let (input, cached, output, unpriced) = totals.unwrap_or_default();
+        let mut r = receipt(&self.model, input, cached, output,
+            (!usage_unknown && priced && cost.is_finite()).then_some(cost),
+            unpriced);
+        if usage_unknown {
             r.insert("usage_unknown".into(), json!(true));
-            for key in ["input_tokens", "cached_input_tokens", "uncached_input_tokens", "output_tokens", "usd"] {
+            for key in ["input_tokens", "cached_input_tokens", "uncached_input_tokens", "output_tokens", "usd", "unpriced_tokens"] {
                 r.insert(key.into(), Value::Null);
             }
         }
@@ -409,8 +410,12 @@ pub(super) fn answer_receipt(
     answer: &Answer,
     model: &str,
 ) -> std::collections::BTreeMap<String, Value> {
-    let r = turn_usage(answer, model);
-    let mut r = serde_json::to_value(r).unwrap();
+    let usage = turn_usage(answer, model);
+    let unknown = usage.usage_unknown;
+    let mut r = serde_json::to_value(usage).unwrap();
+    if unknown {
+        r["unpriced_tokens"] = Value::Null;
+    }
     r.as_object_mut().unwrap().remove("detail");
     serde_json::from_value(r).unwrap()
 }

@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
     fs::{self, File, OpenOptions},
-    io::{BufRead, BufReader, Write},
+    io::{BufRead, BufReader, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
 };
 
@@ -91,9 +91,23 @@ fn io_failure(path: &Path, error: std::io::Error) -> Failure {
 }
 
 pub fn append(home: &Path, summary: &RunSummary) -> Res<()> {
+    append_record(home, summary, None)
+}
+
+pub(super) fn append_once(home: &Path, store: &Path, summary: &RunSummary) -> Res<()> {
+    let resolved = store.canonicalize().map_err(|e| io_failure(store, e))?;
+    let id = crate::seams::sha256_hex(resolved.as_os_str().as_encoded_bytes());
+    append_record(home, summary, Some(&id))
+}
+
+fn append_record(home: &Path, summary: &RunSummary, store_id: Option<&str>) -> Res<()> {
     let path = path(home);
     let dir = home.join("research");
-    let mut line = serde_json::to_vec(summary).map_err(|e| Failure::new("json", e.to_string()))?;
+    let mut record = serde_json::to_value(summary).map_err(|e| Failure::new("json", e.to_string()))?;
+    if let Some(id) = store_id {
+        record["store_id"] = id.into();
+    }
+    let mut line = serde_json::to_vec(&record).map_err(|e| Failure::new("json", e.to_string()))?;
     line.push(b'\n');
     fs::create_dir_all(&dir).map_err(|e| io_failure(&dir, e))?;
     let mut file = OpenOptions::new()
@@ -103,7 +117,34 @@ pub fn append(home: &Path, summary: &RunSummary) -> Res<()> {
         .open(&path)
         .map_err(|e| io_failure(&path, e))?;
     file.lock().map_err(|e| io_failure(&path, e))?;
-    let result = file.write_all(&line).map_err(|e| io_failure(&path, e));
+    let result = (|| -> std::io::Result<()> {
+        if let Some(id) = store_id {
+            file.rewind()?;
+            let mut reader = BufReader::new(&file);
+            let mut previous = Vec::new();
+            while reader.read_until(b'\n', &mut previous)? != 0 {
+                if serde_json::from_slice::<serde_json::Value>(&previous).is_ok_and(|row| {
+                    row["store_id"].as_str() == Some(id)
+                        && row["run_id"] == summary.run_id
+                        && row["program_type"] == summary.program_type
+                        && row["completed"] == summary.completed
+                }) {
+                    return file.sync_data();
+                }
+                previous.clear();
+            }
+        }
+        if file.metadata()?.len() > 0 {
+            file.seek(SeekFrom::End(-1))?;
+            let mut byte = [0];
+            file.read_exact(&mut byte)?;
+            if byte != [b'\n'] {
+                file.write_all(b"\n")?;
+            }
+        }
+        file.write_all(&line)?;
+        file.sync_data()
+    })().map_err(|e| io_failure(&path, e));
     let unlock = file.unlock().map_err(|e| io_failure(&path, e));
     result.and(unlock)
 }

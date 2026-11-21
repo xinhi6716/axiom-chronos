@@ -98,7 +98,7 @@ impl ResearchMember for ProgramMember<'_> {
                     self.setup,
                     &call.prompt,
                     self.cwd,
-                    &readable,
+                    call.readable.strip_prefix(&[self.cwd.to_path_buf()]).unwrap_or(&call.readable),
                     &call.schema,
                     &schema_path,
                     std::time::Duration::from_secs(call.timeout_s),

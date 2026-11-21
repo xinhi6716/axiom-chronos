@@ -5,7 +5,8 @@ use crate::{
 };
 use serde_json::{json, Value};
 use std::{
-    path::Path,
+    fs,
+    path::{Component, Path},
     sync::{atomic::{AtomicBool, Ordering}, OnceLock},
     time::Duration,
 };
@@ -58,8 +59,12 @@ pub(in crate::council) fn ask(setup: &Setup, mut request: Ask<'_>, schema_path: 
     let Some(transport) = API.get() else {
         return Answer::bad(Status::Missing, 0, "Gemini API transport is unavailable");
     };
+    let parts = match evidence_parts(&request) {
+        Ok(parts) => parts,
+        Err(error) => return Answer::bad(Status::Failed, 0, error.message),
+    };
     let payload = json!({
-        "contents": [{"role":"user", "parts":[{"text":request.prompt}]}],
+        "contents": [{"role":"user", "parts":parts}],
         "generationConfig": {
             "responseMimeType":"application/json",
             "responseJsonSchema":request.schema,
@@ -115,6 +120,51 @@ pub(in crate::council) fn ask(setup: &Setup, mut request: Ask<'_>, schema_path: 
     }
     answer.raw = Some(raw);
     answer
+}
+
+fn evidence_parts(request: &Ask<'_>) -> Res<Vec<Value>> {
+    let mut parts = vec![json!({"text":request.prompt})];
+    if request.readable.is_empty() {
+        return Ok(parts);
+    }
+    let unavailable = |path: &Path, reason: &dyn std::fmt::Display| {
+        Failure::new("provider_inputs", format!("Gemini evidence {}: {reason}", path.display()))
+    };
+    let root = request.cwd.canonicalize().map_err(|e| unavailable(request.cwd, &e))?;
+    let mut seen = std::collections::HashSet::new();
+    for input in request.readable {
+        let relative = input.strip_prefix(request.cwd)
+            .map_err(|_| unavailable(input, &"outside the project"))?;
+        let mut path = root.clone();
+        for component in relative.components() {
+            match component {
+                Component::CurDir => continue,
+                Component::Normal(name) => path.push(name),
+                _ => return Err(unavailable(relative, &"outside the project")),
+            }
+            let metadata = fs::symlink_metadata(&path).map_err(|e| unavailable(relative, &e))?;
+            if metadata.file_type().is_symlink() {
+                return Err(unavailable(relative, &"links are not declared files"));
+            }
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::MetadataExt;
+                use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+                if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                    return Err(unavailable(relative, &"reparse points are not declared files"));
+                }
+            }
+        }
+        let actual = path.canonicalize().map_err(|e| unavailable(relative, &e))?;
+        if !actual.starts_with(&root) || !actual.is_file() {
+            return Err(unavailable(relative, &"expected a regular file inside the project"));
+        }
+        if seen.insert(actual.clone()) {
+            let text = fs::read_to_string(actual).map_err(|e| unavailable(relative, &e))?;
+            parts.push(json!({"text":format!("Declared evidence {}:\n{text}", relative.display())}));
+        }
+    }
+    Ok(parts)
 }
 
 fn optional_count(usage: &Value, field: &str) -> Option<u64> {

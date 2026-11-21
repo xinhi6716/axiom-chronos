@@ -17,7 +17,10 @@ today = "partial"
 state = "planned"
 adds_change = true
 code = ["engine/research/audit.schema.json", "src/research_program/plan_schema.rs", "src/research_program/adjudication.rs", "src/research_program/runner.rs"]
-tests = [{ fn = "tests/plan_schema.rs::change_without_user_or_justification_refused", first = "beta1-red" }]
+tests = [
+  { fn = "tests/plan_schema.rs::change_without_user_or_justification_refused", first = "beta1-red" },
+  { fn = "tests/council_followup.rs::research_regressions::a_narrowed_complexity_ruling_cannot_publish_the_original_change", first = "d353968a" },
+]
 
 [[entry]]
 id = "SK-14"
@@ -92,7 +95,10 @@ code = ["src/research_program/plan_schema.rs", "src/research_program/location_hi
 # Additional fail-first checks in tests/plan_schema.rs cover line history,
 # broken Git and synthesis_revisits_locations_first_named_in_its_draft.
 # location_history::tests::attaches_each_named_pull_request_discussion_once covers PR references.
-tests = [{ fn = "tests/plan_schema.rs::change_evidence_must_cite_commit_pr_memory_or_no_record", first = "beta1-red" }]
+tests = [
+  { fn = "tests/plan_schema.rs::change_evidence_must_cite_commit_pr_memory_or_no_record", first = "beta1-red" },
+  { fn = "tests/council_followup.rs::research_regressions::new_draft_locations_reach_history_from_a_git_subdirectory", first = "d353968a" },
+]
 
 [[entry]]
 id = "GD-33"
