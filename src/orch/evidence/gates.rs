@@ -17,8 +17,8 @@ pub struct BabysitPlan {
 
 fn bridge_call_for_require(unit: &UnitId, target: &str) -> Res<BridgeCall> {
     let target = target.trim();
-    if target.is_empty() {
-        return Err(invalid("requirement target is empty"));
+    if !matches!(target, "chronos:reviewer" | "engine-astra:" | "chronos:pm-qa") {
+        return Err(invalid(format!("unknown review requirement {target:?}")));
     }
     Ok(BridgeCall {
         tool: "orch".into(),

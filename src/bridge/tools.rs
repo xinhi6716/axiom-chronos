@@ -15,6 +15,12 @@ use std::path::Path;
 mod reply_size;
 pub use reply_size::bound_reply;
 
+pub(crate) fn engine_review(b: &Bridge, store: &Path, unit: &str, repo: &Path) -> Res<Value> {
+    let codex = b.codex()?;
+    crate::review::roles::engine_review_with_home(codex.as_ref(), Some(b.home()?), store, unit, repo)?
+        .ok_or_else(|| Failure::new("invalid_argument", "the reviewer policy must require an Astra review"))
+}
+
 fn dual(
     b: &Bridge,
     store: &Path,
@@ -335,6 +341,19 @@ pub fn dispatch(b: &Bridge, n: &str, a: &Value) -> Res<Value> {
                 .map(Path::new)
                 .or(explicit_cwd)
                 .or(known_cwd.as_deref());
+            if args.first().is_some_and(|arg| arg == "review")
+                && args.windows(2).any(|pair| pair[0] == "--reviewer" && pair[1] == "engine-astra:")
+            {
+                let unit = args.get(1).filter(|arg| !arg.starts_with("--"))
+                    .ok_or_else(|| Failure::new("invalid_argument", "review requires a unit"))?;
+                let repo = explicit_cwd.or(cwd)
+                    .ok_or_else(|| Failure::new("invalid_argument", "review requires a repository"))?;
+                if args.iter().any(|arg| arg == "--verdict-file") {
+                    return Err(Failure::new("invalid_argument", "the Astra reviewer produces its own verdict"));
+                }
+                let verdict = engine_review(b, &path, unit, repo)?;
+                return Ok(json!({"status":"completed","exit_code":0,"store":path,"verdict":verdict}));
+            }
             if args.first().map(String::as_str) == Some("unit")
                 && args.get(1).map(String::as_str) == Some("add")
             {

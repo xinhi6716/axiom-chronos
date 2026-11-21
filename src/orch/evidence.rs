@@ -337,7 +337,7 @@ use carry::append_check_with_requirements;
 pub(crate) fn update_unit_state(store: &Path, unit: &str) -> Res<String> {
     with_lock(store, false, || update_unit_state_locked(store, unit))
 }
-fn update_unit_state_locked(store: &Path, unit: &str) -> Res<String> {
+pub(super) fn update_unit_state_locked(store: &Path, unit: &str) -> Res<String> {
     let previous = read_units(store)?
         .into_iter()
         .find(|u| u.id == unit)

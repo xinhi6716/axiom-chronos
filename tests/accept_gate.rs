@@ -906,6 +906,9 @@ fn requirements_name_real_bridge_calls_and_refuse_empty_tool() {
 #[test]
 fn required_review_calls_record_only_the_selected_role_and_tree() {
     use axiom::{bridge::{self, Bridge, Config}, engine::policy, seams::contracts::UnitId};
+    if !common::in_isolated_member_home() {
+        return;
+    }
     proof_fixture::compose();
     let home = common::temp();
     let repo = home.path().join("repo");

@@ -194,7 +194,7 @@ fn write(store: &Path, name: &str, text: &str) -> Res<()> {
     base::atomic_write(&store.join(name), text.as_bytes()).map_err(io)
 }
 
-fn adjudication_entries(store: &Path) -> Res<Vec<String>> {
+pub(super) fn adjudication_entries(store: &Path) -> Res<Vec<String>> {
     match std::fs::read_to_string(store.join("adjudication.pending")) {
         Ok(text) => Ok(text.lines().filter(|s| !s.trim().is_empty()).map(str::to_owned).collect()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
@@ -215,42 +215,46 @@ pub(crate) fn add_adjudication_locked(store: &Path, reason: &str, target: &str) 
 
 pub(crate) fn clear_adjudication(store: &Path, target: &str, module: bool) -> Res<()> {
     with_lock(store, false, || {
-        let mut entries = adjudication_entries(store)?;
-        if entries.is_empty() { return Ok(()); }
-        let units = read_units(store)?;
-        let track = units.iter().find(|u| u.id == target).map(|u| u.track.as_str());
-        let mut module_resolved = !module && track.is_some();
-        if module_resolved {
-            for unit in units.iter().filter(|u| Some(u.track.as_str()) == track && u.id != target && !u.state.starts_with(SUPERSEDED)) {
-                if entries.contains(&format!("fix_rounds {}", unit.id)) {
+        clear_adjudication_locked(store, target, module)
+    })
+}
+
+pub(super) fn clear_adjudication_locked(store: &Path, target: &str, module: bool) -> Res<()> {
+    let mut entries = adjudication_entries(store)?;
+    if entries.is_empty() { return Ok(()); }
+    let units = read_units(store)?;
+    let track = units.iter().find(|u| u.id == target).map(|u| u.track.as_str());
+    let mut module_resolved = !module && track.is_some();
+    if module_resolved {
+        for unit in units.iter().filter(|u| Some(u.track.as_str()) == track && u.id != target && !u.state.starts_with(SUPERSEDED)) {
+            if entries.contains(&format!("fix_rounds {}", unit.id)) {
+                module_resolved = false;
+                break;
+            }
+            if let Some(verdict) = super::read_verdict(store, &unit.id)? {
+                let waived = super::waivers(&super::evidence(store, &unit.id)?)
+                    .into_iter().map(|w| w.number).collect();
+                if !super::passes(&verdict, &waived) {
                     module_resolved = false;
                     break;
                 }
-                if let Some(verdict) = super::read_verdict(store, &unit.id)? {
-                    let waived = super::waivers(&super::evidence(store, &unit.id)?)
-                        .into_iter().map(|w| w.number).collect();
-                    if !super::passes(&verdict, &waived) {
-                        module_resolved = false;
-                        break;
-                    }
-                }
             }
         }
-        let before = entries.len();
-        entries.retain(|entry| match entry.split_once(' ') {
-            Some(("fix_rounds", unit)) => {
-                if module { !units.iter().any(|u| u.id == unit && u.track == target) }
-                else { unit != target }
-            }
-            Some(("stuck", id)) => if module { id != target } else { !(module_resolved && Some(id) == track) },
-            _ => true,
-        });
-        if entries.len() != before {
-            let text = if entries.is_empty() { String::new() } else { entries.join("\n") + "\n" };
-            write(store, "adjudication.pending", &text)?;
+    }
+    let before = entries.len();
+    entries.retain(|entry| match entry.split_once(' ') {
+        Some(("fix_rounds", unit)) => {
+            if module { !units.iter().any(|u| u.id == unit && u.track == target) }
+            else { unit != target }
         }
-        Ok(())
-    })
+        Some(("stuck", id)) => if module { id != target } else { !(module_resolved && Some(id) == track) },
+        _ => true,
+    });
+    if entries.len() != before {
+        let text = if entries.is_empty() { String::new() } else { entries.join("\n") + "\n" };
+        write(store, "adjudication.pending", &text)?;
+    }
+    Ok(())
 }
 
 pub fn read_units(store: &Path) -> Res<Vec<Unit>> {

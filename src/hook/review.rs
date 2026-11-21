@@ -92,26 +92,13 @@ fn failure_text(unit: Option<&str>, error: &str) -> String {
 }
 
 fn record(store: &Path, unit: &str, repo: &Path, reviewer: &str) -> Result<String, String> {
-    if reviewer == "chronos:pm-qa" {
-        let path = orch::review_verdict_path(store, unit, reviewer);
-        let text = std::fs::read_to_string(&path).map_err(|e| failure_text(Some(unit), &e.to_string()))?;
-        let verdict = orch::parse_verdict(&text).map_err(|e| failure_text(Some(unit), &e.message))?;
-        let tree = orch::evidence(store, unit).map_err(|e| failure_text(Some(unit), &e.message))?.into_iter().rev().find(|r| r.kind == "verify").map(|r| r.commit).unwrap_or_default();
-        let pack = std::fs::read_to_string(orch::pack_path(store, unit)).unwrap_or_default();
-        if verdict.unit != unit || tree.is_empty() || verdict.tree != tree || !pack.contains(&tree) {
-            return Err(failure_text(Some(unit), "verdict or review pack does not match the current unit and tree"));
-        }
-        let pass = orch::passes(&verdict, &std::collections::BTreeSet::new());
-        let states = orch::record_review(store, &[unit.into()], reviewer, pass, repo).map_err(|e| failure_text(Some(unit), &e.message))?;
-        return outcome_text(store, unit, states.first().map(|(_, s)| s.clone()).unwrap_or_default(), reviewer);
-    }
     let args: Vec<String> = [
         "review",
         unit,
         "--repo",
         &repo.to_string_lossy(),
         "--reviewer",
-        REVIEWER,
+        reviewer,
     ]
     .iter()
     .map(|s| s.to_string())

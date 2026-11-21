@@ -217,6 +217,16 @@ impl StoreSource for OrchReviewStoreSource {
 }
 
 pub(crate) fn orch_upper(store: &Path, args: &[String]) -> Option<Res<serde_json::Value>> {
+    if let [command, unit, repo] = args {
+        if command == "engine-review" {
+            let result = (|| {
+                let (home, _) = orch::store::storage_context(store)?;
+                let bridge = crate::bridge::Bridge::new(crate::bridge::Config::from_home(Some(home)));
+                crate::bridge::tools::engine_review(&bridge, store, unit, Path::new(repo))
+            })();
+            return Some(result);
+        }
+    }
     super::orch_upper(store, args)
 }
 
