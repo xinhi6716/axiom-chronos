@@ -14,6 +14,7 @@ use axiom::{
 };
 use std::{
     fs,
+    io::Write,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     time::{Duration, Instant},
@@ -373,78 +374,98 @@ print(json.dumps({'type':'result','subtype':'success','result':'finished'}))
 
 #[test]
 fn live_new_task_moves_the_first_followup_to_the_new_checkout() {
-    use axiom::bridge::server::{call, Bridge, Config as BridgeConfig};
-    use serde_json::{json, Value};
+    use serde_json::Value;
 
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path().join("home");
     let tree = linked_worktree(tmp.path());
-    let child = cli(
+    let prompt = "new task: investigate a separate checkout";
+    let mut child = cli(
         &home,
         &tree,
         r#"
-import json, os, pathlib, sys, time
+import json, os, pathlib, re, subprocess, sys
+
+def emit(event):
+    print(json.dumps(event), flush=True)
+
+def axiom(command, request):
+    reply = subprocess.run([os.environ['AXIOM_BIN'], command], input=json.dumps(request) + '\n',
+                           text=True, capture_output=True, check=True,
+                           creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+    return json.loads(reply.stdout)
+
 if '--version' in sys.argv:
     print('fixture 1.0.0')
     sys.exit(0)
 home = pathlib.Path(os.environ['CLAUDE_PLUGIN_DATA'])
-prompt = json.loads(sys.stdin.readline())['message']['content']
-ready = home / 'ready.json'
-if not ready.exists():
+started = home / 'started.json'
+prompt = json.loads(sys.stdin.readline())['message']['content'][0]['text']
+if not started.exists():
     session = sys.argv[sys.argv.index('--session-id') + 1]
     goal = home / 'goals' / (session + '.json')
     original = json.loads(goal.read_text())['wish_id']
-    print(json.dumps({'type':'system','subtype':'init','session_id':session,'model':'sonnet'}), flush=True)
-    ready.write_text(json.dumps({'session': session, 'wish': original}))
-    deadline = time.monotonic() + 10
-    while json.loads(goal.read_text())['wish_id'] == original:
-        if time.monotonic() >= deadline:
-            raise RuntimeError('the switch was not published')
-        time.sleep(0.02)
-    print(json.dumps({'type':'result','subtype':'success','result':'old turn ended'}), flush=True)
+    started.write_text(json.dumps({'session': session, 'wish': original}))
+    emit({'type':'system','subtype':'init','session_id':session,'model':'sonnet'})
+    emit({'type':'result','subtype':'success','result':'first turn settled',
+          'total_cost_usd':0.25,'usage':{'input_tokens':12,'output_tokens':7}})
+    owner_prompt = None
+    continued = False
+    while owner_prompt is None or not continued:
+        message = json.loads(sys.stdin.readline())
+        if message['type'] == 'control_request':
+            emit({'type':'control_response','response':{'subtype':'success','request_id':message['request_id']}})
+            continue
+        text = message['message']['content'][0]['text']
+        if text.startswith('<chronos-continue/>'):
+            continued = True
+        else:
+            owner_prompt = text
+    reply = axiom('hook', {'hook_event_name':'UserPromptSubmit', 'session_id':session,
+                           'cwd':os.getcwd(), 'prompt':owner_prompt})
+    context = reply['hookSpecificOutput']['additionalContext']
+    if not (owner_prompt.startswith('new task:') and re.search(r'\bnew_task\b', context)):
+        raise RuntimeError('the hook did not offer a new task classification: ' + context)
+    (home / 'offered-new-task').touch()
+    reply = axiom('bridge', {'jsonrpc':'2.0','id':1,'method':'tools/call','params':{
+        'name':'goal','arguments':{'session':session,'classify':'new_task'}}})
+    if reply['result']['isError']:
+        raise RuntimeError(str(reply))
     line = sys.stdin.readline()
     if not line:
         sys.exit(0)
-    prompt = json.loads(line)['message']['content']
+    prompt = json.loads(line)['message']['content'][0]['text']
 (home / 'first-followup.json').write_text(json.dumps({'cwd':os.getcwd(),'prompt':prompt}))
-print(json.dumps({'type':'result','subtype':'success','result':'finished'}), flush=True)
+emit({'type':'result','subtype':'success','result':'finished','total_cost_usd':0.5,
+      'usage':{'input_tokens':2,'output_tokens':3}})
 "#,
     )
     .args(["wish", "original wish"])
-    .stdin(Stdio::null())
+    .stdin(Stdio::piped())
     .stdout(Stdio::piped())
     .stderr(Stdio::piped())
     .spawn()
     .unwrap();
+    writeln!(child.stdin.take().unwrap(), "{prompt}").unwrap();
 
-    let ready = home.join("ready.json");
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let original: Value = loop {
-        if let Some(ready) = fs::read(&ready).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()) {
-            break ready;
-        }
+    let started = home.join("started.json");
+    let deadline = Instant::now() + Duration::from_secs(120);
+    while child.try_wait().unwrap().is_none() {
         if Instant::now() >= deadline {
             let _ = base::proc::kill_pid_tree(child.id());
             let out = child.wait_with_output().unwrap();
-            panic!("fake CLI did not receive the original wish: {}", String::from_utf8_lossy(&out.stderr));
+            panic!("fixture stalled (initial wish read: {}): {}", started.exists(), String::from_utf8_lossy(&out.stderr));
         }
-        std::thread::sleep(Duration::from_millis(10));
-    };
-    let session = original["session"].as_str().unwrap();
-    let prompt = "new task: investigate a separate checkout";
-    let submitted = axiom::hook::handle(
-        &json!({"hook_event_name":"UserPromptSubmit", "session_id":session, "cwd":tree, "prompt":prompt}),
-        Some(&home),
-        true,
-    );
-    let bridge = Bridge::new(BridgeConfig::from_home(Some(home.clone())));
-    let classified = call(&bridge, "goal", &json!({"session":session,"classify":"new_task"}));
-    if submitted.is_none() || classified["isError"] == true {
-        let _ = base::proc::kill_pid_tree(child.id());
+        std::thread::sleep(Duration::from_millis(25));
     }
     let out = child.wait_with_output().unwrap();
-    assert!(submitted.is_some(), "the ordinary owner hook submits the interjection");
-    assert_eq!(classified["isError"], false, "{classified}");
+    assert!(
+        home.join("offered-new-task").exists(),
+        "the normal owner hook offers the separate task for classification: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let original: Value = serde_json::from_slice(&fs::read(started).unwrap()).unwrap();
+    let session = original["session"].as_str().unwrap();
     let switched = goal::load(&home, session).unwrap().unwrap();
     assert_eq!(switched.wish, prompt);
     let followup: Option<Value> = fs::read(home.join("first-followup.json"))
