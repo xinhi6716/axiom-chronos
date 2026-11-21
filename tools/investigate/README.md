@@ -34,7 +34,17 @@ python tools/investigate/xcheck.py .
 python tools/investigate/symbols.py . orch bridge
 python tools/investigate/layers.py docs/investigation/data/source-crosscheck.json
 python tools/investigate/timings.py "$SAMPLE_ARRAY_JSON" --repo .
+python tools/investigate/wait_p99.py "$F0_FIRST_STORE"
 ```
+
+`wait_p99.py` reads the full, unfiltered `events.jsonl` from a completed
+F0 #1 capture. It pairs starts and notifications by unit, wait ID and
+attempt, and calculates nearest-rank p99 from the recorded millisecond
+durations. An exit without a finish and a wait still open are counted
+separately from completions. A site with no completion has a null p99.
+Sites with no recorded starts are absent. The JSON includes the source
+journal's SHA-256. Check its coverage against watch's site table before
+using it to replace provisional deadlines.
 
 `events.py` first loads event/receipt records into in-memory SQLite, preserving
 each physical input line and each failed transition. It joins in-flight ACCEPT

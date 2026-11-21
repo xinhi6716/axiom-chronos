@@ -71,11 +71,15 @@ def replay(journal):
             except (UnicodeError, json.JSONDecodeError) as error:
                 raise ValueError(f"line {line_number}: invalid JSON") from error
             try:
+                if not raw.endswith(b"\n"):
+                    raise ValueError("missing event newline")
                 if not isinstance(event, dict) or not isinstance(event.get("kind"), str):
                     raise ValueError("expected an event object with a kind")
                 seq = event.get("seq")
                 if type(seq) is not int or not previous_seq < seq < 2**64:
                     raise ValueError("event sequence must increase within u64")
+                if seq != line_number:
+                    raise ValueError("event sequence must be contiguous")
                 previous_seq = seq
                 kind = event["kind"]
                 if kind in (START, FINISH, EXIT):
