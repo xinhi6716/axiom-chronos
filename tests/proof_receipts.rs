@@ -15,6 +15,7 @@ struct Fixture {
 
 impl Fixture {
     fn new(scope: &str) -> Self {
+        axiom::cli::compose::compose();
         let root = common::temp();
         let store = root.path().join("orchestrate/demo");
         fs::create_dir_all(store.join("reports")).unwrap();

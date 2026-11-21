@@ -19,6 +19,7 @@ fn numbered(n: usize) -> String {
 }
 impl Fixture {
     fn new() -> Self {
+        axiom::cli::compose::compose();
         proof_fixture::compose();
         let temp = tempfile::tempdir().unwrap();
         let repo = temp.path().join("repo");
@@ -31,7 +32,7 @@ impl Fixture {
         proof_fixture::baseline(&repo);
         fs::write(
             store.join("modules.md"),
-            "## m\nPURPOSE x\nPATHS a.txt new.txt big.txt\nDEPENDS none\nCONTRACT the module promises\nACCEPT test `echo ok`\n\n## n\nPURPOSE y\nPATHS b.txt\nDEPENDS none\nCONTRACT other\nACCEPT test `echo ok`\n",
+            "## m\nPURPOSE x\nPATHS a.txt new.txt big.txt gone.txt sub/ src/\nDEPENDS none\nCONTRACT the module promises\nACCEPT test `echo ok`\n\n## n\nPURPOSE y\nPATHS b.txt\nDEPENDS none\nCONTRACT other\nACCEPT test `echo ok`\n",
         )
         .unwrap();
         fs::write(

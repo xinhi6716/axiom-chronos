@@ -181,6 +181,7 @@ fn unrelated() {{ panic!(); }}
 }
 
 fn verified_review_fixture() -> (tempfile::TempDir, tempfile::TempDir, String) {
+    axiom::cli::compose::compose();
     use axiom::orch::{self, Evidence};
     let store = lint_store("src/");
     let repo = tempfile::tempdir().unwrap();
@@ -485,15 +486,15 @@ fn slop_finding_preserves_ruled_layers_and_worker_text() {
         assert_eq!(l, Some(&layers));
         assert_eq!(repo, r);
         assert_ne!(b, h);
-        Ok(vec![axiom::slop::Violation {
-            file: "src/lib.rs".into(),
-            line: 1,
-            rule_id: "S03".into(),
-            why: "ruled reason".into(),
-            how: "allowed primitive".into(),
-            example: "use the existing seam".into(),
-            kind: axiom::slop::ViolationKind::Slop,
-        }])
+        Ok(vec![serde_json::json!({
+            "kind": "slop",
+            "path": "src/lib.rs",
+            "line": 1,
+            "rule": "S03",
+            "why": "ruled reason",
+            "how": "allowed primitive",
+            "message": "[RULE S03] at src/lib.rs:1\nWHY: ruled reason\nHOW TO FIX: allowed primitive\nEXAMPLE: use the existing seam\n",
+        })])
     });
     assert!(result.is_ok_and(|rows| rows.iter().any(|r| r["kind"]=="slop" && r["message"]=="[RULE S03] at src/lib.rs:1\nWHY: ruled reason\nHOW TO FIX: allowed primitive\nEXAMPLE: use the existing seam\n")), "pre-review must pass the ruled layers and preserve the violation for the worker");
 }
@@ -542,6 +543,7 @@ fn new_allow_of_correctness_lint_refused_with_reason() {
 }
 
 fn lint_store(scope: &str) -> tempfile::TempDir {
+    axiom::cli::compose::compose();
     let store = tempfile::tempdir().unwrap();
     write_lint_store(store.path(), scope);
     store

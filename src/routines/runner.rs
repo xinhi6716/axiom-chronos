@@ -484,10 +484,10 @@ fn run_inner(
             .and_then(|wish| wish.rsplit_once("\n\n"))
             .map(|(wish, _)| wish),
     };
-    let playbook = configured_wish
-        .and_then(|wish| crate::playbook::classify(wish, "routine"))
-        .map_or("", crate::playbook::id);
-    if let Err(error) = followup::check_playbook(playbook) {
+    let policy = super::ports().and_then(|ports| {
+        followup::check_playbook(configured_wish.and_then(ports.classify).unwrap_or_default())
+    });
+    if let Err(error) = policy {
         return append_launch(store, now, request, result_outcome(Err(error)), pending_token);
     }
     let serialized =

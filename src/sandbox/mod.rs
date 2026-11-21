@@ -93,11 +93,18 @@ impl Guard {
 pub struct LaunchCommand {
     command: Command,
     private_runtime: Option<PathBuf>,
+    #[cfg(windows)]
+    provider_runtime: Vec<PathBuf>,
 }
 
 impl From<Command> for LaunchCommand {
     fn from(command: Command) -> Self {
-        Self { command, private_runtime: None }
+        Self {
+            command,
+            private_runtime: None,
+            #[cfg(windows)]
+            provider_runtime: Vec::new(),
+        }
     }
 }
 
@@ -154,11 +161,18 @@ fn spawn_with_probe(
     support: Result<(), String>,
     home: &Path,
 ) -> Res<(SandboxChild, Guard)> {
-    let LaunchCommand { command: mut cmd, private_runtime } = cmd;
+    let LaunchCommand {
+        command: mut cmd,
+        private_runtime,
+        #[cfg(windows)]
+        provider_runtime,
+    } = cmd;
     match support {
         Ok(()) => {
             #[cfg(windows)]
-            { platform::spawn(&mut cmd, policy, home, private_runtime.as_deref()) }
+            {
+                platform::spawn(&mut cmd, policy, home, private_runtime.as_deref(), &provider_runtime)
+            }
             #[cfg(not(windows))]
             {
                 if let Some(runtime) = private_runtime {

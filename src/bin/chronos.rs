@@ -5,6 +5,7 @@
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     axiom::compose_graph();
+    axiom::compose_routines();
     let desktop = args.is_empty() || args[0].starts_with("--");
     if !desktop {
         std::process::exit(axiom::cli::main(std::env::args_os().collect()));

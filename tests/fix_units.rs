@@ -23,6 +23,7 @@ fn setup() -> (tempfile::TempDir, String) {
 }
 
 fn init_store(store: &Path) -> String {
+    axiom::cli::compose::compose();
     ok(store, &["init"], false);
     let brief = store.join("brief.md");
     fs::write(&brief, "GOAL g\nRISK trivial\nSCOPE src/a\nVERIFY echo ok\n").unwrap();

@@ -21,6 +21,20 @@ pub fn compose() {
         });
         crate::orch::ext::install_steer(crate::service::steer::command);
         crate::orch::ext::install_lint(lint);
+        orch::brief_gate::install_candidate_lint(|repo, base, head, layers| {
+            Ok(crate::slop::lint_diff(repo, base, head, layers)?
+                .into_iter()
+                .map(|v| serde_json::json!({
+                    "kind": "slop",
+                    "path": v.file,
+                    "line": v.line,
+                    "rule": v.rule_id,
+                    "why": v.why,
+                    "how": v.how,
+                    "message": v.for_worker(),
+                }))
+                .collect())
+        });
         crate::orch::ext::install_setup(super::orch_upper);
         crate::install_cli_schedule_ports();
         crate::research_program::install_domain();
@@ -28,6 +42,7 @@ pub fn compose() {
         crate::install_cli_evidence_gates();
         crate::laya::install_receipt_reader(|path| crate::storage::archive::read(path));
         crate::compose_graph();
+        crate::compose_routines();
         for installed in [
             crate::seams::install_conflict_oracle(Box::new(
                 crate::graph::conflicts::ConfiguredGraphConflictOracle,

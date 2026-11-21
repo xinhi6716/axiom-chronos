@@ -176,20 +176,7 @@ pub enum Mode {
 
 pub trait RoutineWork: Send + Sync {
     fn skill(&self, name: &str) -> Res<String> {
-        let template = match name {
-            "benny/triage-automation-prompt" => {
-                "pstack/automations/benny/templates/triage-automation-prompt.md"
-            }
-            "benny/reproduce-automation-prompt" => {
-                "pstack/automations/benny/templates/reproduce-automation-prompt.md"
-            }
-            _ => return crate::engine::pstack::skill(name),
-        };
-        crate::engine::pstack_files::FILES
-            .iter()
-            .find(|(path, _)| *path == template)
-            .map(|(_, text)| (*text).to_owned())
-            .ok_or_else(|| Failure::new("missing_template", format!("missing shipped {template}")))
+        (super::ports()?.skill)(name)
     }
     fn check_verify_harness(&self, _: &Path) -> Res<()> {
         Err(Failure::new(

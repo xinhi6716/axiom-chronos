@@ -26,6 +26,7 @@ impl DomainProgram for FixtureDomain {
 struct Fixture { temp: tempfile::TempDir, repo: PathBuf, store: PathBuf, project: String, bridge: Bridge, revision: String }
 impl Fixture {
     fn new() -> Self {
+        axiom::cli::compose::compose();
         let temp = common::temp();
         let home = temp.path();
         let repo = home.join("repo");
@@ -35,7 +36,38 @@ impl Fixture {
             r#"{"version":1,"entries":[],"ci_suites":["git diff --check"]}"#,
         ).unwrap();
         for m in ["a", "b", "c"] { fs::create_dir_all(repo.join(m)).unwrap(); fs::write(repo.join(m).join(".gitkeep"), "").unwrap(); }
-        fs::write(repo.join("check.py"), "import pathlib, sys\nfiles = sys.argv[1:]\nif files == ['all']:\n    files = [f'{m}/{n}.txt' for m in 'abc' for n in ('one', 'two')]\nsys.exit(0 if files and all(pathlib.Path(f).is_file() and 'fake-written' in pathlib.Path(f).read_text(encoding='utf-8') for f in files) else 1)\n").unwrap();
+        fs::write(repo.join("check.py"), r#"import pathlib
+import sys
+import unittest
+
+files = sys.argv[1:]
+if files == ['all']:
+    files = [f'{m}/{n}.txt' for m in 'abc' for n in ('one', 'two')]
+
+class Output(unittest.TestCase):
+    def test_content(self):
+        self.assertTrue(files, 'expected an output file')
+        for file in files:
+            path = pathlib.Path(file)
+            self.assertTrue(path.is_file(), f'missing {file}')
+            self.assertIn('fake-written', path.read_text(encoding='utf-8'))
+
+unittest.main(argv=[sys.argv[0]], verbosity=2)
+"#).unwrap();
+        fs::write(repo.join("proof.py"), r#"import os
+import subprocess
+import sys
+
+env = dict(os.environ, AXIOM_TEST_PROOF_REQUEST=sys.argv[1])
+subprocess.run([sys.argv[2], '--exact', 'completion_fixture::seed_verify_quality'], env=env, check=True)
+"#).unwrap();
+        let py = common::python();
+        for m in ["a", "b", "c"] {
+            for name in ["check.py", "one_check.py", "two_check.py"] {
+                fs::copy(repo.join("check.py"), repo.join(m).join(name)).unwrap();
+            }
+        }
+        fs::write(repo.join("a/usage.txt"), format!("{py} -I a/check.py a/one.txt a/two.txt\n")).unwrap();
         for args in [vec!["init", "-q"], vec!["add", "."], vec!["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "fixture"]] {
             assert!(Command::new("git").args(args).current_dir(&repo).status().unwrap().success());
         }
@@ -52,10 +84,17 @@ impl Fixture {
         fs::write(store.join("astra/plan.json"), r#"{"changes":[]}"#).unwrap();
         fs::write(store.join("astra/plan-final.md"), "### A Alpha\nmodule a\n### B Beta\nmodule b\n### C Gamma\nmodule c\n").unwrap();
         fs::write(store.join("decisions.md"), "# Decisions\n- Build the six files.\n").unwrap();
-        let mut modules = String::new();
-        let py = common::python();
+        let mut modules = String::from("ALTERNATIVES Keep an independent module c while b consumes a.\n");
         for (m, dep, serves) in [("a", "none", "A"), ("b", "a", "B"), ("c", "none", "C")] {
-            modules.push_str(&format!("## {m}\nPURPOSE build {m}\nPATHS {m}/\nDEPENDS {dep}\nCONTRACT write the files\nACCEPT files `{py} -I check.py {m}/one.txt {m}/two.txt`\nSERVES {serves}\n"));
+            let test = format!("{m}/check.py");
+            let contract = format!("{py} -I {test} {m}/one.txt {m}/two.txt");
+            modules.push_str(&format!("## {m}\nPURPOSE build {m}\nPATHS {m}/\nDEPENDS {dep}\nCONTRACT USAGE {contract}\nACCEPT {test} `{contract}`\nSERVES {serves}\n"));
+            if m == "a" {
+                modules.push_str("DOC a/usage.txt\n");
+            }
+            if m == "b" {
+                modules.push_str("DEPENDS_REASON a: consumes the accepted pair a/one.txt and a/two.txt\n");
+            }
         }
         fs::write(store.join("modules.md"), modules).unwrap();
         let mut config = Config::from_home(Some(home.into())); config.codex = Ok(common::fake("fake_codex")); config.wsl = None; config.on_windows = false;
@@ -74,11 +113,29 @@ impl Fixture {
     }
     fn brief(&self, unit: &str) -> (PathBuf, String) {
         let module = &unit[..1];
-        let file = format!("{module}/{}.txt", if unit.ends_with('1') { "one" } else { "two" });
+        let name = if unit.ends_with('1') { "one" } else { "two" };
+        let file = format!("{module}/{name}.txt");
+        let check = format!("{module}/{name}_check.py");
         let py = common::python();
-        let text = format!("GOAL Build {file}\nRISK trivial\nSCOPE {file}\nVERIFY {py} -I check.py {file}\nCONTEXT contract: write the file\nFAKE_DELAY_MS 500\nFAKE_WRITE {file}\n");
+        let matrix = format!("{py} -I {check} {file}");
+        let request = self.store.join(format!("{unit}.quality-fixture"));
+        fs::write(&request, unit).unwrap();
+        let executable = std::env::current_exe().unwrap();
+        let request = request.to_string_lossy().replace('\\', "/");
+        let executable = executable.to_string_lossy().replace('\\', "/");
+        let verify = format!("{matrix} && {py} -I proof.py \"{request}\" \"{executable}\"");
+        let serves = module.to_ascii_uppercase();
+        let interfaces = if module == "b" { "a" } else { "none" };
+        let selfcheck = json!({"status":"pass","changed":false,"fixed":0,"findings":[]});
+        let text = format!(
+            "GOAL Build {file}\nRISK trivial\nSCOPE {file} {check}\nVERIFY {verify}\n\
+             SERVES {serves}\nCONTRACT schema text containing fake-written\n\
+             TEST_MATRIX\n  output | new | {check}::test_content | file contains fake-written | {matrix}\n\
+             CONTEXT\n  GRAPH_PACKET unavailable\n  PATHS {module}/\n  FILE_MAP {module}/\n  INTERFACES {interfaces}\n\
+             FAKE_DELAY_MS 500\nFAKE_WRITE {file}\nFAKE_SELFCHECK {selfcheck}\n"
+        );
         let parsed = orch::parse_brief(&text).unwrap();
-        assert_eq!(parsed.verify, format!("{py} -I check.py {file}"));
+        assert_eq!(parsed.verify, verify);
         assert!(parsed.text.contains(&format!("FAKE_WRITE {file}")));
         (self.store.join("briefs").join(format!("{unit}.md")), text)
     }
@@ -279,7 +336,7 @@ fn dependent_dispatch_requires_accept() {
     for cycle in [false, true] {
         let result = call(&f.bridge, "codex_run", &json!({"project":f.project,"unit":"b1","role":"terra","cwd":f.repo,"cycle":cycle,"track":"b","brief_file":brief}))["structuredContent"].clone();
         assert_eq!(result["error"]["kind"], "not_ready", "cycle={cycle}: {result}");
-        assert!(result["error"]["message"].as_str().unwrap().contains("a1 (built; next accept)"), "{result}");
+        assert_eq!(result["error"]["message"], "b1 waits on a1 (built; next accept); none ready", "{result}");
     }
 }
 #[test]

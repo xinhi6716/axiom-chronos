@@ -84,6 +84,7 @@ impl StartPath for ConnectAtLaunch {
 }
 
 fn configured_launcher(home: &Path, config: &SchedulerConfig) -> Arc<dyn WishLauncher> {
+    crate::compose_routines();
     config.launcher.clone().unwrap_or_else(|| {
         Arc::new(ServiceLauncher {
             home: home.to_path_buf(),

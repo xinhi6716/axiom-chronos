@@ -27,6 +27,11 @@ use std::{
     time::{Duration, Instant},
 };
 
+fn temporary_home() -> tempfile::TempDir {
+    axiom::compose_routines();
+    common::temp()
+}
+
 fn routine(enabled: bool) -> Routine {
     Routine {
         id: "test".into(),
@@ -80,7 +85,7 @@ fn finish(s: service::RunningService) {
 
 #[test]
 fn schedule_and_restart_launch_once() {
-    let temp = common::temp();
+    let temp = temporary_home();
     let store = Store::open(temp.path()).unwrap();
     store.put(&routine(true)).unwrap();
     let clock = Arc::new(FakeClock::new(999));
@@ -112,7 +117,7 @@ fn schedule_and_restart_launch_once() {
 }
 #[test]
 fn disabled_and_denied_do_not_launch() {
-    let temp = common::temp();
+    let temp = temporary_home();
     let store = Store::open(temp.path()).unwrap();
     store.put(&routine(false)).unwrap();
     let clock = Arc::new(FakeClock::new(1_000));
@@ -133,7 +138,7 @@ fn disabled_and_denied_do_not_launch() {
 }
 #[test]
 fn enabled_approval_checks_current_store_and_request() {
-    let temp = common::temp();
+    let temp = temporary_home();
     let store = Store::open(temp.path()).unwrap();
     store.put(&routine(true)).unwrap();
     let approval = EnabledRoutineApproval::new(temp.path());
@@ -163,7 +168,7 @@ impl WishLauncher for Fail {
 }
 #[test]
 fn failed_launch_is_logged() {
-    let temp = common::temp();
+    let temp = temporary_home();
     let store = Store::open(temp.path()).unwrap();
     store.put(&routine(true)).unwrap();
     let s = Server::start_with_scheduler(
@@ -201,7 +206,7 @@ fn retry_launches_a_failed_slot_exactly_once() {
         }
     }
 
-    let temp = common::temp();
+    let temp = temporary_home();
     let store = Store::open(temp.path()).unwrap();
     let r = routine(true);
     store.put(&r).unwrap();
@@ -288,7 +293,7 @@ fn retry_launches_a_failed_slot_exactly_once() {
 
 #[test]
 fn retry_refuses_when_nothing_failed() {
-    let temp = common::temp();
+    let temp = temporary_home();
     let store = Store::open(temp.path()).unwrap();
     let r = routine(true);
     store.put(&r).unwrap();
@@ -336,7 +341,7 @@ fn retry_refuses_when_nothing_failed() {
 
 #[test]
 fn retry_of_a_disabled_routine_is_denied_and_recorded() {
-    let temp = common::temp();
+    let temp = temporary_home();
     let store = Store::open(temp.path()).unwrap();
     let mut r = routine(true);
     store.put(&r).unwrap();
@@ -413,7 +418,7 @@ impl WishLauncher for Block {
 }
 #[test]
 fn retry_claim_is_persisted_before_launch_and_blocks_concurrent_retry() {
-    let temp = common::temp();
+    let temp = temporary_home();
     let store = Store::open(temp.path()).unwrap();
     let mut other = routine(true);
     other.id = "other".into();
@@ -465,7 +470,7 @@ fn interrupted_retry_claim_is_reconciled_and_retryable_once() {
             panic!("host died between the claim and the launch record");
         }
     }
-    let temp = common::temp();
+    let temp = temporary_home();
     let store = Store::open(temp.path()).unwrap();
     let r = routine(true);
     store.put(&r).unwrap();
@@ -515,7 +520,7 @@ fn interrupted_retry_claim_is_reconciled_and_retryable_once() {
 
 #[test]
 fn orphaned_retry_claim_from_dead_process_is_reconciled_and_retryable_once() {
-    let temp = common::temp();
+    let temp = temporary_home();
     let store = Store::open(temp.path()).unwrap();
     let r = routine(true);
     store.put(&r).unwrap();
@@ -554,7 +559,7 @@ fn orphaned_retry_claim_from_dead_process_is_reconciled_and_retryable_once() {
 }
 #[test]
 fn ipc_remains_responsive_during_launch_and_shutdown_joins() {
-    let temp = common::temp();
+    let temp = temporary_home();
     Store::open(temp.path())
         .unwrap()
         .put(&routine(true))
@@ -602,7 +607,7 @@ fn ipc_remains_responsive_during_launch_and_shutdown_joins() {
 }
 #[test]
 fn disabled_login_start_does_not_start_scheduler() {
-    let temp = common::temp();
+    let temp = temporary_home();
     Store::open(temp.path())
         .unwrap()
         .put(&routine(true))
@@ -623,7 +628,7 @@ fn disabled_login_start_does_not_start_scheduler() {
 }
 #[test]
 fn tick_errors_are_reported_and_later_ticks_continue() {
-    let temp = common::temp();
+    let temp = temporary_home();
     let store = Store::open(temp.path()).unwrap();
     std::fs::write(temp.path().join("routines/routines.json"), b"invalid").unwrap();
     let launcher = Arc::new(routines::FakeLauncher::new());
@@ -644,7 +649,7 @@ fn tick_errors_are_reported_and_later_ticks_continue() {
 }
 #[test]
 fn quit_wakes_long_scheduler_interval_and_ipc_quit_joins() {
-    let temp = common::temp();
+    let temp = temporary_home();
     Store::open(temp.path())
         .unwrap()
         .put(&routine(true))
@@ -669,7 +674,7 @@ fn quit_wakes_long_scheduler_interval_and_ipc_quit_joins() {
 }
 #[test]
 fn quit_joins_an_inflight_launcher() {
-    let temp = common::temp();
+    let temp = temporary_home();
     Store::open(temp.path())
         .unwrap()
         .put(&routine(true))
@@ -715,7 +720,7 @@ fn quit_joins_an_inflight_launcher() {
 }
 #[test]
 fn direct_quit_wakes_long_interval() {
-    let temp = common::temp();
+    let temp = temporary_home();
     let store = Store::open(temp.path()).unwrap();
     store.put(&routine(true)).unwrap();
     let launcher = Arc::new(routines::FakeLauncher::new());
@@ -750,7 +755,7 @@ fn fake_host_options(home: &Path) -> ServerOptions {
 
 #[test]
 fn default_launcher_starts_through_own_service() {
-    let temp = common::temp();
+    let temp = temporary_home();
     let store = Store::open(temp.path()).unwrap();
     let mut r = routine(true);
     r.project_dir = temp.path().into();
@@ -783,7 +788,7 @@ fn default_launcher_starts_through_own_service() {
 
 #[test]
 fn retry_without_override_uses_the_scheduler_service_launcher() {
-    let temp = common::temp();
+    let temp = temporary_home();
     let store = Store::open(temp.path()).unwrap();
     let mut r = routine(true);
     r.project_dir = temp.path().into();
@@ -821,7 +826,7 @@ fn retry_without_override_uses_the_scheduler_service_launcher() {
 
 #[test]
 fn production_config_and_server_start_run_scheduler() {
-    let temp = common::temp();
+    let temp = temporary_home();
     let cfg = SchedulerConfig::production(temp.path());
     assert_eq!(cfg.interval, Duration::from_secs(60));
     assert!(cfg.launcher.is_none());
@@ -841,7 +846,7 @@ fn production_config_and_server_start_run_scheduler() {
 
 #[test]
 fn stop_preserves_unclaimed_slots_for_restart() {
-    let temp = common::temp();
+    let temp = temporary_home();
     let store = Store::open(temp.path()).unwrap();
     store.put(&routine(true)).unwrap();
     let mut second = routine(true);
@@ -884,7 +889,7 @@ fn stop_preserves_unclaimed_slots_for_restart() {
 
 #[test]
 fn start_is_accepted_during_quit() {
-    let temp = common::temp();
+    let temp = temporary_home();
     Store::open(temp.path())
         .unwrap()
         .put(&routine(true))

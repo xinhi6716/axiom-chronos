@@ -119,7 +119,7 @@ fn oversized_provider_executable_is_cached_across_launches() {
     let program = fixture.path().join("fake-provider.exe");
     fs::copy(env::current_exe().unwrap(), &program).unwrap();
     let limit = 256 * 1024 * 1024;
-    let mut source = File::options().write(true).open(&program).unwrap();
+    let source = File::options().write(true).open(&program).unwrap();
     source.set_len(source.metadata().unwrap().len().max(limit + 1)).unwrap();
     drop(source);
 

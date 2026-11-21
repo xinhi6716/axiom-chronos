@@ -316,6 +316,16 @@ pub(in crate::sandbox) fn create_private_directory(path: &Path) -> io::Result<()
     create_user_directory(path, "")
 }
 
+pub(super) fn create_provider_cache_directory(path: &Path, capability: &[Sid]) -> io::Result<()> {
+    let rights = FILE_GENERIC_READ | FILE_GENERIC_EXECUTE;
+    let mut access = String::new();
+    for sid in capability {
+        let sid = sid_text(sid.raw())?;
+        access.push_str(&format!("(A;OICI;{rights:#x};;;{sid})"));
+    }
+    create_user_directory(path, &access)
+}
+
 fn create_user_directory(path: &Path, app_access: &str) -> io::Result<()> {
     let user = current_user()?;
     let sddl = format!("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;{user}){app_access}");

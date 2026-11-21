@@ -23,6 +23,7 @@ struct Fixture {
 }
 impl Fixture {
     fn new(reply: Value) -> Self {
+        axiom::cli::compose::compose();
         let temp = common::temp();
         let store = temp.path().join("store");
         let repo = temp.path().join("repo");

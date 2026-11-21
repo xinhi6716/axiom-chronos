@@ -111,6 +111,7 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
+        axiom::compose_routines();
         let directory = tempfile::tempdir().unwrap();
         let store = Store::open(directory.path().join("home")).unwrap();
         Self {

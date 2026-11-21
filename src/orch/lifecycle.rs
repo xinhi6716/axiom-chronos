@@ -604,10 +604,7 @@ impl<'a> Scan<'a> {
 fn known_track(store: &Path, u: &Unit) -> Res<bool> {
     Scan::with_units(store, vec![]).known_track(u)
 }
-fn dependencies(store: &Path, u: &Unit, units: &[Unit]) -> Res<Vec<String>> {
-    Ok(Scan::with_units(store, units.to_vec()).missing(u)?.to_vec())
-}
-fn next_step(rows: &[Evidence], state: &str, needs_accept: bool) -> String {
+pub(super) fn next_step(rows: &[Evidence], state: &str, needs_accept: bool) -> String {
     match state {
         "built" => {
             let verify = rows.iter().rposition(|r| r.kind == "verify");

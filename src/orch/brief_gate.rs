@@ -384,15 +384,27 @@ pub(super) fn portable_steps(command: &str) -> Res<Vec<Vec<String>>> {
     }
     Ok(parsed.steps)
 }
+type CandidateLint = fn(&Path, &str, &str, Option<&Value>) -> Res<Vec<Value>>;
+static CANDIDATE_LINT: std::sync::OnceLock<CandidateLint> = std::sync::OnceLock::new();
+
+pub(crate) fn install_candidate_lint(lint: CandidateLint) {
+    CANDIDATE_LINT.set(lint).expect("candidate lint already installed");
+}
+
 pub fn pre_review_lint(store: &Path, unit: &str, repo: &Path) -> Res<Vec<Value>> {
-    pre_review_lint_with(store, unit, repo, crate::slop::lint_diff)
+    pre_review_lint_with(store, unit, repo, |repo, base, head, layers| {
+        let lint = CANDIDATE_LINT.get().ok_or_else(|| {
+            Failure::new("seam_not_installed", "install candidate lint during application composition")
+        })?;
+        lint(repo, base, head, layers)
+    })
 }
 
 pub fn pre_review_lint_with(
     store: &Path,
     unit: &str,
     repo: &Path,
-    lint: impl FnOnce(&Path, &str, &str, Option<&Value>) -> Res<Vec<crate::slop::Violation>>,
+    lint: impl FnOnce(&Path, &str, &str, Option<&Value>) -> Res<Vec<Value>>,
 ) -> Res<Vec<Value>> {
     crate::base::require_slug("unit id", unit)?;
     let changed_path = store.join("reports").join(format!("{unit}.changed.json"));
@@ -543,14 +555,12 @@ pub fn pre_review_lint_with(
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
             Err(e) => return Err(Failure::new("io", e.to_string())),
         };
-        for v in lint(
+        findings.extend(lint(
             repo,
             &base,
             &head,
             record.as_ref().and_then(|r| r.pointer("/structure/layers")),
-        )? {
-            findings.push(serde_json::json!({"kind":"slop", "path":v.file, "line":v.line, "rule":v.rule_id, "why":v.why, "how":v.how,"message":v.for_worker()}));
-        }
+        )?);
     }
     Ok(findings)
 }

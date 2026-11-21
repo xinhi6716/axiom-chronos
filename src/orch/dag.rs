@@ -524,6 +524,7 @@ pub(super) fn ready_offers_for_map(
     let mut scope: Vec<_> = claims.iter().map(|c| c.scope.as_slice()).collect();
     let mut verified = vec![false; dag.nodes.len()];
     let mut accepted = vec![false; dag.nodes.len()];
+    let mut details = vec![None; dag.nodes.len()];
     let mut pending = vec![false; dag.nodes.len()];
     let mut runnable = vec![None; dag.nodes.len()];
     for (i, node) in dag.nodes.iter().enumerate() {
@@ -535,6 +536,9 @@ pub(super) fn ready_offers_for_map(
         let running = claimed.contains(node.unit.id.as_str());
         if !running {
             (verified[i], accepted[i]) = dag.input_state(i, &rows);
+        }
+        if !accepted[i] {
+            details[i] = Some(dependency_detail(node, &rows, &state));
         }
         pending[i] = !verified[i];
         if !running
@@ -571,7 +575,7 @@ pub(super) fn ready_offers_for_map(
         } else if states.get(&node.unit.track).is_some_and(|s| s == events::MODULE_RELEASED) {
             "module_released".into()
         } else {
-            let missing = dag.unmet(deps, &verified, &accepted);
+            let missing = dag.unmet(deps, &verified, &accepted, &details);
             if !missing.is_empty() {
                 format!("wait {}", missing.join(", "))
             } else if slots > remaining {
@@ -598,11 +602,31 @@ pub(super) fn ready_offers_for_map(
     Ok(selection)
 }
 
+fn dependency_detail(node: &Node, rows: &[super::Evidence], state: &str) -> String {
+    let next = super::lifecycle::next_step(rows, state, node.module.is_some());
+    format!("{} ({state}; next {next})", node.unit.id)
+}
+
 impl Dag {
-    fn unmet(&self, deps: &Prerequisites, verified: &[bool], accepted: &[bool]) -> Vec<String> {
+    fn unmet(
+        &self,
+        deps: &Prerequisites,
+        verified: &[bool],
+        accepted: &[bool],
+        details: &[Option<String>],
+    ) -> Vec<String> {
         let mut missing: Vec<_> = deps.inputs.iter()
             .filter(|input| !input.satisfied(verified, accepted))
-            .map(|input| input.id.clone())
+            .map(|input| match input.target {
+                Some(i) if input.require_accept => {
+                    details[i].clone().unwrap_or_else(|| input.id.clone())
+                }
+                None if self.ids.contains_key(&input.id) => {
+                    let unit = &self.nodes[self.ids[&input.id]].unit;
+                    format!("{} ({}; replacement chain is broken)", unit.id, unit.state)
+                }
+                _ => input.id.clone(),
+            })
             .collect();
         if let Some(map) = &self.map {
             missing.extend(deps.empty_modules.iter().map(|&i| {
@@ -644,14 +668,20 @@ pub(super) fn missing_for_claim(
     let deps = dag.prerequisites(index);
     let mut verified = vec![false; dag.nodes.len()];
     let mut accepted = vec![false; dag.nodes.len()];
+    let mut details = vec![None; dag.nodes.len()];
     for input in &deps.inputs {
         let Some(target) = input.target else { continue };
+        let rows = evidence(store, &input.id)?;
         if !claims.iter().any(|claim| claim.unit == input.id) {
-            let rows = evidence(store, &input.id)?;
             (verified[target], accepted[target]) = dag.input_state(target, &rows);
         }
+        let node = &dag.nodes[target];
+        if input.require_accept && node.brief_error.is_none() && !accepted[target] {
+            let state = derive_state(&rows, node.module.is_some());
+            details[target] = Some(dependency_detail(node, &rows, &state));
+        }
     }
-    Ok(dag.unmet(&deps, &verified, &accepted))
+    Ok(dag.unmet(&deps, &verified, &accepted, &details))
 }
 
 pub fn unit_inputs(store: &Path, unit: &str) -> Res<Vec<String>> {

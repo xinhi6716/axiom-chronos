@@ -61,6 +61,7 @@ pub fn before_review(store: &Path, unit: &str, repo: &Path) -> Res<Vec<Value>> {
 }
 pub(crate) fn require_review_ready(store: &Path, unit: &str, repo: &Path) -> Res<String> {
     let brief = super::unit_brief(store, unit)?;
+    proof::check_selfcheck(store, unit, &brief)?;
     let verify = || {
         let rows = super::evidence(store, unit)?;
         rows.iter().rev().enumerate()

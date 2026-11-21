@@ -7,6 +7,7 @@ mod completion_fixture;
 use completion_fixture::revision;
 
 fn setup() -> (std::path::PathBuf, std::path::PathBuf) {
+    axiom::cli::compose::compose();
     let root = std::env::temp_dir().join(format!(
         "orch-life-{}-{}",
         std::process::id(),
@@ -744,7 +745,7 @@ fn map_and_review_errors() {
     let (store, repo) = setup();
     fs::write(
         store.join("modules.md"),
-        "## m\nPURPOSE x\nPATHS a.txt\nDEPENDS none\nCONTRACT x\nACCEPT test `echo ok`\n",
+        "## m\nPURPOSE x\nPATHS a.txt\nDEPENDS none\nCONTRACT USAGE echo ok\nACCEPT a.txt `echo ok`\n",
     )
     .unwrap();
     let call = |args: &[&str], json| {

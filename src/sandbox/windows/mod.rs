@@ -1,5 +1,6 @@
 mod access;
 mod command;
+mod provider_cache;
 mod staging;
 
 pub(super) use access::create_private_directory;
@@ -15,7 +16,7 @@ use std::{
         io::{AsRawHandle, FromRawHandle, OwnedHandle},
         process::ExitStatusExt,
     },
-    path::Path,
+    path::{Path, PathBuf},
     process::{Command, ExitStatus},
     ptr::{null, null_mut},
     sync::{Arc, Mutex},
@@ -272,13 +273,20 @@ impl Drop for Child {
 
 fn launch(
     cmd: &Command,
-    protection: Option<(&Policy, &Path, Option<&Path>)>,
+    protection: Option<(&Policy, &Path, Option<&Path>, &[PathBuf])>,
 ) -> io::Result<(SandboxChild, Guard)> {
     let (staging, sids) = match protection {
-        Some((policy, home, runtime)) => (
-            Some(staging::Staging::new(home, policy, runtime)?),
-            capabilities(policy.network)?,
-        ),
+        Some((policy, home, runtime, provider_runtime)) => {
+            let mut sids = capabilities(policy.network)?;
+            let cache_capability = if provider_runtime.is_empty() {
+                Vec::new()
+            } else {
+                access::Sid::capability("ChronosAxiomProviderBinaryCache")?
+            };
+            let staging = staging::Staging::new(home, policy, runtime, provider_runtime, &cache_capability)?;
+            sids.extend(cache_capability);
+            (Some(staging), sids)
+        }
         None => (None, Vec::new()),
     };
     let mut command = command::NativeCommand::prepare(cmd, staging.as_ref())?;
@@ -371,8 +379,14 @@ fn launch(
     ))
 }
 
-pub(super) fn spawn(cmd: &mut Command, policy: &Policy, home: &Path, runtime: Option<&Path>) -> Res<(SandboxChild, Guard)> {
-    launch(cmd, Some((policy, home, runtime))).map_err(launch_failure)
+pub(super) fn spawn(
+    cmd: &mut Command,
+    policy: &Policy,
+    home: &Path,
+    runtime: Option<&Path>,
+    provider_runtime: &[PathBuf],
+) -> Res<(SandboxChild, Guard)> {
+    launch(cmd, Some((policy, home, runtime, provider_runtime))).map_err(launch_failure)
 }
 
 pub(super) fn validate_fallback_inputs(policy: &Policy, home: &Path, runtime: Option<&Path>) -> Res<()> {

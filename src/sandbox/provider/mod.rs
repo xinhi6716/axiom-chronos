@@ -310,6 +310,8 @@ pub(crate) fn launch(
         stage_blob(&mut stage, &scope.cwd, id, &cwd.join(path))?;
     }
     let mut read = std::mem::take(&mut native.read);
+    #[cfg(windows)]
+    let provider_runtime = std::mem::take(&mut read);
     read.push(view);
     let mut args = args.to_vec();
     let files = stage.path.join("inputs");
@@ -393,6 +395,8 @@ pub(crate) fn launch(
     let command = LaunchCommand {
         command,
         private_runtime: Some(runtime),
+        #[cfg(windows)]
+        provider_runtime,
     };
     let (process, guard) = match probe {
         Ok(()) => spawn_in(command, &policy, &scope.home),

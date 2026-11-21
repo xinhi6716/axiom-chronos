@@ -21,11 +21,11 @@ use windows_sys::Win32::{
 const JOB_OBJECT_QUERY: u32 = 0x0004;
 const JOB_OBJECT_TERMINATE: u32 = 0x0008;
 
-fn invalid(message: impl Into<String>) -> io::Error {
+pub(super) fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message.into())
 }
 
-fn plain(path: &Path) -> io::Result<fs::Metadata> {
+pub(super) fn plain(path: &Path) -> io::Result<fs::Metadata> {
     let metadata = fs::symlink_metadata(path)?;
     if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
         return Err(invalid(format!(
@@ -36,7 +36,7 @@ fn plain(path: &Path) -> io::Result<fs::Metadata> {
     Ok(metadata)
 }
 
-fn directory(path: &Path) -> io::Result<fs::Metadata> {
+pub(super) fn directory(path: &Path) -> io::Result<fs::Metadata> {
     let metadata = plain(path)?;
     if !metadata.is_dir() {
         return Err(invalid(format!(
@@ -118,7 +118,7 @@ pub(super) fn validate_fallback_inputs(home: &Path, policy: &Policy, runtime: Op
     Ok(())
 }
 
-fn copy_tree(
+pub(super) fn copy_tree(
     source: &Path,
     destination: &Path,
     mut copy_file: impl FnMut(&Path, &Path) -> io::Result<()>,
@@ -145,7 +145,7 @@ fn copy_tree(
     Ok(())
 }
 
-fn make_directory(path: &Path) -> io::Result<()> {
+pub(super) fn make_directory(path: &Path) -> io::Result<()> {
     match fs::create_dir(path) {
         Ok(()) => Ok(()),
         Err(err) if err.kind() == io::ErrorKind::AlreadyExists => directory(path).map(|_| ()),
@@ -279,9 +279,15 @@ fn overlap(a: &Path, b: &Path) -> bool {
     under(a, b) || under(b, a)
 }
 
-fn validate_roots(read: &[PathBuf], write: &[PathBuf], stages: &Path) -> io::Result<()> {
+fn validate_roots(
+    read: &[PathBuf],
+    provider_roots: &[PathBuf],
+    write: &[PathBuf],
+    managed: &[&Path],
+) -> io::Result<()> {
     let inputs: Vec<_> = read
         .iter()
+        .chain(provider_roots)
         .map(fs::canonicalize)
         .collect::<io::Result<_>>()?;
     let mut outputs = Vec::new();
@@ -300,13 +306,11 @@ fn validate_roots(read: &[PathBuf], write: &[PathBuf], stages: &Path) -> io::Res
         }
         outputs.push(output);
     }
-    let stages = location(stages)?;
-    if inputs
-        .iter()
-        .chain(&outputs)
-        .any(|root| overlap(root, &stages))
-    {
-        return Err(invalid("sandbox input or output overlaps its staging area"));
+    for area in managed {
+        let area = location(area)?;
+        if inputs.iter().chain(&outputs).any(|root| overlap(root, &area)) {
+            return Err(invalid("sandbox input or output overlaps a managed sandbox area"));
+        }
     }
     Ok(())
 }
@@ -319,16 +323,28 @@ pub(super) struct Staging {
     reads: Vec<(PathBuf, PathBuf)>,
     writes: Vec<(PathBuf, PathBuf)>,
     runtime: Option<(PathBuf, PathBuf)>,
+    provider_runtime: Vec<(PathBuf, PathBuf)>,
 }
 
 impl Staging {
-    pub(super) fn new(home: &Path, policy: &Policy, runtime: Option<&Path>) -> io::Result<Self> {
+    pub(super) fn new(
+        home: &Path,
+        policy: &Policy,
+        runtime: Option<&Path>,
+        provider_roots: &[PathBuf],
+        cache_capability: &[access::Sid],
+    ) -> io::Result<Self> {
         let mut budget = InputBudget::new(home)?;
         let read = roots(&policy.read)?;
         let write = roots(&policy.write)?;
         let parent = std::path::absolute(home)?.join("sandbox");
         let stages = parent.join("windows-staging");
-        validate_roots(&read, &write, &stages)?;
+        validate_roots(
+            &read,
+            provider_roots,
+            &write,
+            &[&stages, &parent.join("provider-binaries")],
+        )?;
         fs::create_dir_all(&parent)?;
         let name = access::package_name()?;
         let identity = access::profile_name(&name)?;
@@ -356,6 +372,7 @@ impl Staging {
                     reads: Vec::new(),
                     writes: Vec::new(),
                     runtime: None,
+                    provider_runtime: Vec::new(),
                 },
                 Err(err) => {
                     let _ = fs::remove_dir_all(path);
@@ -399,6 +416,7 @@ impl Staging {
             access::create_directory(&destination, &profile, true)?;
             staging.writes.push((output, destination));
         }
+        staging.provider_runtime = super::provider_cache::prepare(&parent, provider_roots, cache_capability)?;
         staging.profile = Some(profile);
         Ok(staging)
     }
@@ -424,6 +442,7 @@ impl Staging {
             .iter()
             .chain(&self.writes)
             .chain(self.runtime.iter())
+            .chain(&self.provider_runtime)
             .filter_map(|(original, staged)| {
                 let relative = path.strip_prefix(original).ok()?;
                 Some((

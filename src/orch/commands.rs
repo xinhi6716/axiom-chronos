@@ -1,6 +1,6 @@
 use super::*;
 use crate::base::{self, Failure, Res};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 fn check_text(summary: &serde_json::Value) -> String {
@@ -294,6 +294,9 @@ pub fn run_extra(store: &Path, args: &[String], json: bool) -> Option<Output> {
                 };
                 let accounted: BTreeSet<_> = ids.iter().chain(waiting.iter().map(|w| &w.unit)).cloned().collect();
                 waiting.extend(scan.waiting_with_ready(ids.clone())?.iter().filter(|w| !accounted.contains(&w.unit)).cloned());
+                let positions: BTreeMap<_, _> = scan.units().iter().enumerate()
+                    .map(|(index, unit)| (&unit.id, index)).collect();
+                waiting.sort_by_key(|w| positions.get(&w.unit).copied().unwrap_or(usize::MAX));
                 let mut text = if ids.is_empty() { "(none ready)".into() } else { ids.join("\n") };
                 for w in &waiting {
                     text.push_str(&format!("\n{}\t{}\t{}", w.unit, w.state, w.next));

@@ -15,6 +15,7 @@ fn amendment_oracle_classifies_owned_writes_and_reports_index_state() {
         graph::{code::index, conflicts::GraphConflictOracle, GraphStore},
         seams::{ConflictOracle, ConflictVerdict::*},
     };
+    axiom::compose_graph();
     let home = common::temp();
     let repo = home.path().join("repo");
     fs::create_dir(&repo).unwrap();
