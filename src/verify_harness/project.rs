@@ -12,7 +12,6 @@ pub(super) const GENERATED: &str = ".axiom/verify";
 pub(super) const CHRONOS: &str = "tests/desktop-smoke/verify-chronos";
 const SKILL: &str = "SKILL.md";
 const DRIVER: &str = "driver.json";
-const TEMPLATE: &str = "pstack/skills/create-verification-skill/SKILL.md";
 const SECTIONS: [&str; 6] = [
     "Launch", "Doctor", "Drive", "Evidence", "Cleanup", "Helpers",
 ];
@@ -230,10 +229,8 @@ pub(super) fn check_skill_contents(text: &str) -> Res<()> {
     Ok(())
 }
 
-fn generate_files(stage: &Path, spec: &Spec) -> Res<()> {
-    let template = crate::engine::asset(TEMPLATE)
-        .ok_or_else(|| error("verify_driver", "missing shipped verification skill"))?;
-    let template_hash = super::hash(template.as_bytes());
+fn generate_files(stage: &Path, spec: &Spec, template: &[u8]) -> Res<()> {
+    let template_hash = super::hash(template);
     let mut markdown = format!(
         "---\nname: verify-project\ndescription: Drive the declared project surface and retain verification evidence.\n---\n\n# Verify project\n\nGenerated from the shipped create-verification-skill ({template_hash}). Run commands from the project root. Use a fresh AXIOM_VERIFY_OUT directory for each run.\n"
     );
@@ -267,14 +264,14 @@ fn generate_files(stage: &Path, spec: &Spec) -> Res<()> {
     fs::write(dir.join("README.md"), index).map_err(io)
 }
 
-pub(super) fn generate(root: &Path, spec: &Spec) -> Res<Harness> {
+pub(super) fn generate(root: &Path, spec: &Spec, template: &[u8]) -> Res<Harness> {
     let output = root.join(GENERATED);
     let parent = output.parent().expect("generated directory has a parent");
     let parent = root_path(root, parent)?
         .ok_or_else(|| error("verify_scope", "missing project configuration directory"))?;
     let stage = parent.join(format!(".verify-{}", base::unique()));
     fs::create_dir(&stage).map_err(io)?;
-    let result = generate_files(&stage, spec).and_then(|()| {
+    let result = generate_files(&stage, spec, template).and_then(|()| {
         let issues = super::feature_map::lint(
             &stage.join("features"),
             super::feature_map::MapProfile::Verify,

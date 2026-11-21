@@ -1,28 +1,23 @@
 use crate::base::{self, proc, Failure, Res};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File, OpenOptions},
     io as stdio,
     path::{Path, PathBuf},
 };
 
+mod driver;
 pub mod feature_map;
 mod maintain;
 mod project;
 mod repro;
 mod run;
 
+pub use driver::{poll_child, DriverControl, DriverExit, Execution};
 pub use maintain::{maintenance, maintenance_policy};
 pub use repro::{repro_enabled, repro_gate, verify_existing_fix};
-pub use run::{proof, run, setup, smoke_ok};
-
-#[doc(hidden)]
-pub fn verify_existing_fix_with_timeout(
-    store: &Path, project: &Path, base: &str, patched: &str, argv: &[String],
-    _timeout: std::time::Duration,
-) -> Res<Value> {
-    verify_existing_fix(store, project, base, patched, argv)
-}
+pub use run::{proof, run, setup, smoke_ok, smoke_ok_for, ProofBinding, UnitProof};
 
 pub(crate) use run::setup_available;
 
@@ -110,6 +105,10 @@ fn portable(path: &Path) -> Res<String> {
 }
 
 fn artifact(root: &Path, path: &str) -> Res<Vec<u8>> {
+    read_artifact(&artifact_path(root, path)?)
+}
+
+fn artifact_path(root: &Path, path: &str) -> Res<PathBuf> {
     let resolved = fs::canonicalize(root.join(relative(path)?)).map_err(io)?;
     let root = fs::canonicalize(root).map_err(io)?;
     if !resolved.starts_with(root) || !fs::metadata(&resolved).map_err(io)?.is_file() {
@@ -118,18 +117,22 @@ fn artifact(root: &Path, path: &str) -> Res<Vec<u8>> {
             format!("invalid verification artifact {path}"),
         ));
     }
-    let bytes = fs::read(&resolved).map_err(io)?;
+    Ok(resolved)
+}
+
+fn read_artifact(path: &Path) -> Res<Vec<u8>> {
+    let bytes = fs::read(path).map_err(io)?;
     if bytes.is_empty() {
         return Err(error(
             "verify_record",
-            format!("empty verification artifact {path}"),
+            format!("empty verification artifact {}", path.display()),
         ));
     }
     Ok(bytes)
 }
 
 fn hash(bytes: &[u8]) -> String {
-    crate::seams::sha256_hex(bytes)
+    format!("{:x}", Sha256::digest(bytes))
 }
 
 fn argv_ok(argv: &[String]) -> Res<()> {
@@ -168,10 +171,18 @@ fn git_oid(repo: &Path, reference: &str) -> Res<String> {
     )?;
     let oid = String::from_utf8(output).map_err(io)?;
     let oid = oid.trim();
-    if !matches!(oid.len(), 40 | 64) || !oid.bytes().all(|b| b.is_ascii_hexdigit()) {
+    if !valid_oid(oid) {
         return Err(error("git", "invalid Git object id"));
     }
     Ok(oid.into())
+}
+
+fn valid_oid(oid: &str) -> bool {
+    matches!(oid.len(), 40 | 64) && oid.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn tree_id(tree: &str) -> bool {
+    tree.strip_prefix("tree:").is_some_and(valid_oid)
 }
 
 fn project_and_store(project: &Path, store: &Path) -> Res<(PathBuf, PathBuf)> {
@@ -187,10 +198,14 @@ fn project_and_store(project: &Path, store: &Path) -> Res<(PathBuf, PathBuf)> {
 }
 
 fn run_dir(store: &Path, family: &str) -> Res<PathBuf> {
-    let dir = store.join("verify").join(family).join(base::unique());
-    let (home, owner) = crate::orch::store::storage_context(store)?;
-    crate::storage::ensure_dir(&home, &dir, crate::storage::Class::Evidence, &owner)?;
-    Ok(dir)
+    let dir = store.join("verify").join(family);
+    if resolved_path(&dir)? != dir {
+        return Err(error(
+            "verify_scope",
+            "verification evidence directory is redirected",
+        ));
+    }
+    Ok(dir.join(base::unique()))
 }
 
 pub(crate) fn resolved_path(path: &Path) -> Res<PathBuf> {

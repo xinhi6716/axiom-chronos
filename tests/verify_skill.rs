@@ -95,6 +95,11 @@ elif stage == 'cleanup':
             .output()
             .unwrap()
     }
+
+    fn prove(&self) -> axiom::base::Res<Option<Value>> {
+        let _steps = setup::start(&self.store, &self.repo)?;
+        verify_harness::proof(&self.store)
+    }
 }
 
 fn git(path: &Path, args: &[&str]) {
@@ -138,7 +143,7 @@ fn setup_without_verify_path_generates_and_proves_once() {
 fn generated_skill_proof_run_recorded() {
     let p = Project::new();
     p.declare("pass", "change", true);
-    let result = verify_harness::setup(&p.store, &p.repo);
+    let result = p.prove();
     assert!(
         matches!(&result, Ok(Some(r)) if r["e04_proof"]["status"] == "PASS"),
         "setup must record a passing proof: {result:?}"
@@ -168,7 +173,7 @@ fn generated_skill_proof_run_recorded() {
 fn evidence_survives_cleanup() {
     let p = Project::new();
     p.declare("(out / 'proof.txt').unlink()", "change", true);
-    let recorded = verify_harness::setup(&p.store, &p.repo);
+    let recorded = p.prove();
     assert!(
         matches!(&recorded, Ok(Some(r)) if r["e04_proof"]["status"] == "FAIL"
         && r.to_string().contains("evidence did not survive cleanup")),
@@ -180,7 +185,7 @@ fn evidence_survives_cleanup() {
 fn generated_harness_must_have_launch_doctor_drive_evidence_cleanup() {
     let p = Project::new();
     p.declare("pass", "change", false);
-    let outcome = verify_harness::setup(&p.store, &p.repo);
+    let outcome = p.prove();
     assert!(
         matches!(&outcome, Ok(Some(r)) if r["e04_proof"]["status"] == "NOT_RUN"
         && r["e05_limits"]["not_run"].as_array().is_some_and(|checks| checks.len() == 5)),
@@ -194,8 +199,8 @@ fn concurrent_setup_publishes_one_proof_and_repairs_missing_state() {
     let p = Project::new();
     p.declare("pass", "change", true);
     let outcomes = std::thread::scope(|scope| {
-        let a = scope.spawn(|| verify_harness::setup(&p.store, &p.repo));
-        let b = scope.spawn(|| verify_harness::setup(&p.store, &p.repo));
+        let a = scope.spawn(|| p.prove());
+        let b = scope.spawn(|| p.prove());
         [a.join().unwrap(), b.join().unwrap()]
     });
     assert!(
@@ -232,7 +237,7 @@ fn investigation_setup_never_generates_a_skill() {
     let p = Project::new();
     p.declare("pass", "investigation", true);
     assert!(
-        matches!(verify_harness::setup(&p.store, &p.repo), Ok(None)),
+        matches!(p.prove(), Ok(None)),
         "an investigation has no generation offer"
     );
     assert!(!p.repo.join(".axiom/verify").exists());
@@ -268,7 +273,7 @@ fn chronos_repo_maintain_enabled_after_proving_run() {
             "https://github.com/xinhi6716/axiom-chronos.git",
         ],
     );
-    let first = verify_harness::setup(&p.store, &p.repo);
+    let first = p.prove();
     assert!(
         matches!(&first, Ok(Some(r)) if r["e04_proof"]["status"] == "PASS"),
         "fixture must publish a valid initial proof: {first:?}"
@@ -280,10 +285,7 @@ fn chronos_repo_maintain_enabled_after_proving_run() {
         verify_harness::maintenance_policy(&p.store, &p.repo, false).unwrap()["enabled"],
         false
     );
-    assert_eq!(
-        verify_harness::setup(&p.store, &p.repo).unwrap().unwrap()["e04_proof"]["status"],
-        "PASS"
-    );
+    assert_eq!(p.prove().unwrap().unwrap()["e04_proof"]["status"], "PASS");
     assert_eq!(
         verify_harness::maintenance_policy(&p.store, &p.repo, false).unwrap()["enabled"],
         true
@@ -307,7 +309,7 @@ fn chronos_repo_maintain_enabled_after_proving_run() {
 fn generated_harness_feature_map_linted() {
     let p = Project::new();
     p.declare("pass", "change", true);
-    let first = verify_harness::setup(&p.store, &p.repo);
+    let first = p.prove();
     assert!(
         matches!(&first, Ok(Some(r)) if r["e04_proof"]["status"] == "PASS"),
         "a valid generated feature map must prove before the negative control: {first:?}"
@@ -317,19 +319,16 @@ fn generated_harness_feature_map_linted() {
         .unwrap()
         .replace("## Gotchas", "## Wrong");
     fs::write(entry, broken).unwrap();
-    assert!(matches!(verify_harness::setup(&p.store, &p.repo), Err(e) if e.kind == "verify_map"));
+    assert!(matches!(p.prove(), Err(e) if e.kind == "verify_map"));
 }
 
 #[test]
 fn setup_replays_after_an_untracked_driver_changes() {
     let p = Project::new();
     p.declare("pass", "change", true);
-    assert_eq!(
-        verify_harness::setup(&p.store, &p.repo).unwrap().unwrap()["e04_proof"]["status"],
-        "PASS"
-    );
+    assert_eq!(p.prove().unwrap().unwrap()["e04_proof"]["status"], "PASS");
     fs::write(p.repo.join("fixture.py"), "raise SystemExit(1)\n").unwrap();
-    let result = verify_harness::setup(&p.store, &p.repo);
+    let result = p.prove();
     assert!(
         matches!(&result, Ok(Some(r)) if r["e04_proof"]["status"] == "FAIL"),
         "a changed untracked driver must invalidate the setup proof: {result:?}"
@@ -368,7 +367,7 @@ fn generated_skill_missing_doctor_is_refused() {
     let skill = p.repo.join(".axiom/verify/SKILL.md");
     let text = fs::read_to_string(&skill).unwrap();
     fs::write(&skill, text.replace("## Doctor", "## Removed")).unwrap();
-    let result = verify_harness::setup(&p.store, &p.repo);
+    let result = p.prove();
     assert!(
         matches!(&result, Err(e) if e.kind == "verify_driver" && e.message.contains("Doctor")),
         "a generated skill without Doctor must fail verification: {result:?}"
@@ -419,9 +418,10 @@ fn cli_setup_cancel_stops_the_active_driver() {
         while !p.temp.path().join("driver-started").is_file() && Instant::now() < deadline {
             thread::sleep(Duration::from_millis(20));
         }
-        let active = setup::status(&p.store).unwrap().into_iter().find(|s| {
-            s.id == "verify-harness" && s.state == "running" && s.pid.is_some()
-        });
+        let active = setup::status(&p.store)
+            .unwrap()
+            .into_iter()
+            .find(|s| s.id == "verify-harness" && s.state == "running" && s.pid.is_some());
         let cancel = proc::cmd(env!("CARGO_BIN_EXE_axiom"))
             .args(["orch", "--store"])
             .arg(&p.store)
@@ -434,8 +434,10 @@ fn cli_setup_cancel_stops_the_active_driver() {
     assert!(active.is_some(), "setup must persist a running driver PID");
     assert!(cancelled.status.success(), "{cancelled:?}");
     assert!(started.status.success(), "{started:?}");
-    assert!(setup::status(&p.store).unwrap().iter().any(|s|
-        s.id == "verify-harness" && s.state == "cancelled"));
+    assert!(setup::status(&p.store)
+        .unwrap()
+        .iter()
+        .any(|s| s.id == "verify-harness" && s.state == "cancelled"));
     assert!(!p.temp.path().join("driver-finished").exists());
     assert!(verify_harness::proof(&p.store).unwrap().is_none());
 }

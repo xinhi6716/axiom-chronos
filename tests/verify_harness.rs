@@ -1,8 +1,7 @@
 mod common;
 
 use axiom::{
-    base::proc,
-    orch::findings,
+    base::{proc, Failure},
     verify_harness::{
         self as harness,
         feature_map::{lint, MapProfile},
@@ -13,6 +12,7 @@ use sha2::{Digest, Sha256};
 use std::{
     fs,
     path::{Path, PathBuf},
+    time::{Duration, Instant},
 };
 
 struct Repo {
@@ -70,6 +70,15 @@ fn git(repo: &Path, args: &[&str]) -> String {
         String::from_utf8_lossy(&out.stderr)
     );
     String::from_utf8(out.stdout).unwrap().trim().into()
+}
+
+fn execution(timeout: Duration) -> harness::Execution<'static, ()> {
+    harness::Execution {
+        lease: &|path| fs::create_dir_all(path).map_err(|e| Failure::new("io", e.to_string())),
+        timeout,
+        clock: &Instant::now,
+        control: &(),
+    }
 }
 
 fn copy_map() -> (tempfile::TempDir, PathBuf) {
@@ -138,9 +147,23 @@ fn vendored_benny_feature_map_example_passes_lint() {
 #[test]
 fn harness_check_with_no_driver_recorded_not_run() {
     let r = Repo::new();
-    let initialized = axiom::orch::run(&r.store, &["init".into()], false, false);
-    assert_eq!(initialized.exit_code, 0, "{:?}", initialized.stderr);
-    let result = harness::run(&r.store, &r.root, Some("unit"), Some("open"));
+    let binding = || {
+        Ok(harness::ProofBinding {
+            tree: tree(&r),
+            attempt: "attempt-1".into(),
+        })
+    };
+    let unit = harness::UnitProof {
+        unit: "unit",
+        binding: &binding,
+    };
+    let result = harness::run(
+        &r.store,
+        &r.root,
+        Some(unit),
+        Some("open"),
+        &execution(Duration::from_secs(30)),
+    );
     assert!(
         matches!(&result, Ok(v) if v["e04_proof"]["status"] == "NOT_RUN"
         && v["e05_limits"]["not_run"][0]["missing_tool"] == "surface driver"
@@ -149,58 +172,39 @@ fn harness_check_with_no_driver_recorded_not_run() {
     );
 }
 
+fn tree(r: &Repo) -> String {
+    format!("tree:{}", git(&r.root, &["rev-parse", "HEAD^{tree}"]))
+}
+
 #[test]
 fn smoke_finding_blocks_done_without_harness_run() {
     let r = Repo::new();
     let unit = "unit";
-    let tree = format!("tree:{}", git(&r.root, &["rev-parse", "HEAD^{tree}"]));
-    fs::create_dir_all(r.store.join("reports")).unwrap();
-    fs::write(
-        findings::verdict_path(&r.store, unit),
-        json!({
-            "unit":unit, "tree":tree,"verdict":"fail",
-            "findings":[{"check":"untested","severity":"major","location":"surface.txt",
-                "evidence":"missing live replay","fix":"drive the surface","needs":"smoke"}]
-        })
-        .to_string(),
-    )
-    .unwrap();
+    let binding = harness::ProofBinding {
+        tree: tree(&r),
+        attempt: "attempt-1".into(),
+    };
     assert!(
-        matches!(harness::smoke_ok(&r.store, unit), Err(e) if e.kind == "missing_check"),
+        matches!(harness::smoke_ok_for(&r.store, unit, &binding.tree, Some(&binding)), Err(e) if e.kind == "missing_check"),
         "a standing smoke finding must block without tree-bound proof"
     );
-    fs::write(findings::verdict_path(&r.store, unit), "{bad").unwrap();
+    fs::create_dir_all(r.store.join("verify")).unwrap();
+    fs::write(r.store.join("verify/unit-unit.json"), "{bad").unwrap();
     assert!(
-        harness::smoke_ok(&r.store, unit).is_err(),
-        "malformed findings must fail closed"
+        harness::smoke_ok_for(&r.store, unit, &binding.tree, Some(&binding)).is_err(),
+        "malformed unit proof must fail closed"
     );
 }
 
 #[test]
 fn smoke_proof_matches_current_tree_and_attempt() {
     let r = Repo::new();
-    let initialized = axiom::orch::run(&r.store, &["init".into()], false, false);
-    assert_eq!(initialized.exit_code, 0, "{:?}", initialized.stderr);
     let unit = "unit";
-    let tree = |r: &Repo| format!("tree:{}", git(&r.root, &["rev-parse", "HEAD^{tree}"]));
-    let review = |tree: &str| {
-        fs::create_dir_all(r.store.join("reports")).unwrap();
-        fs::write(
-            findings::verdict_path(&r.store, unit),
-            json!({"unit":unit,"tree":tree,"verdict":"fail","findings":[{
-                "check":"untested","severity":"major","location":"surface.txt",
-                "evidence":"missing live replay","fix":"drive the surface","needs":"smoke"
-            }]}).to_string(),
-        ).unwrap();
-    };
-    let claim = |attempt: &str| {
-        fs::write(r.store.join("claims.tsv"),
-            format!("unit\tattempt\tscope\tstarted\n{unit}\t{attempt}\tsurface.txt\tnow\n")
-        ).unwrap();
-    };
-    let command = |stage| json!([common::python(), "-c",
+    let command = |stage| {
+        json!([common::python(), "-c",
         "import os, pathlib, sys\nif sys.argv[1] == 'evidence':\n pathlib.Path(os.environ['AXIOM_VERIFY_OUT'], 'proof').write_text('observed')",
-        stage]);
+        stage])
+    };
     r.write(".axiom/verify-project.json", &json!({
         "mode":"change","surface":"cli","artifact":"proof",
         "features":{"open":{"name":"Open","purpose":"Open","entry":"Run open"}},
@@ -208,24 +212,53 @@ fn smoke_proof_matches_current_tree_and_attempt() {
             "evidence":command("evidence"),"cleanup":command("cleanup")}
     }).to_string());
     let initial = tree(&r);
-    review(&initial);
-    claim("attempt-1");
-    let proof = harness::run(&r.store, &r.root, Some(unit), Some("open")).unwrap();
-    assert_eq!(proof["e04_proof"]["status"], "PASS", "unit route must run all five checks");
+    let binding = || {
+        Ok(harness::ProofBinding {
+            tree: tree(&r),
+            attempt: "attempt-1".into(),
+        })
+    };
+    let target = harness::UnitProof {
+        unit,
+        binding: &binding,
+    };
+    let proof = harness::run(
+        &r.store,
+        &r.root,
+        Some(target),
+        Some("open"),
+        &execution(Duration::from_secs(30)),
+    )
+    .unwrap();
+    assert_eq!(
+        proof["e04_proof"]["status"], "PASS",
+        "unit route must run all five checks"
+    );
     assert_eq!(proof["attempt_id"], "attempt-1");
-    assert!(harness::smoke_ok(&r.store, unit).is_ok(), "current PASS must unblock smoke");
-    claim("attempt-2");
-    assert!(harness::smoke_ok(&r.store, unit).is_err(), "older attempt must not unblock smoke");
-    claim("attempt-1");
+    let mut current = binding().unwrap();
+    assert!(
+        harness::smoke_ok_for(&r.store, unit, &initial, Some(&current)).is_ok(),
+        "current PASS must unblock smoke"
+    );
+    current.attempt = "attempt-2".into();
+    assert!(
+        harness::smoke_ok_for(&r.store, unit, &initial, Some(&current)).is_err(),
+        "older attempt must not unblock smoke"
+    );
     r.write("surface.txt", "next tree");
     r.commit();
-    review(&tree(&r));
-    assert!(harness::smoke_ok(&r.store, unit).is_err(), "older tree must not unblock smoke");
-
-    review(&initial);
-    fs::remove_file(r.store.join("claims.tsv")).unwrap();
+    current = binding().unwrap();
     assert!(
-        harness::smoke_ok(&r.store, unit).is_err(),
+        harness::smoke_ok_for(&r.store, unit, &current.tree, Some(&current)).is_err(),
+        "older tree must not unblock smoke"
+    );
+    assert!(
+        harness::smoke_ok_for(&r.store, unit, &initial, Some(&current)).is_err(),
+        "review tree must agree with the current tree"
+    );
+
+    assert!(
+        harness::smoke_ok_for(&r.store, unit, &initial, None).is_err(),
         "an earlier attempt's PASS must not unblock smoke with no current attempt"
     );
 }
@@ -241,30 +274,40 @@ fn repro() -> Value {
 
 #[test]
 fn fix_unit_refused_without_two_matching_repros() {
-    let mut record = repro();
+    let r = Repo::new();
+    let mut record = retained_repro(&r);
+    record["phase"] = json!("dispatch");
     assert!(
-        matches!(harness::repro_gate(&record), Ok(v) if v["mode"] == "fix"),
+        matches!(harness::repro_gate(&r.store, &record), Ok(v) if v["mode"] == "fix"),
         "two matching base failures must qualify the bounded fix"
     );
     record["base"][1]["output_sha256"] = json!("c".repeat(64));
-    assert!(matches!(harness::repro_gate(&record), Err(e) if e.kind == "missing_repro"));
+    assert!(matches!(harness::repro_gate(&r.store, &record), Err(e) if e.kind == "missing_repro"));
 }
 
 #[test]
 fn fix_unit_refused_without_qualification_record() {
-    let mut record = repro();
+    let r = Repo::new();
+    let mut record = retained_repro(&r);
+    record["phase"] = json!("dispatch");
     record["qualification"]["claimant"] = json!("owner");
     assert!(
-        matches!(harness::repro_gate(&record), Err(e) if e.kind == "fix_owned"),
+        matches!(harness::repro_gate(&r.store, &record), Err(e) if e.kind == "fix_owned"),
         "a claimed issue must refuse dispatch"
     );
     record["qualification"] = Value::Null;
-    assert!(matches!(harness::repro_gate(&record), Err(e) if e.kind == "missing_qualification"));
+    assert!(
+        matches!(harness::repro_gate(&r.store, &record), Err(e) if e.kind == "missing_qualification")
+    );
 }
 
 #[test]
 fn existing_fix_switches_to_verify_mode() {
-    let result = harness::repro_gate(&json!({"existing_fix":{"base":"base","patched":"patched"}}));
+    let r = Repo::new();
+    let result = harness::repro_gate(
+        &r.store,
+        &json!({"existing_fix":{"base":"base","patched":"patched"}}),
+    );
     assert!(
         matches!(result, Ok(v) if v["mode"] == "verify" && v["patched"] == "patched"),
         "an existing fix must select verify mode even without dispatch evidence"
@@ -273,14 +316,18 @@ fn existing_fix_switches_to_verify_mode() {
 
 #[test]
 fn repro_observations_require_retained_artifacts() {
+    let r = Repo::new();
     let mut record = repro();
     assert!(
-        matches!(harness::repro_gate(&record), Err(e) if e.kind == "missing_repro"),
+        matches!(harness::repro_gate(&r.store, &record), Err(e) if e.kind == "missing_repro"),
         "digest strings without stored observations must not qualify a fix"
     );
     record["base"][0]["artifact"] = json!("verify/repro/missing.json");
     record["base"][1]["artifact"] = json!("verify/repro/missing.json");
-    assert!(harness::repro_gate(&record).is_err(), "missing artifacts must be refused");
+    assert!(
+        harness::repro_gate(&r.store, &record).is_err(),
+        "missing artifacts must be refused"
+    );
 }
 
 fn retained_repro(r: &Repo) -> Value {
@@ -293,7 +340,8 @@ fn retained_repro(r: &Repo) -> Value {
     record["fixed"] = record["base"].clone();
     for (side, exit) in [("base", 1), ("fixed", 0)] {
         for trial in 0..2 {
-            let output = serde_json::to_vec(&json!({"stdout":[42],"stderr":[],"exit":exit})).unwrap();
+            let output =
+                serde_json::to_vec(&json!({"stdout":[42],"stderr":[],"exit":exit})).unwrap();
             let path = format!("verify/repro/{side}-{trial}.json");
             fs::write(r.store.join(&path), &output).unwrap();
             let row = &mut record[side][trial];
@@ -315,26 +363,32 @@ fn repro_finish_requires_two_matching_successes_and_bounded_patch() {
     let r = Repo::new();
     let record = retained_repro(&r);
     assert!(
-        matches!(harness::repro_gate(&record), Ok(v) if v["mode"] == "fix"),
+        matches!(harness::repro_gate(&r.store, &record), Ok(v) if v["mode"] == "fix"),
         "two retained passing runs using the base recipe must qualify an in-scope fix"
     );
     let mut failing = record.clone();
     failing["fixed"][1]["exit"] = json!(1);
-    assert!(harness::repro_gate(&failing).is_err(), "either failing fixed run must block finish");
+    assert!(
+        harness::repro_gate(&r.store, &failing).is_err(),
+        "either failing fixed run must block finish"
+    );
     let mut different = record.clone();
     for run in different["fixed"].as_array_mut().unwrap() {
         run["environment"] = json!("different");
     }
-    assert!(harness::repro_gate(&different).is_err(), "changed recipe must block finish");
+    assert!(
+        harness::repro_gate(&r.store, &different).is_err(),
+        "changed recipe must block finish"
+    );
     let mut escaped = record.clone();
     escaped["changed_paths"] = json!(["src/app.rs.backup"]);
     assert!(
-        matches!(harness::repro_gate(&escaped), Err(e) if e.kind == "verify_scope"),
+        matches!(harness::repro_gate(&r.store, &escaped), Err(e) if e.kind == "verify_scope"),
         "a sibling path outside the qualified scope must block finish"
     );
     fs::write(r.store.join("verify/repro/fixed-1.json"), "tampered").unwrap();
     assert!(
-        matches!(harness::repro_gate(&record), Err(e) if e.kind == "missing_repro"),
+        matches!(harness::repro_gate(&r.store, &record), Err(e) if e.kind == "missing_repro"),
         "finish must reject a tampered retained output despite matching record metadata"
     );
 }
@@ -347,10 +401,10 @@ fn repro_dispatch_requires_captured_media_and_independent_outputs() {
     let first_artifact = record["base"][0]["artifact"].clone();
     let separate_artifact = record["base"][1]["artifact"].clone();
     record["base"][1]["artifact"] = first_artifact;
-    let duplicate = harness::repro_gate(&record);
+    let duplicate = harness::repro_gate(&r.store, &record);
     record["base"][1]["artifact"] = separate_artifact;
     fs::remove_file(r.store.join("reports/broken.png")).unwrap();
-    let missing_media = harness::repro_gate(&record);
+    let missing_media = harness::repro_gate(&r.store, &record);
     assert!(
         matches!(duplicate, Err(e) if e.kind == "missing_repro")
             && matches!(missing_media, Err(e) if e.kind == "missing_qualification"),
@@ -378,7 +432,9 @@ fn verify_mode_outcome_enum_two_runs_per_side() {
     let runner = r.temp.path().join("runner.py");
     fs::write(&runner, "import pathlib, sys\ns = pathlib.Path('surface.txt').read_text()\nprint(s)\nsys.exit(s != 'fixed')\n").unwrap();
     let argv = [common::python(), runner.to_string_lossy().into_owned()];
-    let result = harness::verify_existing_fix(&r.store, &r.root, &base, &patched, &argv);
+    let execution = execution(Duration::from_secs(30));
+    let result =
+        harness::verify_existing_fix(&r.store, &r.root, &base, &patched, &argv, &execution);
     assert!(
         matches!(&result, Ok(v) if v["outcome"] == "confirmed"
         && v["base"].as_array().is_some_and(|a| a.len()==2)
@@ -400,7 +456,7 @@ fn verify_mode_outcome_enum_two_runs_per_side() {
         1
     );
     assert!(
-        matches!(harness::verify_existing_fix(&r.store, &r.root, &base, "missing-ref", &argv),
+        matches!(harness::verify_existing_fix(&r.store, &r.root, &base, "missing-ref", &argv, &execution),
         Err(e) if e.kind == "git"),
         "failed git resolution must stop verification"
     );
@@ -412,9 +468,18 @@ fn verify_mode_terminates_hung_driver_and_removes_checkout() {
     let base = git(&r.root, &["rev-parse", "HEAD"]);
     r.write("surface.txt", "fixed");
     let patched = r.commit();
-    let argv = [common::python(), "-c".into(), "import time; time.sleep(1)".into()];
-    let result = harness::verify_existing_fix_with_timeout(
-        &r.store, &r.root, &base, &patched, &argv, std::time::Duration::from_millis(100),
+    let argv = [
+        common::python(),
+        "-c".into(),
+        "import time; time.sleep(1)".into(),
+    ];
+    let result = harness::verify_existing_fix(
+        &r.store,
+        &r.root,
+        &base,
+        &patched,
+        &argv,
+        &execution(Duration::from_millis(100)),
     );
     assert!(
         matches!(&result, Err(e) if e.kind == "verify_timeout"),
@@ -464,11 +529,21 @@ fn chronos_feature_map_passes_lint() {
     let r = Repo::new();
     chronos(&r);
     let dir = r.root.join(CHRONOS).join("features");
-    assert!(lint(&dir, MapProfile::Verify).is_empty(), "the AM-20 Chronos map must pass lint");
+    assert!(
+        lint(&dir, MapProfile::Verify).is_empty(),
+        "the AM-20 Chronos map must pass lint"
+    );
     let readme = dir.join("README.md");
     let original = fs::read_to_string(&readme).unwrap();
-    fs::write(readme, original.replace("## Feature entry contract", "## Wrong section")).unwrap();
-    assert!(!lint(&dir, MapProfile::Verify).is_empty(), "the Chronos map requires the feature entry contract");
+    fs::write(
+        readme,
+        original.replace("## Feature entry contract", "## Wrong section"),
+    )
+    .unwrap();
+    assert!(
+        !lint(&dir, MapProfile::Verify).is_empty(),
+        "the Chronos map requires the feature entry contract"
+    );
 }
 
 #[test]

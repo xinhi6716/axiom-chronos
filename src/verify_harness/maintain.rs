@@ -199,10 +199,11 @@ pub fn maintenance(store: &Path, repo: &Path, args: &Value) -> Res<Value> {
         artifact(&store, &observation.source_read)?;
         artifact(&store, &observation.live_driven)?;
     }
-    let blocked = audit
-        .features
-        .values()
-        .any(|entry| matches!(entry.triage, Some(Triage::HarnessGap | Triage::ProductGap)));
+    let blocked = audit.features.values().any(|entry| match entry.triage {
+        Some(Triage::HarnessGap | Triage::ProductGap) => true,
+        Some(Triage::DocDrift) => paths.is_empty(),
+        None => false,
+    });
     let outcome = if blocked {
         "blocked"
     } else if !paths.is_empty() {

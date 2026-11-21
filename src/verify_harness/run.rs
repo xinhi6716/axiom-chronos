@@ -1,11 +1,8 @@
 use super::{
     artifact, error, git, git_oid, hash, io, portable, project, project_and_store, read_json,
-    run_dir, store_lock, write_json, Harness,
+    run_dir, store_lock, write_json, DriverExit, Execution, Harness,
 };
-use crate::{
-    base::{self, proc, Res},
-    orch::{self, findings},
-};
+use crate::base::{self, proc, Res};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
@@ -20,8 +17,31 @@ const PROOF: &str = "verify/proof.json";
 
 pub(crate) fn setup_available(project: &Path) -> Res<bool> {
     let root = fs::canonicalize(project).map_err(io)?;
+    let declaration = project::declaration(&root)?;
     Ok(project::locate(&root)?.is_some()
-        || project::declaration(&root)?.is_some_and(|spec| spec.offers_generation()))
+        || declaration.is_some_and(|spec| spec.offers_generation()))
+}
+
+#[derive(PartialEq, Eq)]
+pub struct ProofBinding {
+    pub tree: String,
+    pub attempt: String,
+}
+
+pub struct UnitProof<'a> {
+    pub unit: &'a str,
+    pub binding: &'a dyn Fn() -> Res<ProofBinding>,
+}
+
+fn validate_binding(binding: &ProofBinding) -> Res<()> {
+    if super::tree_id(&binding.tree) && !binding.attempt.trim().is_empty() {
+        Ok(())
+    } else {
+        Err(error(
+            "verify_record",
+            "invalid verification tree or attempt",
+        ))
+    }
 }
 
 #[derive(PartialEq, Eq)]
@@ -32,27 +52,17 @@ struct Candidate {
 }
 
 impl Candidate {
-    fn read(store: &Path, repo: &Path, unit: Option<&str>) -> Res<Self> {
+    fn read(repo: &Path, unit: Option<&UnitProof<'_>>) -> Res<Self> {
         let head = git_oid(repo, "HEAD^{tree}")?;
-        let mut tree = format!("tree:{head}");
-        let mut attempt = None;
-        if let Some(unit) = unit {
-            base::require_slug("unit", unit)?;
-            match orch::unit_brief(store, unit) {
-                Ok(brief) => {
-                    tree = orch::snapshot(repo, &brief.scope);
-                    if !tree.starts_with("tree:") {
-                        return Err(error("git", "cannot snapshot the verification scope"));
-                    }
-                }
-                Err(err) if err.kind == "not_found" => (),
-                Err(err) => return Err(err),
+        let (tree, attempt) = match unit {
+            Some(unit) => {
+                base::require_slug("unit", unit.unit)?;
+                let binding = (unit.binding)()?;
+                validate_binding(&binding)?;
+                (binding.tree, Some(binding.attempt))
             }
-            attempt = orch::read_claims(store)?
-                .into_iter()
-                .find(|claim| claim.unit == unit)
-                .map(|claim| claim.attempt);
-        }
+            None => (format!("tree:{head}"), None),
+        };
         let changes = git(
             repo,
             &[
@@ -187,23 +197,33 @@ fn prerequisites(spec: &project::Spec) -> Vec<Value> {
     missing
 }
 
-fn run_stage(repo: &Path, dir: &Path, feature: &str, stage: &str, argv: &[String]) -> Res<Value> {
+fn run_stage(
+    repo: &Path,
+    dir: &Path,
+    feature: &str,
+    stage: &str,
+    argv: &[String],
+    execution: &Execution<'_, impl Sized>,
+) -> Res<Value> {
     let stdout = fs::File::create(dir.join(format!("{stage}.stdout"))).map_err(io)?;
     let stderr = fs::File::create(dir.join(format!("{stage}.stderr"))).map_err(io)?;
-    let status = proc::checked_cmd(&argv[0])?
+    let mut command = proc::checked_cmd(&argv[0])?;
+    command
         .current_dir(repo)
         .args(&argv[1..])
         .env("AXIOM_VERIFY_OUT", dir)
         .env("AXIOM_VERIFY_FEATURE", feature)
         .stdin(Stdio::null())
         .stdout(Stdio::from(stdout))
-        .stderr(Stdio::from(stderr))
-        .status();
-    let check = match status {
-        Ok(status) => json!({
+        .stderr(Stdio::from(stderr));
+    let check = match execution.execute(&mut command)? {
+        Ok(DriverExit::Exited(status)) => json!({
             "check": stage, "status": if status.success() { "PASS" } else { "FAIL" },
             "argv": argv, "exit": status.code()
         }),
+        Ok(DriverExit::Timeout) => {
+            json!({"check": stage, "status": "FAIL", "argv": argv, "reason": "timeout"})
+        }
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
             not_run(stage, &argv[0], "missing check")
         }
@@ -219,10 +239,10 @@ fn replay(
     repo: &Path,
     spec: &project::Spec,
     feature: &str,
+    execution: &Execution<'_, impl Sized>,
 ) -> Res<(Vec<Value>, Option<(String, String)>)> {
     let dir = run_dir(store, "runs")?;
-    let (home, _) = orch::store::storage_context(store)?;
-    let _lease = crate::storage::Ledger::open(&home)?.lease(&dir)?;
+    let _lease = (execution.lease)(&dir)?;
     let mut checks = Vec::new();
     let mut blocked = false;
     let mut before_cleanup = None;
@@ -236,12 +256,15 @@ fn replay(
             ));
             continue;
         }
-        match run_stage(repo, &dir, feature, stage, &spec.commands[stage]) {
+        match run_stage(repo, &dir, feature, stage, &spec.commands[stage], execution) {
             Ok(check) => {
                 blocked |= check["status"] != "PASS";
                 checks.push(check);
             }
             Err(err) => {
+                if err.kind == "setup_cancelled" {
+                    return Err(err);
+                }
                 blocked = true;
                 local_error.get_or_insert(err);
             }
@@ -307,12 +330,14 @@ fn checked_map(repo: &Path, harness: &Harness, spec: &project::Spec) -> Res<()> 
 fn record(
     store: &Path,
     repo: &Path,
-    unit: Option<&str>,
+    unit: Option<UnitProof<'_>>,
     requested_feature: Option<&str>,
     harness: Option<Harness>,
     spec: Option<project::Spec>,
+    execution: &Execution<'_, impl Sized>,
 ) -> Res<Value> {
-    let candidate = Candidate::read(store, repo, unit)?;
+    let candidate = Candidate::read(repo, unit.as_ref())?;
+    let unit_id = unit.as_ref().map(|target| target.unit);
     let target = harness.as_ref().map(|h| h.dir.as_path()).unwrap_or(repo);
     let harness_id = portable(target.strip_prefix(repo).map_err(io)?)?;
     let project_id = hash(repo.as_os_str().as_encoded_bytes());
@@ -324,7 +349,7 @@ fn record(
     let feature =
         requested_feature.or_else(|| spec.as_ref()?.features.keys().next().map(String::as_str));
     let mut row = json!({
-        "v": 1, "unit": unit, "feature": feature, "tree": candidate.tree,
+        "v": 1, "unit": unit_id, "feature": feature, "tree": candidate.tree,
         "attempt_id": candidate.attempt, "workspace": candidate.workspace,
         "harness": harness_id, "project": project_id, "driver_sha256": driver_id,
     });
@@ -356,11 +381,12 @@ fn record(
                         if old["e04_proof"]["status"] == "PASS"
                             && KEYS.iter().all(|&key| old[key] == row[key])
                         {
+                            execution.control.publish(&old, &mut || Ok(()))?;
                             return Ok(old);
                         }
                     }
                 }
-                let (checks, retained) = replay(store, repo, spec, feature)?;
+                let (checks, retained) = replay(store, repo, spec, feature, execution)?;
                 artifact = retained;
                 checks
             } else {
@@ -389,27 +415,40 @@ fn record(
         row["e04_proof"]["artifact"] = json!(path);
         row["e04_proof"]["sha256"] = json!(digest);
     }
-    if candidate != Candidate::read(store, repo, unit)? {
+    if candidate != Candidate::read(repo, unit.as_ref())? {
         return Err(error(
             "verify_stale",
             "candidate changed during verification",
         ));
     }
     retained(&row, store)?;
-    let output = unit.map_or_else(|| store.join(PROOF), |unit| unit_record(store, unit));
-    write_json(&output, &row)?;
+    let output = unit_id.map_or_else(|| store.join(PROOF), |unit| unit_record(store, unit));
+    execution
+        .control
+        .publish(&row, &mut || write_json(&output, &row))?;
     Ok(row)
 }
 
-pub fn run(store: &Path, project: &Path, unit: Option<&str>, feature: Option<&str>) -> Res<Value> {
+pub fn run(
+    store: &Path,
+    project: &Path,
+    unit: Option<UnitProof<'_>>,
+    feature: Option<&str>,
+    execution: &Execution<'_, impl Sized>,
+) -> Res<Value> {
     let (repo, store) = project_and_store(project, store)?;
     let _lock = store_lock(&store, "harness.lock")?;
     let harness = project::locate(&repo)?;
     let spec = project::spec(&repo, harness.as_ref())?;
-    record(&store, &repo, unit, feature, harness, spec)
+    record(&store, &repo, unit, feature, harness, spec, execution)
 }
 
-pub fn setup(store: &Path, project: &Path) -> Res<Option<Value>> {
+pub fn setup(
+    store: &Path,
+    project: &Path,
+    template: Option<&[u8]>,
+    execution: &Execution<'_, impl Sized>,
+) -> Res<Option<Value>> {
     let (repo, store) = project_and_store(project, store)?;
     let harness = project::locate(&repo)?;
     let declaration = project::declaration(&repo)?;
@@ -426,51 +465,42 @@ pub fn setup(store: &Path, project: &Path) -> Res<Option<Value>> {
     if harness.is_none() {
         if let Some(declaration) = declaration.filter(project::Spec::offers_generation) {
             if prerequisites(&declaration).is_empty() {
-                harness = Some(project::generate(&repo, &declaration)?);
+                let template = template
+                    .filter(|bytes| !bytes.is_empty())
+                    .ok_or_else(|| error("verify_driver", "missing shipped verification skill"))?;
+                harness = Some(project::generate(&repo, &declaration, template)?);
                 spec = project::spec(&repo, harness.as_ref())?;
             }
         }
     }
-    record(&store, &repo, None, None, harness, spec).map(Some)
+    record(&store, &repo, None, None, harness, spec, execution).map(Some)
 }
 
+/// The scaffold entry lacks an authoritative tree and attempt, so it fails closed.
 pub fn smoke_ok(store: &Path, unit: &str) -> Res<()> {
+    smoke_ok_for(store, unit, "", None)
+}
+
+pub fn smoke_ok_for(
+    store: &Path,
+    unit: &str,
+    verdict_tree: &str,
+    current: Option<&ProofBinding>,
+) -> Res<()> {
     base::require_slug("unit", unit)?;
-    let Some(verdict) = findings::read_verdict(store, unit)? else {
-        return Ok(());
-    };
-    if verdict.unit != unit {
-        return Err(error(
-            "verify_record",
-            "review verdict belongs to another unit",
-        ));
-    }
-    let rows = orch::evidence(store, unit)?;
-    let rejected = findings::rejections(&rows);
-    let needs_smoke = verdict.findings.iter().any(|finding| {
-        finding.needs == Some(findings::Needs::Smoke)
-            && finding.needs_check()
-            && !rejected.iter().any(|(number, _)| *number == finding.number)
-    });
-    if !needs_smoke {
-        return Ok(());
-    }
-    let verified_tree = rows
-        .iter()
-        .rfind(|row| row.kind == "verify")
-        .map(|row| row.commit.as_str());
-    let claim = orch::read_claims(store)?
-        .into_iter()
-        .find(|claim| claim.unit == unit);
-    if let Some(record) = read_json(&unit_record(store, unit))? {
-        retained(&record, store)?;
-        if record["unit"] == unit
-            && record["tree"] == verdict.tree
-            && verified_tree.is_none_or(|tree| record["tree"] == tree)
-            && claim.is_none_or(|claim| record["attempt_id"] == claim.attempt)
-            && record["e04_proof"]["status"] == "PASS"
-        {
-            return Ok(());
+    if let Some(current) = current {
+        validate_binding(current)?;
+        let record = read_json(&unit_record(store, unit))?;
+        if let Some(record) = record {
+            retained(&record, store)?;
+            if current.tree == verdict_tree
+                && record["unit"] == unit
+                && record["tree"] == current.tree
+                && record["attempt_id"] == current.attempt
+                && record["e04_proof"]["status"] == "PASS"
+            {
+                return Ok(());
+            }
         }
     }
     Err(error(

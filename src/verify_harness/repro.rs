@@ -1,6 +1,7 @@
 use super::{
-    argv_ok, commit, error, git, git_oid, hash, io, optional, portable, project, project_and_store,
-    read_json, relative, run_dir, store_lock, write_json,
+    argv_ok, artifact, artifact_path, commit, error, git, git_oid, hash, io, optional, portable,
+    project, project_and_store, read_artifact, read_json, relative, run_dir, store_lock, tree_id,
+    write_json, DriverExit, Execution,
 };
 use crate::base::{proc, Res};
 use serde::{Deserialize, Serialize};
@@ -73,9 +74,8 @@ struct Observation {
 }
 
 fn observation(row: &Observation) -> bool {
-    row.tree.strip_prefix("tree:").is_some_and(|tree| {
-        matches!(tree.len(), 40 | 64) && tree.bytes().all(|b| b.is_ascii_hexdigit())
-    }) && argv_ok(&row.argv).is_ok()
+    tree_id(&row.tree)
+        && argv_ok(&row.argv).is_ok()
         && !row.environment.trim().is_empty()
         && row.output_sha256.len() == 64
         && row.output_sha256.bytes().all(|b| b.is_ascii_hexdigit())
@@ -85,7 +85,32 @@ fn same_recipe(a: &Observation, b: &Observation) -> bool {
     a.argv == b.argv && a.environment == b.environment
 }
 
-fn two_runs(value: &Value, tree: &str) -> Res<[Observation; 2]> {
+fn retained_observation(store: &Path, run: &Observation) -> Res<PathBuf> {
+    let path = run
+        .artifact
+        .as_deref()
+        .ok_or_else(|| error("missing_repro", "repro observation has no retained output"))?;
+    let path = artifact_path(store, path).map_err(|error| error_context(&error))?;
+    let bytes = read_artifact(&path).map_err(|error| error_context(&error))?;
+    let output: RecordedOutput = serde_json::from_slice(&bytes)
+        .map_err(|err| error("missing_repro", format!("invalid retained output: {err}")))?;
+    if hash(&bytes) != run.output_sha256 || output.exit != run.exit {
+        return Err(error(
+            "missing_repro",
+            "retained output does not match the observed run",
+        ));
+    }
+    Ok(path)
+}
+
+fn error_context(failure: &crate::base::Failure) -> crate::base::Failure {
+    error(
+        "missing_repro",
+        format!("verification output: {}", failure.message),
+    )
+}
+
+fn two_runs(store: &Path, value: &Value, tree: &str) -> Res<[Observation; 2]> {
     let pair: [Observation; 2] = serde_json::from_value(value.clone())
         .map_err(|err| error("missing_repro", err.to_string()))?;
     if pair
@@ -98,6 +123,12 @@ fn two_runs(value: &Value, tree: &str) -> Res<[Observation; 2]> {
             "expected two runs using the same command, tree and environment",
         ));
     }
+    if retained_observation(store, &pair[0])? == retained_observation(store, &pair[1])? {
+        return Err(error(
+            "missing_repro",
+            "the two observations must retain separate outputs",
+        ));
+    }
     Ok(pair)
 }
 
@@ -108,7 +139,7 @@ fn field<'a>(value: &'a Value, name: &str, kind: &str) -> Res<&'a str> {
         .ok_or_else(|| error(kind, format!("missing {name}")))
 }
 
-pub fn repro_gate(record: &Value) -> Res<Value> {
+pub fn repro_gate(store: &Path, record: &Value) -> Res<Value> {
     if !record["existing_fix"].is_null() {
         let fix = &record["existing_fix"];
         return Ok(
@@ -117,7 +148,7 @@ pub fn repro_gate(record: &Value) -> Res<Value> {
         );
     }
     let base = field(record, "base_tree", "missing_repro")?;
-    let [first, second] = two_runs(&record["base"], base)?;
+    let [first, second] = two_runs(store, &record["base"], base)?;
     if first.exit == Some(0)
         || first.exit != second.exit
         || first.output_sha256 != second.output_sha256
@@ -140,11 +171,16 @@ pub fn repro_gate(record: &Value) -> Res<Value> {
             ))
         }
     }
-    relative(field(
-        qualification,
-        "broken_artifact",
-        "missing_qualification",
-    )?)?;
+    artifact(
+        store,
+        field(qualification, "broken_artifact", "missing_qualification")?,
+    )
+    .map_err(|err| {
+        error(
+            "missing_qualification",
+            format!("missing broken-state evidence: {}", err.message),
+        )
+    })?;
     field(qualification, "root_cause", "missing_qualification")?;
     let scope = qualification["scope"]
         .as_array()
@@ -157,7 +193,7 @@ pub fn repro_gate(record: &Value) -> Res<Value> {
         "dispatch" => (),
         "finish" => {
             let fixed = field(record, "fixed_tree", "missing_repro")?;
-            let [patch_a, patch_b] = two_runs(&record["fixed"], fixed)?;
+            let [patch_a, patch_b] = two_runs(store, &record["fixed"], fixed)?;
             if base == fixed
                 || !same_recipe(&first, &patch_a)
                 || patch_a.exit != Some(0)
@@ -270,33 +306,61 @@ struct Comparison<'a> {
     argv: &'a [String],
 }
 
+#[derive(Deserialize, Serialize)]
+struct RecordedOutput {
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+    exit: Option<i32>,
+}
+
 impl Comparison<'_> {
-    fn measure(&self, revision: &str, tree: &str, name: &str) -> Res<Observation> {
+    fn measure(
+        &self,
+        revision: &str,
+        tree: &str,
+        name: &str,
+        execution: &Execution<'_, impl Sized>,
+    ) -> Res<Observation> {
         let path = worktree_name(&self.checkout)?;
         let outcome = (|| {
             git(
                 self.repo,
                 &["worktree", "add", "--detach", "--", &path, revision],
             )?;
-            let output = proc::checked_cmd(&self.argv[0])?
+            let stdout = self.evidence.join(format!("{name}.stdout"));
+            let stderr = self.evidence.join(format!("{name}.stderr"));
+            let mut command = proc::checked_cmd(&self.argv[0])?;
+            command
                 .current_dir(&self.checkout)
                 .args(&self.argv[1..])
                 .env_clear()
                 .envs(self.environment.iter().cloned())
                 .stdin(Stdio::null())
-                .output()
-                .map_err(|err| error("verify_driver", format!("{}: {err}", self.argv[0])))?;
-            let body = json!({
-                "stdout":output.stdout, "stderr":output.stderr, "exit":output.status.code()
-            });
+                .stdout(fs::File::create(&stdout).map_err(io)?)
+                .stderr(fs::File::create(&stderr).map_err(io)?);
+            let exit = match execution.execute(&mut command)? {
+                Ok(DriverExit::Exited(status)) => status.code(),
+                Ok(DriverExit::Timeout) => {
+                    return Err(error(
+                        "verify_timeout",
+                        format!("{name}: driver exceeded its deadline"),
+                    ));
+                }
+                Err(err) => return Err(error("verify_driver", format!("{}: {err}", self.argv[0]))),
+            };
+            let body = RecordedOutput {
+                stdout: fs::read(stdout).map_err(io)?,
+                stderr: fs::read(stderr).map_err(io)?,
+                exit,
+            };
             let bytes = serde_json::to_vec(&body).map_err(io)?;
             let artifact = self.evidence.join(format!("{name}.json"));
-            write_json(&artifact, &body)?;
+            crate::base::atomic_write(&artifact, &bytes).map_err(io)?;
             Ok(Observation {
                 tree: tree.into(),
                 argv: self.argv.to_vec(),
                 environment: self.environment_id.clone(),
-                exit: output.status.code(),
+                exit,
                 output_sha256: hash(&bytes),
                 artifact: Some(portable(artifact.strip_prefix(self.store).map_err(io)?)?),
             })
@@ -305,14 +369,19 @@ impl Comparison<'_> {
         outcome
     }
 
-    fn side(&self, revision: &str, name: &str) -> Res<[Observation; 2]> {
+    fn side(
+        &self,
+        revision: &str,
+        name: &str,
+        execution: &Execution<'_, impl Sized>,
+    ) -> Res<[Observation; 2]> {
         let tree = format!(
             "tree:{}",
             git_oid(self.repo, &format!("{revision}^{{tree}}"))?
         );
         Ok([
-            self.measure(revision, &tree, &format!("{name}-1"))?,
-            self.measure(revision, &tree, &format!("{name}-2"))?,
+            self.measure(revision, &tree, &format!("{name}-1"), execution)?,
+            self.measure(revision, &tree, &format!("{name}-2"), execution)?,
         ])
     }
 }
@@ -323,6 +392,7 @@ pub fn verify_existing_fix(
     base: &str,
     patched: &str,
     argv: &[String],
+    execution: &Execution<'_, impl Sized>,
 ) -> Res<Value> {
     argv_ok(argv)?;
     let (repo, store) = project_and_store(project, store)?;
@@ -354,8 +424,7 @@ pub fn verify_existing_fix(
         ));
     }
     let evidence = run_dir(&store, "repro")?;
-    let (home, _) = crate::orch::store::storage_context(&store)?;
-    let _lease = crate::storage::Ledger::open(&home)?.lease(&evidence)?;
+    let _lease = (execution.lease)(&evidence)?;
     write_json(&recovery, &binding)?;
     let comparison = Comparison {
         store: &store,
@@ -367,8 +436,8 @@ pub fn verify_existing_fix(
         argv,
     };
     let result = (|| {
-        let before = comparison.side(&base, "base")?;
-        let after = comparison.side(&patched, "patched")?;
+        let before = comparison.side(&base, "base", execution)?;
+        let after = comparison.side(&patched, "patched", execution)?;
         let matching_red = before[0].exit.is_some_and(|exit| exit != 0)
             && before[0].exit == before[1].exit
             && before[0].output_sha256 == before[1].output_sha256;

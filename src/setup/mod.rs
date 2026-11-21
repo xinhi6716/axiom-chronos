@@ -1,5 +1,5 @@
 use crate::base::{self, proc, Failure, Res};
-use crate::orch::scratch_dir;
+use crate::storage::Owner;
 use crate::verify_harness::{self, resolved_path};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -13,6 +13,8 @@ use std::{
 };
 
 pub const MANIFEST: &str = ".axiom/setup.json";
+
+mod verification;
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Step {
@@ -44,28 +46,54 @@ fn invalid(e: impl std::fmt::Display) -> Failure {
     Failure::new("invalid_argument", e.to_string())
 }
 
-pub fn builtin_steps(repo: &Path) -> Vec<Step> {
-    builtin_steps_with_verify(repo, verify_harness::setup_available(repo).unwrap_or(false))
+fn storage_context(store: &Path) -> Res<(PathBuf, Owner)> {
+    let name = base::wish_of_store(store);
+    let wish = base::is_wish_id(&name).then_some(name);
+    let project = if wish.is_some() {
+        store.parent().unwrap_or(store)
+    } else {
+        store
+    };
+    let home = match project
+        .parent()
+        .filter(|path| path.file_name().is_some_and(|name| name == "orchestrate"))
+        .and_then(Path::parent)
+    {
+        Some(home) => home.to_path_buf(),
+        None => base::axiom_home()?,
+    };
+    Ok((
+        home,
+        Owner {
+            project: base::wish_of_store(project),
+            wish,
+        },
+    ))
 }
 
-fn builtin_steps_with_verify(repo: &Path, verify: bool) -> Vec<Step> {
-    let make = |id: &str, argv: &[&str]| Step {
+fn scratch_dir(store: &Path, id: &str) -> PathBuf {
+    store.join("scratch").join("setup").join(id)
+}
+
+/// Builtins determined without parsing project configuration.
+pub fn builtin_steps(repo: &Path) -> Vec<Step> {
+    let mut steps = vec![builtin_step("index", &["git", "ls-files", "-z"])];
+    if repo.join("Cargo.toml").exists() {
+        steps.push(builtin_step("cargo-fetch", &["cargo", "fetch", "--locked"]));
+    }
+    steps
+}
+
+fn builtin_step(id: &str, argv: &[&str]) -> Step {
+    Step {
         id: id.into(),
-        argv: argv.iter().map(|x| (*x).into()).collect(),
+        argv: argv.iter().map(|arg| (*arg).into()).collect(),
         cwd: ".".into(),
-        timeout_s: 600,
+        timeout_s: default_timeout(),
         plan_independent: true,
         cache_dirs: vec![],
         builtin: true,
-    };
-    let mut steps = vec![make("index", &["git", "ls-files", "-z"])];
-    if repo.join("Cargo.toml").exists() {
-        steps.push(make("cargo-fetch", &["cargo", "fetch", "--locked"]));
     }
-    if verify {
-        steps.push(make("verify-harness", &[]));
-    }
-    steps
 }
 
 #[derive(Deserialize)]
@@ -100,7 +128,10 @@ fn relative(path: &str) -> bool {
 }
 
 pub fn load_steps(repo: &Path) -> Res<(Vec<Step>, Vec<String>)> {
-    let mut steps = builtin_steps_with_verify(repo, verify_harness::setup_available(repo)?);
+    let mut steps = builtin_steps(repo);
+    if verify_harness::setup_available(repo)? {
+        steps.push(builtin_step(verification::ID, &[]));
+    }
     let bytes = match fs::read(repo.join(MANIFEST)) {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok((steps, vec![])),
@@ -188,15 +219,19 @@ fn remove_file(path: &Path) -> Res<()> {
         Err(e) => Err(failure(e)),
     }
 }
-fn lock(store: &Path, id: &str) -> Res<fs::File> {
+fn lock_file(store: &Path, id: &str) -> Res<fs::File> {
     let path = store.join("setup").join(format!(".{id}.lck"));
-    let file = fs::OpenOptions::new()
+    fs::OpenOptions::new()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
         .open(&path)
-        .map_err(failure)?;
+        .map_err(failure)
+}
+
+fn lock(store: &Path, id: &str) -> Res<fs::File> {
+    let file = lock_file(store, id)?;
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         match file.try_lock() {
@@ -204,7 +239,7 @@ fn lock(store: &Path, id: &str) -> Res<fs::File> {
             Err(fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
                 thread::sleep(Duration::from_millis(10))
             }
-            Err(err) => return Err(failure(format!("{}: {err}", path.display()))),
+            Err(err) => return Err(failure(format!("setup step {id} lock: {err}"))),
         }
     }
 }
@@ -228,32 +263,16 @@ pub fn start_with_clock(
     fs::create_dir_all(store.join("setup")).map_err(failure)?;
     let mut result = Vec::new();
     for step in steps {
-        let _guard = lock(&store, &step.id)?;
-        if step.builtin && step.id == "verify-harness" {
-            let started = base::now_iso();
-            let proof = verify_harness::setup(&store, &repo)?;
-            let verdict = proof
-                .as_ref()
-                .and_then(|proof| proof["e04_proof"]["status"].as_str());
-            let (state, reason) = match verdict {
-                Some("PASS") => ("succeeded", None),
-                Some("FAIL") => ("failed", Some("verification proof failed")),
-                _ => ("skipped", Some("missing verification check")),
-            };
-            let state = StepStatus {
-                id: step.id,
-                state: state.into(),
-                pid: None,
-                started_at: Some(started),
-                ended_at: Some(base::now_iso()),
-                exit_code: None,
-                scratch: store.join("verify"),
-                reason: reason.map(str::to_owned),
-            };
-            write_state(&store, &state)?;
-            result.push(state);
+        if step.builtin && step.id == verification::ID {
+            result.push(verification::start(
+                &store,
+                &repo,
+                step.timeout_s,
+                clock.as_ref(),
+            )?);
             continue;
         }
+        let _guard = lock(&store, &step.id)?;
         if let Some(state) = read_state(&store, &step.id)? {
             if state.state != "paused"
                 || !state
@@ -265,7 +284,7 @@ pub fn start_with_clock(
                 continue;
             }
         }
-        let scratch = scratch_dir(&store, &["setup", &step.id]);
+        let scratch = scratch_dir(&store, &step.id);
         let mut state = StepStatus {
             id: step.id.clone(),
             state: "skipped".into(),
@@ -281,7 +300,7 @@ pub fn start_with_clock(
             result.push(state);
             continue;
         }
-        let (home, owner) = crate::orch::store::storage_context(&store)?;
+        let (home, owner) = storage_context(&store)?;
         let policy = crate::storage::Policy::load(&home)?;
         let kind = if step.id == "cargo-fetch" || !step.cache_dirs.is_empty() {
             crate::storage::preflight::Kind::CacheBuild
@@ -545,8 +564,11 @@ pub fn cancel(store: &Path, ids: Option<&[String]>, reason: &str) -> Res<Vec<Ste
             }
         }
         remove_file(&marker(store, &state.id))?;
-        let (home, owner) = crate::orch::store::storage_context(store)?;
-        let expected = scratch_dir(store, &["setup", &state.id]);
+        if state.id == verification::ID && state.scratch == resolved_path(store)?.join("verify") {
+            continue;
+        }
+        let (home, owner) = storage_context(store)?;
+        let expected = scratch_dir(store, &state.id);
         if crate::storage::ledger::normalize(&state.scratch)
             != crate::storage::ledger::normalize(&expected)
         {

@@ -1,0 +1,162 @@
+use super::{
+    base, failure, lock, lock_file, proc, read_state, storage_context, write_state, Failure, Res,
+    StepStatus,
+};
+use crate::{
+    storage::{self, Class, Ledger},
+    verify_harness::{self, DriverControl, DriverExit, Execution},
+};
+use serde_json::Value;
+use std::{
+    path::Path,
+    process::{Child, Command},
+    time::{Duration, Instant},
+};
+
+pub(super) const ID: &str = "verify-harness";
+const TEMPLATE: &[u8] =
+    include_bytes!("../../engine/pstack/skills/create-verification-skill/SKILL.md");
+
+struct Verification<'a> {
+    store: &'a Path,
+}
+
+impl Verification<'_> {
+    fn active(&self) -> Res<StepStatus> {
+        let state = read_state(self.store, ID)?
+            .ok_or_else(|| Failure::new("setup_state", "verification setup state is missing"))?;
+        match state.state.as_str() {
+            "running" => Ok(state),
+            "cancelled" => Err(Failure::new(
+                "setup_cancelled",
+                "verification setup was cancelled",
+            )),
+            _ => Err(Failure::new(
+                "setup_state",
+                "verification setup is not active",
+            )),
+        }
+    }
+
+    fn finish(&self, mut state: StepStatus, outcome: &str, reason: Option<String>) -> Res<()> {
+        state.state = outcome.into();
+        state.pid = None;
+        state.ended_at = Some(base::now_iso());
+        state.reason = reason;
+        write_state(self.store, &state)
+    }
+}
+
+impl DriverControl for Verification<'_> {
+    fn spawn(&self, command: &mut Command) -> Res<std::io::Result<Child>> {
+        let _lock = lock(self.store, ID)?;
+        let mut state = self.active()?;
+        let mut child = match proc::spawn_group(command) {
+            Ok(child) => child,
+            Err(err) => return Ok(Err(err)),
+        };
+        state.pid = Some(child.id());
+        if let Err(err) = write_state(self.store, &state) {
+            if proc::terminate_tree(&mut child).is_ok() || child.kill().is_ok() {
+                child.wait().map_err(failure)?;
+            }
+            return Err(err);
+        }
+        Ok(Ok(child))
+    }
+
+    fn poll(&self, child: &mut Child, expired: bool) -> Res<Option<DriverExit>> {
+        let _lock = lock(self.store, ID)?;
+        let mut state = self.active()?;
+        if state.pid != Some(child.id()) {
+            return Err(Failure::new(
+                "setup_state",
+                "verification driver PID has changed",
+            ));
+        }
+        let exit = verify_harness::poll_child(child, expired)?;
+        if exit.is_some() {
+            state.pid = None;
+            write_state(self.store, &state)?;
+        }
+        Ok(exit)
+    }
+
+    fn publish(&self, proof: &Value, write: &mut dyn FnMut() -> Res<()>) -> Res<()> {
+        let _lock = lock(self.store, ID)?;
+        let state = self.active()?;
+        let timed_out = proof["e04_proof"]["checks"]
+            .as_array()
+            .is_some_and(|checks| checks.iter().any(|check| check["reason"] == "timeout"));
+        let (outcome, reason) = match proof["e04_proof"]["status"].as_str() {
+            Some("PASS") => ("succeeded", None),
+            Some("FAIL") if timed_out => ("timeout", Some("verification driver timed out")),
+            Some("FAIL") => ("failed", Some("verification proof failed")),
+            _ => ("skipped", Some("missing verification check")),
+        };
+        write()?;
+        self.finish(state, outcome, reason.map(str::to_owned))
+    }
+}
+
+pub(super) fn start(
+    store: &Path,
+    repo: &Path,
+    timeout_s: u64,
+    clock: &dyn Fn() -> Instant,
+) -> Res<StepStatus> {
+    let run_lock = lock_file(store, "verify-harness-run")?;
+    run_lock.lock().map_err(failure)?;
+    let control = Verification { store };
+    {
+        let _lock = lock(store, ID)?;
+        if let Some(state) = read_state(store, ID)? {
+            if state.state == "running" && state.pid.is_some_and(proc::pid_alive) {
+                return Ok(state);
+            }
+        }
+        write_state(
+            store,
+            &StepStatus {
+                id: ID.into(),
+                state: "running".into(),
+                pid: None,
+                started_at: Some(base::now_iso()),
+                ended_at: None,
+                exit_code: None,
+                scratch: store.join("verify"),
+                reason: None,
+            },
+        )?;
+    }
+    let result = (|| {
+        let (home, owner) = storage_context(store)?;
+        let lease = |path: &Path| {
+            storage::ensure_dir(&home, path, Class::Evidence, &owner)?;
+            Ledger::open(&home)?.lease(path)
+        };
+        let execution = Execution {
+            timeout: Duration::from_secs(timeout_s),
+            clock,
+            lease: &lease,
+            control: &control,
+        };
+        verify_harness::setup(store, repo, Some(TEMPLATE), &execution)
+    })();
+    let _lock = lock(store, ID)?;
+    let state = read_state(store, ID)?
+        .ok_or_else(|| Failure::new("setup_state", "verification setup state is missing"))?;
+    if state.state == "cancelled" {
+        return Ok(state);
+    }
+    match result {
+        Ok(Some(_)) => return Ok(state),
+        Ok(None) => control.finish(state, "skipped", Some("missing verification check".into()))?,
+        Err(err) => {
+            control.finish(state, "failed", Some(err.message.clone()))?;
+            return Err(err);
+        }
+    }
+    read_state(store, ID)?
+        .ok_or_else(|| Failure::new("setup_state", "verification setup state is missing"))
+}

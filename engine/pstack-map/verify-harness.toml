@@ -1,17 +1,22 @@
 [[entry]]
 id = "GD-03"
 module = "verify-harness"
-today = "absent"
-state = "mechanism"
+today = "partial"
+state = "planned"
 adds_change = true
-code = ["src/setup/mod.rs::start", "src/verify_harness/run.rs::setup", "src/verify_harness/project.rs::generate"]
+owner = "verify-harness + briefs + orch-core"
+code = ["src/setup/mod.rs::start", "src/setup/verification.rs::start", "src/verify_harness/run.rs::setup", "src/verify_harness/project.rs::generate"]
 tests = [
   { fn = "tests/verify_skill.rs::setup_without_verify_path_generates_and_proves_once", first = "4f650a31" },
   { fn = "tests/verify_skill.rs::existing_e2e_is_detected_without_generating_a_skill", first = "29ec684b" },
   { fn = "tests/verify_skill.rs::investigation_setup_never_generates_a_skill", first = "29ec684b" },
   { fn = "tests/verify_skill.rs::setup_replays_after_an_untracked_driver_changes", first = "6b4d533a" },
   { fn = "tests/verify_skill.rs::setup_recovers_after_legacy_verification_lock_is_left_behind", first = "6b4d533a" },
+  { fn = "tests/verify_skill.rs::setup_rejects_malformed_declaration_even_when_e2e_exists", first = "8688300b" },
+  { fn = "tests/verify_skill.rs::setup_driver_deadline_terminates_hung_stage", first = "8688300b" },
+  { fn = "tests/verify_skill.rs::cli_setup_cancel_stops_the_active_driver", first = "8688300b" },
 ]
+remaining = "Carry the ruled plan surface and project discovery into the generation offer without requiring a handwritten declaration."
 
 [[entry]]
 id = "GD-50"
@@ -34,10 +39,11 @@ today = "partial"
 state = "planned"
 adds_change = true
 owner = "verify-harness + scheduler"
-code = ["src/setup/mod.rs::start", "src/verify_harness/run.rs::smoke_ok"]
+code = ["src/setup/mod.rs::start", "src/verify_harness/run.rs::smoke_ok_for"]
 tests = [
   { fn = "tests/verify_skill.rs::generated_harness_must_have_launch_doctor_drive_evidence_cleanup", first = "29ec684b" },
   { fn = "tests/verify_harness.rs::smoke_finding_blocks_done_without_harness_run", first = "29ec684b" },
+  { fn = "tests/verify_harness.rs::smoke_proof_matches_current_tree_and_attempt", first = "518e6e9b" },
 ]
 remaining = "Call the smoke gate before module_verified in the real scheduler."
 
@@ -65,6 +71,8 @@ code = ["src/verify_harness/repro.rs::repro_gate", "src/verify_harness/repro.rs:
 tests = [
   { fn = "tests/verify_harness.rs::fix_unit_refused_without_two_matching_repros", first = "29ec684b" },
   { fn = "tests/verify_harness.rs::existing_fix_switches_to_verify_mode", first = "29ec684b" },
+  { fn = "tests/verify_harness.rs::repro_observations_require_retained_artifacts", first = "8688300b" },
+  { fn = "tests/verify_harness.rs::repro_finish_requires_two_matching_successes_and_bounded_patch", first = "518e6e9b" },
 ]
 remaining = "Freeze tracker/issue and attempt evidence and call the repro gates before real dispatch and completion."
 
@@ -76,7 +84,10 @@ state = "planned"
 adds_change = true
 owner = "verify-harness + modes-followup"
 code = ["src/verify_harness/repro.rs::repro_gate"]
-tests = [{ fn = "tests/verify_harness.rs::fix_unit_refused_without_qualification_record", first = "29ec684b" }]
+tests = [
+  { fn = "tests/verify_harness.rs::fix_unit_refused_without_qualification_record", first = "29ec684b" },
+  { fn = "tests/verify_harness.rs::repro_dispatch_requires_captured_media_and_independent_outputs", first = "518e6e9b" },
+]
 remaining = "Supply authenticated triage, claimant and captured-media qualification, draft-only PR action and follow-up from the routine."
 
 [[entry]]
@@ -90,6 +101,7 @@ code = ["src/verify_harness/repro.rs::repro_enabled", "src/verify_harness/repro.
 tests = [
   { fn = "tests/verify_harness.rs::repro_enable_refused_without_all_adapter_capabilities", first = "29ec684b" },
   { fn = "tests/verify_harness.rs::verify_mode_outcome_enum_two_runs_per_side", first = "29ec684b" },
+  { fn = "tests/verify_harness.rs::verify_mode_terminates_hung_driver_and_removes_checkout", first = "8688300b" },
   { fn = "tests/verify_harness.rs::vendored_benny_feature_map_example_passes_lint", first = "29ec684b" },
 ]
 remaining = "Wire the routine enablement and existing-fix input, including platform-neutral environment-block evidence."
@@ -100,7 +112,7 @@ module = "verify-harness"
 today = "absent"
 state = "planned"
 adds_change = true
-owner = "modes-followup"
+owner = "modes-live + modes-followup"
 code = ["src/verify_harness/maintain.rs::maintenance_policy"]
 tests = [{ fn = "tests/verify_harness.rs::maintain_verify_template_daily_covers_verify_chronos", first = "29ec684b" }]
 remaining = "Register and execute the daily maintain-verify routine through the production routine store."
@@ -116,6 +128,7 @@ tests = [
   { fn = "tests/verify_harness.rs::maintain_verify_branch_touching_product_code_refused", first = "29ec684b" },
   { fn = "tests/verify_harness.rs::maintain_verify_records_source_and_live_per_feature", first = "29ec684b" },
   { fn = "tests/verify_harness.rs::maintenance_branch_cannot_create_its_own_edit_scope", first = "6b4d533a" },
+  { fn = "tests/verify_harness.rs::maintenance_without_an_edit_blocks_reported_doc_drift", first = "518e6e9b" },
 ]
 
 [[entry]]
