@@ -210,7 +210,7 @@ fn collect_files(
         if name != "events.jsonl"
             && !name.ends_with(".lock")
             && archive::eligible(path, now, days)
-            && !archive::archived_path(path).exists()
+            && archive::can_compress(path).map_err(error)?
         {
             add(
                 plan,
@@ -409,7 +409,7 @@ fn check(home: &Path, ledger: &Ledger, item: &Planned) -> Res<Option<String>> {
             return Ok(Some("protected file or archive exists".into()));
         }
         let archived = archive::archived_path(&item.path);
-        if metadata(&archived)?.is_some() {
+        if !archive::can_compress(&item.path).map_err(error)? {
             return Ok(Some("protected file or archive exists".into()));
         }
         if ledger.in_use(&archived)? {

@@ -154,3 +154,135 @@ fn compression_failure_preserves_original() {
         .to_string_lossy()
         .ends_with(".tmp")));
 }
+
+#[test]
+fn compression_preserves_independent_identical_archive() {
+    let t = tempfile::tempdir().unwrap();
+    let path = t.path().join("data");
+    let bytes = b"same logical data";
+    fs::write(&path, bytes).unwrap();
+    gzip(&path, bytes);
+    let gz = archive::archived_path(&path);
+    let independent = fs::read(&gz).unwrap();
+
+    assert!(
+        archive::compress(&path).is_err(),
+        "compression must refuse an independently published gzip even when its payload matches"
+    );
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+    assert_eq!(fs::read(&gz).unwrap(), independent);
+}
+
+#[cfg(windows)]
+fn interrupt_after_publish(path: &Path, bytes: &[u8]) -> Vec<u8> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+
+    fs::write(path, bytes).unwrap();
+    let unlink_blocker = fs::File::options()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(path)
+        .unwrap();
+    assert!(
+        archive::compress(path).is_err(),
+        "the Windows sharing fault must prevent source unlink"
+    );
+    assert_eq!(archive::read(path).unwrap(), bytes);
+    let published = fs::read(archive::archived_path(path))
+        .expect("the verified gzip must exist before the Windows unlink fault");
+    drop(unlink_blocker);
+    published
+}
+
+#[cfg(windows)]
+#[test]
+fn resumes_owned_publication_without_rewriting_gzip() {
+    let t = tempfile::tempdir().unwrap();
+    let path = t.path().join("data");
+    let bytes = b"recoverable original";
+    let published = interrupt_after_publish(&path, bytes);
+    let gz = archive::archived_path(&path);
+    let timestamp = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+    fs::File::options()
+        .write(true)
+        .open(&gz)
+        .unwrap()
+        .set_modified(timestamp)
+        .unwrap();
+
+    let result = archive::compress(&path).unwrap();
+    assert_eq!(
+        fs::metadata(&gz).unwrap().modified().unwrap(),
+        timestamp,
+        "restart must complete the same gzip publication without replacing it"
+    );
+    assert!(!path.exists());
+    assert_eq!(fs::read(&gz).unwrap(), published);
+    assert_eq!(archive::read(&path).unwrap(), bytes);
+    assert_eq!(result.original_bytes, bytes.len() as u64);
+    assert_eq!(result.archived_bytes, published.len() as u64);
+    assert!(archive::compress(&path).is_err());
+    assert_eq!(fs::read_dir(t.path()).unwrap().count(), 1);
+}
+
+#[cfg(windows)]
+#[test]
+fn recovery_refuses_a_copy_of_the_interrupted_archive() {
+    let t = tempfile::tempdir().unwrap();
+    let path = t.path().join("data");
+    let bytes = b"preserve both";
+    let published = interrupt_after_publish(&path, bytes);
+    let gz = archive::archived_path(&path);
+    let copy = t.path().join("copy");
+    fs::write(&copy, &published).unwrap();
+    fs::rename(&copy, &gz).unwrap();
+
+    assert!(
+        archive::compress(&path).is_err(),
+        "archive ownership must not transfer to an independent byte-for-byte copy"
+    );
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+    assert_eq!(fs::read(&gz).unwrap(), published);
+}
+
+#[cfg(windows)]
+#[test]
+fn recovery_refuses_changed_source_bytes() {
+    let t = tempfile::tempdir().unwrap();
+    let path = t.path().join("data");
+    let bytes = b"original bytes";
+    let published = interrupt_after_publish(&path, bytes);
+    let gz = archive::archived_path(&path);
+    fs::write(&path, b"changed source").unwrap();
+
+    assert!(
+        archive::compress(&path).is_err(),
+        "recovery must refuse to unlink a source whose bytes changed"
+    );
+    assert_eq!(fs::read(&path).unwrap(), b"changed source");
+    assert_eq!(fs::read(&gz).unwrap(), published);
+}
+
+#[cfg(windows)]
+#[test]
+fn recovery_refuses_archive_with_trailing_bytes() {
+    let t = tempfile::tempdir().unwrap();
+    let path = t.path().join("data");
+    let bytes = b"original bytes";
+    interrupt_after_publish(&path, bytes);
+    let gz = archive::archived_path(&path);
+    fs::OpenOptions::new()
+        .append(true)
+        .open(&gz)
+        .unwrap()
+        .write_all(b"unexpected suffix")
+        .unwrap();
+    let damaged = fs::read(&gz).unwrap();
+    assert!(
+        archive::compress(&path).is_err(),
+        "recovery must refuse to unlink a source when its archive has trailing data"
+    );
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+    assert_eq!(fs::read(&gz).unwrap(), damaged);
+}
