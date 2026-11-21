@@ -6,6 +6,9 @@ mod potato;
 use serde_json::{Map, Value};
 use std::{fs, path::Path};
 
+const IGNORE_REGISTRY: &str = "engine/arch/ignored.toml";
+const PO113_TEST: &str = "release_every_unit_has_mechanism_or_deviation";
+
 fn rows(text: &str) -> Vec<Map<String, Value>> {
     let index = map::parse_map(text).expect("parse Potato machine index");
     assert!(
@@ -65,10 +68,11 @@ owner = "demo"
 tests = ["src/demo.rs::checks::works", "tests/unknown.rs::missing"]
 
 [[entry]]
-id = "PO-02"
-disposition = "adapt"
-owner = "demo"
-tests = ["tests/demo.rs::works"]
+id = "PO-113"
+disposition = "adopt"
+owner = "pstack-drift-guard"
+mechanism = "F6 checks Pstack and Potato coverage"
+tests = ["tests/pstack_drift.rs::release_every_unit_has_mechanism_or_deviation"]
 
 [[entry]]
 id = "PO-03"
@@ -83,14 +87,16 @@ state = "planned"
         fs::write(path, source).unwrap();
     };
     write_case("src/demo.rs", "mod checks { #[test] fn works() {} }");
-    write_case("tests/demo.rs", "#[test] fn works() {}");
+    let test_file = "tests/pstack_drift.rs";
+    let source = format!("#[test]\nfn {PO113_TEST}() {{}}");
+    write_case(test_file, &source);
     clean(
         &potato::check_adopted(repo, &fixture),
         "adopted rows with reachable Rust tests pass",
     );
 
-    write_case("tests/demo.rs", "#[ignore]\n#[test] fn works() {}");
-    finding(&potato::check_adopted(repo, &fixture), "PO-02");
+    write_case(test_file, &format!("#[ignore]\n{source}"));
+    finding(&potato::check_adopted(repo, &fixture), "PO-113");
 
     let registry = r#"
 # Fixture registry
@@ -105,17 +111,17 @@ owner = "desk-gates"
 resolution = "remove"
 
 [[ignore]]
-file = "tests/demo.rs"
-test = "works"
+file = "tests/pstack_drift.rs"
+test = "release_every_unit_has_mechanism_or_deviation"
 reason = "Runs in release"
 owner = "release"
 resolution = "manual_runner"
 runner = 'release CI'
 "#;
-    write_case("engine/arch/ignored.toml", registry);
+    write_case(IGNORE_REGISTRY, registry);
     clean(
         &potato::check_adopted(repo, &fixture),
-        "a registered ignored test counts as a manual runner",
+        "the registered F6 test counts as a PO-113 manual runner",
     );
 
     for invalid in [
@@ -123,14 +129,31 @@ runner = 'release CI'
         registry.replace("version = 1", "version = 2"),
         registry.replace("version = 1\n", ""),
         registry.replace("[[ignore]]", "[[entry]]"),
-        registry.replace("test = \"works\"", "test = \"works_again\""),
-        registry.replace("test = \"works\"", "group = \"works\""),
+        registry.replace(PO113_TEST, &format!("{PO113_TEST}_old")),
+        registry.replace(&format!("test = \"{PO113_TEST}\""), "group = \"release\""),
         registry.replace("runner = 'release CI'", "runner = '   '"),
         format!("{registry}\n[[ignore]]\nfile = \"tests/incomplete.rs\"\n"),
     ] {
-        write_case("engine/arch/ignored.toml", &invalid);
-        finding(&potato::check_adopted(repo, &fixture), "PO-02");
+        write_case(IGNORE_REGISTRY, &invalid);
+        let findings = potato::check_adopted(repo, &fixture);
+        assert!(
+            !findings.is_empty(),
+            "a malformed or stale registry cannot authorize the PO-113 runner"
+        );
     }
+}
+
+#[test]
+fn fixture_potato_fails_closed_on_present_invalid_ignore_registry() {
+    let temp = tempfile::tempdir().unwrap();
+    let registry = temp.path().join(IGNORE_REGISTRY);
+    fs::create_dir_all(&registry).unwrap();
+    finding(&potato::check_adopted(temp.path(), &[]), IGNORE_REGISTRY);
+    fs::remove_dir(&registry).unwrap();
+    fs::write(&registry, "version = 1\n[[ignore]]\n").unwrap();
+    finding(&potato::check_adopted(temp.path(), &[]), IGNORE_REGISTRY);
+    fs::write(&registry, [0xff]).unwrap();
+    finding(&potato::check_adopted(temp.path(), &[]), IGNORE_REGISTRY);
 }
 
 #[test]
