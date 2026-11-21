@@ -6,7 +6,6 @@ use std::{
     path::{Path, PathBuf},
 };
 use syn::{
-    spanned::Spanned,
     visit::{self, Visit},
     Attribute, ItemMod, LitStr, Meta,
 };
@@ -127,6 +126,7 @@ fn no_local_paths_in_demo_data() {
         .collect();
 
     let mut fixtures = BTreeSet::new();
+    let mut fixture_dirs = BTreeSet::new();
     for (path, tree) in files.iter().zip(&syntax) {
         let parent = path.parent().unwrap();
         let module_dir = if path.file_name().unwrap() == "mod.rs" {
@@ -142,6 +142,12 @@ fn no_local_paths_in_demo_data() {
         });
         for candidate in explicit.chain(named) {
             if let Ok(fixture) = candidate.canonicalize() {
+                let descendants = if fixture.file_name().unwrap() == "mod.rs" {
+                    fixture.parent().unwrap().to_path_buf()
+                } else {
+                    fixture.with_extension("")
+                };
+                fixture_dirs.insert(descendants);
                 fixtures.insert(fixture);
             }
         }
@@ -150,14 +156,15 @@ fn no_local_paths_in_demo_data() {
     let forbidden = forbidden_paths();
     let mut violations = Vec::new();
     for (path, tree) in files.iter().zip(&syntax) {
-        if fixtures.contains(&path.canonicalize().unwrap()) {
+        let canonical = path.canonicalize().unwrap();
+        if fixtures.contains(&canonical) || fixture_dirs.iter().any(|dir| canonical.starts_with(dir)) {
             continue;
         }
         let mut scan = Scan { forbidden: &forbidden, lines: BTreeSet::new() };
         scan.visit_file(tree);
         let relative = path.strip_prefix(root).unwrap();
         for line in scan.lines {
-            violations.push(format!("{}:{line}", relative.display()));
+            violations.push(format!("{}:{line}", relative.to_string_lossy().replace('\\', "/")));
         }
     }
     assert!(
