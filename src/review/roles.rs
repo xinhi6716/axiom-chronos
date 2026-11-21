@@ -144,17 +144,7 @@ pub fn engine_review_with_home(
         timeout_s: call.timeout_s,
         keep_plugins: vec![],
     })?;
-    let usage = &report["usage"];
-    let input = usage["inputTokens"].as_u64();
-    let cached = usage["cachedInputTokens"].as_u64();
-    let output = usage["outputTokens"].as_u64();
-    let usd = match (input, cached, output) {
-        (Some(input), Some(cached_input), Some(output)) => price::codex_usd(
-            &model, &CodexUsage { input, cached_input, output },
-        ),
-        _ => None,
-    };
-    budgets::record(store, call.role, &model, usd, input.unwrap_or(0), output.unwrap_or(0), call.case)?;
+    record_usage(store, &model, &report["usage"])?;
     if report["status"] != "completed" {
         return Err(Failure::new(
             report["error"]["kind"].as_str().unwrap_or("codex_call"),
@@ -188,4 +178,50 @@ pub fn engine_review_with_home(
     finding_verification::verify_review(codex, store, unit, repo)?;
     orch::evidence::update_unit_state(store, unit)?;
     Ok(Some(value))
+}
+
+fn record_usage(store: &Path, model: &str, usage: &Value) -> Res<()> {
+    let input = usage["inputTokens"].as_u64();
+    let cached = usage["cachedInputTokens"].as_u64();
+    let output = usage["outputTokens"].as_u64();
+    let uncached = input.zip(cached).and_then(|(input, cached)| input.checked_sub(cached));
+    let usd = match (input, cached, output) {
+        (Some(input), Some(cached_input), Some(output)) if uncached.is_some() => price::codex_usd(
+            model, &CodexUsage { input, cached_input, output },
+        ),
+        _ => None,
+    };
+    let unpriced = if usd.is_some() {
+        Some(0)
+    } else {
+        input.zip(output).and_then(|(input, output)| input.checked_add(output))
+    };
+    budgets::record_receipt(store, Role::Reviewer, &json!({
+        "model": model,
+        "input_tokens": input,
+        "cached_input_tokens": cached,
+        "uncached_input_tokens": uncached,
+        "output_tokens": output,
+        "usd": usd,
+        "unpriced_tokens": unpriced,
+    }), "review")?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_reviewer_usage_stays_unknown() {
+        let store = tempfile::tempdir().unwrap();
+        record_usage(store.path(), "unpriced", &json!({"inputTokens":19})).unwrap();
+        let rows = base::events::read_events(store.path(), 0).unwrap();
+        assert_eq!(rows.len(), 1);
+        let data = &rows[0].data;
+        assert_eq!(data["input_tokens"], 19);
+        assert!(data["output_tokens"].is_null(), "missing output usage must remain unknown");
+        assert!(data["usd"].is_null(), "incomplete usage cannot acquire a price");
+        assert!(data["unpriced_tokens"].is_null(), "unpriced total needs both token counts");
+    }
 }
