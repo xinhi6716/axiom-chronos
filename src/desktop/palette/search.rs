@@ -1,5 +1,6 @@
 use super::*;
 use super::shortcuts::Global;
+use crate::desktop::model::facade::work::unread_count;
 
 const SCORE_MATCH: i32 = 16;
 const BONUS_START: i32 = 10;
@@ -377,7 +378,7 @@ pub(in crate::desktop) fn index(state: &AppState, lang: Lang, dark: bool, prefs:
     }
     if state.run().is_some() { items.push(command("Usage for this wish",Command::UsageForWish,IconKind::Usage,None,lang)); }
     if state.ux.usage_sessions.iter().map(|s| &s.wish).collect::<std::collections::HashSet<_>>().len() >= 2 { items.push(command("Compare usage",Command::CompareUsage,IconKind::Usage,None,lang)); }
-    if super::super::wishes::read_state::unread_count(&state.runs,prefs) > 0 { items.push(command("Mark all read",Command::MarkAllRead,IconKind::Wishes,None,lang)); }
+    if unread_count(&state.runs, prefs) > 0 { items.push(command("Mark all read",Command::MarkAllRead,IconKind::Wishes,None,lang)); }
     let (title, target) = if prefs.extreme { ("Extreme mode off",Command::ExtremeOff) } else { ("Extreme mode on",Command::ExtremeOn) };
     items.push(command(title,target,IconKind::Settings,None,lang));
     // ux: end
