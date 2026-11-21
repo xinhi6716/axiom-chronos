@@ -227,7 +227,7 @@ fn codex_thread_is_untouched_unless_both_conditions_hold() {
     }
 }
 
-fn doctor_line(f: &Fixture) -> String {
+fn doctor_output(f: &Fixture) -> String {
     let home = f.root.join("home");
     let fake = stand_in("fake_claude");
     let mut tested_codex: Vec<String> = serde_json::from_str(&stand_in("fake_codex")).unwrap();
@@ -247,31 +247,23 @@ fn doctor_line(f: &Fixture) -> String {
         .unwrap();
     let text = String::from_utf8_lossy(&output.stdout).into_owned();
     assert!(output.status.success(), "{text}");
-    text.lines()
-        .find(|line| line.starts_with("ok   codegraph"))
-        .unwrap_or_else(|| panic!("no codegraph line in {text}"))
-        .to_owned()
+    text
 }
 
 #[test]
-fn doctor_reports_what_it_found_and_never_fails_on_it() {
-    let found = |f: &Fixture, line: &str| {
-        let fake = Path::new(&f.path).join("codegraph");
-        line.to_lowercase()
-            .contains(&fake.to_string_lossy().to_lowercase())
-    };
-    let f = fixture(true, true);
-    let line = doctor_line(&f);
-    assert!(found(&f, &line), "{line}");
-    assert!(line.contains("runs here use it"), "{line}");
-    let f = fixture(true, false);
-    let line = doctor_line(&f);
-    assert!(found(&f, &line), "{line}");
-    assert!(line.contains("`codegraph init`"), "{line}");
-    for index in [true, false] {
-        let f = fixture(false, index);
-        let line = doctor_line(&f);
-        assert!(line.contains("not on PATH"), "{line}");
+fn doctor_uses_builtin_index_regardless_of_legacy_installation() {
+    for (executable, index) in [(true, true)].into_iter().chain(ABSENT) {
+        let text = doctor_output(&fixture(executable, index));
+        assert!(
+            text.lines().any(|line| {
+                line.starts_with("warn graph index") && line.contains("`axiom graph refresh`")
+            }),
+            "{executable} {index}: {text}"
+        );
+        assert!(
+            !text.lines().any(|line| line.split_whitespace().nth(1) == Some("codegraph")),
+            "{executable} {index}: {text}"
+        );
     }
 }
 
