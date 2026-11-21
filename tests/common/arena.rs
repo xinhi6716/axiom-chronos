@@ -1,0 +1,52 @@
+pub const FAKE: &str = r#"
+import json, sys, time
+from pathlib import Path
+config = Path(sys.argv[1].split('=', 1)[1])
+if '--version' in sys.argv:
+    print('2.1.281 (Claude Code)')
+    sys.exit()
+model = sys.argv[sys.argv.index('--model') + 1]
+cwd = Path.cwd()
+prompt = sys.stdin.buffer.read().decode('utf-8')
+replies = json.loads(config.read_text(encoding='utf-8'))
+def log(event):
+    print('AXIOM_FAKE_TRANSCRIPT ' + json.dumps({
+        'provider':'claude','event':event,'seat':cwd.name,'model':model,
+        'prompt':prompt,'cwd':str(cwd)
+    }), file=sys.stderr, flush=True)
+log('start')
+if replies.get('hold') and cwd.name.startswith('candidate-'):
+    time.sleep(3)
+log('finish')
+reply = replies.get(model, replies.get(cwd.name))
+if model == 'claude-unavailable':
+    print(json.dumps({'type':'result','subtype':'error_during_execution','is_error':True,'result':'model_not_found'}), flush=True)
+    sys.exit()
+if reply == 'forbidden':
+    print(json.dumps({'type':'result','subtype':'error_during_execution','is_error':True,'result':'403 Forbidden'}), flush=True)
+    sys.exit()
+if reply is None:
+    sys.exit(6)
+print(json.dumps({'type':'system','subtype':'init','session_id':'fake'}), flush=True)
+print(json.dumps({'type':'result','subtype':'success','is_error':False,'result':json.dumps(reply),
+                  'usage': {'input_tokens': 4, 'output_tokens': 2}}), flush=True)
+"#;
+
+pub const FAKE_AGY: &str = r#"
+import json, sys
+from pathlib import Path
+config = Path(sys.argv[1].split('=', 1)[1])
+model = sys.argv[sys.argv.index('--model') + 1]
+print('AXIOM_FAKE_TRANSCRIPT ' + json.dumps({
+    'provider':'agy','event':'start','model':model,'seat':Path.cwd().name,'argv':sys.argv[2:]
+}), file=sys.stderr, flush=True)
+replies = json.loads(config.read_text(encoding='utf-8'))
+reply = replies.get(model, replies.get(Path.cwd().name))
+if reply is None:
+    sys.exit(6)
+result = {'error':reply['error']} if 'error' in reply else {
+    'response':reply,'usage':replies.get('agy_usage', {'totalTokenCount':6})
+}
+print(json.dumps({'event':'result','result':result} if '--input-format' in sys.argv else result))
+"#;
+

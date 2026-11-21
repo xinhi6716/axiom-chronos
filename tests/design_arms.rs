@@ -7,60 +7,11 @@ use std::{
 };
 
 mod common;
+#[path = "common/arena.rs"]
+mod arena_fixture;
+use arena_fixture::{FAKE, FAKE_AGY};
 
 const CRITERIA: [&str; 3] = ["correctness", "clarity", "depth"];
-
-const FAKE: &str = r#"
-import json, sys, time
-from pathlib import Path
-config = Path(sys.argv[1].split('=', 1)[1])
-if '--version' in sys.argv:
-    print('2.1.281 (Claude Code)')
-    sys.exit()
-model = sys.argv[sys.argv.index('--model') + 1]
-cwd = Path.cwd()
-prompt = sys.stdin.buffer.read().decode('utf-8')
-replies = json.loads(config.read_text(encoding='utf-8'))
-def log(event):
-    print('AXIOM_FAKE_TRANSCRIPT ' + json.dumps({
-        'provider':'claude','event':event,'seat':cwd.name,'model':model,
-        'prompt':prompt,'cwd':str(cwd)
-    }), file=sys.stderr, flush=True)
-log('start')
-if replies.get('hold') and cwd.name.startswith('candidate-'):
-    time.sleep(3)
-log('finish')
-reply = replies.get(model, replies.get(cwd.name))
-if model == 'claude-unavailable':
-    print(json.dumps({'type':'result','subtype':'error_during_execution','is_error':True,'result':'model_not_found'}), flush=True)
-    sys.exit()
-if reply == 'forbidden':
-    print(json.dumps({'type':'result','subtype':'error_during_execution','is_error':True,'result':'403 Forbidden'}), flush=True)
-    sys.exit()
-if reply is None:
-    sys.exit(6)
-print(json.dumps({'type':'system','subtype':'init','session_id':'fake'}), flush=True)
-print(json.dumps({'type':'result','subtype':'success','is_error':False,'result':json.dumps(reply),
-                  'usage': {'input_tokens': 4, 'output_tokens': 2}}), flush=True)
-"#;
-
-const FAKE_AGY: &str = r#"
-import json, sys
-from pathlib import Path
-config = Path(sys.argv[1].split('=', 1)[1])
-model = sys.argv[sys.argv.index('--model') + 1]
-print('AXIOM_FAKE_TRANSCRIPT ' + json.dumps({
-    'provider':'agy','event':'start','model':model,'seat':Path.cwd().name
-}), file=sys.stderr, flush=True)
-replies = json.loads(config.read_text(encoding='utf-8'))
-reply = replies.get(model, replies.get(Path.cwd().name))
-if reply is None:
-    sys.exit(6)
-result = {'error':reply['error']} if 'error' in reply else {
-    'response':reply,'usage':replies.get('agy_usage', {'totalTokenCount':6})
-}
-print(json.dumps({'event':'result','result':result} if '--input-format' in sys.argv else result))
-"#;
 
 struct Case {
     root: tempfile::TempDir,
@@ -204,7 +155,10 @@ fn scores(candidates: &[&str]) -> Vec<Value> {
 fn synthesis(base: &str, candidates: &[&str]) -> Value {
     json!({"base":base,"reason":"a smaller interface","scores":scores(candidates),
         "grafts":[],"rejections":[],"convergence":"different compatible designs",
-        "verify":{"passed":true,"result":"fixture verifies the design"}})
+        "verify":{"passed":true,"result":"fixture verifies the design"},
+        "arm_verify":candidates.iter()
+            .map(|label| (*label, json!({"passed":true,"result":"fixture verifies this arm"})))
+            .collect::<std::collections::BTreeMap<_, _>>()})
 }
 
 fn two() -> Value {
@@ -259,7 +213,7 @@ fn same_vendor_judge_refused() {
         "scores":scores(&["candidate-0","candidate-1"]),"reframe":false});
     let case = Case::new(json!({"brief":"Explore"}), replies, "opus", json!(["claude-fable-5-2"]));
     case.write("settings/models.json", json!({"version":1,"models":{
-        "core":{"planning":"opus","model":"gpt-6-astra"},"cross_judge_pool":["claude-fable-5-2"]
+        "core":{"planning":"opus"},"cross_judge_pool":["claude-fable-5-2"]
     }}));
     let out = case.start("design", &["--runners", "opus,claude-fable-5-2"]);
     assert!(out.status.success(), "arena starts with the planning picker: {}", detail(&out));
@@ -984,4 +938,200 @@ fn identical_novel_arms_do_not_qualify() {
         detail(&out)
     );
     assert!(case.record().is_none());
+}
+
+
+fn with_unit(case: &Case, unit: &str) {
+    let brief = case.path().join("brief.md");
+    fs::write(&brief, "GOAL\nChoose a boundary.\n").unwrap();
+    fs::write(case.store().join("units.tsv"), format!(
+        "id\ttrack\tstate\tbranch\tpr\tsha\tbrief\n{unit}\tmod\tnew\t\t\t\t{}\n", brief.display(),
+    )).unwrap();
+}
+
+fn start_scoped(case: &Case, id: &str, kind: &str, subject: Option<&str>) -> Output {
+    let mut args = Case::start_args(kind, &["--runners", "opus,claude-fable-5-2"]);
+    args[2] = id;
+    if let Some(subject) = subject {
+        args.extend(["--scope", subject]);
+    }
+    case.bin(&args).output().unwrap()
+}
+
+fn snapshot(case: &Case, subject: &str) -> axiom::base::arena::ArenaSummary {
+    let result = arena::active(&case.store(), subject);
+    assert!(matches!(result, Ok(Some(_))), "expected the active summary for {subject}: {result:?}");
+    result.unwrap().unwrap()
+}
+
+#[test]
+fn active_arena_is_bound_to_subject_and_input_revision() {
+    let case = Case::new(json!({"brief":"Choose a boundary"}), two(), "opus", json!([]));
+    with_unit(&case, "case");
+    let out = case.start("design", &["--runners", "opus,claude-fable-5-2"]);
+    assert!(out.status.success(), "start fixture: {}", detail(&out));
+    let before = snapshot(&case, "case");
+    assert_eq!(before.subject, "case");
+    assert!(before.input_revision.is_some() && before.input_revision == before.current_revision,
+        "start pins the current brief bytes");
+    assert!(arena::active(&case.store(), "other").unwrap().is_none(), "another subject has no active record");
+    let out = case.close(synthesis("candidate-0", &["candidate-0", "candidate-1"]));
+    assert!(out.status.success(), "close fixture: {}", detail(&out));
+    fs::write(case.path().join("brief.md"), "Changed brief\n").unwrap();
+    let after = snapshot(&case, "case");
+    assert_ne!(after.input_revision, after.current_revision, "an edited brief invalidates the closed arena");
+    fs::remove_file(case.path().join("brief.md")).unwrap();
+    assert_eq!(snapshot(&case, "case").current_revision, None, "a missing brief leaves its revision unknown");
+    fs::create_dir(case.path().join("brief.md")).unwrap();
+    assert_eq!(arena::active(&case.store(), "case").unwrap_err().kind, "io", "brief read errors propagate");
+}
+
+#[test]
+fn reframe_moves_active_pointer_without_fallback() {
+    let case = Case::new(json!({"brief":"Choose a boundary"}), two(), "opus", json!([]));
+    with_unit(&case, "case");
+    let out = start_scoped(&case, "case", "design", None);
+    assert!(out.status.success(), "start initial fixture: {}", detail(&out));
+    let note = synthesis("candidate-0", &["candidate-0", "candidate-1"]);
+    let out = case.close(note.clone());
+    assert!(out.status.success(), "close initial fixture: {}", detail(&out));
+    let out = start_scoped(&case, "case-reframe", "design", Some("case"));
+    assert!(out.status.success(), "start a scoped reframe: {}", detail(&out));
+    let out = case.close(note);
+    assert!(out.status.success(), "repeat older close: {}", detail(&out));
+    let summary = snapshot(&case, "case");
+    assert_eq!(summary.id, "case-reframe", "older close never moves the pointer");
+    assert!(!summary.closed, "the open reframe shadows the old closed arena");
+    let pointer = case.store().join("arena/.active/case.json");
+    fs::remove_file(&pointer).unwrap();
+    assert!(arena::active(&case.store(), "case").unwrap().is_none(), "missing active pointer never scans for a fallback");
+    let out = start_scoped(&case, "case-reframe", "design", Some("case"));
+    assert!(out.status.success() && pointer.is_file(), "restart repairs the pointer before returning ready");
+    for (id, kind, subject) in [("other", "design", "case"), ("map", "design", "map"), ("case", "map", "case")] {
+        let out = start_scoped(&case, id, kind, Some(subject));
+        assert!(!out.status.success(), "scope/id/kind mismatch is refused: {}", detail(&out));
+    }
+}
+
+#[test]
+fn forged_closed_record_refused_by_active() {
+    let case = Case::new(json!({"brief":"Choose a boundary"}), two(), "opus", json!([]));
+    with_unit(&case, "case");
+    let out = start_scoped(&case, "case", "design", None);
+    assert!(out.status.success(), "start fixture: {}", detail(&out));
+    let out = case.close(synthesis("candidate-0", &["candidate-0", "candidate-1"]));
+    assert!(out.status.success(), "close fixture: {}", detail(&out));
+    let path = case.run_dir().join("closed.json");
+    let mut record: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    record["candidates"][0]["artifact"] = json!("forged");
+    fs::write(&path, record.to_string()).unwrap();
+    assert_eq!(arena::active(&case.store(), "case").unwrap_err().kind, "arena_inconsistent",
+        "closed run must match the published ready run");
+}
+
+#[test]
+fn fable_is_its_own_runner_family_but_shares_the_anthropic_vendor() {
+    use axiom::base::arena::require_map;
+    let case = Case::new(json!({"brief":"Compare whole maps"}),
+        json!({"candidate-0":answer(&map(false)),"candidate-1":answer(&map(true))}),
+        "opus", json!(["claude-fable-5-2"]));
+    fs::create_dir(case.store().join("astra")).unwrap();
+    fs::write(case.store().join("astra/plan-final.md"), "Map inputs").unwrap();
+    let out = start_scoped(&case, "map", "map", None);
+    assert!(out.status.success(), "start map fixture: {}", detail(&out));
+    case.write("synthesis.json", synthesis("candidate-0", &["candidate-0", "candidate-1"]));
+    let out = case.bin(&["close", "--id", "map", "--synthesis", "synthesis.json"]).output().unwrap();
+    assert!(out.status.success(), "close map fixture: {}", detail(&out));
+    let active = snapshot(&case, "map");
+    assert!(require_map(Some(&active)).is_ok(), "Fable and Opus qualify as distinct map runner families");
+    assert_eq!(active.arms[1].family.as_deref(), Some("claude-fable"));
+    assert!(matches!(active.judge, axiom::base::arena::JudgeOutcome::Skipped { ref failures } if failures.is_empty()),
+        "Fable cannot judge an Opus picker");
+    assert_eq!(case.calls("claude").iter().filter(|call| call["seat"] == "judge").count(), 0);
+}
+
+#[test]
+fn summary_reports_skipped_judge_reasons() {
+    use axiom::base::arena::JudgeOutcome;
+    let case = Case::new(json!({"brief":"Choose"}), two(), "opus", json!(["gemini-4-neon-high"]));
+    let out = start_scoped(&case, "case", "design", None);
+    assert!(out.status.success(), "judge failure permits an arena result: {}", detail(&out));
+    let active = snapshot(&case, "case");
+    let JudgeOutcome::Skipped { failures } = active.judge else { panic!("expected skipped judge"); };
+    assert_eq!(failures.len(), 1, "reports the rejected cross-vendor judge");
+    assert_eq!(failures[0].model, "gemini-4-neon-high");
+    assert!(!failures[0].reason.trim().is_empty(), "retains the judge failure reason");
+}
+
+#[test]
+fn novel_close_requires_passing_verify_for_each_arm() {
+    let case = Case::new(json!({"brief":"Choose","novel":true}), two(), "opus", json!([]));
+    with_unit(&case, "case");
+    let out = start_scoped(&case, "case", "design", None);
+    assert!(out.status.success(), "start novel fixture: {}", detail(&out));
+    let passing = synthesis("candidate-0", &["candidate-0", "candidate-1"]);
+    for verification in [Value::Null, json!({"passed":false,"result":"failed"}), json!({"passed":true,"result":" "})] {
+        let mut invalid = passing.clone();
+        invalid["arm_verify"]["candidate-1"] = verification;
+        let out = case.close(invalid);
+        assert!(!out.status.success() && detail(&out).contains("arm_unverified"),
+            "one missing or invalid arm VERIFY must fail close: {}", detail(&out));
+    }
+    let out = case.close(passing);
+    assert!(out.status.success(), "passing per-arm VERIFY closes: {}", detail(&out));
+    assert!(snapshot(&case, "case").arms.iter().all(|arm| arm.verify.as_ref().is_some_and(|verify| verify.passed)),
+        "summary projects passing VERIFY for each arm");
+}
+
+#[test]
+fn prototype_scratch_matches_base_scratch_root() {
+    let case = Case::new(json!({"brief":"Choose"}), two(), "opus", json!([]));
+    let out = start_scoped(&case, "case", "prototype", None);
+    assert!(out.status.success(), "start prototype fixture: {}", detail(&out));
+    let reply: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(reply["scratch"].is_string(), "prototype start reports its scratch directory");
+    let result = arena_scratch_in_child(&case, &reply);
+    assert_eq!(result, snapshot(&case, "case").scratch.unwrap(), "start and active summary agree on scratch");
+}
+
+fn arena_scratch_in_child(case: &Case, reply: &Value) -> std::path::PathBuf {
+    use sha2::{Digest, Sha256};
+    let store = fs::canonicalize(case.store()).unwrap();
+    let hash = format!("{:x}", Sha256::digest(store.as_os_str().as_encoded_bytes()));
+    let expected = fs::canonicalize(case.path()).unwrap().join("scratch/arena").join(hash).join("case");
+    let output = std::path::PathBuf::from(reply["scratch"].as_str().unwrap());
+    assert_eq!(output, expected, "CLI scratch uses the shared canonical store digest");
+    assert!(output.is_dir(), "the reported scratch contains the real workspace");
+    output
+}
+
+#[test]
+fn policy_conflict_refused_and_defaults_match_shared_policy() {
+    let case = Case::new(json!({"brief":"Choose"}), two(), "opus", json!([]));
+    case.write("store/policy.json", json!({"models":{"core":{"planning":"opus","model":"gpt-6-astra"}}}));
+    let out = case.start("design", &["--runners", "opus"]);
+    assert!(!out.status.success() && detail(&out).contains("unknown field"),
+        "policy refuses the removed core.model key before dispatch: {}", detail(&out));
+    assert!(case.calls("claude").is_empty(), "invalid policy never dispatches");
+    fs::remove_file(case.store().join("policy.json")).unwrap();
+    fs::remove_file(case.path().join("settings/models.json")).unwrap();
+    let out = case.start("design", &[]);
+    assert!(out.status.success(), "default panel starts: {}", detail(&out));
+    let frame: Value = serde_json::from_slice(&fs::read(case.run_dir().join("frame.json")).unwrap()).unwrap();
+    let policy = axiom::engine::policy::Models::default();
+    assert_eq!(frame["picker"], policy.core.planning);
+    assert_eq!(frame["runners"], json!(["opus", "gpt-6.2-astra"]), "arena uses the default policy panel");
+    assert_eq!(frame["pool"], frame["runners"], "default judge and runner panels match policy");
+}
+
+#[test]
+fn named_gemini_call_does_not_set_a_finite_timeout() {
+    let case = Case::new(json!({"brief":"Choose"}), two(), "opus", json!(["gemini-4-neon-high"]));
+    let out = start_scoped(&case, "case", "design", None);
+    assert!(out.status.success(), "start named Gemini fixture: {}", detail(&out));
+    let calls = case.calls("agy");
+    assert_eq!(calls.len(), 1, "the real named-model path starts the fake Gemini judge");
+    let args = calls[0]["argv"].as_array().unwrap();
+    assert!(args.windows(2).all(|pair| pair[0] != "--print-timeout" || pair[1] == "0s"),
+        "the named Gemini provider must not receive a finite print timeout: {args:?}");
 }
