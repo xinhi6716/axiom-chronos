@@ -51,6 +51,36 @@ impl Fixture {
     fn enable(&self) {
         policy::set(&self.store, "adjudicator", "on").unwrap();
     }
+    fn git(&self, args: &[&str]) {
+        let output = axiom::base::proc::cmd("git").current_dir(&self.repo).args(args).output().unwrap();
+        assert!(output.status.success(), "git fixture: {}", String::from_utf8_lossy(&output.stderr));
+    }
+    fn commit(&self, title: &str) {
+        self.git(&["add", "."]);
+        self.git(&["-c", "user.email=fixture@example.invalid", "-c", "user.name=Fixture",
+            "-c", "commit.gpgsign=false", "commit", "-qm", title]);
+    }
+    fn prepare_fix_rounds(&self) -> String {
+        self.git(&["init", "-q"]);
+        let path = "premise.txt";
+        let scope = [path.to_owned()];
+        let base = orch::snapshot(&self.repo, &scope);
+        fs::write(self.repo.join(path), "the verified premise\n").unwrap();
+        let tree = orch::snapshot(&self.repo, &scope);
+        let brief = self.store.join("u.brief");
+        fs::write(&brief, format!("GOAL fixture\nSCOPE {path}\nVERIFY git hash-object {path}\n")).unwrap();
+        fs::write(self.store.join("units.tsv"), format!(
+            "id\ttrack\tstate\tbranch\tpr\tsha\tbrief\nu\tm\tpending\t\t\t\t{}\n", brief.display(),
+        )).unwrap();
+        for (kind, commit) in [("run", base), ("verify", tree.clone())] {
+            orch::append_evidence(&self.store, "u", &orch::Evidence {
+                kind: kind.into(), command: "git".into(), exit_code: 0, commit, ts: "now".into(),
+            }).unwrap();
+        }
+        orch::brief_gate::pre_review_lint(&self.store, "u", &self.repo).unwrap();
+        orch::premise::record(&self.store, "u", "The premise is in premise.txt.", "git hash-object premise.txt").unwrap();
+        tree
+    }
     fn run(&self, case: &Case, evidence: Vec<Evidence>, reserved: bool) -> Outcome {
         adjudicator::adjudicate(
             &self.server,
@@ -140,6 +170,206 @@ fn pass_records_ruling_and_uses_fresh_threads() {
         assert!(!input.contains("SECRET HANDOFF"));
     }
 }
+
+#[test]
+fn fix_rounds_invokes_adjudicator_by_default() {
+    let f = Fixture::new(json!({"decision":"block","reason":"failing check","evidence":["E1"]}));
+    let case = Case::FixRounds { unit: "u".into() };
+    assert!(adjudicator::adjudicate(&f.server, &f.store, &f.repo, &case, item(), false).is_err());
+    assert!(f.log().is_empty(), "a missing premise must prevent a provider call");
+    f.prepare_fix_rounds();
+    assert!(
+        matches!(f.run(&case, item(), false), Outcome::Ruled(_)),
+        "fix rounds must reach the adjudicator without enabling it"
+    );
+}
+
+#[test]
+fn unpriced_spend_and_legacy_limits_do_not_cut_off_adjudication() {
+    let f = Fixture::new(json!({"decision":"pass","reason":"confirmed","evidence":["E1"]}));
+    f.enable();
+    budgets::record(&f.store, Role::Adjudicator, "unknown", None, 3, 2, "test").unwrap();
+    fs::write(
+        f.store.join("policy.json"),
+        r#"{"adjudicator":{"enabled":true,"max_adjudications":0,"max_usd":0}}"#,
+    )
+    .unwrap();
+    assert!(
+        matches!(f.run(&needs(), item(), false), Outcome::Ruled(_)),
+        "legacy caps and unknown spend must not suppress adjudication"
+    );
+    assert!(budgets::spent(&f.store, Role::Adjudicator).unwrap().unknown);
+}
+
+#[test]
+fn root_cause_ruling_without_an_artifact_is_refused() {
+    let f = Fixture::new(json!({"decision":"waive","reason":"root cause identified","evidence":["E1"]}));
+    f.prepare_fix_rounds();
+    assert_person(f.run(&Case::FixRounds { unit: "u".into() }, item(), false), "missing_runtime_artifact");
+}
+
+#[test]
+fn direct_claim_without_resolving_quote_refused() {
+    let f = Fixture::new(json!({
+        "decision":"pass","reason":"authors said so","evidence":["E1"],
+        "confidence":"direct","quote":"> \"never written\" - capture.log"
+    }));
+    fs::write(f.repo.join("capture.log"), "observed behavior").unwrap();
+    let result = f.run(&needs(), item(), false);
+    assert!(matches!(result, Outcome::Person { .. }),
+        "a direct claim needs a quote that resolves in the reviewed record");
+    assert!(f.events().iter().any(|event| event.kind == "adjudication_failed"
+        && event.data["error"] == "direct claim requires a resolving quote"));
+}
+
+#[test]
+fn unknown_claim_without_searched_refused() {
+    let f = Fixture::new(json!({
+        "decision":"pass","reason":"unknown","evidence":["E1"],"confidence":"unknown"
+    }));
+    let result = f.run(&needs(), item(), false);
+    assert!(matches!(result, Outcome::Person { .. }),
+        "an unknown claim must identify the sources searched");
+    assert!(f.events().iter().any(|event| event.kind == "adjudication_failed"
+        && event.data["error"] == "unknown claim requires searched sources"));
+}
+
+#[test]
+fn why_ruling_without_record_trail_refused() {
+    let f = Fixture::new(json!({
+        "decision":"waive","reason":"changed for performance","evidence":["E1"]
+    }));
+    f.prepare_fix_rounds();
+    let artifact = f.repo.join("capture.log");
+    fs::write(&artifact, "evidence of current behavior").unwrap();
+    let mut evidence = item();
+    evidence[0].path = Some(artifact);
+    assert_person(f.run(&Case::FixRounds { unit: "u".into() }, evidence, false), "missing_why_trail");
+}
+
+#[test]
+fn failed_why_history_is_reported_before_adjudication() {
+    let f = Fixture::new(json!({"decision":"pass","reason":"evidence","evidence":["E1"]}));
+    f.prepare_fix_rounds();
+    verdict(&f.store, json!([{
+        "severity":"major", "location":"deleted.rs:1", "check":"contract", "evidence":"failed", "fix":"fix"
+    }]));
+    let result = adjudicator::adjudicate(&f.server, &f.store, &f.repo,
+        &Case::FixRounds { unit: "u".into() }, item(), false);
+    assert!(matches!(result, Ok(Outcome::Person { .. })),
+        "a failed git history lookup must report the decision for human review");
+    assert!(f.events().iter().any(|e| e.kind == "adjudication_failed" && e.data["error"].as_str()
+        .is_some_and(|message| message.contains("deleted.rs:1"))));
+    assert!(f.log().is_empty());
+}
+
+fn why_fixture(test: &str, reply: Value, title: &str, run: impl FnOnce(&Fixture, &Path)) {
+    if std::env::var_os("AXIOM_TEST_WHY").is_some() {
+        let f = Fixture::new(reply);
+        f.git(&["init", "-q"]);
+        fs::write(f.repo.join("lib.rs"), "fn a() {}\n").unwrap();
+        f.commit(title);
+        f.prepare_fix_rounds();
+        verdict(&f.store, json!([{
+            "severity":"major","location":"lib.rs:1","check":"contract","evidence":"failure","fix":"fix"
+        }]));
+        run(&f, Path::new(&std::env::var_os("AXIOM_TEST_WHY").unwrap()));
+        return;
+    }
+    let home = common::temp();
+    let invocations = home.path().join("github.jsonl");
+    let python = r#"import json,sys
+path, *argv = sys.argv[1:]
+with open(path, 'a', encoding='utf-8') as f: print(json.dumps(argv), file=f)
+if argv[:2]==['pr','view']: print(json.dumps({'number':17,'body':'why from the author','comments':[],'reviews':[]}))
+elif argv[:2]==['pr','list']: print('[]')
+elif argv[:2]!=['auth','status']: sys.exit(2)
+"#;
+    let github = json!([common::python(), "-I", "-c", python, invocations]);
+    let mut command = axiom::base::proc::cmd(std::env::current_exe().unwrap());
+    common::set_home(&mut command, home.path()).args(["--exact", test, "--nocapture"])
+        .env("AXIOM_TEST_WHY", &invocations)
+        .env("AXIOM_TEST_FORBID_DEFAULT_HOME", "1")
+        .env("AXIOM_GH_CMD", github.to_string());
+    if test == "home_guard_does_not_disable_path_github_probe" {
+        #[cfg(windows)]
+        fs::write(home.path().join("gh.cmd"), "@echo fixture 403 forbidden 1>&2\r\n@exit /b 1\r\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let fixture = home.path().join("gh");
+            fs::write(&fixture, "#!/bin/sh\n echo 'fixture 403 forbidden' >&2\n exit 1\n").unwrap();
+            fs::set_permissions(fixture, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let path = std::env::var_os("PATH").unwrap();
+        command.env("PATH", std::env::join_paths(
+            std::iter::once(home.path().to_owned()).chain(std::env::split_paths(&path))).unwrap())
+            .env_remove("AXIOM_GH_CMD");
+    }
+    let output = command.output().unwrap();
+    assert!(output.status.success(), "{test}: {}\n{}",
+        String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+}
+
+#[test]
+fn home_guard_does_not_disable_path_github_probe() {
+    why_fixture("home_guard_does_not_disable_path_github_probe",
+        json!({"decision":"block","reason":"evidence","evidence":["E1"]}),
+        "Introduce the fixture (#17)", |f, _| {
+            let outcome = f.run(&Case::FixRounds { unit:"u".into() }, item(), false);
+            assert!(matches!(outcome, Outcome::Person { .. }) && f.events().iter().any(|event| {
+                event.kind == "adjudication_failed" && event.data["error"].as_str()
+                    .is_some_and(|error| error.contains("fixture 403 forbidden"))
+            }), "the home guard must let normal PATH discovery surface a fake GitHub 403: {outcome:?}");
+            assert!(f.log().is_empty(), "a 403 must stop before any provider call");
+        });
+}
+
+#[test]
+fn trail_includes_pr_discussion_for_each_pr_commit() {
+    why_fixture("trail_includes_pr_discussion_for_each_pr_commit", json!({
+        "decision":"block","reason":"evidence","evidence":["E1"],
+        "why_answer":{"cited":[{"source":"pr:17","quote":"why from the author"}],"inferred":[],"unanswered":[]}
+    }), "Introduce the fixture (#17)", |f, _| {
+        let outcome = f.run(&Case::FixRounds { unit:"u".into() }, item(), false);
+        assert!(matches!(outcome, Outcome::Ruled(_)),
+            "a cited PR body must resolve in the commit's recorded PR discussion: {outcome:?}");
+        assert!(f.events().iter().any(|event| event.kind == "why_trail"
+            && event.data["pr_discussions"]["pr:17"].as_str().unwrap().contains("why from the author")));
+    });
+}
+
+#[test]
+fn thin_trail_starts_one_investigator_per_available_source() {
+    why_fixture("thin_trail_starts_one_investigator_per_available_source", json!({
+        "decision":"block","reason":"evidence","evidence":["E1"]
+    }), "A title without a body", |f, log| {
+        f.run(&Case::FixRounds { unit:"u".into() }, item(), false);
+        let sources: Vec<_> = f.events().into_iter().filter(|e| e.kind == "why_source").map(|e| e.data).collect();
+        assert!(sources.iter().any(|row| row["source"] == "git" && row["status"] == "completed")
+            && sources.iter().any(|row| row["source"] == "github" && row["status"] == "completed" && row["result"].is_null()),
+            "git and configured GitHub must each run once and preserve empty evidence: {sources:?}");
+        let calls = fs::read_to_string(log).unwrap();
+        assert_eq!(calls.lines().filter(|line| line.contains(r#""pr", "list""#)).count(), 1);
+        assert!(sources.iter().any(|row| row["source"] == "slack"
+            && row["status"] == "skipped" && row["reason"] == "no connector"));
+    });
+}
+
+#[test]
+fn why_answer_quote_not_in_trail_refused() {
+    why_fixture("why_answer_quote_not_in_trail_refused", json!({
+        "decision":"block","reason":"evidence","evidence":["E1"],
+        "why_answer":{"cited":[{"source":"pr:17","quote":"invented quote"}],"inferred":[],"unanswered":[]}
+    }), "Introduce the fixture (#17)", |f, _| {
+        let outcome = f.run(&Case::FixRounds { unit:"u".into() }, item(), false);
+        assert!(matches!(outcome, Outcome::Person { .. })
+            && f.events().iter().any(|event| event.kind == "why_unanswered"
+                && event.data["reason"] == "why citation does not match the record trail"
+                && event.data["searched"].as_array().is_some_and(|items| items.contains(&json!("pr:17")))),
+            "a retried unsupported citation must remain unanswered with its searched sources");
+    });
+}
 #[test]
 fn missing_or_unknown_evidence_falls_back() {
     let f = Fixture::new(json!({"decision":"pass","reason":"x","evidence":["E99"]}));
@@ -156,7 +386,7 @@ fn missing_or_unknown_evidence_falls_back() {
     );
 }
 #[test]
-fn policy_caps_and_reserved_do_not_call() {
+fn disabled_policy_and_reserved_cases_do_not_call() {
     let f = Fixture::new(json!({}));
     assert_person(f.run(&needs(), item(), true), "reserved");
     for question in [
@@ -188,23 +418,15 @@ fn policy_caps_and_reserved_do_not_call() {
         "reserved",
     );
     assert!(!adjudicator::is_reserved("reorder the payload"));
+    policy::set(&f.store, "adjudicator", "off").unwrap();
     assert_person(f.run(&needs(), item(), false), "disabled");
-    f.enable();
-    policy::set(&f.store, "adjudicator.max_adjudications", "0").unwrap();
-    assert_person(f.run(&needs(), item(), false), "cap_count");
-    policy::set(&f.store, "adjudicator.max_adjudications", "5").unwrap();
-    policy::set(&f.store, "adjudicator.max_usd", "0").unwrap();
-    assert_person(f.run(&needs(), item(), false), "cap_spend");
-    policy::set(&f.store, "adjudicator.max_usd", "5").unwrap();
-    budgets::record(&f.store, Role::Adjudicator, "unknown", None, 0, 0, "test").unwrap();
-    assert_person(f.run(&needs(), item(), false), "cap_spend");
     assert!(f.log().is_empty());
     assert_eq!(
         f.events()
             .iter()
             .filter(|e| e.kind == "person_request")
             .count(),
-        10
+        7
     );
 }
 #[test]
@@ -248,47 +470,22 @@ fn council_answer_and_overturn() {
 }
 #[test]
 fn fix_rounds_apply_only_waives_remaining_failures() {
-    let f = Fixture::new(json!({"decision":"waive","reason":"ok","evidence":["E1"]}));
-    f.enable();
-    assert!(axiom::base::proc::cmd("git").args(["init", "-q"]).current_dir(&f.repo).status().unwrap().success());
-    let brief = f.store.join("u.brief");
-    fs::write(&brief, "GOAL fixture\nSCOPE src/a\nVERIFY echo ok\n").unwrap();
-    fs::create_dir(f.repo.join("src")).unwrap();
-    let scope = ["src/a".to_string()];
-    let base = orch::snapshot(&f.repo, &scope);
-    fs::write(f.repo.join("src/a"), "fixture").unwrap();
-    let tree = orch::snapshot(&f.repo, &scope);
-    fs::write(
-        f.store.join("units.tsv"),
-        format!("id\ttrack\tstate\tbranch\tpr\tsha\tbrief\nu\tm\tpending\t\t\t\t{}\n", brief.display()),
-    )
-    .unwrap();
+    let f = Fixture::new(json!({"decision":"waive","reason":"ok","evidence":["E1"],
+        "why_answer":{"cited":[],"inferred":[],"unanswered":[{"question":"Any earlier record?","searched":["git"]}]}}));
+    f.git(&["init", "-q"]);
+    let artifact = f.repo.join("capture.log");
+    fs::write(&artifact, "capture confirms check\n").unwrap();
+    f.commit("Record the capture\n\nMeasured by the fixture.");
+    let tree = f.prepare_fix_rounds();
     fs::write(f.store.join("reports/u.verdict.json"), json!({
         "unit":"u", "tree":tree, "verdict":"fail",
-        "findings":[{"severity":"major"},{"severity":"blocker"},{"severity":"minor"}]
+        "findings":[{"severity":"major","location":"capture.log:1"},{"severity":"blocker"},{"severity":"minor"}]
     }).to_string()).unwrap();
-    for (kind, exit_code) in [("run", 0), ("verify", 0), ("review", 1)] {
-        orch::append_evidence(
-            &f.store,
-            "u",
-            &orch::Evidence {
-                kind: kind.into(),
-                command: if kind == "review" {
-                    "claude-review"
-                } else {
-                    "gpt-run"
-                }
-                .into(),
-                exit_code,
-                commit: if kind == "run" { base.clone() } else { tree.clone() },
-                ts: "now".into(),
-            },
-        )
-        .unwrap();
-    }
+    orch::append_evidence(&f.store, "u", &orch::Evidence {
+        kind: "review".into(), command: "claude-review".into(), exit_code: 1,
+        commit: tree.clone(), ts: "now".into(),
+    }).unwrap();
     orch::append_evidence(&f.store, "u", &orch::waive_row(1, "already", &tree, false)).unwrap();
-    orch::brief_gate::pre_review_lint(&f.store, "u", &f.repo).unwrap();
-    orch::premise::record(&f.store, "u", "The premise is in src/a.", "git hash-object src/a").unwrap();
     let case = Case::FixRounds { unit: "u".into() };
     let block = Ruling {
         id: "adj-1".into(),
@@ -300,7 +497,9 @@ fn fix_rounds_apply_only_waives_remaining_failures() {
     let before = orch::evidence(&f.store, "u").unwrap().len();
     adjudicator::apply(&f.store, &case, &block).unwrap();
     assert_eq!(orch::evidence(&f.store, "u").unwrap().len(), before);
-    let r = ruling(f.run(&case, item(), false));
+    let mut evidence = item();
+    evidence[0].path = Some(artifact);
+    let r = ruling(f.run(&case, evidence, false));
     adjudicator::apply(&f.store, &case, &r).unwrap();
     let rows = orch::evidence(&f.store, "u").unwrap();
     let ws = orch::waivers(&rows);
@@ -352,13 +551,12 @@ fn evidence_pack_limits_and_excludes_other_material() {
 }
 
 #[test]
-fn count_cap_uses_adjudication_events_and_spend_cap_uses_spend() {
-    let f = Fixture::new(json!({}));
+fn existing_rulings_and_metered_spend_do_not_cut_off_adjudication() {
+    let f = Fixture::new(json!({"decision":"pass","reason":"confirmed","evidence":["E1"]}));
     f.enable();
-    policy::set(&f.store, "adjudicator.max_adjudications", "1").unwrap();
-    events::append_event(&f.store, "adjudication", None, None, json!({"id":"adj-1"})).unwrap();
-    assert_person(f.run(&needs(), item(), false), "cap_count");
-    policy::set(&f.store, "adjudicator.max_adjudications", "2").unwrap();
+    for _ in 0..5 {
+        ruling(f.run(&needs(), item(), false));
+    }
     budgets::record(
         &f.store,
         Role::Adjudicator,
@@ -369,8 +567,7 @@ fn count_cap_uses_adjudication_events_and_spend_cap_uses_spend() {
         "test",
     )
     .unwrap();
-    assert_person(f.run(&needs(), item(), false), "cap_spend");
-    assert!(f.log().is_empty());
+    assert_eq!(ruling(f.run(&needs(), item(), false)).id, "adj-6");
 }
 
 #[test]
