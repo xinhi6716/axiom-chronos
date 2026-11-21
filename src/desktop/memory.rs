@@ -6,6 +6,7 @@ use super::model::facade::{keys, settings, work};
 use super::components::{notify, Alert as ViewAlert, Button as ViewButton, ButtonVariant as ViewButtonVariant, EmptyState, Icon as ViewIcon, IconColor, Notification, NotificationKind, Select, Tag as ViewTag, TagTone, TextField, TextView, ListRow, VirtualList, VirtualListHandle, Tooltip};
 use super::theme::{Step, TypeSize};
 use logic::{correction_problem, Corrections, Problem, MAX_CORRECTION_LINES};
+mod detail;
 mod logic;
 #[cfg(test)] mod accept;
 use super::theme::Tokened as _;
@@ -267,7 +268,6 @@ impl MemoryView {
         cx: &mut Context<Self>,
     ) {
         match event {
-            // The input reports Change only for committed text, so a word still being composed in an IME never filters.
             InputEvent::Change => {
                 let value = input.read(cx).value();
                 let capped: String = value.chars().take(120).collect();
@@ -644,7 +644,6 @@ impl MemoryView {
         let (id, body) = (entry.id, entry.body.clone());
         let typed = self.edit.read(cx).value().to_string();
         let problem = correction_problem(&typed, &body);
-        // An untouched box says nothing; the reason shows once there is something to judge.
         let shown = problem.filter(|p| *p != Problem::Unchanged || typed.trim() != body.trim());
         let note = shown.filter(|p| *p != Problem::Unchanged).map(|p| self.problem_text(p, cx));
         v_flex()
@@ -696,135 +695,6 @@ impl MemoryView {
             .into_any_element();
         let hint = tr(cx, T, "Search looks in the title, the text and the project name.");
         EmptyState::new("memory-no-matches", tr(cx, T, "No matching memories"), &cx.tokens()).line(hint).action(action)
-    }
-
-    fn detail(&self, cx: &mut Context<Self>) -> AnyElement {
-        let t = cx.tokens();
-        let Some(entry) = self.selected_entry(cx).cloned() else {
-            return div()
-                .size_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_size(theme::font(theme::density(cx), TypeSize::Body))
-                .text_color(t.muted)
-                .child(tr(cx, T, "Select a memory to read it"))
-                .into_any_element();
-        };
-        let (id, title) = (entry.id, entry.title.clone());
-        let d = theme::density(cx);
-        v_flex()
-            .size_full()
-            .p(theme::space(d, Step::Xl))
-            .gap(theme::space(d, Step::Lg))
-            .child(
-                v_flex()
-                    .flex_none()
-                    .gap(theme::space(theme::density(cx), Step::Sm))
-                    .child(
-                        h_flex().justify_between().gap(theme::space(d, Step::Sm))
-                            .child(div().min_w_0().text_size(theme::font(d, TypeSize::Heading)).font_semibold().text_color(t.text).child(entry.title.clone()))
-                            .child(Tooltip::new(
-                                    ViewButton::new("memory-menu", tr(cx, T, "More actions"), &t).variant(ViewButtonVariant::Ghost)
-                                        .track_focus(&self.menu_trigger_focus)
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.focus_list(window, cx);
-                                            this.open_cursor_menu(&OpenMemoryContextMenu, window, cx);
-                                        })),
-                                    tr(cx, T, "More actions"))),
-                    )
-                    .child(
-                        h_flex()
-                            .gap(theme::space(theme::density(cx), Step::Sm))
-                            .text_size(theme::font(theme::density(cx), TypeSize::Caption))
-                            .text_color(t.muted)
-                            .child(ViewIcon::new("memory-project-icon", IconName::Folder, &t).size(Step::Md).color(IconColor::Muted))
-                            .child(entry.project.clone())
-                            .child(format!("#{}", entry.id)),
-                    )
-                    .child(
-                        div()
-                            .id(("memory-wish", entry.id as u64))
-                            .text_size(theme::font(theme::density(cx), TypeSize::Caption))
-                            .text_color(t.muted)
-                            .line_clamp(3)
-                            .child(if entry.wish.trim().is_empty() {
-                                tr(cx, T, "The wish was not recorded").to_string()
-                            } else {
-                                format!("{}: {}", tr(cx, T, "From the wish"), one_line(&entry.wish))
-                            }),
-                    )
-                    .child(
-                        h_flex()
-                            .gap(theme::space(theme::density(cx), Step::Sm))
-                            .items_center()
-                            .text_size(theme::font(theme::density(cx), TypeSize::Caption))
-                            .text_color(t.muted)
-                            .child(ViewIcon::new("memory-confirmed-icon", IconName::Calendar, &t).size(Step::Md).color(IconColor::Muted))
-                            .child(confirmed_line(&entry, *cx.global::<Lang>()))
-                            .when(entry.corrected, |this| {
-                                this.child(
-                                    Tooltip::new(
-                                        ViewButton::new(("memory-corrected", entry.id as u64), tr(cx, T, "Corrected"), &t)
-                                            .variant(ViewButtonVariant::Ghost),
-                                        tr(cx, T, "A person rewrote this note. The new text is what later briefs see."),
-                                    ),
-                                )
-                            }),
-                    ),
-            )
-            .when(self.offer.offered.as_ref().is_some_and(|(offered_id, _)| *offered_id == id), |this| {
-                this.child(h_flex().gap(theme::space(d, Step::Sm)).items_center().text_size(theme::font(d, TypeSize::Caption)).text_color(t.muted)
-                    .child(tr(cx, T, "Correction saved"))
-                    .child(ViewButton::new("memory-undo", tr(cx, T, "Undo"), &t).variant(ViewButtonVariant::Ghost).on_click(cx.listener(|this, _, _, cx| this.undo_correction(cx))))
-                    .child(ViewButton::new("memory-dismiss-undo", tr(cx, T, "Dismiss"), &t).variant(ViewButtonVariant::Ghost).on_click(cx.listener(|this, _, _, cx| { this.offer.clear(); cx.notify(); }))))
-            })
-            .when(entry.stale, |this| {
-                this.child(
-                    ViewAlert::new(
-                        ("memory-stale-note", entry.id as u64),
-                        tr(cx, T, "This memory may be out of date"),
-                        tr(
-                            cx,
-                            T,
-                            "A file it was recorded from has changed or been removed since. Chronos reads the current file instead of quoting this note in a brief.",
-                        ), &t,
-                    )
-                    .tone(TagTone::Warning),
-                )
-            })
-            .child(if self.editing == Some(entry.id) {
-                self.editor(&entry, cx)
-            } else {
-                v_flex()
-                    .id(("memory-body", entry.id as u64))
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scrollbar()
-                    .child(
-                        TextView::new(("memory-body-text", entry.id as u64), entry.body.clone(), &t),
-                    )
-                    .into_any_element()
-            })
-            .child(
-                h_flex()
-                    .flex_none()
-                    .justify_between()
-                    .child({
-                        let body = entry.body.clone();
-                        let button = ViewButton::new(if self.editing == Some(entry.id) { "memory-start-correction" } else { "action:memory.correct" }, tr(cx, T, "Correct"), &t).variant(ViewButtonVariant::Ghost);
-                        if self.editing == Some(entry.id) { button }
-                        else { button.on_click(cx.listener(move |this, _, window, cx| this.start_correcting(id, &body, window, cx))) }
-                    })
-                    .child(
-                        ViewButton::new("action:memory.delete", tr(cx, T, "Delete"), &t)
-                            .variant(ViewButtonVariant::Danger)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.confirm_delete(id, title.clone(), window, cx);
-                            })),
-                    ),
-            )
-            .into_any_element()
     }
 }
 
@@ -903,164 +773,4 @@ impl Render for MemoryView {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    // Named, because the glob above also brings in gpui's own `test` macro.
-    use std::prelude::v1::test;
-
-    fn entry(id: i64, project: &str, title: &str, body: &str, stale: bool) -> MemoryEntry {
-        MemoryEntry {
-            id,
-            project: project.to_owned().into(),
-            title: title.to_owned().into(),
-            body: body.to_owned().into(),
-            stale,
-            wish: SharedString::default(),
-            confirmed: SharedString::default(),
-            corrected: false,
-            graph: None,
-        }
-    }
-
-    fn sample() -> Vec<MemoryEntry> {
-        vec![
-            entry(33, "chronos-r4", "CRLF breaks doc tests", "Read with CRLF tolerance", true),
-            entry(48, "chronos-r5", "Stop hook blocks idle turns", "Polling wastes turns", false),
-            entry(41, "ml_hfo2", "Page images beat tiles", "單頁 300 dpi 比拼貼便宜", false),
-        ]
-    }
-
-    #[test]
-    fn newest_recorded_first() {
-        assert_eq!(visible_memories(&sample(), None, &[]), vec![1, 2, 0]);
-    }
-
-    #[test]
-    fn filters_by_project() {
-        assert_eq!(visible_memories(&sample(), Some("ml_hfo2"), &[]), vec![2]);
-        assert!(visible_memories(&sample(), Some("nope"), &[]).is_empty());
-    }
-
-    #[test]
-    fn search_covers_title_body_and_project() {
-        let memory = sample();
-        assert_eq!(visible_memories(&memory, None, &search_terms("crlf")), vec![0]);
-        assert_eq!(visible_memories(&memory, None, &search_terms("polling")), vec![1]);
-        assert_eq!(visible_memories(&memory, None, &search_terms("拼貼")), vec![2]);
-        assert_eq!(visible_memories(&memory, None, &search_terms("chronos-r5")), vec![1]);
-    }
-
-    #[test]
-    fn project_and_search_combine() {
-        let memory = sample();
-        assert_eq!(
-            visible_memories(&memory, Some("chronos-r5"), &search_terms("stop")),
-            vec![1]
-        );
-        assert!(visible_memories(&memory, Some("ml_hfo2"), &search_terms("stop")).is_empty());
-    }
-
-    #[test]
-    fn project_counts_are_sorted_and_tallied() {
-        let mut memory = sample();
-        memory.push(entry(7, "ml_hfo2", "x", "y", false));
-        let counts = project_counts(&memory);
-        let names: Vec<&str> = counts.iter().map(|(name, _)| name.as_ref()).collect();
-        assert_eq!(names, ["chronos-r4", "chronos-r5", "ml_hfo2"]);
-        assert_eq!(counts[2].1, 2);
-    }
-
-    #[test]
-    fn no_memories_give_no_projects() {
-        assert!(project_counts(&[]).is_empty());
-    }
-
-    #[test]
-    fn search_also_finds_the_wish_an_entry_came_from() {
-        let mut memory = sample();
-        memory[1].wish = "make the nightly report faster".into();
-        assert_eq!(visible_memories(&memory, None, &search_terms("nightly")), vec![1]);
-    }
-
-    fn failure(id: u64) -> AppError {
-        AppError { id, action: crate::desktop::model::Action::CorrectMemory, session: None, message: "disk full".into() }
-    }
-
-    #[test]
-    fn a_correction_is_kept_until_saved_and_a_failure_can_be_retried() {
-        let mut c = Corrections::default();
-        let old = "old text";
-        c.submit(7, "my edit".into(), 0);
-        // Queued but not yet shown: pressing Correct again must not bring back the old text.
-        c.settle(|_| Some(old.to_owned()), &[]);
-        assert_eq!(c.start_text(7, old), "my edit");
-        // The engine reports a failure later: the text comes back as a draft to retry.
-        c.settle(|_| Some(old.to_owned()), &[failure(1)]);
-        assert!(c.sent.is_empty());
-        assert_eq!(c.drafts.get(&7).map(String::as_str), Some("my edit"));
-        assert_eq!(c.start_text(7, old), "my edit");
-        // The retry succeeds: once the entry shows it, nothing is kept.
-        c.submit(7, "my edit".into(), 1);
-        c.settle(|_| Some("my edit".to_owned()), &[failure(1)]);
-        assert!(c.sent.is_empty() && c.drafts.is_empty());
-        assert_eq!(c.start_text(7, "my edit"), "my edit");
-    }
-
-    #[test]
-    fn a_correction_of_a_deleted_entry_is_forgotten() {
-        let mut c = Corrections::default();
-        c.submit(7, "x".into(), 0);
-        c.settle(|_| None, &[]);
-        assert!(c.sent.is_empty() && c.drafts.is_empty());
-    }
-
-    #[test]
-    fn a_correction_must_say_something_new_and_fit_the_store() {
-        assert_eq!(correction_problem("  \n ", "old"), Some(Problem::Empty));
-        assert_eq!(correction_problem(" old \n", "old"), Some(Problem::Unchanged));
-        assert_eq!(correction_problem("new", "old"), None);
-        let twelve = vec!["line"; MAX_CORRECTION_LINES].join("\n");
-        assert_eq!(correction_problem(&twelve, "old"), None);
-        let thirteen = vec!["line"; MAX_CORRECTION_LINES + 1].join("\n");
-        assert_eq!(correction_problem(&thirteen, "old"), Some(Problem::TooLong));
-    }
-    #[test]
-    fn the_line_limit_is_the_one_the_memory_store_enforces() {
-        crate::compose_graph();
-        let dir = tempfile::tempdir().unwrap();
-        let store = crate::memory::Memory::open(dir.path()).unwrap();
-        let db = rusqlite::Connection::open(dir.path().join("memory/memory.db")).unwrap();
-        db.execute(
-            "INSERT INTO entries (project, unit, title, summary, body, symbols, wish, files, project_dir, created) VALUES ('p', 'u', 't', 's', 'b', '', 'w', '[]', '/nowhere', 1000.0)",
-            [],
-        )
-        .unwrap();
-        let id = db.last_insert_rowid();
-        let fits = vec!["x"; MAX_CORRECTION_LINES].join("
-");
-        let over = vec!["x"; MAX_CORRECTION_LINES + 1].join("
-");
-        assert!(store.correct(id, &fits).is_ok());
-        assert!(store.correct(id, &over).is_err());
-    }
-
-    #[test]
-    fn the_confirmed_time_reads_in_both_languages_and_never_guesses() {
-        let mut e = entry(1, "p", "t", "b", false);
-        e.confirmed = "Nov 3, 05:15".into();
-        assert_eq!(confirmed_line(&e, Lang::En), "Last confirmed Nov 3, 05:15");
-        assert_eq!(confirmed_line(&e, Lang::ZhTw), "最近確認於 11月3日 05:15");
-        e.confirmed = SharedString::default();
-        assert_eq!(confirmed_line(&e, Lang::En), "Last confirmed: not recorded");
-        assert_eq!(confirmed_line(&e, Lang::ZhTw), "最近確認時間：沒有記錄");
-    }
-
-    #[test]
-    fn table_keys_are_unique() {
-        let mut keys: Vec<&str> = T.iter().map(|(en, _)| *en).collect();
-        keys.sort_unstable();
-        let total = keys.len();
-        keys.dedup();
-        assert_eq!(keys.len(), total);
-    }
-}
+mod tests;
