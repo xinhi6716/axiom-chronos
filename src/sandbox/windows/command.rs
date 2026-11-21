@@ -17,7 +17,7 @@ pub(super) struct NativeCommand {
 }
 
 impl NativeCommand {
-    pub(super) fn new(command: &Command, staging: Option<&Staging>) -> io::Result<Self> {
+    pub(super) fn prepare(command: &Command, staging: Option<&Staging>) -> io::Result<Self> {
         let path = executable(command.get_program())?;
         let cwd = match command.get_current_dir() {
             Some(path) => std::path::absolute(path)?,

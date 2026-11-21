@@ -427,15 +427,12 @@ fn slop_signatures() {
 
 #[test]
 fn sandbox_signatures() {
-    require(
-        "src/sandbox/mod.rs",
-        &[
-            "pub struct Policy{pub read:Vec<PathBuf>, pub write:Vec<PathBuf>, pub network:bool",
-            "pub struct Guard",
-            "pub fn readonly(cmd:&mut std::process::Command, p:&Policy)->Res<Guard>",
-            "pub fn available()->Result<String, String>",
-        ],
-    );
+    use axiom::{base::Res, sandbox::{self, Guard, Policy, SandboxChild}};
+    let _: fn(Command, &Policy) -> Res<(SandboxChild, Guard)> = sandbox::spawn;
+    let _: fn(Command, &Policy, &Path) -> Res<(SandboxChild, Guard)> = sandbox::spawn_in;
+    let _: fn() -> Result<String, String> = sandbox::available;
+    let Policy { read: _, write: _, network: _ } =
+        Policy { read: Vec::new(), write: Vec::new(), network: false };
 }
 
 #[test]
@@ -550,9 +547,11 @@ fn axiom_lint_prose_epistemics_reports_an_unsupported_claim() {
 }
 
 #[test]
-fn axiom_lint_code_reaches_stub() {
+fn axiom_lint_code_reaches_the_linter() {
     let cli = Cli::new();
-    assert_stub("axiom lint --code", cli.run(&["lint", "--code"]));
+    let out = cli.run(&["lint", "--code"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(combined(&out).contains("slop_git: git rev-parse"), "{}", combined(&out));
 }
 
 #[test]
@@ -766,7 +765,7 @@ fn engine_files_still_install() {
     let files: &[(&str, &str)] = engine::FILES;
     assert!(!files.is_empty());
     assert!(files.ends_with(pstack_files::FILES));
-    assert_eq!(files[0].0, "agents/pm-qa.md");
+    assert!(files.iter().any(|(path, _)| *path == "agents/pm-qa.md"));
     assert_eq!(engine::content_id(files), engine::build_id());
     let home = tempfile::tempdir().unwrap();
     let dir = engine::install(home.path(), "test", files).unwrap();

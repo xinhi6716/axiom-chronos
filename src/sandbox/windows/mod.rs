@@ -273,7 +273,7 @@ fn launch(
         ),
         None => (None, Vec::new()),
     };
-    let mut command = command::NativeCommand::new(cmd, staging.as_ref())?;
+    let mut command = command::NativeCommand::prepare(cmd, staging.as_ref())?;
     let job = job(staging.as_ref().map(staging::Staging::name))?;
     let mut capabilities: Vec<_> = sids
         .iter()

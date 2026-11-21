@@ -47,13 +47,20 @@ impl Fixture {
                 "seed a source xattr"
             );
         }
-        let exe = input.join(format!("fake cli{}", std::env::consts::EXE_SUFFIX));
-        fs::copy(std::env::current_exe().unwrap(), &exe).unwrap();
+        let executable = std::env::current_exe().unwrap();
+        #[cfg(windows)]
+        let (exe, read) = {
+            let exe = input.join("fake cli.exe");
+            fs::copy(executable, &exe).unwrap();
+            (exe, vec![input])
+        };
+        #[cfg(not(windows))]
+        let (exe, read) = (executable.clone(), vec![input, executable]);
         Self {
             home,
             exe,
             policy: Policy {
-                read: vec![input],
+                read,
                 write: vec![output],
                 network,
             },
