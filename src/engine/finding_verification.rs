@@ -58,6 +58,10 @@ fn independent(reviewer: &str, verifier: &str) -> bool {
     reviewer != Family::Unknown && verifier != Family::Unknown && reviewer != verifier
 }
 
+fn reusable(check: &Check) -> bool {
+    !check.failed && check.proof_checked && (check.reason != "deprecated_target" || check.severity == "minor")
+}
+
 fn all_checks(store: &Path) -> Res<BTreeMap<Key, Check>> {
     let mut latest = BTreeMap::new();
     for event in events::read_events(store, 0)? {
@@ -240,8 +244,7 @@ pub fn verify_review(codex: &AppServer, store: &Path, unit: &str, repo: &Path) -
             .filter(|f| {
                 !latest
                     .get(&(review.id.clone(), review.row.commit.clone(), f.number))
-                    .is_some_and(|c| !c.failed && c.proof_checked
-                        && (c.reason != "deprecated_target" || c.severity == "minor"))
+                    .is_some_and(reusable)
             })
             .collect();
         if !missing.is_empty() {
@@ -376,14 +379,14 @@ pub fn verify_review(codex: &AppServer, store: &Path, unit: &str, repo: &Path) -
                     verifier_model: model.clone(),
                     proof_checked: true,
                 };
-                events::append_event(
-                    store,
-                    kinds::FINDING_VERIFIED,
-                    None,
-                    Some(unit),
-                    serde_json::to_value(&check)
-                        .map_err(|e| Failure::new("invalid_argument", e.to_string()))?,
-                )?;
+                let check = orch::with_lock(store, false, || {
+                    if let Some(previous) = all_checks(store)?.remove(&key(&check)).filter(reusable) {
+                        return Ok(previous);
+                    }
+                    events::append_event(store, kinds::FINDING_VERIFIED, None, Some(unit),
+                        serde_json::to_value(&check).map_err(|e| Failure::new("invalid_argument", e.to_string()))?)?;
+                    Ok(check)
+                })?;
                 latest.insert(key(&check), check);
             }
         }
@@ -406,38 +409,42 @@ pub fn verify_review(codex: &AppServer, store: &Path, unit: &str, repo: &Path) -
                         .is_some_and(|c| !c.failed && c.reason != "deprecated_target" && c.status == Status::Rejected)
             })
     });
-    for check in result
-        .iter()
-        .filter(|c| !c.failed && c.reason != "deprecated_target" && c.status == Status::Rejected)
-    {
-        let command = format!("{} rejected {}", check.finding, check.reason);
-        let code = if closed { 0 } else { 1 };
-        if !rows
-            .iter()
-            .rposition(|r| r.kind == "review")
-            .is_some_and(|i| {
-                rows[i + 1..].iter().any(|r| {
-                    r.kind == orch::CHECKED_KIND
-                        && r.command == command
-                        && r.commit == check.tree
-                        && r.exit_code == code
-                })
-            })
-        {
-            orch::append_evidence(
-                store,
-                unit,
-                &Evidence {
-                    kind: orch::CHECKED_KIND.into(),
-                    command,
-                    exit_code: code,
-                    commit: check.tree.clone(),
-                    ts: base::iso_ms(base::clock::now_ms(Some(store))?),
-                },
-            )?;
-        }
+    let rejected: Vec<_> = result.iter()
+        .filter(|c| !c.failed && c.reason != "deprecated_target" && c.status == Status::Rejected).collect();
+    if !rejected.is_empty() {
+        write_checked_rows(store, unit, &rows, rejected, closed)?;
     }
     Ok(result)
+}
+
+fn decision_rows(rows: &[Evidence]) -> impl Iterator<Item = (&str, &str, &str, i32, &str)> {
+    rows.iter().filter(|row| matches!(row.kind.as_str(), "verify" | "review" | "waive"))
+        .map(|row| (row.kind.as_str(), row.command.as_str(), row.commit.as_str(), row.exit_code, row.ts.as_str()))
+}
+
+fn write_checked_rows(store: &Path, unit: &str, initial: &[Evidence], checks: Vec<&Check>, closed: bool) -> Res<()> {
+    orch::with_lock(store, false, || {
+        let rows = orch::evidence(store, unit)?;
+        if !decision_rows(&rows).eq(decision_rows(initial)) {
+            return Err(Failure::new("review_changed", "review evidence changed during verification"));
+        }
+        let Some(index) = rows.iter().rposition(|row| row.kind == "review") else {
+            return Err(Failure::new("review_changed", "review evidence is missing"));
+        };
+        let code = if closed { 0 } else { 1 };
+        for check in checks {
+            let command = format!("{} rejected {}", check.finding, check.reason);
+            if !rows[index + 1..].iter().any(|row| row.kind == orch::CHECKED_KIND
+                && row.command == command && row.commit == check.tree && row.exit_code == code)
+            {
+                orch::append_evidence_locked(store, unit, &Evidence {
+                    kind: orch::CHECKED_KIND.into(), command, exit_code: code, commit: check.tree.clone(),
+                    ts: base::iso_ms(base::clock::now_ms(Some(store))?),
+                })?;
+            }
+        }
+        Ok(())
+    })
 }
 
 pub fn fix_gate(codex: &AppServer, store: &Path, old_unit: &str, repo: &Path) -> Res<()> {

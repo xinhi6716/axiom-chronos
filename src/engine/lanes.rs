@@ -114,9 +114,15 @@ pub fn run_with_probe(
     if let Err(reason) = probe() {
         return unavailable_lanes(store, unit, lanes, Failure::new("sandbox_unavailable", reason));
     }
+    if *author == Family::Unknown && lanes.iter().any(|lane| *lane != Lane::Adversary) {
+        return unavailable_lanes(store, unit, lanes, Failure::new("unknown_family", "review author family is unknown"));
+    }
     let tree = packet.verified_tree;
-    if !tree.starts_with("tree:") || orch::snapshot(repo, packet.scope) != tree {
-        return Err(Failure::new("no_review_tree", "verified tree differs from the worktree"));
+    let verified = orch::evidence(store, unit)?.into_iter().rev().find(|row| row.kind == "verify");
+    if !tree.starts_with("tree:") || !verified.is_some_and(|row| row.exit_code == 0 && row.commit == tree)
+        || orch::snapshot(repo, packet.scope) != tree
+    {
+        return Err(Failure::new("no_review_tree", "review lanes require the current verified worktree"));
     }
     models.validate()?;
     let mut scope = proc::ReadScope::new(home, repo);
