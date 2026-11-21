@@ -267,13 +267,19 @@ impl<'a> Review<'a> {
     ) -> Res<Option<Value>> {
         let object = value.as_object_mut()
             .ok_or_else(|| Failure::new("invalid_argument", "review verdict must be an object"))?;
+        let bindings = [("tree", json!(self.tree)), ("attempt", json!(self.attempt))];
+        for (field, expected) in bindings {
+            if object.get(field).is_some_and(|binding| binding != &expected) {
+                return Err(stale_review(self.unit));
+            }
+            object.insert(field.into(), expected);
+        }
         object.insert("unit".into(), json!(self.unit));
-        object.insert("tree".into(), json!(self.tree));
         object.remove("thread_id");
         if let Some(thread) = thread {
             object.insert("thread_id".into(), json!(thread));
         }
-        let recorded = self.record_review(reviewer, model, &mut value)?;
+        let recorded = self.record_review(reviewer, model, &value)?;
         Ok(recorded.then_some(value))
     }
 
@@ -285,10 +291,9 @@ impl<'a> Review<'a> {
         Ok(())
     }
 
-    fn record_review(&self, reviewer: &str, model: &str, value: &mut Value) -> Res<bool> {
+    fn record_review(&self, reviewer: &str, model: &str, value: &Value) -> Res<bool> {
         let Self { store, unit, repo, tree, .. } = self;
         let attempt = self.attempt.as_deref();
-        value["attempt"] = json!(attempt);
         let text = serde_json::to_string_pretty(value)
             .map_err(|e| Failure::new("invalid_argument", e.to_string()))?;
         let verdict = orch::parse_verdict(&text)?;
