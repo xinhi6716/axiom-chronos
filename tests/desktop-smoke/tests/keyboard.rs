@@ -4,7 +4,7 @@ use axiom::desktop::model::{AppState, Screen};
 use axiom::desktop::{demo, i18n, theme, Shell, Store};
 use gpui_kit::component::ThemeMode;
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{px, size, AnyWindowHandle, AppContext as _, Bounds, Entity, Point, TestAppContext, WindowBounds, WindowOptions};
+use gpui_kit::{px, size, AnyWindowHandle, AppContext as _, Bounds, ElementId, Entity, Point, TestAppContext, WindowBounds, WindowOptions};
 
 const PALETTE: &str = if cfg!(target_os = "macos") { "cmd-k" } else { "ctrl-k" };
 const NEW_WISH: &str = if cfg!(target_os = "macos") { "cmd-n" } else { "ctrl-n" };
@@ -111,9 +111,17 @@ fn a_question_mark_shows_the_shortcuts_outside_text_boxes_only(cx: &mut TestAppC
 
 #[gpui_kit::test]
 fn an_at_sign_in_a_wish_offers_the_project_files(cx: &mut TestAppContext) {
-    // The open run's folder is this repository, so git has real files to list.
-    let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
-    let (window, state) = open_with(cx, |s| s.runs[0].cwd = Some(repo));
+    let repo = tempfile::tempdir().expect("temporary mention project");
+    let git = axiom::base::proc::cmd("git")
+        .args(["init", "--quiet"])
+        .current_dir(repo.path())
+        .status()
+        .expect("initialize the mention project");
+    assert!(git.success(), "Git initialized the temporary mention project");
+    for name in ["desk.md", "palette.md"] {
+        std::fs::write(repo.path().join(name), "").expect("write a mention candidate");
+    }
+    let (window, state) = open_with(cx, |s| s.runs[0].cwd = Some(repo.path().to_owned()));
     press(cx, window, NEW_WISH);
     assert!(state.read_with(cx, |s, _| s.composing), "Ctrl+N opens the dialog");
     type_text(cx, window, "fix @desk");
@@ -150,22 +158,45 @@ fn research_budgets_link_keeps_the_wish_and_reopens_with_research_off(cx: &mut T
     assert_eq!(draft.as_deref(),Some("keep the typed wish"));
 }
 #[gpui_kit::test]
-#[ignore = "3.0.0-beta.1: the shell migration that moves this test to the settings page's current ids is unfinished; the official 3.0.0 re-enables this test"]
 fn settings_budget_input_updates_the_store_and_shows_inline_validation(cx: &mut TestAppContext) {
-    let (window,state)=open_with(cx,|s|s.view=Screen::Doctor);
-    let _=state;
-    cx.update_window(window,|_,window,cx|window.click(("council-budget",0_usize),cx)).unwrap();frame(cx,window);
+    let (window, _) = open_with(cx, |s| s.view = Screen::Doctor);
+    cx.update(|cx| {
+        Store::edit(cx, |settings| {
+            let budgets = &mut settings.council_budgets;
+            budgets.fable = "NaN".into();
+            budgets.astra = "NaN".into();
+            budgets.argon = "NaN".into();
+        });
+    });
+    frame(cx, window);
+    assert!(
+        !shown(cx, window, "council-budget-error"),
+        "invalid legacy cap drafts do not trigger council budget validation",
+    );
+
+    let id = ElementId::from(("council-budget", 3_usize));
+    cx.update_window(window, |_, window, cx| window.click((id, "input"), cx)).unwrap();
+    frame(cx, window);
     press(cx,window,"ctrl-a");type_text(cx,window,"NaN");
-    let value=cx.update(|cx|Store::current(cx).council_budgets.fable.clone());assert_eq!(value,"NaN");
+    let value = cx.update(|cx| Store::current(cx).council_budgets.rounds.clone());
+    assert_eq!(value, "NaN", "the edited rounds value reaches the store");
     let text=cx.update_window(window,|_,window,_|gpui_kit::base::test_support::texts(window).iter().map(|t|t.text().to_string()).collect::<Vec<_>>().join(" ")).unwrap();
-    assert!(text.contains("Invalid budget") && text.contains("AXIOM_FABLE_CAP_USD") && text.contains("NaN"),"{text}");
+    assert!(text.contains("Invalid budget") && text.contains("AXIOM_COUNCIL_ROUNDS") && text.contains("NaN"),"{text}");
+    let reported_caps: Vec<_> = ["AXIOM_FABLE_CAP_USD", "AXIOM_ASTRA_TOKEN_CAP", "AXIOM_ARGON_TOKEN_CAP"]
+        .into_iter()
+        .filter(|cap| text.contains(*cap))
+        .collect();
+    assert!(
+        reported_caps.is_empty(),
+        "inline council validation mentions removed cap variables: {reported_caps:?}",
+    );
 }
 
 #[gpui_kit::test]
-#[ignore = "3.0.0-beta.1: the shell migration that moves this test to the settings page's current ids is unfinished; the official 3.0.0 re-enables this test"]
 fn settings_codex_limit_validates_inline(cx: &mut TestAppContext) {
     let (window, _)=open_with(cx,|s|s.view=Screen::Doctor);
-    cx.update_window(window,|_,window,cx|window.click("codex-parallel-limit",cx)).unwrap();frame(cx,window);
+    cx.update_window(window, |_, window, cx| window.click((ElementId::from("codex-parallel-limit"), "input"), cx)).unwrap();
+    frame(cx, window);
     press(cx,window,"ctrl-a");type_text(cx,window,"0");
     let text=cx.update_window(window,|_,window,_|gpui_kit::base::test_support::texts(window).iter().map(|t|t.text().to_string()).collect::<Vec<_>>().join(" ")).unwrap();
     assert!(text.contains("AXIOM_CODEX_MAX_PARALLEL") && text.contains("positive whole number"),"{text}");

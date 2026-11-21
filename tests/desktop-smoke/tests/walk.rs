@@ -269,42 +269,6 @@ fn click(cx: &mut TestAppContext, window: AnyWindowHandle, id: &'static str) {
     frame(cx, window);
 }
 
-// The LOCKED gpui-pre 0.3.11 TestWindow::minimize is unimplemented at this exact
-// site. A panic interrupts GPUI's update stack, so the affected main window must
-// not be reused. Never catch a product panic or silently call it a platform limit.
-fn mini_platform_step(step: impl FnOnce()) -> bool {
-    let site = std::sync::Arc::new(Mutex::new(None));
-    let captured = site.clone();
-    let previous = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |info| {
-        if let Some(location) = info.location() {
-            *captured.lock().unwrap() = Some((location.file().replace('\\', "/"), location.line()));
-        }
-    }));
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(step));
-    std::panic::set_hook(previous);
-    match result {
-        Ok(()) => true,
-        Err(error) => {
-            let location = site.lock().unwrap().clone();
-            let message = error
-                .downcast_ref::<&str>()
-                .copied()
-                .or_else(|| error.downcast_ref::<String>().map(String::as_str));
-            let unsupported = location
-                .as_ref()
-                .is_some_and(|(file, line)| file.ends_with("/gpui-pre-0.3.11/src/platform/test/window.rs") && *line == 473)
-                && message == Some("not implemented");
-            if !unsupported {
-                eprintln!("unexpected mini panic at {location:?}: {message:?}");
-                std::panic::resume_unwind(error);
-            }
-            eprintln!("HANDOFF OPEN: TestWindow::minimize is unimplemented; native main-window minimize/restore, mini cleanup and palette Mini Undo cannot be verified after its interrupted update.");
-            false
-        }
-    }
-}
-
 fn mini_window(cx: &mut TestAppContext, main: AnyWindowHandle) -> AnyWindowHandle {
     let windows = cx.windows();
     assert_eq!(windows.len(), 2, "the Shell reacts by opening a real mini window");
@@ -416,6 +380,21 @@ fn assert_focus(cx: &mut TestAppContext, window: AnyWindowHandle, state: &Entity
         !shown(cx, window, "run-columns"),
         "focus does not render the full three-column layout"
     );
+}
+
+#[gpui_kit::test]
+fn focus_panel_takes_precedence_over_research(cx: &mut TestAppContext) {
+    let _home = TestHome::audit2("research-focus");
+    let (window, state) = open_with(cx, Store::open(true).unwrap(), seed_pair);
+    cx.update_window(window, |_, w, cx| w.click("nav-research", cx)).unwrap();
+    frame(cx, window);
+    assert!(shown(cx, window, "research.page"), "Research opens from the rail");
+    press(cx, window, FOCUS);
+    assert_focus(cx, window, &state, FocusPanel::Graph);
+    assert!(!shown(cx, window, "research.page"), "Focus hides the open Research page");
+    press(cx, window, "escape");
+    press(cx, window, FOCUS);
+    assert!(shown(cx, window, "research.page"), "Escape in Focus leaves Research open when returning");
 }
 
 #[gpui_kit::test]
@@ -533,22 +512,15 @@ fn palette_mode_commands(cx: &mut TestAppContext) {
     assert!(!prefs(cx).mini_on_top);
     assert_eq!(state.read_with(cx, |s, _| s.undo.len()), 0);
 
-    // Last: an unsupported native minimize invalidates this main window's update
-    // stack, but must not prevent the other palette/Undo commands being checked.
     assert_eq!(prefs(cx).mode, "Full");
-    let native = mini_platform_step(|| command(cx, window, "Mini window"));
+    command(cx, window, "Mini window");
     assert_eq!(prefs(cx).mode, "Mini");
     assert_undo(&state, cx, mode_prior("Full"), 1);
-    let mini = mini_window(cx, window);
-    if native {
-        command(cx, window, "Undo the last change");
-        assert_full(cx, window);
-        assert_eq!(state.read_with(cx, |s, _| s.undo.len()), 0);
-    } else {
-        back_from_mini(cx, mini);
-        assert_eq!(prefs(cx).mode, "Full", "Back still calls the real settings setter");
-        assert_undo(&state, cx, mode_prior("Mini"), 2);
-    }
+    mini_window(cx, window);
+    command(cx, window, "Undo the last change");
+    assert_full(cx, window);
+    assert_eq!(state.read_with(cx, |s, _| s.undo.len()), 0);
+    assert_eq!(cx.windows(), vec![window], "Undo closes the Mini window");
 }
 
 #[gpui_kit::test]
@@ -617,16 +589,13 @@ fn ctrl_shift_m_mini_and_back(cx: &mut TestAppContext) {
     let (window, state) = open(cx);
     assert_full(cx, window);
     assert_eq!(cx.windows().len(), 1);
-    let native = mini_platform_step(|| press(cx, window, MINI));
+    press(cx, window, MINI);
     assert_eq!(prefs(cx).mode, "Mini");
     assert_undo(&state, cx, mode_prior("Full"), 1);
     let mini = mini_window(cx, window);
     back_from_mini(cx, mini);
     assert_eq!(prefs(cx).mode, "Full", "Back keeps Full in the real Store");
     assert_undo(&state, cx, mode_prior("Mini"), 2);
-    if !native {
-        return;
-    } // Only the exact dependency limitation above permits this branch.
     frame(cx, window);
     assert_full(cx, window);
     assert_eq!(cx.windows().len(), 1, "Back closes the mini window");
@@ -953,7 +922,6 @@ const MEMORY_MENU: &[(&str, bool)] = &[("Copy", false), ("Correct…", false), (
 // Real defects: row bounds were cleared after prepaint and popup Up/Escape were
 // captured by the list. Fixture correction: needs-you X precedes running Y.
 #[gpui_kit::test]
-#[ignore = "3.0.0-beta.1: the unfinished shell migration takes keyboard focus away from the wishes list; the official 3.0.0 re-enables this test"]
 fn shift_f10_menu_on_a_wish(cx: &mut TestAppContext) {
     let _home = TestHome::audit2("wish-menu");
     let (window, state) = open_with(cx, Store::open(true).unwrap(), |s| { seed_pair(s); s.view = Screen::Wishes; });
@@ -981,14 +949,31 @@ fn shift_f10_menu_on_a_wish(cx: &mut TestAppContext) {
 }
 
 // Find the actual checklist/graph focus scope by tabbing, not by injecting a
-// FocusHandle or calling ContextMenu. The popup's ancestry identifies its owner.
+// FocusHandle or calling ContextMenu.
 fn unit_menu_by_keys(cx: &mut TestAppContext, window: AnyWindowHandle, panel: &'static str) -> gpui_kit::FocusHandle {
+    if panel == "mesh-graph" {
+        tab_to(cx, window, panel);
+        let invoker = focused(cx, window);
+        open_menu_keys(cx, window);
+        assert!(shown(cx, window, "popup-menu"), "Shift+F10 opens the focused council graph's unit menu");
+        let graph_owns_menu = cx.update_window(window, |_, window, _| {
+            window.find("popup-menu").path().contains(&ElementId::from(panel))
+        }).unwrap();
+        assert!(graph_owns_menu, "the council graph owns the menu opened by Shift+F10");
+        assert_menu(cx, window, UNIT_MENU);
+        return invoker;
+    }
     for _ in 0..60 {
         press(cx, window, "tab");
         let invoker = focused(cx, window);
         open_menu_keys(cx, window);
         if shown(cx, window, "popup-menu") {
-            let owner = cx.update_window(window, |_, window, _| window.find("popup-menu").path().contains(&ElementId::from(panel))).unwrap();
+            let owner = cx.update_window(window, |_, window, _| {
+                let popup = ElementId::from("popup-menu");
+                let owner = ElementId::from(panel);
+                window.elements().iter().any(|item| item.role() == Some(gpui_kit::Role::MenuItem)
+                    && item.path().contains(&popup) && item.path().contains(&owner))
+            }).unwrap();
             if owner { assert_menu(cx, window, UNIT_MENU); return invoker; }
             press(cx, window, "escape");
         }
@@ -997,7 +982,6 @@ fn unit_menu_by_keys(cx: &mut TestAppContext, window: AnyWindowHandle, panel: &'
 }
 
 #[gpui_kit::test]
-#[ignore = "3.0.0-beta.1: Shift+F10 in the council graph (mesh-graph) opens no components::PopupMenu unit menu; the official 3.0.0 re-enables this test"]
 fn shift_f10_menu_on_a_unit(cx: &mut TestAppContext) {
     let _home = TestHome::audit2("unit-menu");
     let (window, state) = open_with(cx, Store::open(true).unwrap(), seed_pair);
@@ -1197,7 +1181,6 @@ fn wish_menu_removed_target_is_a_noop(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-#[ignore = "3.0.0-beta.1: Shift+F10 in the council graph (mesh-graph) opens no components::PopupMenu unit menu; the official 3.0.0 re-enables this test"]
 fn menu_target_is_resolved_by_id_after_a_reorder_unit(cx: &mut TestAppContext) {
     use axiom::desktop::model::Selection;
     let _home = TestHome::audit2("unit-reorder");
@@ -1284,22 +1267,27 @@ fn correct_by_keys(cx: &mut TestAppContext, window: AnyWindowHandle) {
     focus_list_by_keys(cx, window);
     pointer_menu(cx, window, ("memory-row", 200_u64));
     choose_menu(cx, window, "Correct…");
-    assert!(shown(cx, window, "memory-save"), "Correct opens the real inline correction editor");
+    let save = |cx: &mut TestAppContext| cx.update_window(window, |_, window, _| {
+        window.elements().into_iter().find(|item| {
+            item.path().contains(&ElementId::from("memory-save"))
+                && item.path().last() == Some(&ElementId::from("action:memory.correct"))
+        })
+    }).unwrap();
+    assert!(save(cx).is_some(), "Correct opens the real inline correction editor");
     press(cx, window, SELECT_ALL);
     type_text(cx, window, "corrected through real keys");
     press(cx, window, FIND); // Tab inside a textarea is indentation, not navigation.
     let mut reached = false;
     for _ in 0..60 {
         press(cx, window, "shift-tab");
-        if cx.update_window(window, |_, window, _| window.find("memory-save").focused() == Some(true)).unwrap() { reached = true; break; }
+        if save(cx).is_some_and(|item| item.focused() == Some(true)) { reached = true; break; }
     }
     assert!(reached, "Shift+Tab reaches Save correction from outside the textarea");
     press(cx, window, "enter");
-    assert!(!shown(cx, window, "memory-save"), "saving closes the editor");
+    assert!(save(cx).is_none(), "saving closes the editor");
 }
 
 #[gpui_kit::test]
-#[ignore = "3.0.0-beta.1: the shell migration that moves this test to the memory editor's current ids is unfinished; the official 3.0.0 re-enables this test"]
 fn ctrl_z_undoes_a_correction(cx: &mut TestAppContext) {
     let _home = TestHome::audit2("correction-undo");
     let (window, state) = open_with(cx, Store::open(true).unwrap(), |s| { seed_pair(s); s.view = Screen::Memory; });
@@ -1455,10 +1443,8 @@ fn saved_wishes(cx: &mut TestAppContext, missing: bool) {
 }
 
 #[gpui_kit::test]
-#[ignore = "3.0.0-beta.1: the unfinished shell migration takes keyboard focus away from the wishes list; the official 3.0.0 re-enables this test"]
 fn saved_selection_restores_without_a_panic_wishes(cx: &mut TestAppContext) { saved_wishes(cx, false); }
 #[gpui_kit::test]
-#[ignore = "3.0.0-beta.1: the unfinished shell migration takes keyboard focus away from the wishes list; the official 3.0.0 re-enables this test"]
 fn saved_selection_missing_falls_back_wishes(cx: &mut TestAppContext) { saved_wishes(cx, true); }
 
 fn saved_memory(cx: &mut TestAppContext, missing: bool) {
@@ -1521,21 +1507,18 @@ fn saved_selection_missing_falls_back_usage(cx: &mut TestAppContext) { saved_usa
 #[gpui_kit::test]
 fn mini_back_and_close_return_to_full(cx: &mut TestAppContext) {
     let _home = TestHome::audit2("mini-back-close");
-    // Each native minimize interruption leaves that main window unusable. Use
-    // independent apps for Back and Close; never catch a product panic.
     let mut close_app = cx.new_app();
     for (app, close) in [(cx, false), (&mut close_app, true)] {
         let (main, state) = open_with(app, Store::open(true).unwrap(), seed_pair);
         let before = state.read_with(app, |s, _| (s.view, s.current, s.selection.clone(), s.runs.clone(), s.memory.clone()));
-        let native = mini_platform_step(|| press(app, main, MINI));
+        press(app, main, MINI);
         assert_eq!(prefs(app).mode, "Mini");
         let mini = mini_window(app, main);
         if close {
-            // Windows title-bar buttons are native WindowControlArea, not
-            // on_click handlers. Drive the real should-close hook; the locked
-            // kit keeps TestWindow's final close notification private.
-            let mut visual = gpui_kit::VisualTestContext::from_window(mini, app);
-            assert!(visual.simulate_close(), "the mini permits native close");
+            let closed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                gpui_kit::VisualTestContext::from_window(mini, app).simulate_close()
+            }));
+            assert!(matches!(closed, Ok(true)), "the native Mini close request returns before the shell removes the window");
             app.run_until_parked();
         } else {
             back_from_mini(app, mini);
@@ -1546,15 +1529,38 @@ fn mini_back_and_close_return_to_full(cx: &mut TestAppContext) {
             assert!(s.backend.is_none(), "no Backend exists to shut down");
             assert_eq!((s.view, s.current, s.selection.clone(), s.runs.clone(), s.memory.clone()), before, "main window data survives the mini transition");
         });
-        if native {
-            frame(app, main);
-            assert_full(app, main);
-            assert_eq!(app.windows(), vec![main]);
-        }
-        // HANDOFF OPEN NOT VERIFIED: native main minimize/restore and Back's
-        // mini cleanup require TestWindow::minimize, unimplemented in the lock;
-        // final native close notification is private in this dependency.
+        frame(app, main);
+        assert_full(app, main);
+        assert_eq!(app.windows(), vec![main], "both Back and Close remove the Mini window");
     }
+}
+
+#[gpui_kit::test]
+fn cancelling_close_in_mini_keeps_both_windows(cx: &mut TestAppContext) {
+    let _home = TestHome::audit2("mini-close-cancel");
+    let (main, _) = open_with(cx, Store::open(true).unwrap(), |s| {
+        seed_pair(s);
+        s.runs[1].hosted = true;
+        s.ux.seams.background = None;
+    });
+    press(cx, main, MINI);
+    let mini = mini_window(cx, main);
+    assert!(!gpui_kit::VisualTestContext::from_window(main, cx).simulate_close());
+    cx.run_until_parked();
+    cx.update_window(main, |_, w, cx| {
+        w.refresh();
+        w.render_frame(cx);
+    }).unwrap();
+    assert!(shown(cx, main, "action:dialog.close.cancel"), "the active wish prompts before closing");
+    assert!(shown(cx, main, "stop-and-close"), "the prompt asks whether to stop the running wish");
+    let cancel = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        cx.update_window(main, |_, window, cx| window.click("action:dialog.close.cancel", cx))
+    }));
+    assert!(matches!(cancel, Ok(Ok(()))), "cancelling close in Mini avoids unsupported native minimize");
+    frame(cx, main);
+    assert!(!shown(cx, main, "action:dialog.close.cancel"), "the close prompt is dismissed");
+    assert_eq!(prefs(cx).mode, "Mini");
+    assert!(cx.windows().contains(&mini) && cx.windows().contains(&main));
 }
 
 #[gpui_kit::test]
