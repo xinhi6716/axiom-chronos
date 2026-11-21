@@ -1,4 +1,20 @@
 use axiom::codex::routing::*;
+use axiom::orch::brief_gate::routed_store;
+
+fn for_attempt(
+    server: &axiom::codex::AppServer,
+    home: Option<&std::path::Path>,
+    store: &std::path::Path,
+    unit: &str,
+    attempt: &str,
+    role: &str,
+    brief: &axiom::orch::Brief,
+    model: Option<&str>,
+) -> axiom::base::Res<RoutingSnapshot> {
+    axiom::orch::brief_gate::for_attempt(server, store, unit, attempt, role, brief, model, || {
+        axiom::engine::policy::effective_models(home, store).map(|settings| settings.version)
+    })
+}
 use axiom::orch::receipts::*;
 mod common;
 #[path = "../src/orch/lifecycle/core/completion_fixture.rs"]

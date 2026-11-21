@@ -100,6 +100,42 @@ impl Fixture {
 }
 
 #[test]
+fn dispatch_refuses_brief_over_the_input_limit() {
+    let f = Fixture::new("RISK trivial");
+    let path = f.store.join("u.brief");
+    let text = fs::read_to_string(&path).unwrap();
+    fs::write(
+        path,
+        format!("{text}CONTEXT\n{}", "用".repeat(axiom::seams::contracts::CODEX_INPUT_LIMIT)),
+    )
+    .unwrap();
+    let result = f.run(json!({}));
+    assert_eq!(
+        result["error"]["kind"], "input_too_large",
+        "dispatch must reject an oversized brief even after registration: {result}"
+    );
+    assert!(f.requests("thread/start").is_empty());
+}
+
+#[test]
+fn dispatch_rechecks_the_plan_restatement() {
+    let f = Fixture::new("RISK trivial");
+    fs::create_dir(f.store.join("astra")).unwrap();
+    fs::write(
+        f.store.join("astra/plan.json"),
+        r#"{"restated_goal":"Let users find saved work."}"#,
+    )
+    .unwrap();
+    let result = f.run(json!({}));
+    assert!(
+        result["error"]["kind"] == "brief_incomplete"
+            && result["error"]["message"].as_str().is_some_and(|m| m.contains("RESTATED_GOAL")),
+        "dispatch must refuse a registered brief without the plan restatement: {result}"
+    );
+    assert!(f.requests("thread/start").is_empty());
+}
+
+#[test]
 fn sol_dispatch_before_and_after_passing_full_test() {
     for full in [false, true] {
         let f = Fixture::new("RISK trivial");
@@ -137,6 +173,17 @@ fn luna_entries_are_refused_before_thread_start() {
     )["structuredContent"]
         .clone();
     assert_eq!(r["error"]["kind"], "model_floor", "{r}");
+    assert!(f.requests("thread/start").is_empty());
+}
+
+#[test]
+fn routing_mismatch_names_every_disagreeing_field() {
+    let f = Fixture::new("TIER sol\nEFFORT xhigh\nRISK trivial\nCONTRACT exercise routing\nTEST_MATRIX\nroute | behaviour | src/mod.py::route | expected | echo ok");
+    fs::write(f.store.join("modules.md"), "## m\nPURPOSE route work\nPATHS src/\nDEPENDS none\nCONTRACT route work\nACCEPT test `cargo test`\nROUTING\n  default terra/medium trivial default\n").unwrap();
+    let r = f.run(json!({}));
+    assert_eq!(r["error"]["kind"], "routing_mismatch", "{r}");
+    let message = r["error"]["message"].as_str().unwrap_or("");
+    assert!(message.contains("TIER") && message.contains("EFFORT"), "routing mismatch must name both disagreeing fields: {r}");
     assert!(f.requests("thread/start").is_empty());
 }
 

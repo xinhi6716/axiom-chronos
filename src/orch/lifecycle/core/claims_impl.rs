@@ -212,7 +212,7 @@ fn begin_inner(
         if state != "built"
             && state != "verified"
             && brief.test_matrix.is_empty()
-            && crate::codex::routing::routed_store(store)?
+            && crate::orch::brief_gate::routed_store(store)?
         {
             return Err(Failure::new(
                 "contract_required",

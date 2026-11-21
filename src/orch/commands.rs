@@ -605,7 +605,7 @@ pub fn run_extra(store: &Path, args: &[String], json: bool) -> Option<Output> {
         Err(e) => Output {
             exit_code: if e.kind == "not_found" { 2 } else { 1 },
             stdout: String::new(),
-            stderr: if cmd == "schedule" {
+            stderr: if cmd == "schedule" || e.kind == "pre_review_lint" {
                 format!("error: {e}\n")
             } else {
                 format!("error: {}\n", e.message)

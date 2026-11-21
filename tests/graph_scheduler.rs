@@ -9,6 +9,7 @@ use std::{fs, path::Path, time::Duration};
 fn module(id: &str, path: &str, owner: Option<&str>) -> Module {
     Module {
         id: id.into(),
+        kind: None,
         purpose: "x".into(),
         paths: vec![path.into()],
         depends: vec![],

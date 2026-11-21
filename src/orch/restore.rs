@@ -5,13 +5,28 @@ pub const CONTRACT_BUDGET: usize = 4096;
 pub const WISH_BUDGET: usize = 4096;
 pub const RESTORE_CAP: usize = 24576;
 
+fn contract_reference(module: &str, path: &Path, map: &str, block: &str) -> String {
+    let digest = crate::seams::sha256_hex(map.as_bytes());
+    let mut reference = format!(
+        "CONTRACT_BUDGET: read the complete CONTRACT and AMENDMENTs for module {module} in {} (sha256 {digest}).\n",
+        path.display(),
+    );
+    if reference.len() > CONTRACT_BUDGET {
+        reference = format!("CONTRACT_BUDGET: read the complete CONTRACT and AMENDMENTs in {} (sha256 {digest}).\n", path.display());
+    }
+    for heading in block.lines().filter(|line| is_field(line, "AMENDMENT")) {
+        reference.push_str(heading);
+        reference.push('\n');
+    }
+    reference
+}
+
 pub fn dispatcher_rules() -> String {
-    let contents = crate::engine::FILES
-        .iter()
-        .find(|(path, _)| *path == RULES_PATH)
-        .expect("embedded dispatcher rules")
-        .1
-        .replace("\r\n", "\n");
+    dispatcher_body(include_str!("../../engine/agents/dispatcher.md"))
+}
+
+fn dispatcher_body(raw: &str) -> String {
+    let contents = raw.replace("\r\n", "\n");
     let mut delimiters = 0;
     let mut start = 0;
     for line in contents.split_inclusive('\n') {
@@ -129,15 +144,13 @@ pub fn anchor_text(store: &Path, anchor: &Anchor<'_>) -> String {
     if let Some(module) = anchor.module {
         let block = std::fs::read_to_string(&map)
             .ok()
-            .and_then(|text| contract_block(&text, module));
-        if let Some(block) = block {
-            rest.push_str(&section(
-                &format!("CONTRACT of module {module}, verbatim from {map_path}:\n"),
-                &block,
-                CONTRACT_BUDGET,
-                "contract",
-                &map_path,
-            ));
+            .and_then(|text| contract_block(&text, module).map(|block| (text, block)));
+        if let Some((text, block)) = block {
+            if block.len() > CONTRACT_BUDGET {
+                rest.push_str(&contract_reference(module, &map, &text, &block));
+            } else {
+                rest.push_str(&format!("CONTRACT of module {module}, verbatim from {map_path}:\n{block}\n"));
+            }
         } else {
             rest.push_str(&format!(
                 "CONTRACT of module {module}: not found in {map_path}.\n"
@@ -176,7 +189,7 @@ pub fn anchor_text(store: &Path, anchor: &Anchor<'_>) -> String {
     let mut offset = 0;
     let mut markers = String::new();
     for line in result.split_inclusive('\n') {
-        if line.starts_with("INCOMPLETE:") {
+        if line.starts_with("INCOMPLETE:") || line.starts_with("CONTRACT_BUDGET:") {
             before_markers = before_markers.min(offset);
             // A caller-supplied line or path can itself exceed the entire cap.
             if line.len() <= RESTORE_CAP - markers.len() {
@@ -222,6 +235,8 @@ pub struct ContextUnit {
 pub struct ContextIncomplete {
     pub section: String,
     pub source: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
 }
 #[derive(serde::Serialize, Clone, Debug)]
 pub struct ModuleContext {
@@ -229,12 +244,16 @@ pub struct ModuleContext {
     pub purpose: String,
     pub paths: Vec<ContextPath>,
     pub depends: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub handoffs: Vec<String>,
     pub contract: String,
     pub accept_file: String,
     pub accept_command: String,
     pub new_paths: Vec<String>,
     pub shared_owner: Option<String>,
     pub serves: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub restated_goal: Option<String>,
     pub plan: Vec<ContextPlan>,
     pub decisions: Vec<String>,
     pub units: Vec<ContextUnit>,
@@ -243,7 +262,11 @@ pub struct ModuleContext {
 }
 
 pub fn render_module_context(c: &ModuleContext) -> String {
-    let mut s = format!("MODULE: {}\nPURPOSE: {}\nPATHS:\n", c.module, c.purpose);
+    let mut s = format!("MODULE: {}\nPURPOSE: {}\n", c.module, c.purpose);
+    if let Some(goal) = &c.restated_goal {
+        s.push_str(&format!("RESTATED_GOAL {goal}\n"));
+    }
+    s.push_str("PATHS:\n");
     for p in &c.paths {
         s.push_str(&format!(
             "- {} ({})\n",
@@ -262,6 +285,10 @@ pub fn render_module_context(c: &ModuleContext) -> String {
     ));
     for u in &c.units {
         s.push_str(&format!("UNIT: {} {} {}\n", u.unit, u.state, u.next));
+    }
+    for handoff in &c.handoffs {
+        s.push_str(handoff);
+        s.push('\n');
     }
     if !c.contract.is_empty() {
         s.push_str(&c.contract);
@@ -283,7 +310,11 @@ pub fn render_module_context(c: &ModuleContext) -> String {
         s.push_str(&format!("MISSING: {m}\n"));
     }
     for i in &c.incomplete {
-        s.push_str(&format!("INCOMPLETE: {}: {}\n", i.section, i.source));
+        s.push_str(&format!("INCOMPLETE: {}: {}", i.section, i.source));
+        if let Some(sha) = &i.sha256 {
+            s.push_str(&format!(" sha256 {sha}"));
+        }
+        s.push('\n');
     }
     s
 }
@@ -411,18 +442,29 @@ pub fn module_context(store: &Path, module: &str, repo: &Path) -> crate::base::R
             })
             .collect(),
         depends: m.depends.clone(),
+        handoffs: vec![],
         contract: String::new(),
         accept_file: m.accept_file.clone(),
         accept_command: m.accept_command.clone(),
         new_paths: m.new_paths.clone(),
         shared_owner: m.shared_owner.clone(),
         serves: m.serves.clone(),
+        restated_goal: super::brief_gate::plan_restated_goal(store)?,
         plan: vec![],
         decisions: vec![],
         units: vec![],
         missing: vec![],
         incomplete: vec![],
     };
+    for dep in &m.depends {
+        crate::base::require_slug("dependency", dep)?;
+        let path = super::handoff_path(store, Some(dep));
+        match std::fs::read(&path) {
+            Ok(bytes) => c.handoffs.push(format!("HANDOFF {dep}: {} sha256 {}", path.display(), crate::seams::sha256_hex(&bytes))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+            Err(e) => return Err(Failure::new("io", format!("{}: {e}",path.display()))),
+        }
+    }
     let plan_path = store.join("astra").join("plan-final.md");
     let decisions_path = store.join("decisions.md");
     let mut read_optional = |path: &Path| -> crate::base::Res<Option<String>> {
@@ -464,8 +506,7 @@ pub fn module_context(store: &Path, module: &str, repo: &Path) -> crate::base::R
             !tagged || names_id(d, &m.id) || names_path(d, &m.paths, false)
         })
         .collect();
-    // One scan serves every unit, so the store is read once instead of once per unit.
-    let scan = super::lifecycle::Scan::new(store)?;
+    let scan = super::lifecycle::Scan::with_map(store, map)?;
     let mut units = Vec::new();
     for u in scan.units().iter().filter(|u| u.track == module) {
         let state = if u.superseded_by().is_some() {
@@ -480,9 +521,17 @@ pub fn module_context(store: &Path, module: &str, repo: &Path) -> crate::base::R
         });
     }
     let contract = contract_block(&text, module).unwrap_or_default();
+    let refer = || contract_reference(module, &map_path, &text, &contract);
     let mut full = c.clone();
     full.units = units.clone();
-    full.contract = contract.clone();
+    full.contract = if contract.len() > CONTRACT_BUDGET { refer() } else { contract.clone() };
+    if contract.len() > CONTRACT_BUDGET {
+        full.incomplete.push(ContextIncomplete {
+            section: "contract".into(),
+            source: map_path.display().to_string(),
+            sha256: Some(crate::seams::sha256_hex(text.as_bytes())),
+        });
+    }
     full.plan = plans.clone();
     full.decisions = decisions.clone();
     if context_fits(&full) {
@@ -490,15 +539,16 @@ pub fn module_context(store: &Path, module: &str, repo: &Path) -> crate::base::R
     }
     let unit_count = units.len();
     let sources = [
-        ("units", store.join("units.tsv")),
-        ("contract", map_path),
-        ("plan", plan_path),
-        ("decisions", decisions_path),
+        ("units", store.join("units.tsv"), None),
+        ("contract", map_path.clone(), Some(text.as_str())),
+        ("plan", plan_path, plan_text.as_deref()),
+        ("decisions", decisions_path, decisions_text.as_deref()),
     ];
-    for (section, source) in &sources {
+    for (section, source, contents) in &sources {
         c.incomplete.push(ContextIncomplete {
             section: (*section).into(),
             source: source.display().to_string(),
+            sha256: contents.map(|s| crate::seams::sha256_hex(s.as_bytes())),
         });
     }
     if !context_fits(&c) {
@@ -506,6 +556,16 @@ pub fn module_context(store: &Path, module: &str, repo: &Path) -> crate::base::R
             "invalid_argument",
             "module context header exceeds byte limit",
         ));
+    }
+    c.contract = full.contract;
+    if !context_fits(&c) && contract.len() <= CONTRACT_BUDGET {
+        c.contract = refer();
+    }
+    if !context_fits(&c) {
+        return Err(Failure::new("invalid_argument", "module context cannot fit the complete contract reference"));
+    }
+    if c.contract == contract {
+        c.incomplete.retain(|i| i.section != "contract");
     }
     for u in units {
         c.units.push(u);
@@ -517,26 +577,6 @@ pub fn module_context(store: &Path, module: &str, repo: &Path) -> crate::base::R
     let units_full = c.units.len() == unit_count;
     if units_full {
         c.incomplete.retain(|i| i.section != "units");
-    }
-    let mut lo = 0;
-    let mut hi = contract.chars().count();
-    let boundaries: Vec<_> = contract
-        .char_indices()
-        .map(|(i, _)| i)
-        .chain(std::iter::once(contract.len()))
-        .collect();
-    while lo < hi {
-        let mid = (lo + hi + 1) / 2;
-        c.contract = contract[..boundaries[mid]].into();
-        if context_fits(&c) {
-            lo = mid;
-        } else {
-            hi = mid - 1;
-        }
-    }
-    c.contract = contract[..boundaries[lo]].into();
-    if lo == boundaries.len() - 1 {
-        c.incomplete.retain(|i| i.section != "contract");
     }
     let plan_count = plans.len();
     for p in plans {
@@ -561,4 +601,31 @@ pub fn module_context(store: &Path, module: &str, repo: &Path) -> crate::base::R
         c.incomplete.retain(|i| i.section != "decisions");
     }
     Ok(c)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn module_context_reads_modules_once_with_registered_units() {
+        let store = tempfile::tempdir().unwrap();
+        let repo = tempfile::tempdir().unwrap();
+        let dir = store.path();
+        let brief = dir.join("u.brief");
+        std::fs::write(
+            dir.join("modules.md"),
+            "## m\nPURPOSE fixture\nPATHS src/\nDEPENDS none\nCONTRACT fixture\nACCEPT test `echo ok`\n",
+        ).unwrap();
+        std::fs::write(&brief, "GOAL fixture\nSCOPE src/main.rs\nVERIFY echo ok\n").unwrap();
+        std::fs::write(
+            dir.join("units.tsv"),
+            format!("id\ttrack\tstate\tbranch\tpr\tsha\tbrief\nu\tm\tpending\t\t\t\t{}\n", brief.display()),
+        ).unwrap();
+        crate::orch::evidence::read_count::take();
+        let context = module_context(dir, "m", repo.path()).unwrap();
+        let (_, map_reads) = crate::orch::evidence::read_count::take();
+        assert_eq!(context.units.len(), 1);
+        assert_eq!(map_reads, 1, "module-context must reuse its parsed map when scanning unit state");
+    }
 }

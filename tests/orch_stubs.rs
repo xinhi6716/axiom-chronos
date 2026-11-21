@@ -533,23 +533,17 @@ fn orch_decide_rejects_invalid_and_records_valid_row() {
 }
 
 #[test]
-fn orch_premise_reaches_stub() {
+fn orch_premise_records_unrun_check() {
     let cli = Cli::new();
     let store = cli.init_store();
-    assert_stub(
-        "axiom orch --store <store> premise u1 --premise p --check c",
-        cli.run(&[
-            "orch",
-            "--store",
-            &store,
-            "premise",
-            "u1",
-            "--premise",
-            "p",
-            "--check",
-            "c",
-        ]),
-    );
+    let output = cli.run(&["orch", "--store", &store, "--json", "premise", "u1",
+        "--premise", "The fixture is reproducible.", "--check", "echo check"]);
+    assert!(output.status.success(), "{output:?}");
+    let report = std::fs::read(Path::new(&store).join("reports/u1.premise.json")).unwrap();
+    let receipt: serde_json::Value = serde_json::from_slice(&report).unwrap();
+    assert_eq!(receipt["engine_run"], false);
+    assert_eq!(receipt["check"], "echo check");
+    assert!(orch::evidence(Path::new(&store), "u1").unwrap().is_empty());
 }
 
 #[test]
@@ -1130,6 +1124,8 @@ fn stubs_behave() {
     assert!(integration_gate(path, &repo, &key.tree).is_ok());
     assert!(done_gate(path, &repo).is_ok());
     assert!(orch::brief_gate::check_brief(path, "m", "text").is_ok());
+    std::fs::write(path.join("units.tsv"),
+        "id\ttrack\tstate\tbranch\tpr\tsha\tbrief\nu\tm\tpending\t\t\t\t\n").unwrap();
     assert!(orch::brief_gate::pre_review_lint(path, "u", path)
         .unwrap()
         .is_empty());
@@ -1217,7 +1213,8 @@ fn stubs_behave() {
     stub(orch::supervise::status(path));
     stub(orch::supervise::stop(path));
     assert_eq!(orch::decide::decide(path, &Value::Null).unwrap_err().kind, "invalid_argument");
-    stub(orch::premise::record(path, "u", "p", "c"));
+    let premise = orch::premise::record(path, "u", "The fixture is reproducible.", "echo check").unwrap();
+    assert_eq!(premise["engine_run"], false);
     stub(orch::defect::add(path, "d", "e"));
     let capture = orch::forensics::capture(path).expect("forensics must capture the store");
     assert!(
@@ -1392,12 +1389,18 @@ fn checked_accept_refuses_stale_or_unverifiable_keys_without_running() {
 }
 
 #[test]
-fn fix_preflight_defaults_to_fix_and_registration_stays_pass_through() {
+fn fix_preflight_requires_verify_and_legacy_registration_stays_pass_through() {
     use axiom::orch::hooks::{self, FixRoute, UnitId};
     let root = tempfile::tempdir().unwrap();
     let unit = UnitId::new("fixture");
     let findings = [serde_json::json!({"severity": "blocker"})];
-    assert_eq!(hooks::before_fix_route(root.path(), &unit, 2, &findings), Ok(FixRoute::Fix));
+    assert_eq!(
+        hooks::before_fix_route(root.path(), &unit, 2, &findings).unwrap_err().kind,
+        "missing_premise_tree"
+    );
+    assert_eq!(hooks::before_fix_route(root.path(), &unit, 1, &[
+        serde_json::json!({"class": "real_defect"})
+    ]), Ok(FixRoute::Fix));
     assert_eq!(hooks::on_unit_add_for(root.path(), "m", &unit, "brief"), Ok(()));
     assert_eq!(hooks::on_unit_add(root.path(), "m", "brief"), Ok(()));
 }
@@ -1451,13 +1454,13 @@ fn matrix_rows_marks_every_row_new() {
     let mut brief = Brief { depends: vec![], goal: String::new(), scope: vec![], verify: String::new(), context: None, effort: None, tier: None, risk: None, text: String::new(), contract: vec![], test_matrix: vec![] };
     assert!(brief_gate::matrix_rows(&brief).is_empty());
     for (index, class) in ["behaviour", "edge", "failure"].into_iter().enumerate() {
-        brief.test_matrix.push(MatrixRow { id: format!("r{index}"), kind: class.into(), file: format!("tests/{index}.rs"), case: format!("case_{index}"), assertion: format!("assertion {index}"), command: format!("echo {index}") });
+        brief.test_matrix.push(MatrixRow { id: format!("r{index}"), kind: class.parse().unwrap(), file: format!("tests/{index}.rs"), case: format!("case_{index}"), assertion: format!("assertion {index}"), command: format!("echo {index}") });
     }
     let rows = brief_gate::matrix_rows(&brief);
     assert_eq!(rows.len(), brief.test_matrix.len());
     for (row, original) in rows.iter().zip(&brief.test_matrix) {
         assert_eq!(row.kind, RowKind::New);
-        assert_eq!(row.class, original.kind);
+        assert_eq!(row.class, original.kind.as_str());
         assert_eq!(row.id, original.id);
         assert_eq!(row.file, original.file);
         assert_eq!(row.case, original.case);

@@ -123,12 +123,15 @@ pub(super) enum FixPlan {
 pub(super) struct RouteInputs {
     round: u32,
     findings: Vec<serde_json::Value>,
+    failed_parent: bool,
 }
 impl RouteInputs {
     pub(super) fn read(store: &Path, old: &str, rows: &[Unit]) -> Res<Self> {
-        let mut round = 0;
+        let mut round = 0u32;
         for u in rows.iter().filter(|u| standing_unit(rows,u).is_some_and(|end| end.id == old)) {
-            if fixed_unit(store,&u.id)?.is_some() { round += 1; }
+            if fixed_unit(store,&u.id)?.is_some() {
+                round = round.checked_add(1).ok_or_else(|| fail("fix round count overflow"))?;
+            }
         }
         let findings = match std::fs::read(crate::orch::verdict_path(store,old)) {
             Ok(bytes) => {
@@ -138,15 +141,31 @@ impl RouteInputs {
             Err(e) if e.kind()==std::io::ErrorKind::NotFound => vec![],
             Err(e) => return Err(io(e)),
         };
-        Ok(Self { round, findings })
+        let evidence = crate::orch::evidence(store, old)?;
+        let active = evidence.iter().rposition(|row| row.kind == "run")
+            .map_or(evidence.as_slice(), |start| &evidence[start..]);
+        let failed_parent = ["run", "verify", "accept", "scope", "review"].into_iter().any(|kind| {
+            active.iter().rfind(|row| row.kind == kind).is_some_and(|row| row.exit_code != 0)
+        });
+        Ok(Self { round, findings, failed_parent })
     }
-    pub(super) fn check_route(&self,store:&Path,old:&str) -> Res<()> {
+    pub(super) fn check_route(&self, store: &Path, old: &str, force: bool) -> Res<()> {
         use crate::orch::hooks::{self,FixRoute,UnitId};
-        match hooks::before_fix_route(store,&UnitId::new(old),self.round,&self.findings)? {
-            FixRoute::Fix => Ok(()),
-            FixRoute::Rebrief {reason} => Err(Failure::new("rebrief",reason)),
-            FixRoute::PremiseCheck {tree} => Err(Failure::new("premise_check",format!("check the premise for {old} at {tree}"))),
+        if self.findings.is_empty() && !self.failed_parent {
+            return Ok(());
         }
+        let (state, message) = match hooks::before_fix_route(store, &UnitId::new(old), self.round, &self.findings)? {
+            FixRoute::Fix => return Ok(()),
+            FixRoute::Rebrief { reason } => ("rebrief", reason),
+            FixRoute::PremiseCheck { tree } => ("premise_check", format!("check the premise for {old} at {tree}")),
+        };
+        with_lock(store, force, || {
+            if Self::read(store, old, &read_units(store)?)? != *self {
+                return Err(Failure::new("conflict", "parent findings or fix round changed during routing"));
+            }
+            save_unit_state(store, old, state)
+        })?;
+        Err(Failure::new(state, format!("{state}: {message}")))
     }
 }
 

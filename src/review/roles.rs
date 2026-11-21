@@ -103,19 +103,8 @@ pub fn engine_review_with_home(
         return Err(orch::selfcheck_required(unit));
     }
     base::require_slug("unit", unit)?;
-    let tree = orch::evidence(store, unit)?
-        .into_iter()
-        .rev()
-        .find(|r| r.kind == "verify")
-        .filter(|r| r.exit_code == 0)
-        .map(|r| r.commit)
-        .ok_or_else(|| Failure::new("not_built", "no passing verify"))?;
-    let pack = std::fs::read_to_string(orch::pack_path(store, unit))
-        .map_err(|e| Failure::new("no_review_pack", e.to_string()))?;
-    let brief = orch::unit_brief(store, unit)?;
-    if tree.is_empty() || !pack.contains(&tree) || orch::snapshot(repo, &brief.scope) != tree {
-        return Err(Failure::new("no_review_pack", "review pack is not current"));
-    }
+    let tree = orch::hooks::require_review_ready(store, unit, repo)?;
+    let pack = orch::hooks::current_review_pack(store, unit, &tree)?;
     let stage = policy::effective_models(home, store)?.models.reviewer;
     let call = EngineCall {
         role: Role::Reviewer,

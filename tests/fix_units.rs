@@ -25,6 +25,163 @@ fn setup() -> (tempfile::TempDir, String) {
     (dir, brief.to_str().unwrap().to_owned())
 }
 
+#[test]
+fn scope_rule_failure_keeps_parent_route() {
+    use axiom::seams::contracts::{FixRoute, UnitId};
+    let dir = tempfile::tempdir().unwrap();
+    let unit = UnitId::new("u");
+    for (kind, class) in [("scope", "scope_rule"), ("brief_incomplete", "missing_context"), ("architecture_rule", "architecture_rule"), ("flaky_environment", "flaky_environment")] {
+        let rows = [serde_json::json!({"kind":kind})];
+        assert!(matches!(hooks::before_fix_route(dir.path(), &unit, 0, &rows), Ok(FixRoute::Rebrief { reason }) if reason.contains(class)), "only real defects may take the escalation path: {kind}");
+    }
+    assert_eq!(hooks::before_fix_route(dir.path(), &unit, 0, &[serde_json::json!({"class":"real_defect"})]).unwrap(), FixRoute::Fix);
+}
+
+#[test]
+fn third_fix_requires_engine_run_premise_check() {
+    use axiom::seams::contracts::{FixRoute, UnitId};
+    let (dir, brief) = setup();
+    let p = dir.path();
+    assert_eq!(add(p, "u", &brief, None, false).exit_code, 0);
+    let repo = tempfile::tempdir().unwrap();
+    let repo = repo.path();
+    assert!(std::process::Command::new("git").args(["init", "-q"]).current_dir(repo).status().unwrap().success());
+    fs::create_dir(repo.join("src")).unwrap();
+    fs::write(repo.join("src/a"), "base\n").unwrap();
+    let scope = [String::from("src/a")];
+    let base = axiom::orch::snapshot(repo, &scope);
+    fs::write(repo.join("src/a"), "broken\n").unwrap();
+    let tree = axiom::orch::snapshot(repo, &scope);
+    for (kind, commit) in [("run", &base), ("verify", &tree)] {
+        append_evidence(p, "u", &Evidence { kind:kind.into(), commit:commit.clone(), exit_code:0, command:"test".into(), ts:"fixture".into() }).unwrap();
+    }
+    proof::record(p, "u", &serde_json::json!({
+        "v": 1,
+        "unit": "u",
+        "attempt_id": "fixture-attempt",
+        "tree": tree,
+        "e01_revision": {"status": "PASS", "commit": tree},
+        "e02_repro": {"status": "NOT_RUN"},
+        "e03_run": [
+            {"status": "PASS", "kind": "types", "command": "cargo check", "exit": 0},
+            {"status": "PASS", "kind": "lint", "command": "axiom lint --code", "exit": 0},
+            {"status": "PASS", "kind": "matrix", "command": "echo ok", "exit": 0}
+        ],
+        "e04_proof": {"status": "PASS", "kind": "log", "artifact": "fixture.log"},
+        "e05_limits": {"status": "PASS", "not_run": []}
+    })).unwrap();
+    hooks::before_review(p, "u", repo).unwrap();
+    let u = UnitId::new("u");
+    let findings = [serde_json::json!({"class":"real_defect", "message":"verbatim text"})];
+    let route = || hooks::before_fix_route(p, &u, 2, &findings);
+    fs::write(p.join("reports/u.premise.json"), "{\"engine_run\":true}").unwrap();
+    assert!(matches!(route(), Ok(FixRoute::PremiseCheck { tree:t }) if t.as_str()==tree), "a third fix needs an engine-run check on the failed tree");
+    let check = premise::record(p, "u", "The bad state is in src/a.", "git hash-object src/a").unwrap();
+    assert_eq!(check["tree"], tree);
+    assert_eq!(check["exit_code"], 0);
+    let packet = match route().unwrap() { FixRoute::Rebrief { reason } => reason, other => panic!("expected rebrief: {other:?}") };
+    assert!(packet.contains(&fs::read_to_string(brief).unwrap()) && packet.contains("+broken") && packet.contains("verbatim text") && packet.contains("git hash-object src/a"));
+}
+
+#[test]
+fn fix_rounds_adjudication_requires_current_standing_premise() {
+    use axiom::{codex::AppServer, engine::{adjudicator::{self, Case, Evidence as Item, Outcome, Ruling}, policy}};
+    use serde_json::json;
+    let (dir, brief) = setup();
+    let p = dir.path();
+    for unit in ["u", "fix1", "fix2"] {
+        let added = add(p, unit, &brief, None, false);
+        assert_eq!(added.exit_code, 0, "{added:?}");
+    }
+    for (parent, fix) in [("u", "fix1"), ("fix1", "fix2")] {
+        ok(p, &["unit", "supersede", parent, "--by", fix], false);
+        append_evidence(p, fix, &Evidence {
+            kind: FIXES_KIND.into(), command: parent.into(), exit_code: 0,
+            commit: String::new(), ts: "fixture".into(),
+        }).unwrap();
+    }
+    let repo = tempfile::tempdir().unwrap();
+    let repo = repo.path();
+    assert!(axiom::base::proc::cmd("git").args(["init", "-q"]).current_dir(repo).status().unwrap().success());
+    fs::create_dir(repo.join("src")).unwrap();
+    let scope = ["src/a".into()];
+    let base = axiom::orch::snapshot(repo, &scope);
+    fs::write(repo.join("src/a"), "broken\n").unwrap();
+    let tree = axiom::orch::snapshot(repo, &scope);
+    let row = |kind: &str, commit: &str, exit_code| Evidence {
+        kind: kind.into(), commit: commit.into(), exit_code,
+        command: if kind == "review" { "claude-review" } else { "echo ok" }.into(),
+        ts: "fixture".into(),
+    };
+    for (kind, commit, exit) in [("run", &base, 0), ("verify", &tree, 0), ("review", &tree, 1)] {
+        append_evidence(p, "fix2", &row(kind, commit, exit)).unwrap();
+    }
+    fs::write(p.join("reports/fix2.verdict.json"), json!({
+        "unit":"fix2", "tree":tree, "verdict":"fail", "findings":[{"severity":"major"}]
+    }).to_string()).unwrap();
+    brief_gate::pre_review_lint(p, "fix2", repo).unwrap();
+    policy::set(p, "adjudicator", "on").unwrap();
+    let case = Case::FixRounds { unit: "u".into() };
+    let log = p.join("fake.jsonl");
+    let script = p.join("script.json");
+    fs::write(&script, json!([{
+        "match":"AXIOM-ENGINE adjudicator",
+        "reply":{"decision":"waive","reason":"fixture","evidence":["E1"]}
+    }]).to_string()).unwrap();
+    let server = AppServer::new(common::fake_codex(&[
+        &format!("--fake-log={}", log.display()),
+        &format!("--fake-script={}", script.display()),
+    ])).with_slots_home(p.join("slots"));
+    let decide = || adjudicator::adjudicate(&server, p, repo, &case, vec![Item {
+        id: "E1".into(), path: None, text: "fixture".into(),
+    }], false);
+    let ruling = Ruling { id: "adj-1".into(), decision: "waive".into(), reason: "fixture".into(), evidence: vec!["E1".into()], answer: None };
+    let apply = || adjudicator::apply(p, &case, &ruling);
+    let refused = || {
+        let outcome = decide();
+        assert!(outcome.is_err_and(|e| e.kind == "premise_check" && e.message.contains("fix2"))
+            && !log.exists() && !p.join("decisions.md").exists(),
+            "FixRounds must reject missing or forged standing evidence before any model call or ruling");
+        assert!(apply().is_err_and(|e| e.kind == "premise_check")
+            && waivers(&evidence(p, "fix2").unwrap()).is_empty(),
+            "direct waiver application must refuse an unproven premise");
+    };
+    refused();
+    let third = add(p, "fix3", &brief, Some("fix2"), false);
+    assert!(third.stderr.starts_with("error: premise_check:") && read_units(p).unwrap().iter()
+        .any(|u| u.id == "fix2" && u.state == "premise_check"),
+        "real third-fix registration must persist premise_check: {third:?}");
+    assert!(begin_unit(p, "fix2", "terra", repo, false).is_err_and(|e| e.kind == "premise_check"),
+        "premise_check must prevent another worker launch for the standing unit");
+    fs::write(p.join("reports/fix2.premise.json"), json!({"unit":"fix2","tree":tree,"engine_run":true}).to_string()).unwrap();
+    refused();
+    premise::record(p, "fix2", "The premise is in src/a.", "git hash-object src/a").unwrap();
+    let third = add(p, "fix3", &brief, Some("fix2"), false);
+    assert!(third.stderr.starts_with("error: rebrief:") && third.stderr.contains("git hash-object src/a")
+        && read_units(p).unwrap().iter().any(|u| u.id == "fix2" && u.state == "rebrief"),
+        "real third-fix registration must preserve evidence and persist rebrief: {third:?}");
+    assert!(begin_unit(p, "fix2", "terra", repo, false).is_err_and(|e| e.kind == "rebrief"),
+        "rebrief must prevent another worker launch under the invalidated brief");
+    let Outcome::Ruled(valid) = decide().unwrap() else { panic!("expected a ruling for a valid receipt") };
+    assert_eq!(valid.decision, "waive");
+    adjudicator::apply(p, &case, &valid).unwrap();
+    adjudicator::apply(p, &case, &valid).unwrap();
+    assert_eq!(waivers(&evidence(p, "fix2").unwrap()).len(), 1);
+    fs::write(repo.join("src/a"), "new verification\n").unwrap();
+    let next = axiom::orch::snapshot(repo, &scope);
+    append_evidence(p, "fix2", &row("verify", &next, 0)).unwrap();
+    let before = fs::read(&log).unwrap();
+    assert!(decide().is_err_and(|e| e.kind == "premise_check")
+        && fs::read(&log).unwrap() == before,
+        "a new VERIFY must invalidate the old premise before another model call");
+    assert!(adjudicator::apply(p, &case, &valid).is_err_and(|e| e.kind == "premise_check"),
+        "a ruling cannot waive findings after its premise becomes stale");
+    brief_gate::pre_review_lint(p, "fix2", repo).unwrap();
+    premise::record(p, "fix2", "Check the revised premise.", "git hash-object src/a").unwrap();
+    assert!(adjudicator::apply(p, &case, &valid).is_err_and(|e| e.kind == "premise_check"),
+        "a premise on a new VERIFY must not authorize an older waiver ruling");
+}
+
 fn add(store: &Path, id: &str, brief: &str, old: Option<&str>, json: bool) -> Output {
     let mut args = vec!["unit", "add", id, "--track", "core", "--brief", brief];
     if let Some(old) = old {
