@@ -46,7 +46,20 @@ pub struct Finished {
     pub unattributed: Vec<String>,
     pub changed: Vec<String>,
     pub pack: Option<PathBuf>,
-    pub pack_error: Option<String>,
+    pub pack_error: Option<ReviewPackError>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Clone)]
+#[serde(untagged)]
+pub enum ReviewPackError {
+    Failure { kind: String, message: String },
+    Legacy(String),
+}
+
+impl From<Failure> for ReviewPackError {
+    fn from(Failure { kind, message }: Failure) -> Self {
+        Self::Failure { kind, message }
+    }
 }
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Checkpoint {
@@ -345,6 +358,9 @@ impl<'a> Scan<'a> {
     pub(crate) fn new(store: &'a Path) -> Res<Self> {
         Ok(Self::with_units(store, read_units(store)?))
     }
+    pub(crate) fn with_map(store: &'a Path, map: Map) -> Res<Self> {
+        Ok(Self { map: OnceCell::from(Some(map)), ..Self::new(store)? })
+    }
     pub(crate) fn with_units(store: &'a Path, units: Vec<Unit>) -> Self {
         Self {
             store,
@@ -410,7 +426,11 @@ impl<'a> Scan<'a> {
             .map()?
             .is_some_and(|map| map.modules.iter().any(|m| &m.id == track));
         let state = Rc::new(UnitState {
-            state: derive_state(&rows, needs_accept),
+            state: if matches!(u.state.as_str(), "premise_check" | "rebrief") {
+                u.state.clone()
+            } else {
+                derive_state(&rows, needs_accept)
+            },
             rows,
             needs_accept,
         });
@@ -546,6 +566,8 @@ impl<'a> Scan<'a> {
                 } else {
                     format!("unknown {}", c.attempt)
                 }
+            } else if matches!(state.as_str(), "premise_check" | "rebrief") {
+                state.clone()
             } else if ["built", "accept-failed", "review-failed"].contains(&state.as_str()) {
                 next_step(&s.rows, state, s.needs_accept)
             } else {

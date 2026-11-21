@@ -132,7 +132,9 @@ fn attempt(
         "GOAL test\nSCOPE src/a\nVERIFY test\nTIER sol\nEFFORT high\n",
     )
     .unwrap();
-    axiom::codex::routing::for_attempt(s, None, d, "u", id, "terra", &b, None).unwrap()
+    axiom::orch::brief_gate::for_attempt(s, d, "u", id, "terra", &b, None, || {
+        effective_models(None, d).map(|settings| settings.version)
+    }).unwrap()
 }
 #[test]
 fn legacy_worker_override_ignored() {

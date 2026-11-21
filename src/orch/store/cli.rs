@@ -198,7 +198,7 @@ pub fn run(store: &Path, args: &[String], json: bool, force: bool) -> Output {
                 if let Some(old) = &fixes {
                     base::require_slug("unit id", old)?;
                     let inputs = changes::RouteInputs::read(store,old,&read_units(store)?)?;
-                    inputs.check_route(store,old)?;
+                    inputs.check_route(store, old, force)?;
                     route_inputs = Some(inputs);
                     let planned = validate_add_brief(store, &row)
                         .and_then(|_| read_units(store))

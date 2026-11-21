@@ -14,7 +14,7 @@ use serde_json::{json, Value};
 use std::path::{Component, Path, PathBuf};
 
 mod reply;
-use reply::unit_reply;
+use reply::{resumed_review_pack, unit_reply};
 
 fn invalid(message: &str) -> Failure {
     Failure::new("invalid_argument", message)
@@ -359,25 +359,10 @@ fn run(b: &Bridge, a: &Value) -> Res<Value> {
                     .and_then(|bytes| serde_json::from_slice(&bytes).ok())
                     .unwrap_or_else(|| json!({}));
                 let verify_path = root.join("reports").join(format!("{u}.verify.txt"));
-                let pack_path = orch::pack_path(root, u);
-                let mut pack = pack_path.is_file().then_some(pack_path.clone());
-                let mut pack_error = None;
-                if pack.is_none()
-                    || std::fs::metadata(&pack_path)
-                        .and_then(|m| m.modified())
-                        .ok()
-                        < std::fs::metadata(&verify_path)
-                            .and_then(|m| m.modified())
-                            .ok()
-                {
-                    match orch::review_pack(root, u, Path::new(cwd)) {
-                        Ok(info) => pack = Some(info.path),
-                        Err(e) => {
-                            pack = None;
-                            pack_error = Some(e.message);
-                        }
-                    }
-                }
+                let (pack, pack_failure) = match resumed_review_pack(root, u, Path::new(cwd), verify, &verify_path) {
+                    Ok(pack) => (pack, None),
+                    Err(error) => (None, Some(error)),
+                };
                 let scope: Value =
                     std::fs::read(root.join("reports").join(format!("{u}.scope.json")))
                         .ok()
@@ -416,7 +401,7 @@ fn run(b: &Bridge, a: &Value) -> Res<Value> {
                             paths
                         }),
                     pack,
-                    pack_error,
+                    pack_error: pack_failure.map(Into::into),
                 };
                 let model = rows
                     .iter()
@@ -449,15 +434,9 @@ fn run(b: &Bridge, a: &Value) -> Res<Value> {
                 attempt_id = id;
                 guard.0 = Some((root.to_path_buf(), u.to_owned(), attempt_id.clone()));
                 let server = b.codex()?;
-                let snapshot = codex::routing::for_attempt(
-                    &server,
-                    b.home().ok(),
-                    root,
-                    u,
-                    &attempt_id,
-                    r,
-                    &value,
-                    explicit,
+                let snapshot = orch::brief_gate::for_attempt(
+                    &server, root, u, &attempt_id, r, &value, explicit,
+                    || policy::effective_models(b.home().ok(), root).map(|settings| settings.version),
                 )?;
                 orch::lifecycle::checkpoint_routing(root, u, &snapshot)?;
                 effort = snapshot

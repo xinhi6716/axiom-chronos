@@ -44,11 +44,19 @@ impl Git<'_> {
     }
 
     pub fn revision(&self, name: &str) -> Res<String> {
+        self.resolve(name, "commit")
+    }
+
+    pub fn tree(&self, name: &str) -> Res<String> {
+        self.resolve(name, "tree")
+    }
+
+    fn resolve(&self, name: &str, kind: &str) -> Res<String> {
         let id = self.text(&[
             "rev-parse",
             "--verify",
             "--end-of-options",
-            &format!("{name}^{{commit}}"),
+            &format!("{name}^{{{kind}}}"),
         ])?;
         let id = id.trim();
         if !matches!(id.len(), 40 | 64) || !id.bytes().all(|byte| byte.is_ascii_hexdigit()) {

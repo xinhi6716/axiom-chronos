@@ -590,7 +590,7 @@ fn mutant_fixture(test: &str, body: &str) -> Vec<Value> {
     let after = orch::snapshot(repo_dir, &["src".into()]);
     let rows = [orch::MatrixRow {
         id: "B1".into(),
-        kind: "new".into(),
+        kind: orch::parse::MatrixKind::New,
         file: "src/lib.rs".into(),
         case: "behavior".into(),
         assertion: "assert_eq!".into(),
@@ -1594,7 +1594,7 @@ fn internal_rewrite_lib_compile_failure_recorded_not_run() {
     let after = orch::snapshot(repo_dir, &["src".into()]);
     let rows = [orch::MatrixRow {
         id: "B1".into(),
-        kind: "new".into(),
+        kind: orch::parse::MatrixKind::New,
         file: "src/lib.rs".into(),
         case: "behavior".into(),
         assertion: "assert_eq!".into(),

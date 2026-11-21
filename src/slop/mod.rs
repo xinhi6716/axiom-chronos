@@ -53,8 +53,8 @@ pub fn lint_diff(
     let git = Git(repo);
     lint(
         &git,
-        &git.revision(base)?,
-        &git.revision(head)?,
+        &git.tree(base)?,
+        &git.tree(head)?,
         layers.map(layer_map).transpose()?.as_ref(),
     )
 }

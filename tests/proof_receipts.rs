@@ -437,7 +437,7 @@ fn follow_on_closes_obligation_only_with_matching_passing_matrix_on_verify_tree(
     let obligation = json!({"id":id,"kind":"check","file":"tests/external.rs","case":"regression","assertion":"assert the returned value","command":null});
     let row = |command: &str| orch::parse::MatrixRow {
         id: id.into(),
-        kind: "check".into(),
+        kind: orch::parse::MatrixKind::Check,
         file: "tests/external.rs".into(),
         case: "regression".into(),
         assertion: "assert the returned value".into(),

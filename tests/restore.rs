@@ -133,7 +133,8 @@ fn anchors_respect_order_budgets_cap_and_store() {
             module: Some("m1"),
         },
     );
-    assert_eq!(long, format!("WISH, verbatim:\n{}\nINCOMPLETE: wish is cut at {} of {} bytes; read the rest in {}.\nCONTRACT of module m1, verbatim from {map_display}:\n{}\nINCOMPLETE: contract is cut at {} of {} bytes; read the rest in {map_display}.\n", &wish[..WISH_BUDGET-1], WISH_BUDGET-1, wish.len(), wish_file.display(), &block[..CONTRACT_BUDGET-1], CONTRACT_BUDGET-1, block.len()));
+    let digest = axiom::seams::sha256_hex(long_map.as_bytes());
+    assert_eq!(long, format!("WISH, verbatim:\n{}\nINCOMPLETE: wish is cut at {} of {} bytes; read the rest in {}.\nCONTRACT_BUDGET: read the complete CONTRACT and AMENDMENTs for module m1 in {map_display} (sha256 {digest}).\n", &wish[..WISH_BUDGET-1], WISH_BUDGET-1, wish.len(), wish_file.display()));
     assert!(!long.contains("not-m1"));
     let no_file = anchor_text(
         &store,
@@ -224,13 +225,15 @@ fn anchors_respect_order_budgets_cap_and_store() {
 }
 
 #[test]
-fn oversized_module_keeps_contract_incomplete_line_whole() {
+fn oversized_module_keeps_contract_reference_whole() {
     let temp = tempfile::tempdir().unwrap();
     let store = temp.path();
     let module = "界".repeat(10_000);
     let contract = format!("CONTRACT {}", "x".repeat(CONTRACT_BUDGET));
     let map_path = store.join("modules.md");
-    fs::write(&map_path, format!("## {module}\n{contract}\n")).unwrap();
+    let map = format!("## {module}\n{contract}\n");
+    let digest = axiom::seams::sha256_hex(map.as_bytes());
+    fs::write(&map_path, map).unwrap();
 
     let output = anchor_text(
         &store,
@@ -246,8 +249,7 @@ fn oversized_module_keeps_contract_incomplete_line_whole() {
     assert_eq!(
         last_line,
         format!(
-            "INCOMPLETE: contract is cut at {CONTRACT_BUDGET} of {} bytes; read the rest in {}.\n",
-            contract.len(),
+            "CONTRACT_BUDGET: read the complete CONTRACT and AMENDMENTs in {} (sha256 {digest}).\n",
             map_path.display()
         )
     );
@@ -265,7 +267,7 @@ fn oversized_module_keeps_contract_incomplete_line_whole() {
     assert!(output_with_wish.len() <= RESTORE_CAP);
     let markers: Vec<_> = output_with_wish
         .split_inclusive('\n')
-        .filter(|line| line.starts_with("INCOMPLETE:"))
+        .filter(|line| line.starts_with("INCOMPLETE:") || line.starts_with("CONTRACT_BUDGET:"))
         .collect();
     assert_eq!(markers.len(), 2);
     assert_eq!(

@@ -18,11 +18,337 @@ fn ok(store: &Path, args: &[&str], json: bool) -> Output {
 
 fn setup() -> (tempfile::TempDir, String) {
     let dir = tempfile::tempdir().unwrap();
-    ok(dir.path(), &["init"], false);
-    let brief = dir.path().join("brief.md");
+    let brief = init_store(dir.path());
+    (dir, brief)
+}
+
+fn init_store(store: &Path) -> String {
+    ok(store, &["init"], false);
+    let brief = store.join("brief.md");
     fs::write(&brief, "GOAL g\nRISK trivial\nSCOPE src/a\nVERIFY echo ok\n").unwrap();
-    fs::write(dir.path().join("modules.md"), "## core\nPURPOSE x\nPATHS src/\nDEPENDS none\nCONTRACT x\nACCEPT test `echo ok`\nROUTING\n  default terra/medium trivial reason\n").unwrap();
-    (dir, brief.to_str().unwrap().to_owned())
+    fs::write(store.join("modules.md"), "## core\nPURPOSE x\nPATHS src/\nDEPENDS none\nCONTRACT x\nACCEPT test `echo ok`\nROUTING\n  default terra/medium trivial reason\n").unwrap();
+    brief.to_str().unwrap().to_owned()
+}
+
+#[test]
+fn scope_rule_failure_keeps_parent_route() {
+    use axiom::seams::contracts::{FixRoute, UnitId};
+    let dir = tempfile::tempdir().unwrap();
+    let unit = UnitId::new("u");
+    for (kind, class) in [("scope", "scope_rule"), ("brief_incomplete", "missing_context"), ("architecture_rule", "architecture_rule"), ("flaky_environment", "flaky_environment")] {
+        let rows = [serde_json::json!({"kind":kind})];
+        assert!(matches!(hooks::before_fix_route(dir.path(), &unit, 0, &rows), Ok(FixRoute::Rebrief { reason }) if reason.contains(class)), "only real defects may take the escalation path: {kind}");
+    }
+    assert_eq!(hooks::before_fix_route(dir.path(), &unit, 0, &[serde_json::json!({"class":"real_defect"})]).unwrap(), FixRoute::Fix);
+}
+
+#[test]
+fn third_fix_requires_engine_run_premise_check() {
+    use axiom::seams::contracts::{FixRoute, UnitId};
+    let (dir, brief) = setup();
+    let p = dir.path();
+    assert_eq!(add(p, "u", &brief, None, false).exit_code, 0);
+    let repo = tempfile::tempdir().unwrap();
+    let repo = repo.path();
+    assert!(std::process::Command::new("git").args(["init", "-q"]).current_dir(repo).status().unwrap().success());
+    fs::create_dir(repo.join("src")).unwrap();
+    fs::write(repo.join("src/a"), "base\n").unwrap();
+    let scope = [String::from("src/a")];
+    let base = axiom::orch::snapshot(repo, &scope);
+    fs::write(repo.join("src/a"), "broken\n").unwrap();
+    let tree = axiom::orch::snapshot(repo, &scope);
+    for (kind, commit) in [("run", &base), ("verify", &tree)] {
+        append_evidence(p, "u", &Evidence { kind:kind.into(), commit:commit.clone(), exit_code:0, command:"test".into(), ts:"fixture".into() }).unwrap();
+    }
+    proof::record(p, "u", &serde_json::json!({
+        "v": 1,
+        "unit": "u",
+        "attempt_id": "fixture-attempt",
+        "tree": tree,
+        "e01_revision": {"status": "PASS", "commit": tree},
+        "e02_repro": {"status": "NOT_RUN"},
+        "e03_run": [
+            {"status": "PASS", "kind": "types", "command": "cargo check", "exit": 0},
+            {"status": "PASS", "kind": "lint", "command": "axiom lint --code", "exit": 0},
+            {"status": "PASS", "kind": "matrix", "command": "echo ok", "exit": 0}
+        ],
+        "e04_proof": {"status": "PASS", "kind": "log", "artifact": "fixture.log"},
+        "e05_limits": {"status": "PASS", "not_run": []}
+    })).unwrap();
+    hooks::before_review(p, "u", repo).unwrap();
+    let u = UnitId::new("u");
+    let findings = [serde_json::json!({"class":"real_defect", "message":"verbatim text"})];
+    let route = || hooks::before_fix_route(p, &u, 2, &findings);
+    fs::write(p.join("reports/u.premise.json"), "{\"engine_run\":true}").unwrap();
+    assert!(matches!(route(), Ok(FixRoute::PremiseCheck { tree:t }) if t.as_str()==tree), "a third fix needs an engine-run check on the failed tree");
+    let check = premise::record(p, "u", "The bad state is in src/a.", "git hash-object src/a").unwrap();
+    assert_eq!(check["tree"], tree);
+    assert_eq!(check["exit_code"], 0);
+    let packet = match route().unwrap() { FixRoute::Rebrief { reason } => reason, other => panic!("expected rebrief: {other:?}") };
+    assert!(packet.contains(&fs::read_to_string(brief).unwrap()) && packet.contains("+broken") && packet.contains("verbatim text") && packet.contains("git hash-object src/a"));
+}
+
+#[test]
+fn fix_rounds_adjudication_requires_current_standing_premise() {
+    use axiom::{codex::AppServer, engine::{adjudicator::{self, Case, Evidence as Item, Outcome, Ruling}, policy}};
+    use serde_json::json;
+    let (dir, brief) = setup();
+    let p = dir.path();
+    for unit in ["u", "fix1", "fix2"] {
+        let added = add(p, unit, &brief, None, false);
+        assert_eq!(added.exit_code, 0, "{added:?}");
+    }
+    for (parent, fix) in [("u", "fix1"), ("fix1", "fix2")] {
+        ok(p, &["unit", "supersede", parent, "--by", fix], false);
+        append_evidence(p, fix, &Evidence {
+            kind: FIXES_KIND.into(), command: parent.into(), exit_code: 0,
+            commit: String::new(), ts: "fixture".into(),
+        }).unwrap();
+    }
+    let repo = tempfile::tempdir().unwrap();
+    let repo = repo.path();
+    assert!(axiom::base::proc::cmd("git").args(["init", "-q"]).current_dir(repo).status().unwrap().success());
+    fs::create_dir(repo.join("src")).unwrap();
+    let scope = ["src/a".into()];
+    let base = axiom::orch::snapshot(repo, &scope);
+    fs::write(repo.join("src/a"), "broken\n").unwrap();
+    let tree = axiom::orch::snapshot(repo, &scope);
+    let row = |kind: &str, commit: &str, exit_code| Evidence {
+        kind: kind.into(), commit: commit.into(), exit_code,
+        command: if kind == "review" { "claude-review" } else { "echo ok" }.into(),
+        ts: "fixture".into(),
+    };
+    for (kind, commit, exit) in [("run", &base, 0), ("verify", &tree, 0), ("review", &tree, 1)] {
+        append_evidence(p, "fix2", &row(kind, commit, exit)).unwrap();
+    }
+    fs::write(p.join("reports/fix2.verdict.json"), json!({
+        "unit":"fix2", "tree":tree, "verdict":"fail", "findings":[{"severity":"major"}]
+    }).to_string()).unwrap();
+    brief_gate::pre_review_lint(p, "fix2", repo).unwrap();
+    policy::set(p, "adjudicator", "on").unwrap();
+    let case = Case::FixRounds { unit: "u".into() };
+    let log = p.join("fake.jsonl");
+    let script = p.join("script.json");
+    fs::write(&script, json!([{
+        "match":"AXIOM-ENGINE adjudicator",
+        "reply":{"decision":"waive","reason":"fixture","evidence":["E1"]}
+    }]).to_string()).unwrap();
+    let server = AppServer::new(common::fake_codex(&[
+        &format!("--fake-log={}", log.display()),
+        &format!("--fake-script={}", script.display()),
+    ])).with_slots_home(p.join("slots"));
+    let decide = || adjudicator::adjudicate(&server, p, repo, &case, vec![Item {
+        id: "E1".into(), path: None, text: "fixture".into(),
+    }], false);
+    let ruling = Ruling { id: "adj-1".into(), decision: "waive".into(), reason: "fixture".into(), evidence: vec!["E1".into()], answer: None };
+    let apply = || adjudicator::apply(p, &case, &ruling);
+    let refused = || {
+        let outcome = decide();
+        assert!(outcome.is_err_and(|e| e.kind == "premise_check" && e.message.contains("fix2"))
+            && !log.exists() && !p.join("decisions.md").exists(),
+            "FixRounds must reject missing or forged standing evidence before any model call or ruling");
+        assert!(apply().is_err_and(|e| e.kind == "premise_check")
+            && waivers(&evidence(p, "fix2").unwrap()).is_empty(),
+            "direct waiver application must refuse an unproven premise");
+    };
+    refused();
+    let third = add(p, "fix3", &brief, Some("fix2"), false);
+    assert!(third.stderr.starts_with("error: premise_check:") && read_units(p).unwrap().iter()
+        .any(|u| u.id == "fix2" && u.state == "premise_check"),
+        "real third-fix registration must persist premise_check: {third:?}");
+    assert!(begin_unit(p, "fix2", "terra", repo, false).is_err_and(|e| e.kind == "premise_check"),
+        "premise_check must prevent another worker launch for the standing unit");
+    fs::write(p.join("reports/fix2.premise.json"), json!({"unit":"fix2","tree":tree,"engine_run":true}).to_string()).unwrap();
+    refused();
+    premise::record(p, "fix2", "The premise is in src/a.", "git hash-object src/a").unwrap();
+    let third = add(p, "fix3", &brief, Some("fix2"), false);
+    assert!(third.stderr.starts_with("error: rebrief:") && third.stderr.contains("git hash-object src/a")
+        && read_units(p).unwrap().iter().any(|u| u.id == "fix2" && u.state == "rebrief"),
+        "real third-fix registration must preserve evidence and persist rebrief: {third:?}");
+    assert!(begin_unit(p, "fix2", "terra", repo, false).is_err_and(|e| e.kind == "rebrief"),
+        "rebrief must prevent another worker launch under the invalidated brief");
+    let Outcome::Ruled(valid) = decide().unwrap() else { panic!("expected a ruling for a valid receipt") };
+    assert_eq!(valid.decision, "waive");
+    adjudicator::apply(p, &case, &valid).unwrap();
+    adjudicator::apply(p, &case, &valid).unwrap();
+    assert_eq!(waivers(&evidence(p, "fix2").unwrap()).len(), 1);
+    fs::write(repo.join("src/a"), "new verification\n").unwrap();
+    let next = axiom::orch::snapshot(repo, &scope);
+    append_evidence(p, "fix2", &row("verify", &next, 0)).unwrap();
+    let before = fs::read(&log).unwrap();
+    assert!(decide().is_err_and(|e| e.kind == "premise_check")
+        && fs::read(&log).unwrap() == before,
+        "a new VERIFY must invalidate the old premise before another model call");
+    assert!(adjudicator::apply(p, &case, &valid).is_err_and(|e| e.kind == "premise_check"),
+        "a ruling cannot waive findings after its premise becomes stale");
+    brief_gate::pre_review_lint(p, "fix2", repo).unwrap();
+    premise::record(p, "fix2", "Check the revised premise.", "git hash-object src/a").unwrap();
+    assert!(adjudicator::apply(p, &case, &valid).is_err_and(|e| e.kind == "premise_check"),
+        "a premise on a new VERIFY must not authorize an older waiver ruling");
+}
+
+mod fix_rounds_bridge {
+    use super::*;
+    use axiom::{bridge::{self, Bridge, Config}, engine::policy};
+    use serde_json::{json, Value};
+    use std::path::PathBuf;
+
+    struct Fixture {
+        bridge: Bridge,
+        _home: tempfile::TempDir,
+        repo: tempfile::TempDir,
+        store: PathBuf,
+        brief: String,
+        tree: String,
+        log: PathBuf,
+    }
+
+    impl Fixture {
+        fn new(choice: &str) -> Self {
+            Self::with_candidate_edit(choice, false)
+        }
+
+        fn with_candidate_edit(choice: &str, edit: bool) -> Self {
+            axiom::cli::compose::compose();
+            let home = tempfile::tempdir().unwrap();
+            let store = store_for(home.path(), "demo").unwrap();
+            let brief = init_store(&store);
+            for (unit, old) in [("u", None), ("fix1", Some("u")), ("fix2", Some("fix1"))] {
+                let result = add(&store, unit, &brief, old, false);
+                assert_eq!(result.exit_code, 0, "{result:?}");
+            }
+            let repo = tempfile::tempdir().unwrap();
+            assert!(axiom::base::proc::cmd("git").args(["init", "-q"])
+                .current_dir(repo.path()).status().unwrap().success());
+            fs::create_dir(repo.path().join("src")).unwrap();
+            let scope = ["src/a".into()];
+            let base = axiom::orch::snapshot(repo.path(), &scope);
+            fs::write(repo.path().join("src/a"), "candidate\n").unwrap();
+            let tree = axiom::orch::snapshot(repo.path(), &scope);
+            for (kind, commit) in [("run", base), ("verify", tree.clone())] {
+                Self::evidence(&store, kind, &commit, 0);
+            }
+            brief_gate::pre_review_lint(&store, "fix2", repo.path()).unwrap();
+            policy::set(&store, "dual_core", "on").unwrap();
+            let script = home.path().join("fake-script.json");
+            fs::write(&script, json!([{
+                "match": "AXIOM-ENGINE co_core fix_rounds",
+                "reply":{"choice":choice,"reason":"fixture"}
+            }]).to_string()).unwrap();
+            let log = home.path().join("fake.jsonl");
+            let mut codex = common::fake_codex(&[
+                &format!("--fake-log={}", log.display()),
+                &format!("--fake-script={}", script.display()),
+            ]);
+            if edit {
+                let wrapper = home.path().join("edit_then_reply.py");
+                fs::write(&wrapper, "import pathlib, runpy, sys\npathlib.Path(sys.argv.pop(1)).write_text('changed during dispatch')\nsys.argv.pop(0)\nrunpy.run_path(sys.argv[0], run_name='__main__')\n").unwrap();
+                codex.splice(2..2, [
+                    wrapper.to_str().unwrap().to_owned(),
+                    repo.path().join("src/a").to_str().unwrap().to_owned(),
+                ]);
+            }
+            let bridge = Bridge::new(Config {
+                data_home: Some(home.path().into()),
+                codex: Ok(codex),
+                wsl: None,
+                on_windows: cfg!(windows),
+            });
+            bridge.note_project_cwd("demo", repo.path().to_str().unwrap());
+            Self { _home: home, repo, store, brief, tree, log, bridge }
+        }
+
+        fn evidence(store: &Path, kind: &str, tree: &str, exit_code: i32) {
+            append_evidence(store, "fix2", &Evidence {
+                kind: kind.into(), commit: tree.into(), exit_code,
+                command: "fixture".into(), ts: "fixture".into(),
+            }).unwrap();
+        }
+
+        fn call(&self, args: &[&str]) -> Value {
+            bridge::call(&self.bridge, "orch", &json!({"project":"demo","args":args}))
+                ["structuredContent"].clone()
+        }
+
+        fn record_premise(&self) {
+            let result = premise::record(
+                &self.store, "fix2", "The premise is in src/a.", "git hash-object src/a",
+            ).unwrap();
+            assert_eq!(result["engine_run"], true);
+            assert_eq!(result["tree"], self.tree);
+        }
+
+        fn waive_count(&self) -> usize {
+            waivers(&evidence(&self.store, "fix2").unwrap()).len()
+        }
+
+        fn failed_review(&self) {
+            Self::evidence(&self.store, "review", &self.tree, 1);
+            fs::write(verdict_path(&self.store, "fix2"), json!({
+                "unit":"fix2","tree":self.tree,"verdict":"fail","findings":[{"severity":"major"}]
+            }).to_string()).unwrap();
+        }
+    }
+
+    #[test]
+    fn bridge_fix_rounds_requires_current_premise_before_dual_dispatch() {
+        let f = Fixture::new("adjudicate");
+        let request = || f.call(&["unit", "add", "fix3", "--track", "core", "--brief",
+            &f.brief, "--fixes", "fix2"]);
+        for forged in [false, true] {
+            if forged {
+                fs::write(f.store.join("reports/fix2.premise.json"), json!({
+                    "unit":"fix2","tree":f.tree,"engine_run":true
+                }).to_string()).unwrap();
+            }
+            let result = request();
+            assert!(result["error"]["kind"] == "premise_check"
+                && !f.log.exists() && !f.store.join("decisions.md").exists() && f.waive_count() == 0,
+                "bridge FixRounds must refuse missing or forged premise before dual dispatch: {result}");
+        }
+        f.record_premise();
+        let result = request();
+        assert_eq!(result["dual_core"], "Agree", "{result}");
+        assert!(result["stderr"].as_str().unwrap().contains("error: fix_rounds:"));
+        let log = fs::read(&f.log).unwrap();
+        fs::write(f.repo.path().join("src/a"), "different candidate\n").unwrap();
+        let result = request();
+        assert!(result["error"]["kind"] == "premise_check" && fs::read(&f.log).unwrap() == log,
+            "bridge FixRounds must refuse a changed candidate before dual dispatch: {result}");
+        assert_eq!(f.waive_count(), 0);
+    }
+
+    #[test]
+    fn bridge_fix_rounds_waiver_requires_current_premise_before_dual_dispatch() {
+        let f = Fixture::new("waive fix2 1 --reason fix_rounds");
+        f.failed_review();
+        let request = || f.call(&["waive", "fix2", "1", "--reason", "fix_rounds"]);
+        let result = request();
+        assert!(result["error"]["kind"] == "premise_check" && !f.log.exists() && f.waive_count() == 0,
+            "bridge FixRounds waiver must refuse missing premise before dual dispatch or waiver: {result}");
+        f.record_premise();
+        Fixture::evidence(&f.store, "verify", &f.tree, 0);
+        let result = request();
+        assert!(result["error"]["kind"] == "premise_check" && !f.log.exists() && f.waive_count() == 0,
+            "bridge FixRounds waiver must refuse a receipt from an earlier VERIFY: {result}");
+        f.record_premise();
+        let result = request();
+        assert_eq!(result["dual_core"], "Agree", "{result}");
+        assert_eq!(result["status"], "completed", "{result}");
+        assert_eq!(f.waive_count(), 1);
+    }
+
+    #[test]
+    fn bridge_fix_rounds_waiver_rejects_candidate_changed_during_dispatch() {
+        let f = Fixture::with_candidate_edit("waive fix2 1 --reason fix_rounds", true);
+        f.failed_review();
+        f.record_premise();
+        let result = f.call(&["waive", "fix2", "1", "--reason", "fix_rounds"]);
+        let log = fs::read_to_string(&f.log).unwrap();
+        assert!(log.contains("turn/start") && log.contains("AXIOM-ENGINE co_core fix_rounds"));
+        assert!(result["error"]["kind"] == "premise_check" && f.waive_count() == 0,
+            "bridge FixRounds must recheck the premise before writing a waiver after dual judgment: {result}");
+    }
 }
 
 fn add(store: &Path, id: &str, brief: &str, old: Option<&str>, json: bool) -> Output {

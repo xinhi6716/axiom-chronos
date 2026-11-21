@@ -103,25 +103,12 @@ pub fn engine_review_with_home(
         return Err(orch::selfcheck_required(unit));
     }
     base::require_slug("unit", unit)?;
-    let tree = orch::evidence(store, unit)?
-        .into_iter()
-        .rev()
-        .find(|r| r.kind == "verify")
-        .filter(|r| r.exit_code == 0)
-        .map(|r| r.commit)
-        .ok_or_else(|| Failure::new("not_built", "no passing verify"))?;
-    let pack_path = orch::pack_path(store, unit);
-    let mut pack = std::fs::read_to_string(&pack_path)
-        .map_err(|e| Failure::new("no_review_pack", e.to_string()))?;
-    let brief = orch::unit_brief(store, unit)?;
-    if tree.is_empty() || !pack.contains(&tree) || orch::snapshot(repo, &brief.scope) != tree {
-        return Err(Failure::new("no_review_pack", "review pack is not current"));
-    }
+    let tree = orch::hooks::require_review_ready(store, unit, repo)?;
+    let mut pack = orch::hooks::current_review_pack(store, unit, &tree)?;
     let manifest = orch::report::manifest_path(store, unit);
     if !manifest.try_exists().map_err(|err| Failure::new("no_review_pack", err.to_string()))? {
         orch::hooks::reviewer_start(store, &orch::hooks::UnitId::new(unit), repo)?;
-        pack = std::fs::read_to_string(&pack_path)
-            .map_err(|err| Failure::new("no_review_pack", err.to_string()))?;
+        pack = orch::hooks::current_review_pack(store, unit, &tree)?;
     }
     let stage = policy::effective_models(home, store)?.models.reviewer;
     let call = EngineCall {
