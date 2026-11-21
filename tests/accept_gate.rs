@@ -1725,6 +1725,111 @@ const FULL_CT: &str = "cargo test --locked --offline --no-fail-fast";
 const DESKTOP_SMOKE: &str =
     "cargo test --locked --offline --no-fail-fast --manifest-path tests/desktop-smoke/Cargo.toml -j 1";
 
+#[cfg(windows)]
+fn am125_fulltest_fixture() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf, String, String) {
+    let root = tempfile::tempdir().unwrap();
+    let work = root.path().join("repo");
+    let store = report_store(root.path());
+    fs::create_dir(&work).unwrap();
+    repo(&work);
+    fs::create_dir_all(work.join("engine/registry")).unwrap();
+    let registry = work.join("engine/registry/gates.json");
+    fs::copy(common::repo_root().join("engine/registry/gates.json"), &registry).unwrap();
+    let registry: Value = serde_json::from_slice(&fs::read(registry).unwrap()).unwrap();
+    let mut commands = Vec::new();
+    let mut release = None;
+    for suite in registry["ci_suites"].as_array().unwrap() {
+        let command = suite["command"].as_str().unwrap();
+        if let Some(path) = suite["when_path"].as_str() {
+            fs::create_dir_all(work.join(path)).unwrap();
+        }
+        if suite["stage"] == "F8" {
+            release = Some(command.to_owned());
+        } else {
+            commands.push(command);
+        }
+    }
+    fs::create_dir(work.join("tests")).unwrap();
+    for target in ["engine_integration", "pstack_drift", "formal_models", "formal_verify", "statechart", "formal_virtual_list"] {
+        fs::write(work.join(format!("tests/{target}.rs")), "").unwrap();
+    }
+    let fakes = root.path().join("bin");
+    fs::create_dir(&fakes).unwrap();
+    for name in ["python", "rustc", "cargo"] {
+        fs::write(
+            fakes.join(name),
+            format!("#!/bin/sh\nprintf '%s %s\\n' {name} \"$*\" >> \"$FULLTEST_TEST_LOG\"\necho fixture toolchain\n"),
+        ).unwrap();
+    }
+    (root, work, store, commands.join(" && "), release.unwrap())
+}
+
+#[cfg(windows)]
+fn am125_run_fulltest_cli(
+    root: &Path, work: &Path, store: &Path, declared: &str, stage: Option<&str>,
+) -> (std::process::Output, String, Value) {
+    fs::write(store.join("modules.md"), format!("FULL TEST {declared}\n")).unwrap();
+    let log = root.join("calls");
+    let path = std::env::join_paths(
+        std::iter::once(root.join("bin"))
+            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    ).unwrap();
+    let mut cmd = axiom::base::proc::cmd(env!("CARGO_BIN_EXE_axiom"));
+    common::set_home(&mut cmd, root);
+    cmd.env("PATH", path).env("FULLTEST_TEST_LOG", &log)
+        .env_remove("AXIOM_FULLTEST_STAGE")
+        .args(["orch", "--store"]).arg(store)
+        .args(["fulltest", "--platform", "windows", "--repo"]).arg(work);
+    if let Some(stage) = stage {
+        cmd.env("AXIOM_FULLTEST_STAGE", stage);
+    }
+    let outcome = cmd.output().unwrap();
+    let rows = fs::read_to_string(store.join("evidence/full.jsonl")).unwrap_or_default();
+    let row = serde_json::from_str(rows.lines().last().unwrap_or("null")).unwrap();
+    (outcome, fs::read_to_string(log).unwrap_or_default(), row)
+}
+
+#[test]
+#[cfg(windows)]
+fn am125_merge_fulltest_excludes_f8_even_if_declared() {
+    let (root, work, store, declared, release) = am125_fulltest_fixture();
+    let (outcome, calls, row) = am125_run_fulltest_cli(
+        root.path(), &work, &store, &format!("{declared} && {release}"), None,
+    );
+    assert!(
+        outcome.status.success() && row["status"] == "pass" && row["platform"] == "windows"
+            && calls.lines().any(|line| line.ends_with("--ignored real_tree_"))
+            && !calls.lines().any(|line| line.ends_with("--ignored release_"))
+            && !row["command"].as_str().unwrap().contains("release_"),
+        "ordinary Windows FULL TEST must publish a pass without executing the registry F8 suite: {outcome:?} {row}"
+    );
+}
+
+#[test]
+#[cfg(windows)]
+fn am125_f8_fulltest_runs_the_declared_release_suite() {
+    let (root, work, store, declared, release) = am125_fulltest_fixture();
+    let (outcome, calls, row) = am125_run_fulltest_cli(
+        root.path(), &work, &store, &format!("{declared} && {release}"), Some("F8"),
+    );
+    assert!(
+        outcome.status.success() && row["status"] == "pass"
+            && calls.lines().filter(|&line| line == release).count() == 1
+            && calls.lines().any(|line| line.ends_with("--ignored real_tree_"))
+            && row["command"].as_str().unwrap().contains(&release),
+        "F8 Windows FULL TEST must execute and record the release suite from the registry: {outcome:?} {row}"
+    );
+    let (root, work, store, declared, release) = am125_fulltest_fixture();
+    let (outcome, calls, row) = am125_run_fulltest_cli(
+        root.path(), &work, &store, &declared, Some("F8"),
+    );
+    assert!(
+        !outcome.status.success() && calls.is_empty() && row["status"] == "missing"
+            && String::from_utf8_lossy(&outcome.stderr).contains(&release),
+        "F8 must fail coverage before child execution if its suite is undeclared: {outcome:?} {row}"
+    );
+}
+
 fn fulltest_fixture(work: &Path, store: &Path) {
     repo(work);
     fs::create_dir_all(work.join("engine/registry")).unwrap();
@@ -2057,13 +2162,13 @@ fn wait_for_accept_marker(path: &Path) {
     }
 }
 
-fn assert_candidate_change_during_publication_is_refused(with_review: bool, edit_filter: bool) {
+fn assert_accept_candidate_at_publication(with_review: bool, filter_edit: Option<bool>) {
     let root = tempfile::tempdir().unwrap();
     let work = root.path().join("repo");
     fs::create_dir(&work).unwrap();
     let tree = repo(&work);
     let store = report_store(root.path());
-    let scope = if edit_filter { "candidate.txt" } else { "candidate.txt, scoped.txt" };
+    let scope = if filter_edit.is_some() { "candidate.txt" } else { "candidate.txt, scoped.txt" };
     unit_with_run(&store, scope, "echo ok", &tree);
     if with_review {
         orch::append_evidence(
@@ -2081,7 +2186,7 @@ fn assert_candidate_change_during_publication_is_refused(with_review: bool, edit
         fs::write(work.join("candidate.txt"), "candidate after earlier review").unwrap();
     }
     let python = common::python().replace('\\', "/");
-    let attribute = if edit_filter { "candidate.txt" } else { "unrelated.txt" };
+    let attribute = if filter_edit.is_some() { "candidate.txt" } else { "unrelated.txt" };
     fs::write(work.join(".gitattributes"), format!("{attribute} filter=accept-fence\n")).unwrap();
     let config = axiom::base::proc::cmd("git")
         .current_dir(&work)
@@ -2122,30 +2227,38 @@ fn assert_candidate_change_during_publication_is_refused(with_review: bool, edit
         wait_for_accept_marker(&work.join("running"));
         let lock = orch::lock_store(&store).unwrap();
         fs::write(work.join("release"), "").unwrap();
-        if edit_filter {
+        if let Some(edit_filter) = filter_edit {
             wait_for_accept_marker(&work.join("snapshotted"));
-            fs::write(
-                work.join("filter.py"),
-                "import sys\nsys.stdout.buffer.write(sys.stdin.buffer.read() + b'new tree')\n",
-            )
-            .unwrap();
+            if edit_filter {
+                fs::write(
+                    work.join("filter.py"),
+                    "import sys\nsys.stdout.buffer.write(sys.stdin.buffer.read() + b'new tree')\n",
+                )
+                .unwrap();
+            }
         } else {
             wait_for_accept_marker(&staged);
             fs::write(work.join("scoped.txt"), "edited during publication wait").unwrap();
         }
         drop(lock);
         let result = publisher.join().unwrap();
-        if edit_filter {
+        if filter_edit == Some(false) {
+            let rows = orch::evidence(&store, "u").unwrap();
+            assert!(
+                result.as_ref().is_ok_and(|run| run.exit_code == 0)
+                    && store.join("reports/m.accept.txt").is_file()
+                    && rows.iter().any(|row| row.kind == "accept" && row.commit == initial_tree),
+                "ACCEPT must publish evidence when Git clean output is unchanged: {:?}",
+                result.as_ref().map(|run| (run.exit_code, &run.output))
+            );
+            return;
+        }
+        if filter_edit == Some(true) {
             assert_ne!(orch::snapshot(&work, &["candidate.txt".into()]), initial_tree);
         }
-        let expected = if edit_filter {
-            "Git filter accept-fence"
-        } else {
-            "ACCEPT candidate changed before evidence publication"
-        };
         assert!(
             result.as_ref().is_err_and(|error| error.kind == "validation_key_stale"
-                && error.message.contains(expected))
+                && error.message.contains("ACCEPT candidate changed before evidence publication"))
                 && !store.join("reports/m.accept.txt").exists()
                 && orch::evidence(&store, "u").unwrap().iter().all(|row| row.kind != "accept"),
             "ACCEPT must refuse a changed candidate after the publication wait without writing evidence: {:?}",
@@ -2156,13 +2269,18 @@ fn assert_candidate_change_during_publication_is_refused(with_review: bool, edit
 
 #[test]
 fn review_round_accept_checks_the_tree_after_waiting_for_publication() {
-    assert_candidate_change_during_publication_is_refused(false, false);
-    assert_candidate_change_during_publication_is_refused(true, false);
+    assert_accept_candidate_at_publication(false, None);
+    assert_accept_candidate_at_publication(true, None);
 }
 
 #[test]
 fn am122_accept_refuses_changed_clean_filter_outside_paths() {
-    assert_candidate_change_during_publication_is_refused(false, true);
+    assert_accept_candidate_at_publication(false, Some(true));
+}
+
+#[test]
+fn am125_accept_publishes_with_unchanged_clean_filter() {
+    assert_accept_candidate_at_publication(false, Some(false));
 }
 
 #[test]
