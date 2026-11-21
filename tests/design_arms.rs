@@ -24,11 +24,17 @@ impl Case {
         fs::create_dir(case.path().join("store")).unwrap();
         fs::create_dir(case.path().join("settings")).unwrap();
         arena_fixture::write_providers(case.path());
+        let reviewer = if axiom::base::family_of(picker) == axiom::base::Family::OpenAi {
+            json!({"tier":"astra","effort":"high","model":"opus"})
+        } else {
+            json!(axiom::engine::policy::Models::default().reviewer)
+        };
         case.write(
             "settings/models.json",
             json!({"models": {
             "core": {"planning": picker},
-            "arena_runners": ["claude-unavailable"],
+            "arena_runners": ["haiku"],
+            "reviewer": reviewer,
             "architect_runners": ["claude-fable-5-2", "inherit-parent"],
             "cross_judge_pool": pool,
         }, "version": 1}),

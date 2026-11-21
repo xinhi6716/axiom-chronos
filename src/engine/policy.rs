@@ -74,7 +74,7 @@ pub fn load(store: &Path) -> Res<Policy> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => b"{}".to_vec(),
         Err(e) => return Err(Failure::new("io", e.to_string())),
     };
-    let mut p: Policy = serde_json::from_slice(&bytes).map_err(|e| invalid(e.to_string()))?;
+    let mut p: Policy = serde_json::from_slice(&bytes).map_err(|e| invalid(format!("policy.json: {e}")))?;
     let fields: serde_json::Value =
         serde_json::from_slice(&bytes).map_err(|e| invalid(e.to_string()))?;
     if fields.get("dual_core").is_some() && fields.get("dual_core_all").is_none() {

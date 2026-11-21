@@ -1,21 +1,9 @@
-use super::{invalid, load};
-use crate::base::{self, arena::DEFAULT_PANEL, Res};
-use serde::Deserialize;
-use serde_json::{json, Value};
-use std::{collections::BTreeMap, path::Path};
+use super::{invalid, super::policy};
+use crate::base::{self, Res};
+use std::path::Path;
 
-#[derive(Default, Deserialize)]
-#[serde(default)]
-struct Models {
-    core: super::super::policy::CoreModels,
-    #[serde(flatten)]
-    rosters: ArenaModels,
-}
-
-#[derive(Default, Deserialize)]
-#[serde(default)]
+#[derive(Default)]
 pub struct ArenaModels {
-    #[serde(skip)]
     pub picker: String,
     pub arena_runners: Option<Vec<String>>,
     pub architect_runners: Option<Vec<String>>,
@@ -23,33 +11,13 @@ pub struct ArenaModels {
 }
 
 pub(super) fn configured_models(store: &Path) -> Res<ArenaModels> {
-    let local = load::<BTreeMap<String, Value>>(&store.join("policy.json"))?;
-    let document = match local
-        .and_then(|mut policy| policy.remove("models"))
-        .filter(|value| !value.is_null())
-    {
-        Some(models) => models,
-        None => {
-            let home = base::axiom_home()?;
-            load::<Value>(&home.join("settings/models.json"))?
-                .map(|value| {
-                    value
-                        .get("models")
-                        .cloned()
-                        .ok_or_else(|| invalid("settings/models.json requires models"))
-                })
-                .transpose()?
-                .unwrap_or_else(|| json!({}))
-        }
-    };
-    let Models { core, rosters } = serde_json::from_value(document)
-        .map_err(|error| invalid(format!("models.json: {error}")))?;
-    let panel = DEFAULT_PANEL.map(str::to_owned).to_vec();
+    let home = base::axiom_home()?;
+    let policy::EffectiveModels { models, .. } = policy::effective_models(Some(&home), store)?;
     Ok(ArenaModels {
-        picker: core.planning,
-        arena_runners: rosters.arena_runners.or_else(|| Some(panel.clone())),
-        architect_runners: rosters.architect_runners.or_else(|| Some(panel.clone())),
-        cross_judge_pool: rosters.cross_judge_pool.or(Some(panel)),
+        picker: models.core.planning,
+        arena_runners: Some(models.arena_runners),
+        architect_runners: Some(models.architect_runners),
+        cross_judge_pool: Some(models.cross_judge_pool),
     })
 }
 
