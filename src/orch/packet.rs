@@ -8,7 +8,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const PACKET_BYTES: usize = 4000;
+const FALLBACK_BYTES: usize = 4000;
+const REGISTRY: &str = include_str!("../../engine/registry/gates.json");
 
 #[derive(Debug, Default)]
 pub struct PacketExtras {
@@ -120,16 +121,57 @@ pub(crate) fn wish_record(store: &Path) -> Res<(PathBuf, Goal)> {
         .ok_or_else(missing)
 }
 
-fn append(text: &mut String, section: &str) -> bool {
-    if text
-        .len()
-        .checked_add(section.len())
-        .is_none_or(|len| len > PACKET_BYTES)
+fn packet_budget() -> Res<(usize, String)> {
+    let invalid = |message| Failure::new("registry_invalid", message);
+    let registry: Value =
+        serde_json::from_str(REGISTRY).map_err(|_| invalid("invalid gate registry JSON"))?;
+    let entries = registry["entries"]
+        .as_array()
+        .ok_or_else(|| invalid("gate registry has no entries"))?;
+    let mut matches = entries.iter().filter(|row| row["id"] == "budget.core-packet");
+    let Some(row) = matches.next() else {
+        return Ok((FALLBACK_BYTES, format!("fallback ({FALLBACK_BYTES} UTF-8 bytes)")));
+    };
+    if matches.next().is_some()
+        || row["kind"] != "gate"
+        || row["asserts"]["quantity"] != "estimated_context_tokens"
+        || row["asserts"]["bound"] != "max"
     {
-        return false;
+        return Err(invalid("invalid budget.core-packet gate"));
     }
-    text.push_str(section);
-    true
+    let limit = row["value"]
+        .as_u64()
+        .and_then(|limit| usize::try_from(limit).ok())
+        .filter(|limit| *limit > 0)
+        .ok_or_else(|| invalid("budget.core-packet requires a positive integer"))?;
+    Ok((limit, format!("budget.core-packet ({limit} estimated tokens)")))
+}
+
+fn pending_ticket(store: &Path) -> Res<Option<String>> {
+    let mut pending = BTreeMap::new();
+    let mut resolved = BTreeSet::new();
+    for event in super::events::read_events(store, 0)? {
+        let Some(id) = event.data["id"].as_str() else { continue };
+        match event.kind.as_str() {
+            "core_decision_pending" | "module_brief_pending" | "adjudication_pending"
+                if !resolved.contains(id) =>
+            {
+                let role = match event.kind.as_str() {
+                    "core_decision_pending" => "core",
+                    "module_brief_pending" => "architect",
+                    _ => "adjudicator",
+                };
+                pending.insert(id.to_owned(), (event.seq, role));
+            }
+            "decision_resolved" | "adjudication_resolved" => {
+                resolved.insert(id.to_owned());
+                pending.remove(id);
+            }
+            _ => {}
+        }
+    }
+    Ok(pending.into_iter().min_by_key(|(_, (seq, _))| *seq)
+        .map(|(id, (_, role))| format!("{id} ({role})")))
 }
 
 fn label(value: &str) -> String {
@@ -180,22 +222,31 @@ fn build(
     extras: &PacketExtras,
     candidates: &[(&str, &str)],
 ) -> Res<(String, Vec<PacketLeaf>)> {
+    let (budget, budget_source) = packet_budget()?;
+    let append = |text: &mut String, section: &str| {
+        if section.len() > budget.saturating_sub(text.len()) {
+            return false;
+        }
+        text.push_str(section);
+        true
+    };
     let (goal_path, goal) = wish_record(store)?;
     let state = status(store, &goal)?;
     let pending = optional(&store.join("adjudication.pending"))?.unwrap_or_default();
+    let ticket = pending_ticket(store)?;
     let gates = open_gates(store)?;
-    let next = pending
-        .lines()
-        .find(|line| !line.trim().is_empty())
+    let next = ticket
+        .as_deref()
+        .or_else(|| pending.lines().find(|line| !line.trim().is_empty()))
         .or_else(|| gates.first().and_then(|gate| gate["question"].as_str()))
         .unwrap_or("none recorded");
     let next = label(next);
     let next = if next.len() > 512 {
-        "see adjudication.pending or gates.md"
+        "see events.jsonl, adjudication.pending or gates.md"
     } else {
         &next
     };
-    let mut core = format!("PENDING DECISION: {next}\n");
+    let mut core = format!("PENDING DECISION: {next}\nPACKET BUDGET: {budget_source}\n");
     let summary = state["summary"].as_str().map(label);
     if let Some(summary) = summary.filter(|summary| summary.len() <= 512) {
         core.push_str(&format!("STATUS: {summary}\n"));
@@ -211,12 +262,12 @@ fn build(
     let verdict = match goal.status.as_str() {
         "blocked" | "inconclusive" => "postmortem",
         "done" => "ship",
-        _ if !gates.is_empty() || !pending.trim().is_empty() => "ratify",
+        _ if ticket.is_some() || !gates.is_empty() || !pending.trim().is_empty() => "ratify",
         _ => "continue",
     };
-    core.push_str(&format!("VERDICT: {verdict}\nSTORE REFERENCES: status.json; modules.md; units.tsv; claims.tsv; gates.md; adjudication.pending; astra/ruling.md; reports/; launch.json\n"));
+    core.push_str(&format!("VERDICT: {verdict}\nSTORE REFERENCES: status.json; modules.md; units.tsv; claims.tsv; gates.md; events.jsonl; adjudication.pending; astra/ruling.md; reports/; launch.json\n"));
     let inline = format!("WISH, verbatim:\n{}\n\n", goal.wish);
-    let mut text = if inline.len() <= PACKET_BYTES.saturating_sub(core.len()) {
+    let mut text = if inline.len() <= budget.saturating_sub(core.len()) {
         inline
     } else {
         format!(
@@ -224,7 +275,7 @@ fn build(
             goal_path.display()
         )
     };
-    if text.len() > PACKET_BYTES || !append(&mut text, &core) {
+    if text.len() > budget || !append(&mut text, &core) {
         return Err(Failure::new(
             "packet_budget",
             "wish reference and decision do not fit",

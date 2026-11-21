@@ -419,6 +419,7 @@ fn problems_include_superseded_and_reverted() {
 
 #[test]
 fn packet_includes_project_digest() {
+    axiom::cli::compose::compose();
     let (home, store) = fixture("investigate demo");
     let project = store
         .parent()
