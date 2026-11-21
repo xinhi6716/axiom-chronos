@@ -655,6 +655,53 @@ fn checkpointed_goal_holds_implementation_until_approval() {
 }
 
 #[test]
+fn checkpoint_does_not_exempt_a_feature_named_scaffold() {
+    let f = Fixture::new(&[("scaffold", "src/", "none"), ("interfaces", "api/", "none")]);
+    let map_path = f.store.join("modules.md");
+    let map = fs::read_to_string(&map_path).unwrap()
+        .replace("## interfaces\n", "## interfaces\nKIND scaffold\n");
+    fs::write(&map_path, map).unwrap();
+    fs::write(f.store.join("goal.json"), r#"{"design_checkpoint":"requested"}"#).unwrap();
+    let next = f.schedule(&["schedule", "next", "--timeout", "0"]);
+    assert_eq!(next["start"], json!(["interfaces"]),
+        "the old scaffold name grants no exemption when the map declares a different scaffold");
+}
+
+#[test]
+fn race_rule_declared_before_spawn_is_applied() {
+    let f = Fixture::new(&[("m", "src/", "none")]);
+    let brief = "RACE first_pass 2\nRACE_ARM fake-one high\nRACE_ARM fake-two max\n";
+    f.unit("compare", "m", "src/a", brief);
+    f.unit("ordinary", "m", "src/b", "CONTEXT\nRACE best_of 3\n");
+    let next = || f.schedule(&["schedule", "next", "--timeout", "0"]);
+    let offered = next();
+    let offer = &offered["race_offers"][0];
+    assert_eq!(offer["unit"], "compare", "the real scheduler must emit the declared race offer");
+    assert_eq!(offered["race_offers"].as_array().unwrap().len(), 1);
+    assert_eq!(offered["units_ready"], json!(["compare", "ordinary"]));
+    assert_eq!(offer["rule"], "first_pass");
+    let path = f.store.join("compare.brief");
+    let original = fs::read_to_string(&path).unwrap();
+    assert_eq!(offer["brief_sha256"], axiom::seams::sha256_hex(original.as_bytes()));
+    fs::write(&path, original.replace("first_pass", "rank_all").replace("fake-one", "fake-other")).unwrap();
+    let fake_launch = |arm: &serde_json::Value| (arm["model"].as_str().unwrap().to_owned(), arm["effort"].as_str().unwrap().to_owned());
+    let routes: Vec<_> = offer["arms"].as_array().unwrap().iter().map(fake_launch).collect();
+    assert_eq!(routes, [("fake-one".into(), "high".into()), ("fake-two".into(), "max".into())],
+        "an already issued offer keeps every arm's route despite later brief edits");
+    assert_eq!(next()["race_offers"][0]["rule"], "rank_all");
+}
+
+#[test]
+fn invalid_race_arm_count_fails_closed() {
+    let f = Fixture::new(&[("m", "src/", "none")]);
+    f.unit("compare", "m", "src/a", "RACE best_of 18446744073709551615\nRACE_ARM fake-one high\n");
+    let output = f.cli(&["schedule", "next", "--timeout", "0"]);
+    assert!(!output.status.success(), "a declared race must supply a route for every arm");
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(error.contains("RACE"), "{error}");
+}
+
+#[test]
 fn released_module_units_wait_for_explicit_reclaim() {
     let f = Fixture::new(&[("a", "a/", "none"), ("b", "b/", "none")]);
     f.unit("a1", "a", "a/lib", "");
