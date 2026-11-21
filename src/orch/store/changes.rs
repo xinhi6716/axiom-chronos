@@ -127,6 +127,8 @@ struct FixUndo {
     brief_before: String,
     brief_after: String,
     evidence_before: Option<Vec<u8>>,
+    #[serde(default)]
+    evidence_parent: Option<String>,
     routing_before: Option<Vec<u8>>,
 }
 
@@ -135,7 +137,11 @@ fn fix_evidence_path(store: &Path, unit: &str) -> PathBuf {
 }
 
 fn read_optional(path: &Path) -> Res<Option<Vec<u8>>> {
-    match std::fs::read(path) {
+    optional_bytes(std::fs::read(path))
+}
+
+fn optional_bytes(result: std::io::Result<Vec<u8>>) -> Res<Option<Vec<u8>>> {
+    match result {
         Ok(bytes) => Ok(Some(bytes)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(io(error)),
@@ -149,6 +155,44 @@ fn restore_file(path: &Path, before: Option<&[u8]>) -> Res<()> {
     match before {
         Some(bytes) => base::atomic_write(path, bytes).map_err(io),
         None => std::fs::remove_file(path).map_err(io),
+    }
+}
+
+fn retract_fix_evidence(store: &Path, undo: &FixUndo) -> Res<()> {
+    let path = fix_evidence_path(store, &undo.unit);
+    let Some(bytes) = optional_bytes(crate::storage::archive::read(&path))? else {
+        return Ok(());
+    };
+    let decode_error = |error: std::str::Utf8Error| fail(error.to_string());
+    let before = std::str::from_utf8(undo.evidence_before.as_deref().unwrap_or_default()).map_err(decode_error)?;
+    let mut rows: Vec<_> = std::str::from_utf8(&bytes).map_err(decode_error)?.lines()
+        .filter(|line| !line.is_empty()).collect();
+    let original: Vec<_> = before.lines().filter(|line| !line.is_empty()).collect();
+    if !rows.starts_with(&original) {
+        return Err(Failure::new("invalid_fix_transaction", "evidence before the fix no longer matches"));
+    }
+    let original_len = original.len().max(1);
+    let Some(candidate) = rows.get(original_len) else { return Ok(()) };
+    let mut fields = candidate.split('\t');
+    let is_fix = fields.next() == Some(crate::orch::FIXES_KIND)
+        && fields.next().is_some_and(|parent| undo.evidence_parent.as_deref().is_none_or(|id| id == parent))
+        && fields.next() == Some("0") && fields.next() == Some("") && fields.next().is_some();
+    if !is_fix {
+        return Ok(());
+    }
+    rows.remove(original_len);
+    crate::storage::archive::restore(&path).map_err(io)?;
+    if rows.len() == original_len {
+        return restore_file(&path, undo.evidence_before.as_deref());
+    }
+    let mut text = rows.join("\n");
+    text.push('\n');
+    restore_file(&path, Some(text.as_bytes()))
+}
+
+impl Unit {
+    pub(crate) fn recover_pending_fix(store: &Path) -> Res<()> {
+        with_lock(store, false, || recover_pending_fix(store))
     }
 }
 
@@ -170,7 +214,7 @@ pub(super) fn recover_pending_fix(store: &Path) -> Res<()> {
             &crate::codex::routing::fix_record_path(store, &undo.unit),
             undo.routing_before.as_deref(),
         )?;
-        restore_file(&fix_evidence_path(store, &undo.unit), undo.evidence_before.as_deref())?;
+        retract_fix_evidence(store, &undo)?;
     }
     std::fs::remove_file(path).map_err(io)
 }
@@ -225,7 +269,8 @@ pub(super) fn commit_fix(
         brief: std::path::absolute(&row.brief).map_err(io)?,
         brief_before,
         brief_after,
-        evidence_before: read_optional(&fix_evidence_path(store, &row.id))?,
+        evidence_before: optional_bytes(crate::storage::archive::read(&fix_evidence_path(store, &row.id)))?,
+        evidence_parent: Some(record.parent.clone()),
         routing_before: read_optional(&routing::fix_record_path(store, &row.id))?,
     };
     let bytes = serde_json::to_vec(&undo)

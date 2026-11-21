@@ -13,7 +13,9 @@ use crate::{
 use serde_json::{json, Value};
 use std::path::{Component, Path, PathBuf};
 
+mod claim;
 mod reply;
+use claim::UnitGuard;
 use reply::unit_reply;
 
 fn invalid(message: &str) -> Failure {
@@ -181,16 +183,8 @@ fn ensure_review_requirements(root: &Path, unit: &str) -> Res<()> {
     }
     Ok(())
 }
-struct UnitGuard(Option<(PathBuf, String, String)>);
 fn resumable_cut(kind: &str) -> bool {
     matches!(kind, "interrupted" | "timeout" | "token_cap" | "usage_limit" | "usageLimitExceeded" | "disk_space")
-}
-impl Drop for UnitGuard {
-    fn drop(&mut self) {
-        if let Some((store, u, attempt_id)) = &self.0 {
-            orch::abort_unit(store, u, attempt_id);
-        }
-    }
 }
 pub(crate) fn crash_point(name: &str) {
     if cfg!(debug_assertions) && std::env::var("AXIOM_TEST_CRASH_AT").ok().as_deref() == Some(name) {
@@ -305,6 +299,8 @@ fn run(b: &Bridge, a: &Value) -> Res<Value> {
     let mut guard = UnitGuard(None);
     let mut registered = false;
     if let (Some(u), Some(root), Some(r)) = (unit, &store, role) {
+        UnitGuard::retry_handback(root, u)?;
+        orch::Unit::recover_pending_fix(root)?;
         if let (Some(t), Some(file)) = (track, brief_file) {
             registered = register(root, u, t, file)?;
         }
@@ -448,6 +444,10 @@ fn run(b: &Bridge, a: &Value) -> Res<Value> {
                 attempt = n;
                 attempt_id = id;
                 guard.0 = Some((root.to_path_buf(), u.to_owned(), attempt_id.clone()));
+                orch::Unit::recover_pending_fix(root)?;
+                if orch::unit_brief(root, u)?.text != value.text {
+                    return Err(Failure::new("brief_changed", "brief changed while claiming the unit"));
+                }
                 let server = b.codex()?;
                 let snapshot = codex::routing::for_attempt(
                     &server,
@@ -606,12 +606,7 @@ fn run(b: &Bridge, a: &Value) -> Res<Value> {
     let (model, mut report) = match result {
         Ok(r) => r,
         Err(e) => {
-            if resumable_cut(&e.kind) {
-                if let Some((root, u, id)) = &guard.0 {
-                    orch::lifecycle::suspend_claim(root, u, id)?;
-                    guard.0 = None;
-                }
-            }
+            if resumable_cut(&e.kind) { guard.suspend()?; }
             if dest.is_some() {
                 let _ = orch::record_stage(store.as_ref().unwrap(), "astra", &resolved, false);
             }
@@ -635,10 +630,7 @@ fn run(b: &Bridge, a: &Value) -> Res<Value> {
                 }
             }
         }
-        if let Some((root, u, id)) = &guard.0 {
-            orch::lifecycle::suspend_claim(root, u, id)?;
-            guard.0 = None;
-        }
+        guard.suspend()?;
         return Ok(json!({"status":"interrupted","error":report["error"],"unit":unit,
             "attempt":attempt,"attempt_id":attempt_id,"model":model,"next":"wait",
             "usage":report["usage"]}));
@@ -674,8 +666,7 @@ fn run(b: &Bridge, a: &Value) -> Res<Value> {
             }
         });
         if let Err(error) = persisted {
-            guard.0 = None;
-            orch::lifecycle::suspend_claim(root, &record.unit, &record.attempt)?;
+            guard.hand_back_checkpoint()?;
             return Err(error);
         }
     }
@@ -728,8 +719,7 @@ fn run(b: &Bridge, a: &Value) -> Res<Value> {
         let finished = match orch::lifecycle::finish_checkpointed(root, u, &attempt_id, Path::new(cwd), r, &model, &report) {
             Ok(finished) => finished,
             Err(e) if resumable_cut(&e.kind) => {
-                orch::lifecycle::suspend_claim(root, u, &attempt_id)?;
-                guard.0 = None;
+                guard.suspend()?;
                 return Ok(json!({"status":"interrupted", "error":e.to_json(), "unit":u,
                     "attempt":attempt, "attempt_id":attempt_id, "model":model, "next":"wait",
                     "usage":report["usage"]}));
@@ -764,11 +754,8 @@ fn run(b: &Bridge, a: &Value) -> Res<Value> {
             cycle,
             false,
         );
-        if let Err(e) = &reply {
-            if resumable_cut(&e.kind) {
-                orch::lifecycle::suspend_claim(root, u, &attempt_id)?;
-                guard.0 = None;
-            }
+        if reply.as_ref().is_err_and(|e| resumable_cut(&e.kind)) {
+            guard.suspend()?;
         }
         let mut reply = reply?;
         reply["graph_sync"] = graph_sync;
