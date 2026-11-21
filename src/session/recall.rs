@@ -228,19 +228,5 @@ pub(super) fn collect(store: &Path, repo: &Path, wish: &str) -> Res<PacketExtras
         "{}; {} indexed files; {} stale",
         health.state, health.files, health.stale_files
     ));
-    for unit in units.iter().filter(|u| u.state == "verified") {
-        let expected = orch::evidence(store, &unit.id)?
-            .into_iter()
-            .rfind(|e| e.kind == "verify");
-        let current = orch::unit_brief(store, &unit.id)
-            .ok()
-            .map(|b| orch::snapshot(repo, &b.scope));
-        if !expected
-            .zip(current)
-            .is_some_and(|(e, tree)| !tree.is_empty() && e.commit == tree)
-        {
-            extras.stale_units.insert(unit.id.clone());
-        }
-    }
     Ok(extras)
 }

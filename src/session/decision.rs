@@ -4,7 +4,7 @@ use crate::{
     hook::context::DEFAULT_HANDOFF_TOKENS,
     orch::{
         hooks::SupervisorCtl,
-        packet::{packet_for_session_with, wish_record},
+        packet::{packet_for_session_at, wish_record},
     },
 };
 use std::path::Path;
@@ -183,7 +183,7 @@ pub fn prepare_packet(
         .map(|(k, v)| (k.as_str(), v.as_str()))
         .chain(selected.iter().map(|s| (s.skill.as_str(), s.text.as_str())))
         .collect::<Vec<_>>();
-    packet_for_session_with(store, id, &extras, &leaves)
+    packet_for_session_at(store, id, Some(repo), &extras, &leaves)
 }
 
 pub fn run_pending<S: CoreSession>(

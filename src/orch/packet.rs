@@ -26,7 +26,7 @@ pub fn packet(store: &Path) -> Res<String> {
 }
 
 pub fn packet_with(store: &Path, extras: &PacketExtras) -> Res<String> {
-    Ok(build(store, extras, &[])?.0)
+    Ok(build(store, None, extras, &[])?.0)
 }
 
 pub fn packet_for_session(store: &Path, session: &str, leaves: &[(&str, &str)]) -> Res<String> {
@@ -39,8 +39,18 @@ pub fn packet_for_session_with(
     extras: &PacketExtras,
     leaves: &[(&str, &str)],
 ) -> Res<String> {
+    packet_for_session_at(store, session, None, extras, leaves)
+}
+
+pub(crate) fn packet_for_session_at(
+    store: &Path,
+    session: &str,
+    repo: Option<&Path>,
+    extras: &PacketExtras,
+    leaves: &[(&str, &str)],
+) -> Res<String> {
     base::require_slug("session", session)?;
-    let (text, leaves) = build(store, extras, leaves)?;
+    let (text, leaves) = build(store, repo, extras, leaves)?;
     let _lock = super::lock_store(store)?;
     let dir = store.join("packets");
     fs::create_dir_all(&dir).map_err(io)?;
@@ -217,8 +227,23 @@ fn module_tag(units: &[&super::Unit], running: &BTreeSet<String>) -> String {
     }
 }
 
+fn matches_checkout(repo: &Path, unit: &super::Unit, rows: &[super::Evidence]) -> bool {
+    let Some(verify) = rows.iter().rfind(|row| row.kind == "verify") else {
+        return false;
+    };
+    let Some(brief) = fs::read_to_string(&unit.brief)
+        .ok()
+        .and_then(|text| super::parse_brief(&text).ok())
+    else {
+        return false;
+    };
+    let tree = super::snapshot(repo, &brief.scope);
+    !tree.is_empty() && verify.commit == tree
+}
+
 fn build(
     store: &Path,
+    repo: Option<&Path>,
     extras: &PacketExtras,
     candidates: &[(&str, &str)],
 ) -> Res<(String, Vec<PacketLeaf>)> {
@@ -338,7 +363,10 @@ fn build(
                 };
                 unit.state = super::derive_state(&rows, needs_accept);
             }
-            if unit.state == "verified" && extras.stale_units.contains(&unit.id) {
+            if unit.state == "verified"
+                && (extras.stale_units.contains(&unit.id)
+                    || repo.is_some_and(|repo| !matches_checkout(repo, unit, &rows)))
+            {
                 unit.state = "reverted".into();
             }
         }

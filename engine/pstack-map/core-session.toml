@@ -101,10 +101,11 @@ module = "core-session"
 today = "mechanism"
 state = "mechanism"
 adds_change = false
-code = ["src/orch/packet.rs::build", "src/orch/packet.rs::module_tag", "src/session/recall.rs::collect"]
+code = ["src/orch/packet.rs::build", "src/orch/packet.rs::module_tag", "src/orch/packet.rs::matches_checkout", "src/session/decision.rs::prepare_packet"]
 tests = [
   { fn = "tests/core_packet.rs::packet_cross_checks_latest_evidence", first = "beta1-red" },
   { fn = "tests/core_packet.rs::mapped_module_without_accept_keeps_dependents_waiting", first = "605ba544" },
+  { fn = "tests/core_packet.rs::packet_rechecks_durable_review_when_unit_write_was_interrupted", first = "4b54a50b" },
 ]
 
 [[entry]]
@@ -122,11 +123,12 @@ module = "core-session"
 today = "partial"
 state = "mechanism"
 adds_change = true
-code = ["src/engine/interjections.rs::classify", "src/goal/new_task.rs::switch_task"]
+code = ["src/engine/interjections.rs::classify", "src/goal/new_task.rs::switch_task", "src/goal/new_task.rs::check_pending", "src/goal/new_task.rs::ensure_checkout"]
 tests = [
   { fn = "tests/interjection_receipts.rs::new_task_opens_separate_goal_and_store", first = "beta1-red" },
   { fn = "tests/interjection_receipts.rs::new_task_retries_receipt_io_and_concurrent_requests_without_a_second_wish", first = "605ba544" },
   { fn = "tests/interjection_receipts.rs::new_task_replays_each_persisted_prefix_before_publishing", first = "d783efee" },
+  { fn = "tests/session.rs::switched_wish_resumes_with_its_own_linked_worktree", first = "4b54a50b" },
 ]
 
 [[entry]]
