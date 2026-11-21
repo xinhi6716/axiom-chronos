@@ -299,17 +299,18 @@ pub fn tail(path: &Path, lines: usize) -> Result<String, String> {
 }
 
 pub fn perf_summary(log: &str) -> String {
-    let (mut frames, mut first_frame, mut ready, mut latency) = (0u64, false, false, 0u64);
+    let (mut frames, mut first_frame, mut ready, mut latency) = (0u64, false, false, None);
     for record in log.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok()) {
         match record["t"].as_str() {
             Some("frame") => frames += 1,
             Some("first_frame") => first_frame = true,
             Some("content_ready") if first_frame => ready = true,
-            Some("pixel") => latency = latency.max(record["latency_us"].as_u64().unwrap_or(0)),
+            Some("pixel") => latency = latency.max(record["latency_us"].as_u64()),
             _ => {}
         }
     }
     let yes = |flag: bool| if flag { "yes" } else { "no" };
+    let latency = latency.map_or_else(|| "unknown".into(), |sample| sample.to_string());
     format!(
         "frames: {frames}\nfirst_frame: {}\ncontent_ready: {}\npixel_latency_max_us: {latency}\n",
         yes(first_frame),
