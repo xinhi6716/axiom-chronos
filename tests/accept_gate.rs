@@ -1746,7 +1746,7 @@ fn am125_fulltest_fixture() -> (tempfile::TempDir, std::path::PathBuf, std::path
         if suite["stage"] == "F8" {
             release = Some(command.to_owned());
         } else {
-            commands.push(command);
+            commands.push(command.replace(" -p test_*.py", " -p \"test_*.py\""));
         }
     }
     fs::create_dir(work.join("tests")).unwrap();
@@ -1828,6 +1828,28 @@ fn am125_f8_fulltest_runs_the_declared_release_suite() {
             && String::from_utf8_lossy(&outcome.stderr).contains(&release),
         "F8 must fail coverage before child execution if its suite is undeclared: {outcome:?} {row}"
     );
+}
+
+#[test]
+#[cfg(windows)]
+fn am125_release_stage_changes_registry_coverage_and_execution() {
+    for stage in [None, Some("F8")] {
+        let (root, work, store, _, release) = am125_fulltest_fixture();
+        fs::write(
+            work.join("engine/registry/gates.json"),
+            json!({"version": 1, "ci_suites": [
+                FULL_CT, {"command": release, "platforms": ["windows"], "stage": "F8"}
+            ]}).to_string(),
+        ).unwrap();
+        let (outcome, calls, row) = am125_run_fulltest_cli(
+            root.path(), &work, &store, &format!("{FULL_CT} && {release}"), stage,
+        );
+        assert!(
+            outcome.status.success() && row["status"] == "pass"
+                && calls.lines().any(|line| line == release) == stage.is_some(),
+            "FULL TEST must share the stage selection between coverage and execution for {stage:?}: {outcome:?} {row}"
+        );
+    }
 }
 
 fn fulltest_fixture(work: &Path, store: &Path) {
@@ -2229,13 +2251,12 @@ fn assert_accept_candidate_at_publication(with_review: bool, filter_edit: Option
         fs::write(work.join("release"), "").unwrap();
         if let Some(edit_filter) = filter_edit {
             wait_for_accept_marker(&work.join("snapshotted"));
-            if edit_filter {
-                fs::write(
-                    work.join("filter.py"),
-                    "import sys\nsys.stdout.buffer.write(sys.stdin.buffer.read() + b'new tree')\n",
-                )
-                .unwrap();
-            }
+            let suffix = if edit_filter { "new tree" } else { "" };
+            fs::write(
+                work.join("filter.py"),
+                format!("import sys\nsys.stdout.buffer.write(sys.stdin.buffer.read() + b'{suffix}')\n"),
+            )
+            .unwrap();
         } else {
             wait_for_accept_marker(&staged);
             fs::write(work.join("scoped.txt"), "edited during publication wait").unwrap();
