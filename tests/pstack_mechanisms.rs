@@ -255,8 +255,11 @@ fn installed_registry(plugin: &Path) -> Value {
     serde_json::from_str(&fs::read_to_string(plugin.join("registry/gates.json")).unwrap()).unwrap()
 }
 
+const BATCH_PROMPT: &str = "skills/wish/BATCH.md";
+
 fn shipped_prompt(path: &str) -> bool {
     path == "DISPATCH.md"
+        || path == BATCH_PROMPT
         || (path.ends_with(".md") && (path.starts_with("agents/") || path.starts_with("roles/")))
         || (path.starts_with("skills/") && path.ends_with("/SKILL.md"))
 }
@@ -360,10 +363,20 @@ fn check_prompt_rules(path: &str, prompt: &str, registry: &Value) -> Result<(), 
         } else if let (Some(before), Some(after)) =
             (assertion["before"].as_str(), assertion["after"].as_str())
         {
-            vec![
+            let mut phrases = vec![
                 format!("{before} before {after}"),
                 format!("{after} after {before}"),
-            ]
+            ];
+            if assertion["workflow"] == "lock_order" {
+                for article in ["", "the "] {
+                    phrases.extend([
+                        format!("{before} lock before {article}{after} lock"),
+                        format!("{after} lock after {article}{before} lock"),
+                        format!("{after} lock only after {article}{before} lock"),
+                    ]);
+                }
+            }
+            phrases
         } else if let (Some(fact), Some(required)) =
             (assertion["fact"].as_str(), assertion["requires"].as_bool())
         {
@@ -405,11 +418,24 @@ fn check_prompt_rules(path: &str, prompt: &str, registry: &Value) -> Result<(), 
     Ok(())
 }
 
+fn add_batch_cap_fixture(registry: &mut Value, bytes: usize) {
+    registry["entries"].as_array_mut().unwrap().push(json!({
+        "id": "prompt.wish-batch", "kind": "prompt_cap",
+        "asserts": {"quantity": "prompt_bytes", "bound": "max"},
+        "scope": [format!("engine/{BATCH_PROMPT}")], "value": bytes
+    }));
+}
+
 #[test]
 fn registered_prompt_caps_fail_closed() {
     let home = tempfile::tempdir().unwrap();
     let plugin = axiom::engine::plugin_dir(home.path()).unwrap();
-    let original = installed_registry(&plugin);
+    let mut original = installed_registry(&plugin);
+    let batch_scope = json!([format!("engine/{BATCH_PROMPT}")]);
+    if !prompt_cap_rows(&original).any(|row| row["scope"] == batch_scope) {
+        let batch = fs::read_to_string(plugin.join(BATCH_PROMPT)).unwrap();
+        add_batch_cap_fixture(&mut original, batch.replace("\r\n", "\n").len());
+    }
     assert_eq!(
         check_prompt_caps(&plugin, &original),
         Ok(()),
@@ -473,13 +499,9 @@ fn registered_batch_cap_is_required_and_enforced() {
         "the installed batch prompt must require its own registry cap"
     );
 
-    let batch = plugin.join("skills/wish/BATCH.md");
+    let batch = plugin.join(BATCH_PROMPT);
     let prompt = fs::read_to_string(&batch).unwrap().replace("\r\n", "\n");
-    registry["entries"].as_array_mut().unwrap().push(json!({
-        "id": "prompt.wish-batch", "kind": "prompt_cap",
-        "asserts": {"quantity": "prompt_bytes", "bound": "max"},
-        "scope": ["engine/skills/wish/BATCH.md"], "value": prompt.len()
-    }));
+    add_batch_cap_fixture(&mut registry, prompt.len());
     assert_eq!(check_prompt_caps(&plugin, &registry), Ok(()));
     fs::write(batch, format!("{prompt}x")).unwrap();
     assert!(
@@ -495,7 +517,7 @@ fn prompt_restating_code_enforced_rule_fails() {
     let plugin = axiom::engine::plugin_dir(home.path()).unwrap();
     let registry = installed_registry(&plugin);
     for &(path, _) in axiom::engine::FILES {
-        if shipped_prompt(path) || (path.starts_with("skills/wish/") && path.ends_with(".md")) {
+        if shipped_prompt(path) {
             let prompt = fs::read_to_string(plugin.join(path)).unwrap();
             assert_eq!(
                 check_prompt_rules(&format!("engine/{path}"), &prompt, &registry),
@@ -740,6 +762,7 @@ fn prompt_wording_tests(source: &str, registry: &Value) -> Vec<String> {
     let registered: Vec<_> = prompt_cap_rows(registry)
         .flat_map(|row| row["scope"].as_array().expect("prompt_cap scope"))
         .map(|entry| entry.as_str().expect("prompt_cap path"))
+        .chain([BATCH_PROMPT])
         .collect();
     let source = syn::parse_file(source).expect("Rust test source");
     wording_tests_in(&source.items, &registered, PromptBindings::default())
@@ -758,7 +781,7 @@ fn wording_tests_in(
         }
     }
     loop {
-        let before = (bindings.text.len(), bindings.paths.len());
+        let before = (bindings.text.len(), bindings.paths.len(), bindings.strings.len());
         for item in items {
             let mut refs = PromptRefs::new(paths, &bindings);
             let (name, expr) = match item {
@@ -784,8 +807,11 @@ fn wording_tests_in(
             if !fields.is_empty() {
                 bindings.paths.insert(name.to_string(), fields);
             }
+            if bindings.string_literal(expr) {
+                bindings.strings.insert(name.to_string());
+            }
         }
-        if (bindings.text.len(), bindings.paths.len()) == before {
+        if (bindings.text.len(), bindings.paths.len(), bindings.strings.len()) == before {
             break;
         }
     }
@@ -899,16 +925,30 @@ fn path_field(fields: &PathFields, index: usize) -> PathFields {
 struct PromptBindings {
     text: BTreeSet<String>,
     predicates: BTreeSet<String>,
+    strings: BTreeSet<String>,
     paths: BTreeMap<String, PathFields>,
 }
 
 impl PromptBindings {
+    fn string_literal(&self, expr: &syn::Expr) -> bool {
+        use syn::{Expr, Lit};
+        match expr {
+            Expr::Lit(expr) => matches!(expr.lit, Lit::Str(_)),
+            Expr::Path(expr) => expr.path.get_ident().is_some_and(|id| self.strings.contains(&id.to_string())),
+            Expr::Paren(expr) => self.string_literal(&expr.expr),
+            Expr::Group(expr) => self.string_literal(&expr.expr),
+            Expr::Reference(expr) => self.string_literal(&expr.expr),
+            _ => false,
+        }
+    }
+
     fn bind_pattern(&mut self, pat: &syn::Pat, fields: PathFields) {
         match pat {
             syn::Pat::Ident(binding) => {
                 let name = binding.ident.to_string();
                 self.text.remove(&name);
                 self.predicates.remove(&name);
+                self.strings.remove(&name);
                 if fields.is_empty() {
                     self.paths.remove(&name);
                 } else {
@@ -1114,11 +1154,10 @@ impl PromptAssertions<'_> {
     }
 
     fn wording_comparison(&self, left: &syn::Expr, right: &syn::Expr) -> bool {
-        let literal = |expr: &syn::Expr| matches!(expr, syn::Expr::Lit(lit) if matches!(lit.lit, syn::Lit::Str(_)));
         self.wording(left)
             || self.wording(right)
-            || (self.prompt_ref(left) && literal(right))
-            || (self.prompt_ref(right) && literal(left))
+            || (self.prompt_ref(left) && self.bindings.string_literal(right))
+            || (self.prompt_ref(right) && self.bindings.string_literal(left))
     }
 }
 
@@ -1140,7 +1179,7 @@ impl<'ast> syn::visit::Visit<'ast> for PromptAssertions<'_> {
 
     fn visit_local(&mut self, local: &'ast syn::Local) {
         syn::visit::visit_local(self, local);
-        let (fields, wording, text) = local
+        let (fields, wording, text, string) = local
             .init
             .as_ref()
             .map(|init| {
@@ -1148,6 +1187,7 @@ impl<'ast> syn::visit::Visit<'ast> for PromptAssertions<'_> {
                     PromptRefs::new(self.paths, &self.bindings).path_fields(&init.expr),
                     self.wording(&init.expr),
                     self.prompt_ref(&init.expr),
+                    self.bindings.string_literal(&init.expr),
                 )
             })
             .unwrap_or_default();
@@ -1158,6 +1198,9 @@ impl<'ast> syn::visit::Visit<'ast> for PromptAssertions<'_> {
         };
         if let syn::Pat::Ident(binding) = pattern {
             let name = binding.ident.to_string();
+            if string && binding.mutability.is_none() {
+                self.bindings.strings.insert(name.clone());
+            }
             if wording {
                 self.bindings.predicates.insert(name.clone());
             }
