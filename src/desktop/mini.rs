@@ -138,7 +138,7 @@ struct MiniSnapshot {
 
 fn snapshot(state: &AppState, prefs: &UxPrefs, line: impl Fn(usize) -> String) -> MiniSnapshot {
     let list = rows(state, prefs);
-    let indices: Vec<_> = (0..state.runs.len()).collect();
+    let indices = model::board_runs_with_prefs(state, prefs);
     let unread = indices.iter().filter(|&&i| is_unread(&state.runs[i], prefs)).count();
     let cards = indices.into_iter().map(|i| {
         let run = &state.runs[i];
@@ -151,7 +151,7 @@ fn snapshot(state: &AppState, prefs: &UxPrefs, line: impl Fn(usize) -> String) -
 
 /// The cards area follows the runs feed; an injected fault wins over it.
 fn panel_state(feed: &FeedStatus, fault: Option<&Fault>, slow_elapsed: bool, now_ms: i64) -> PanelState {
-    match None::<&Fault> {
+    match fault {
         Some(Fault::Slow { .. }) if !slow_elapsed => return PanelState::Loading,
         Some(Fault::Corrupt) => return PanelState::Corrupt { reason: "injected corrupt".into() },
         Some(Fault::Missing) => return PanelState::Empty,
