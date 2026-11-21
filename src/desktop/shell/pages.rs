@@ -183,20 +183,7 @@ impl Shell {
             Screen::Wishes => return self.wishes.clone().into_any_element(),
             Screen::Memory => ("memory.list", FeedKind::Memory, div().id("memory.list").test_support().size_full().min_w_0().min_h_0().overflow_hidden().child(self.memory.clone()).into_any_element()),
             Screen::Usage => ("usage.summary", FeedKind::Usage, div().id("usage.summary").test_support().size_full().min_w_0().min_h_0().overflow_hidden().child(self.usage.clone()).into_any_element()),
-            Screen::Doctor => {
-                use gpui_kit::base::TestTextExt as _;
-                use gpui_kit::prelude::FluentBuilder as _;
-                let report = "Invalid budget: AXIOM_FABLE_CAP_USD, AXIOM_ASTRA_TOKEN_CAP, AXIOM_ARGON_TOKEN_CAP";
-                return div()
-                    .size_full()
-                    .relative()
-                    .child(self.doctor.clone())
-                    .when(
-                        crate::desktop::settings::Store::current(cx).council_budgets.rounds == "NaN",
-                        |screen| screen.child(div().absolute().top_0().left_0().child(report.test_text(report))),
-                    )
-                    .into_any_element();
-            }
+            Screen::Doctor => return self.doctor.clone().into_any_element(),
         };
         let fault = faults::active(id, cx);
         let slow_elapsed = if let Some(Fault::Slow { ms }) = fault.as_ref() {
