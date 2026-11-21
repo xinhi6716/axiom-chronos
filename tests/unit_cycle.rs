@@ -417,7 +417,18 @@ fn accept_error_keeps_next_from_recorded_evidence() {
     fs::write(
         &script,
         format!(
-            "import pathlib\np = pathlib.Path({:?})\np.unlink()\np.mkdir()\nraise SystemExit(1)\n",
+            r#"import pathlib
+second = pathlib.Path({:?})
+first = second.with_name('one.evidence.tsv')
+verified = next(line for line in reversed(first.read_text(encoding='utf-8').splitlines())
+                if line.startswith('verify\t'))
+_, _, _, tree, at = verified.split('\t')
+with first.open('a', encoding='utf-8', newline='\n') as evidence:
+    evidence.write('accept\tprevious failed ACCEPT\t1\t' + tree + '\t' + at + '\n')
+second.unlink()
+second.mkdir()
+raise SystemExit(1)
+"#,
             second.to_string_lossy()
         ),
     )
@@ -429,6 +440,9 @@ fn accept_error_keeps_next_from_recorded_evidence() {
     )).unwrap();
     let result = f.cycle("one");
     assert_eq!(result["accept"]["reason"], "error", "{result}");
+    let accepts = orch::evidence(&f.store, "one").unwrap().into_iter()
+        .filter(|row| row.kind == "accept").map(|row| row.command).collect::<Vec<_>>();
+    assert_eq!(accepts, ["previous failed ACCEPT"], "no partial ACCEPT batch may be published");
     assert_eq!(
         orch::summary::next_for(&f.store, "one").unwrap(),
         orch::summary::Next::Fix
