@@ -48,6 +48,8 @@ fn map(store: &Path) -> Res<orch::Map> {
 }
 
 fn map_with_text(store: &Path) -> Res<(orch::Map, String)> {
+    #[cfg(test)]
+    orch::evidence::read_count::map();
     let text = std::fs::read_to_string(store.join("modules.md")).map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
             Failure::new("no_map", "modules.md not found")
@@ -57,6 +59,26 @@ fn map_with_text(store: &Path) -> Res<(orch::Map, String)> {
     })?;
     let map = orch::parse_map(&text).map_err(|e| Failure::new("invalid_argument", e))?;
     Ok((map, text))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn schedule_reuses_the_map_from_its_claim_check() {
+        let home = tempfile::tempdir().unwrap();
+        let store = home.path().join("orchestrate/demo");
+        std::fs::create_dir_all(&store).unwrap();
+        std::fs::write(store.join("modules.md"),
+            "## a\nPURPOSE x\nPATHS a/\nDEPENDS none\nCONTRACT x\nACCEPT test `echo ok`\n").unwrap();
+        std::fs::write(store.join("units.tsv"), "id\ttrack\tstate\tbranch\tpr\tsha\tbrief\n").unwrap();
+        orch::evidence::read_count::take();
+        let reply = next_with_inputs(&store, None, Duration::ZERO, ScheduleInputs::default).unwrap();
+        assert_eq!(reply.start, ["a"]);
+        assert_eq!(orch::evidence::read_count::take().1, 1,
+            "the response reuses the module table of its authoritative claim check");
+    }
 }
 
 fn checkpoint_allows(checkpoint: Checkpoint, map: &orch::Map, module: &str) -> bool {
