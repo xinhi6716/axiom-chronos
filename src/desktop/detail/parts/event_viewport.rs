@@ -3,6 +3,7 @@ use super::*;
 pub(super) struct EventViewport {
     list: ListState,
     session: Option<SharedString>,
+    lines: Vec<LogLine>,
 }
 
 impl EventViewport {
@@ -10,21 +11,39 @@ impl EventViewport {
         Self {
             list: ListState::new(0, ListAlignment::Top, components::tokens::LOG_OVERSCAN),
             session: None,
+            lines: Vec::new(),
         }
     }
 
     pub(super) fn sync(&mut self, session: &SharedString, lines: &[LogLine], row_height: Pixels) {
         let count = lines.len() + 1;
         let previous = self.list.item_count();
-        if self.session.as_ref() != Some(session) || count < previous {
-            self.session = Some(session.clone());
-            self.list.reset_with_uniform_height(count, row_height);
-        } else if count > previous {
-            self.list.splice(1..1, count - previous);
-            if previous == 1 {
-                self.list.clone().with_uniform_item_height(row_height);
+        let same_session = self.session.as_ref() == Some(session);
+        if same_session && lines.starts_with(&self.lines) {
+            if count > previous {
+                self.list.splice(1..1, count - previous);
+                if previous == 1 {
+                    self.list.clone().with_uniform_item_height(row_height);
+                }
+                self.lines.extend_from_slice(&lines[self.lines.len()..]);
             }
+            return;
         }
+
+        let top = self.list.logical_scroll_top();
+        let anchor = if same_session {
+            matching_row(&self.lines, lines, top.item_ix)
+        } else {
+            None
+        };
+
+        self.list.reset_with_uniform_height(count, row_height);
+        if let Some(item_ix) = anchor {
+            self.list.scroll_to(ListOffset { item_ix, offset_in_item: top.offset_in_item });
+        }
+        self.session = Some(session.clone());
+        self.lines.clear();
+        self.lines.extend_from_slice(lines);
     }
 
     /// Reapply the scrollbar estimates after GPUI invalidates them on a width change.
@@ -70,6 +89,36 @@ impl EventViewport {
 
 pub(super) fn event_at(lines: &[LogLine], list_index: usize) -> Option<&LogLine> {
     lines.get(lines.len().checked_sub(list_index)?)
+}
+
+fn matching_row(previous: &[LogLine], lines: &[LogLine], old_row: usize) -> Option<usize> {
+    if old_row == 0 {
+        return Some(0);
+    }
+    let old_index = previous.len().checked_sub(old_row)?;
+    let event = previous.get(old_index)?;
+    let dropped = previous
+        .iter()
+        .position(|line| Some(line) == lines.first())
+        .filter(|&dropped| lines.starts_with(&previous[dropped..]));
+    if let Some(dropped) = dropped {
+        return old_index.checked_sub(dropped).map(|index| lines.len() - index);
+    }
+
+    let before = old_index.checked_sub(1).and_then(|index| previous.get(index));
+    let after = previous.get(old_index + 1);
+    lines
+        .iter()
+        .enumerate()
+        .filter(|(_, line)| *line == event)
+        .min_by_key(|(index, _)| {
+            let neighbor_before = index.checked_sub(1).and_then(|index| lines.get(index));
+            let neighbor_after = lines.get(index + 1);
+            let mismatches = usize::from(neighbor_before != before)
+                + usize::from(neighbor_after != after);
+            (mismatches, (lines.len() - index).abs_diff(old_row))
+        })
+        .map(|(index, _)| lines.len() - index)
 }
 
 #[cfg(test)]

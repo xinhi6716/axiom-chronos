@@ -45,7 +45,9 @@ impl Detail {
     pub(super) fn overview(&mut self, run: &Run, cx: &Context<Self>) -> AnyElement {
         let density = theme::density(cx);
         let row_height = theme::row_height(density) + theme::space(density, Step::Sm);
-        self.event_viewport.sync(&run.session, &run.log, row_height);
+        if std::mem::take(&mut self.event_log_changed) {
+            self.event_viewport.sync(&run.session, &run.log, row_height);
+        }
         let session = run.session.clone();
         let render_row = cx.processor(move |this, index, _, cx| {
             let Some(run) = this.state.read(cx).run().filter(|run| run.session == session) else {
@@ -281,7 +283,10 @@ impl Detail {
         let depends: Vec<usize> = module.depends.iter().copied().filter(|&d| d < run.modules.len()).collect();
         let units: Vec<usize> = module.units.iter().copied().filter(|&u| u < run.units.len()).collect();
         v_flex()
+            .size_full()
+            .p(theme::space(theme::density(cx), Step::Lg))
             .gap(theme::space(theme::density(cx), Step::Xl))
+            .overflow_y_scrollbar()
             .id(("module-page", index))
             .child(
                 v_flex()
