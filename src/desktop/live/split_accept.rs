@@ -94,17 +94,57 @@ fn public_live_entry_points_resolve() {
 
 #[test]
 fn connect_service_uses_the_installed_background() {
-    use desktop::ux::{real::wiring, seams::FakeBackground};
+    const PROBE_HOME: &str = "AXIOM_SPLIT_ACCEPT_PROBE_HOME";
+    if let Some(home) = std::env::var_os(PROBE_HOME) {
+        background_connection_probe(PathBuf::from(home));
+        return;
+    }
 
     let home = tempfile::tempdir().unwrap();
+    let test = format!("{}::connect_service_uses_the_installed_background", module_path!())
+        .split_once("::")
+        .unwrap()
+        .1
+        .to_owned();
+    let output = crate::base::proc::cmd(std::env::current_exe().unwrap())
+        .args(["--exact", &test, "--nocapture"])
+        .env(PROBE_HOME, home.path())
+        .env("AXIOM_HOME", home.path())
+        .env("AXIOM_TEST_FORBID_DEFAULT_HOME", "1")
+        .env("CLAUDE_CONFIG_DIR", home.path().join("claude"))
+        .env_remove("AXIOM_DATA_HOME")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "the isolated connect_service test must pass: {}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    assert!(
+        ["claude-version", "claude-plugins", "codex-version"]
+            .iter()
+            .all(|name| home.path().join(name).is_file()),
+        "real connect_service diagnostics must call the per-test fake CLIs",
+    );
+}
+
+fn background_connection_probe(home: PathBuf) {
+    use desktop::ux::{real::wiring, seams::FakeBackground};
+
     with_app(move |cx| {
         cx.set_global(desktop::settings::Store::at(None));
         let background = Arc::new(FakeBackground::new(true));
         let mut state = desktop::demo::state();
-        state.ux.seams = wiring::production(home.path(), home.path());
+        state.ux.seams = wiring::production(&home, &home);
         state.ux.seams.background = Some(background.clone());
         let state = cx.new(|_| state);
-        connect_service(state.clone(), home.path().into(), None, cx);
+        connect_service(state.clone(), home.clone(), None, cx);
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while std::time::Instant::now() < deadline && !home.join("claude-plugins").is_file() {
+            std::thread::sleep(Duration::from_millis(20));
+        }
 
         let state = state.read(cx);
         state

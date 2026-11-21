@@ -40,6 +40,11 @@ impl State {
     pub(super) fn force_cursor(&mut self, cursor: u64) {
         self.cursor = cursor;
     }
+    #[cfg(test)]
+    pub(super) fn seed_live(&mut self, snapshot: &Snapshot) {
+        self.snapshot(snapshot);
+        self.connection = Some(Connection::Live);
+    }
     pub(super) fn frames(&self, id: &str, after: u64) -> Res<Vec<Frame>> {
         let entry = self.entries.get(id)
             .ok_or_else(|| Failure::new("not_found", "Session not found"))?;

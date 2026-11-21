@@ -178,6 +178,33 @@ fn full_terra_model_and_role_have_equal_nonzero_cost() {
 }
 
 #[test]
+fn inconsistent_codex_cache_preserves_known_fields_without_inventing_role_usage() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let projects = dir.path().join("projects");
+    let session = "11111111-2222-3333-4444-555555555555";
+    goal_file(&home, session, json!({"wish":"w","status":"active","cwd":"E:/project"}));
+    let contents: String = codex_events(session, "gpt-6.1-terra", 5, 7, 11)
+        .iter()
+        .map(|event| format!("{event}\n"))
+        .collect();
+    write(&projects.join("E--project").join(format!("{session}.jsonl")), &contents);
+    let ledger = crate::usage::ledger(&crate::usage::Locations {
+        home: home.clone(),
+        projects,
+    }, Some(session)).unwrap();
+    let wish = Poller::new(&home).poll().wishes.remove(0);
+    let usage = usage_of(&wish, Some(&ledger));
+    let model = usage.models.iter().find(|row| row.model.as_ref() == "gpt-6.1-terra").unwrap();
+    assert_eq!((model.input, model.cached, model.output, model.usd), (None, Some(7), Some(11), None));
+    assert!(
+        usage.roles.iter().all(|row| row.role.as_ref() != "codex gpt-6.1-terra")
+            && usage.total_usd.is_none(),
+        "contradictory cache counts cannot produce a complete role row or run price: {usage:?}"
+    );
+}
+
+#[test]
 fn ledger_distinguishes_missing_claude_fields_from_zero() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("home");
