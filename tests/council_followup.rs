@@ -387,5 +387,3 @@ print(json.dumps(reply) + "\nAXIOM_CURL_STATUS:200", end="")
         }
     }
 }
-
-
