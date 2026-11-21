@@ -78,13 +78,14 @@ impl VirtualListHandle {
         }
         let viewport = finite_pixels(viewport);
         let mut offset = self.precise_offset();
+        let height = f64::from(self.heights[index]);
         let top = self.offsets[index];
         let bottom = self.offsets[index + 1];
         if top < offset {
             offset = top;
         } else if bottom - offset > viewport {
             let mut target = (bottom - viewport).max(0.);
-            if f64::from(self.heights[index]) <= viewport {
+            if height <= viewport {
                 target = target.min(top);
             }
             let pixels = target as f32;
@@ -96,6 +97,10 @@ impl VirtualListHandle {
             };
         }
         self.set_precise_offset(offset);
+        let actual = self.precise_offset();
+        if height > 0. && height <= viewport && (actual >= bottom || top - actual >= viewport) {
+            self.set_precise_offset(top);
+        }
     }
 
     /// Restores a pixel position from the top of the content. The rendered list
