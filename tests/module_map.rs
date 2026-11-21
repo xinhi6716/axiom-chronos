@@ -1,3 +1,6 @@
+#[path = "common/arena.rs"]
+mod arena_fixture;
+
 use axiom::orch::{
     lint_map, module_context, parse_map, run, MAX_CONTEXT_BYTES,
 };
@@ -703,4 +706,56 @@ fn surface_map_without_harness_requires_generation_module() {
     assert!(lint(&amended).is_empty(), "adding the offered module satisfies the gate: {:?}", lint(&amended));
     let investigation = text.replace("PURPOSE", "KIND investigation\nPURPOSE");
     assert!(lint(&investigation).is_empty(), "investigation remains exempt");
+}
+
+fn close_map(store: &Path, id: &str, first: &str, second: &str) {
+    let merged = section("a", "src/a.rs", "none", "", "echo ok");
+    let split = merged.clone() + &section("b", "src/b.rs", "a", "", "echo ok");
+    let closed = arena_fixture::closed_arena(store, "map", id, "map",
+        &[(first, &merged), (second, &split)], &[]);
+    assert!(closed.status.success(), "{}", String::from_utf8_lossy(&closed.stderr));
+}
+
+#[test]
+fn final_map_without_two_candidates_refused() {
+    axiom::cli::compose::compose();
+    let temp = tempfile::tempdir().unwrap();
+    let store = temp.path();
+    init(store);
+    let text = section("a", "src/a.rs", "none", "", "echo ok")
+        + &section("b", "src/b.rs", "a", "", "echo ok");
+    write(store, "modules.md", &text);
+    write(store, "astra/plan-final.md", "# Candidate plan\n");
+    let check = |kind| {
+        let out = call(store, &["map"], false);
+        assert!(out.exit_code != 0 && out.stderr.contains(kind), "expected {kind}: {out:?}");
+    };
+    check("arena_required");
+    write(store, "arms.json", r#"{"candidates":[{},{}],"synthesis":"claimed"}"#);
+    check("arena_required");
+    close_map(store, "map", "claude-fable-5-2", "opus");
+    assert_eq!(call(store, &["map"], false).exit_code, 0);
+    assert_eq!(call(store, &["map"], false).exit_code, 0);
+    let log = std::fs::read_to_string(store.join("decisions.tsv")).unwrap();
+    assert_eq!(log.matches("arena/map/closed.json").count(), 1, "{log}");
+    write(store, "astra/plan-final.md", "# Revised plan\n");
+    check("arena_stale");
+}
+
+#[test]
+fn single_file_wish_exemption_recorded() {
+    axiom::cli::compose::compose();
+    let temp = tempfile::tempdir().unwrap();
+    let store = temp.path();
+    init(store);
+    write(store, "modules.md", &section("a", "src/a.rs", "none", "", "echo ok"));
+    for _ in 0..2 {
+        assert_eq!(call(store, &["map"], false).exit_code, 0);
+    }
+    let log = std::fs::read_to_string(store.join("decisions.tsv"))
+        .expect("single-file exemption must be recorded in decisions.tsv");
+    assert_eq!(log.matches("architect exemption: single change src/a.rs").count(), 1);
+    write(store, "modules.md", &section("a", "src/a.rs src/b.rs", "none", "", "echo ok"));
+    let out = call(store, &["map"], false);
+    assert!(out.exit_code != 0 && out.stderr.contains("arena_required"), "{out:?}");
 }
