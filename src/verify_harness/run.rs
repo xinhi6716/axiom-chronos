@@ -335,6 +335,9 @@ fn run_stage(
             json!({"check": stage, "status": "FAIL", "argv": argv, "reason": err.to_string()})
         }
     };
+    if stage == "cleanup" && check["status"] != "PASS" {
+        execution.control.cleanup_failed()?;
+    }
     Ok(check)
 }
 

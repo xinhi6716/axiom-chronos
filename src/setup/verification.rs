@@ -74,6 +74,12 @@ impl DriverControl for Verification<'_> {
         self.cleanup.map(|control| control as &dyn DriverControl)
     }
 
+    fn cleanup_failed(&self) -> Res<()> {
+        let _lock = lock(self.store, ID)?;
+        self.active()?;
+        Interrupted::mark_cleanup_failed(self.store)
+    }
+
     fn spawn(&self, command: &mut Command) -> Res<std::io::Result<Child>> {
         let _lock = lock(self.store, ID)?;
         let mut state = self.active()?;
@@ -198,7 +204,13 @@ pub(super) fn start(
             lease: &lease,
             control: &control,
         };
-        if let Some(run) = interrupted {
+        if let Some(mut run) = interrupted {
+            if run.cleanup_failed {
+                let argv = verify_harness::recovery_cleanup(repo, &run.dir)?;
+                let _lock = lock(store, ID)?;
+                cleanup.active()?;
+                run.retry_cleanup(store, argv)?;
+            }
             verify_harness::cleanup_interrupted(
                 store,
                 repo,

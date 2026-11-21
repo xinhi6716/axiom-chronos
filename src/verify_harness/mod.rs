@@ -19,6 +19,7 @@ pub use maintain::{maintenance, maintenance_policy};
 pub use repro::{repro_enabled, repro_gate, verify_existing_fix};
 pub use run::{run, setup, smoke_ok_for, ProofBinding, Surface, UnitProof};
 
+pub(crate) use project::recovery_cleanup;
 pub(crate) use run::{cleanup_interrupted, setup_available, setup_with_policy};
 
 const PROOF: &str = "verify/proof.json";

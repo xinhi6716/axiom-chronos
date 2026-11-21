@@ -100,6 +100,24 @@ pub(super) fn spec(root: &Path, harness: Option<&Harness>) -> Res<Option<Spec>> 
     declaration(root)
 }
 
+pub(crate) fn recovery_cleanup(root: &Path, dir: &Path) -> Res<Vec<String>> {
+    let harness = locate(root)?;
+    let adapter = dir
+        .parent()
+        .and_then(Path::file_name)
+        .is_some_and(|name| name == "adapter");
+    spec(root, harness.as_ref())?
+        .and_then(|mut spec| {
+            let commands = if adapter {
+                &mut spec.adapter
+            } else {
+                &mut spec.commands
+            };
+            commands.remove("cleanup")
+        })
+        .ok_or_else(|| error("missing_check", "missing current recovery Cleanup command"))
+}
+
 fn skill(root: &Path, dir: &Path) -> Res<Option<Harness>> {
     let Some(dir) = root_path(root, dir)? else {
         return Ok(None);

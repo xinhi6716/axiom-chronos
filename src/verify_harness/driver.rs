@@ -43,6 +43,10 @@ pub trait DriverControl {
         None
     }
 
+    fn cleanup_failed(&self) -> Res<()> {
+        Ok(())
+    }
+
     fn publish(&self, _proof: &Value, write: &mut dyn FnMut() -> Res<()>) -> Res<()> {
         write()
     }

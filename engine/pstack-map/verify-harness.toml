@@ -25,6 +25,7 @@ tests = [
   { fn = "tests/verify_skill.rs::required_setup_proof_accepts_registered_writer_checkout_only", first = "040ab167" },
   { fn = "tests/verify_skill.rs::cli_setup_reserves_builtin_verification_id", first = "128b1866" },
   { fn = "tests/verify_skill.rs::cli_setup_recovers_driver_after_supervisor_is_killed", first = "128b1866" },
+  { fn = "tests/verify_skill.rs::cli_setup_recovers_with_corrected_cleanup_after_failure", first = "42dd4429" },
 ]
 remaining = "Wire setup prove in the real CLI, pass the resolved wish store from the ACCEPT runner and use the offer in briefs' surface change-map lint."
 
@@ -117,6 +118,8 @@ code = ["src/verify_harness/repro.rs::repro_enabled", "src/verify_harness/repro.
 tests = [
   { fn = "tests/verify_harness.rs::repro_enable_refused_without_all_adapter_capabilities", first = "29ec684b" },
   { fn = "tests/verify_harness.rs::verify_mode_outcome_enum_two_runs_per_side", first = "29ec684b" },
+  { fn = "tests/verify_harness.rs::verify_mode_requires_a_baseline_symptom_after_launch", first = "42dd4429" },
+  { fn = "tests/verify_harness.rs::verify_mode_requires_a_patched_symptom_observation", first = "42dd4429" },
   { fn = "tests/verify_harness.rs::verify_mode_terminates_hung_driver_and_removes_checkout", first = "8688300b" },
   { fn = "tests/verify_harness.rs::verify_mode_refuses_driver_only_patch", first = "040ab167" },
   { fn = "tests/verify_harness.rs::verify_mode_refuses_fixture_only_patch", first = "040ab167" },
@@ -126,7 +129,7 @@ tests = [
   { fn = "tests/verify_skill.rs::repro_enablement_uses_retained_adapter_proof_of_selected_feature", first = "040ab167" },
   { fn = "tests/verify_harness.rs::vendored_benny_feature_map_example_passes_lint", first = "29ec684b" },
 ]
-remaining = "Wire the routine with the frozen product file scope and platform-neutral environment-block evidence."
+remaining = "Wire the routine with the frozen product file scope, a driver that reports the observed symptom on each run, and platform-neutral environment-block evidence."
 
 [[entry]]
 id = "SK-34"

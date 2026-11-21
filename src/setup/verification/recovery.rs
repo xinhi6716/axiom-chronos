@@ -14,6 +14,8 @@ pub(super) struct Interrupted {
     pub dir: PathBuf,
     pub feature: String,
     pub cleanup: Vec<String>,
+    #[serde(default)]
+    pub cleanup_failed: bool,
     driver: Option<DriverProcess>,
 }
 
@@ -47,6 +49,7 @@ impl Interrupted {
             dir: dir.into(),
             feature: feature.into(),
             cleanup: cleanup.into(),
+            cleanup_failed: false,
             driver: None,
         }
         .write(store)
@@ -57,6 +60,19 @@ impl Interrupted {
             pid: child.id(),
             started: process_start(child)?,
         });
+        self.write(store)
+    }
+
+    pub(super) fn mark_cleanup_failed(store: &Path) -> Res<()> {
+        let mut replay = Self::read(store)?
+            .ok_or_else(|| Failure::new("setup_state", "verification recovery record is missing"))?;
+        replay.cleanup_failed = true;
+        replay.write(store)
+    }
+
+    pub(super) fn retry_cleanup(&mut self, store: &Path, argv: Vec<String>) -> Res<()> {
+        self.cleanup = argv;
+        self.cleanup_failed = false;
         self.write(store)
     }
 
