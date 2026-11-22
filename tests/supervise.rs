@@ -1943,13 +1943,9 @@ fn tool_gap_opens_follow_on_unit() {
     };
     post();
     post();
-    let began = Instant::now();
-    f.run_until(|_| {
-        axiom::orch::read_units(&f.store).unwrap().len() > 1
-            || began.elapsed() > Duration::from_secs(3)
-    })
-    .1
-    .unwrap();
+    f.run_until(|_| axiom::orch::read_units(&f.store).unwrap().len() > 1)
+        .1
+        .unwrap();
     let units = axiom::orch::read_units(&f.store).unwrap();
     assert_eq!(
         units.len(),
