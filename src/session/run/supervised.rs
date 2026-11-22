@@ -57,9 +57,6 @@ pub(super) fn start(
         if orch::worktrees::land_policy(&store)?.is_none() || worktree::common_dir(project)?.is_none() {
             return Ok(None);
         }
-        if !text.starts_with(CONTINUE_TAG) {
-            steer(home, id, &store, text)?;
-        }
         (id.to_owned(), store)
     } else {
         let Some(land) = goal::wish_land(text.trim(), launch.land) else {
@@ -83,6 +80,33 @@ pub(super) fn start(
     if init.exit_code != 0 {
         return Err(base::Failure::new("wish_store", init.stderr));
     }
+    request_plan(&store)?;
+    if resume.is_some() && !text.starts_with(CONTINUE_TAG) {
+        steer(home, &id, &store, text)?;
+    }
     RealSupervisor.start_configured(&store, project, &config.bin)?;
     Ok(Some((id, store)))
+}
+
+fn request_plan(store: &Path) -> Res<()> {
+    let _lock = orch::lock_store(store)?;
+    for artifact in ["astra/plan-final.md", "modules.md"] {
+        if store.join(artifact).try_exists().map_err(failure)? {
+            return Ok(());
+        }
+    }
+    let id = "plan/start";
+    let result = orch::events::append_if(store, "core_decision_pending", None, None, json!({
+        "id": id, "phase": "plan", "message": "Produce the ruled plan for this wish. Return action plan and the complete plan."
+    }), |rows| {
+        if rows.iter().any(|row| row.kind == "core_decision_pending" && row.data["id"] == id) {
+            return Err(base::Failure::new("already_pending", "startup plan was requested"));
+        }
+        Ok(())
+    });
+    match result {
+        Ok(_) => Ok(()),
+        Err(error) if error.kind == "already_pending" => Ok(()),
+        Err(error) => Err(error),
+    }
 }
