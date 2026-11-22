@@ -198,7 +198,7 @@ impl Wish {
         message: Option<&str>,
         max_turns: Option<u32>,
     ) -> Res<Self> {
-        let (prompt, cwd) = session::resume_target(&config, session, message)?;
+        let (prompt, cwd) = session::resume_hosted_target(&config, session, message)?;
         if let Some(supervisor) = session::start_supervised_hosted(
             &config, &prompt, &cwd, Some(session), &session::Launch::default(),
         )? {
@@ -221,15 +221,14 @@ impl Wish {
         let input = Input::Supervised(Arc::clone(&supervisor));
         Self::manage(input, move |stop, tx| {
             let _ = tx.send(Event::Started { session: supervisor.id.clone() });
-            let mut stopping = false;
             loop {
-                if !stopping && stop.load(Ordering::SeqCst) {
-                    supervisor.stop()?;
-                    stopping = true;
+                let stopping = stop.load(Ordering::SeqCst);
+                let (running, switched) = supervisor.poll(stopping)?;
+                if switched {
+                    let _ = tx.send(Event::Started { session: supervisor.id.clone() });
                 }
-                if !supervisor.running()? {
+                if !running {
                     if stopping {
-                        supervisor.interrupt()?;
                         return Ok(130);
                     }
                     return Err(Failure::new("process", "the wish supervisor exited"));

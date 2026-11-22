@@ -17,6 +17,7 @@ pub(crate) struct Services {
     pub run_selfcheck: fn(&AppServer, &Path, &Path, &str, &str, &Path) -> Res<()>,
     pub run_review: fn(&AppServer, &Path, &Path, &str, &Path, (&str, &str)) -> Res<Option<Value>>,
     pub decision_model: fn(&Path, &Path, &str) -> Res<String>,
+    pub classify_new_task: fn(&Path, &Path, &str, &str) -> Res<()>,
     pub model_settings_version: fn(&Path, &Path) -> Res<String>,
     pub worker_price: fn(&str, u64, u64, u64) -> Option<f64>,
 }

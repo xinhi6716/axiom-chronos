@@ -30,6 +30,7 @@ struct Citation<'a> {
 enum PlanningAction {
     Plan(String),
     Map(String),
+    NewTask,
 }
 
 
@@ -134,7 +135,7 @@ fn record_supervised(store: &Path, row: &Value) -> Res<()> {
     let phase = match &action {
         Some(PlanningAction::Plan(_)) => "plan",
         Some(PlanningAction::Map(_)) => "map",
-        None => "core",
+        Some(PlanningAction::NewTask) | None => "core",
     };
     if let (None, Some(action)) = (resolved, action) {
         apply_planning(store, row, action)?;
@@ -151,6 +152,7 @@ fn record_supervised(store: &Path, row: &Value) -> Res<()> {
 fn apply_planning(store: &Path, row: &Value, action: PlanningAction) -> Res<()> {
     let plan_path = store.join("astra/plan-final.md");
     let (path, text) = match action {
+        PlanningAction::NewTask => return Ok(()),
         PlanningAction::Plan(text) => (plan_path, text),
         PlanningAction::Map(text) => {
             let repo = row["repo"].as_str().map(Path::new).filter(|p| p.is_dir())

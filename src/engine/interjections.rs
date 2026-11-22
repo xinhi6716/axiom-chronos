@@ -44,6 +44,12 @@ fn store(home: &Path, session: &str) -> Res<PathBuf> {
 }
 
 pub fn submit(home: &Path, session: &str, prompt: &str) -> Res<Option<(String, Goal)>> {
+    submit_from(home, session, prompt, None)
+}
+
+pub(crate) fn submit_from(
+    home: &Path, session: &str, prompt: &str, expected_store: Option<&Path>,
+) -> Res<Option<(String, Goal)>> {
     let _lock = lock(home)?;
     if prompt.trim_start().starts_with('<') {
         return Ok(None);
@@ -52,6 +58,9 @@ pub fn submit(home: &Path, session: &str, prompt: &str) -> Res<Option<(String, G
         return Ok(None);
     };
     let store = orch::store_for_goal(home, &current)?;
+    if expected_store.is_some_and(|expected| expected != store) {
+        return Err(Failure::new("held", "the hosted wish is switching stores"));
+    }
     std::fs::create_dir_all(&store).map_err(|e| Failure::new("io", e.to_string()))?;
     let _store_lock = orch::lock_store(&store)?;
     let digest = format!("{:x}", Sha256::digest(prompt.as_bytes()));
@@ -104,12 +113,7 @@ pub fn classify(home: &Path, session: &str, kind: &str) -> Res<Goal> {
         }
     }
     if kind == "new_task" {
-        return goal::switch_task(home, session, Some(&|prior, id, next| {
-            if orch::store_for_goal(home, prior)? != store {
-                return Err(invalid("new_task session changed while taking the store lock"));
-            }
-            record_switch(&store, id, next)
-        }));
+        return switch_task(home, session, &store, None);
     }
     let pending = goal::load(home, session)?.and_then(|g| g.interjection);
     let principles = pending
@@ -137,6 +141,35 @@ pub fn classify(home: &Path, session: &str, kind: &str) -> Res<Goal> {
         }
     }
     Ok(result)
+}
+
+pub(crate) fn classify_supervised_task(home: &Path, store: &Path, session: &str, id: &str) -> Res<()> {
+    let _lock = lock(home)?;
+    let _store_lock = orch::lock_store(store)?;
+    if let Some(next) = goal::committed_switch(home, session, store)? {
+        let applied = events::read_events(store, 0)?.iter().any(|event| {
+            event.kind == "interjection_applied" && event.data["id"] == id
+                && event.data["links"]["wish"].as_str() == next.wish_id.as_deref()
+        });
+        if applied {
+            return Ok(());
+        }
+    }
+    let current = goal::load(home, session)?
+        .ok_or_else(|| invalid("new_task has no active session"))?;
+    if orch::store_for_goal(home, &current)? != store {
+        return Err(Failure::new("stale_interjection", "new_task belongs to a previous wish"));
+    }
+    switch_task(home, session, store, Some(id)).map(|_| ())
+}
+
+fn switch_task(home: &Path, session: &str, store: &Path, supervised_id: Option<&str>) -> Res<Goal> {
+    goal::switch_task(home, session, Some(&|prior, id, next| {
+        if orch::store_for_goal(home, prior)? != store {
+            return Err(invalid("new_task session changed while taking the store lock"));
+        }
+        record_switch(store, id, next)
+    }), supervised_id)
 }
 
 fn output_lint(prompt: &str) -> Option<&'static str> {

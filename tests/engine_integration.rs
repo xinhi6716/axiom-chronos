@@ -566,6 +566,8 @@ print(json.dumps({'type':'result', 'subtype':'success', 'is_error':False,
     assert_eq!(apply((!startup_ticket).then_some("phase-write-plan"), "ruled plan")["status"], "DONE");
     let plan = fs::read_to_string(f.store.join("astra/plan-final.md"))
         .expect("the hosted typed plan must persist through orch decide");
+    assert_eq!(plan, format!("### Ship17 Change the fixture\n\n{}\n\n### Fixture29 Verify the change\n\nVerify the fixture.\n",
+        "Background detail. ".repeat(5000)), "the complete typed plan must persist through orch decide");
     let expected: Vec<_> = orch::parse_plan(&plan).into_iter().map(|item| item.id).collect();
     assert_eq!(expected, ["Ship17", "Fixture29"]);
     let refused = apply(Some("phase-reject-map"), "multi-module map");
@@ -656,9 +658,16 @@ print(json.dumps({'type':'result', 'subtype':'success', 'is_error':False,
     assert_eq!(states, ["interjection_sent", "interjection_received", "interjection_classified", "interjection_applied"]);
     let calls = f.home.join("dispatcher.jsonl");
     let checkout = Path::new(replaced.cwd.as_deref().unwrap());
+    assert!(checkout.join(".git").is_file());
     let first = wait_until(hosted_deadline(), || rows(&calls).into_iter().find(|row| {
-        row["cwd"].as_str().is_some_and(|cwd| Path::new(cwd).canonicalize().ok() == checkout.canonicalize().ok())
-    })).expect("the replacement wish must dispatch its first turn from its checkout");
+        row["cwd"].as_str().is_some_and(|cwd| Path::new(cwd).file_name() == checkout.file_name())
+    })).unwrap_or_else(|| {
+        let seen: Vec<_> = rows(&calls).into_iter().map(|row| row["cwd"].clone()).collect();
+        let events: Vec<_> = base::events::read_events(&next, 0).unwrap_or_default().into_iter()
+            .filter(|event| event.kind == "supervisor_decision").map(|event| event.data).collect();
+        panic!("the replacement wish must dispatch its first turn from {checkout:?}: calls {seen:?}; events {events:?}; {:?}; {}",
+            client.snapshot(), fs::read_to_string(next.join("supervise.log")).unwrap_or_default());
+    });
     assert_ne!(checkout.canonicalize().unwrap(), f.repo.canonicalize().unwrap());
     assert_eq!(first["request"]["phase"], "plan");
     assert!(first["prompt"].as_str().unwrap().contains("PLAYBOOK: figure-it-out"));
@@ -675,6 +684,11 @@ print(json.dumps({'type':'result', 'subtype':'success', 'is_error':False,
     }).expect("the same service handle must report the replacement wish and checkout");
     wait_until(hosted_deadline(), || next.join("astra/plan-final.md").is_file().then_some(()))
         .expect("the first turn must save its plan in the replacement store");
+    let next_events = base::events::read_events(&next, 0).unwrap();
+    let first_result = next_events.iter().find(|event| event.kind == "supervisor_decision"
+        && event.data["status"] == "RESULT").unwrap();
+    let dispatched = Path::new(first_result.data["detail"]["row"]["repo"].as_str().unwrap());
+    assert_eq!(dispatched.canonicalize().unwrap(), checkout.canonicalize().unwrap());
     let policy: Value = serde_json::from_slice(&fs::read(next.join("merge-policy.json")).unwrap()).unwrap();
     assert_eq!(policy["land"], false);
     stop_hosted(client, &handle, &next);
