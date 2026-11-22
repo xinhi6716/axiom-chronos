@@ -62,12 +62,7 @@ pub(super) fn spawn_internal(
         budgets::check(&store, Role::Core, "session")?;
     }
     let start_need = if preflight_start && skill == "wish" {
-        let (need, check) = start_check(config, project, launch)?;
-        if let Some(check) = check {
-            record_start_pause(config, resume, &check)?;
-            return Err(Failure::new(preflight::REASON, check.owner_line()));
-        }
-        Some(need.bytes)
+        Some(check_wish_start(config, project, resume, launch)?)
     } else {
         None
     };
@@ -311,4 +306,18 @@ pub(super) fn spawn_internal(
         wish_store,
         pending_turns,
     })
+}
+
+pub(super) fn check_wish_start(
+    config: &Config,
+    project: &Path,
+    resume: Option<&str>,
+    launch: &Launch,
+) -> Res<u64> {
+    let (need, check) = start_check(config, project, launch)?;
+    if let Some(check) = check {
+        record_start_pause(config, resume, &check)?;
+        return Err(Failure::new(preflight::REASON, check.owner_line()));
+    }
+    Ok(need.bytes)
 }

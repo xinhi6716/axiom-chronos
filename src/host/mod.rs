@@ -232,7 +232,7 @@ impl Wish {
                         supervisor.interrupt()?;
                         return Ok(130);
                     }
-                    return Err(Failure::new("supervisor_exited", "the wish supervisor exited"));
+                    return Err(Failure::new("process", "the wish supervisor exited"));
                 }
                 std::thread::sleep(Duration::from_millis(100));
             }

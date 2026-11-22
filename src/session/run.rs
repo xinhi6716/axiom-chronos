@@ -441,11 +441,7 @@ pub(crate) fn start_supervised_hosted(
     resume: Option<&str>,
     launch: &Launch,
 ) -> Res<Option<HostedSupervisor>> {
-    let (_, check) = start_check(config, project, launch)?;
-    if let Some(check) = check {
-        record_start_pause(config, resume, &check)?;
-        return Err(Failure::new(preflight::REASON, check.owner_line()));
-    }
+    spawn::check_wish_start(config, project, resume, launch)?;
     Ok(supervised::start(config, text, project, resume, launch)?
         .map(|(id, store)| HostedSupervisor::new(config.home.clone(), id, store)))
 }
