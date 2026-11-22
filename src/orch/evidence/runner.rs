@@ -55,7 +55,7 @@ pub(super) fn run_scratch(
 ) -> Res<(ShellRun, Option<usize>)> {
     let (home, owner) = crate::orch::store::storage_context(store)?;
     std::fs::create_dir_all(dir).map_err(io)?;
-    let mut lease = crate::storage::Ledger::open(&home)?.register_scratch_and_lease(dir, &owner)?;
+    let lease = crate::storage::Ledger::open(&home)?.register_scratch_and_lease(dir, &owner)?;
     let result = (|| {
         crate::orch::validation::check_build_space()?;
         let (mut env, runtime) = crate::orch::validation::scratch_environment(
@@ -84,9 +84,7 @@ pub(super) fn run_scratch(
         let result = run(command, repo, Duration::from_secs(1800), &env)?;
         Ok((result, lane.map(|(number, _lease)| number)))
     })();
-    lease.release()?;
-    let cleanup =
-        crate::storage::retention::remove_scratch(&home, dir, &owner, "unit_ended", false);
+    let cleanup = lease.recycle_scratch(&home, dir, &owner);
     if cleanup.outcome != "done" {
         return Err(Failure::new("storage", cleanup.outcome));
     }

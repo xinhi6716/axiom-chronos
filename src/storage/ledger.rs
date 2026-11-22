@@ -79,16 +79,20 @@ pub struct Ledger {
     db: PathBuf,
 }
 pub struct Lease {
-    conn: Connection,
+    ledger: Ledger,
     id: Option<i64>,
 }
 impl Lease {
-    pub(crate) fn release(&mut self) -> Res<()> {
+    fn release(&mut self) -> Res<()> {
         if let Some(id) = self.id {
-            self.conn.execute("DELETE FROM ledger_leases WHERE id=?1", [id]).map_err(err)?;
+            self.ledger.conn.execute("DELETE FROM ledger_leases WHERE id=?1", [id]).map_err(err)?;
             self.id = None;
         }
         Ok(())
+    }
+
+    pub(crate) fn recycle_scratch(mut self, home: &Path, path: &Path, owner: &Owner) -> super::retention::AuditRecord {
+        super::retention::remove_leased_scratch(home, path, owner, &self.ledger, &mut self.id)
     }
 }
 impl Drop for Lease {
@@ -265,7 +269,7 @@ impl Ledger {
     pub(super) fn retention_lock_path(&self, token: &str) -> PathBuf {
         self.db.with_file_name(format!("retention-{token}.lock"))
     }
-    fn transaction<T>(&self, f: impl FnOnce() -> Res<T>) -> Res<T> {
+    pub(super) fn transaction<T>(&self, f: impl FnOnce() -> Res<T>) -> Res<T> {
         self.conn.execute_batch("BEGIN IMMEDIATE").map_err(err)?;
         match f() {
             Ok(v) => match self.conn.execute_batch("COMMIT") {
@@ -543,7 +547,7 @@ impl Ledger {
         let conn = Connection::open(&self.db).map_err(err)?;
         conn.busy_timeout(Duration::from_secs(10)).map_err(err)?;
         let id = Self::insert_lease(&conn, &path_key)?;
-        Ok(Lease { conn, id: Some(id) })
+        Ok(Lease { ledger: Self { conn, db: self.db.clone() }, id: Some(id) })
     }
 
     pub(crate) fn register_scratch_and_lease(self, path: &Path, owner: &Owner) -> Res<Lease> {
@@ -554,7 +558,18 @@ impl Ledger {
             self.register_inner(path, Class::Scratch, owner, serde_json::json!({}), false)?;
             Self::insert_lease(&self.conn, &path_key)
         })?;
-        Ok(Lease { conn: self.conn, id: Some(id) })
+        Ok(Lease { ledger: self, id: Some(id) })
+    }
+
+    pub(super) fn release_scratch_lease(&self, path: &Path, id: i64) -> Res<()> {
+        let rows = self.conn.execute(
+            "DELETE FROM ledger_leases WHERE id=?1 AND path=?2 AND pid=?3",
+            params![id, key(path), std::process::id()],
+        ).map_err(err)?;
+        if rows != 1 {
+            return Err(err("scratch lease identity changed"));
+        }
+        Ok(())
     }
 
     fn insert_lease(conn: &Connection, path_key: &str) -> Res<i64> {
