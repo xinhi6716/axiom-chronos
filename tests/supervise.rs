@@ -16,13 +16,16 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::Command,
-    sync::Mutex,
+    sync::{Mutex, PoisonError, RwLock},
     thread,
     time::{Duration, Instant},
 };
 
+static SLOT_TIMING: RwLock<()> = RwLock::new(());
+
 #[test]
 fn oversized_input_names_the_section() {
+    let _timing = SLOT_TIMING.read().unwrap_or_else(PoisonError::into_inner);
     let text = "亞".repeat(CODEX_INPUT_LIMIT - 4);
     assert!(supervise::preflight(&[("brief", "1234"), ("constraints", &text)]).is_ok());
     let result = supervise::preflight(&[("brief", "12345"), ("constraints", &text)]);
@@ -36,6 +39,7 @@ fn oversized_input_names_the_section() {
 
 #[test]
 fn pause_emits_no_git_operation() {
+    let _timing = SLOT_TIMING.read().unwrap_or_else(PoisonError::into_inner);
     let temp = common::temp();
     let held = pause::pause(temp.path());
     assert!(
@@ -49,6 +53,7 @@ fn pause_emits_no_git_operation() {
 
 #[test]
 fn pause_leaves_an_engine_handoff_for_resume() {
+    let _timing = SLOT_TIMING.read().unwrap_or_else(PoisonError::into_inner);
     let temp = common::temp();
     pause::pause(temp.path()).unwrap();
     let note = axiom::orch::read_handoff(temp.path(), None).unwrap();
@@ -69,6 +74,7 @@ fn pause_leaves_an_engine_handoff_for_resume() {
 
 #[test]
 fn stopping_an_absent_supervisor_is_idempotent() {
+    let _timing = SLOT_TIMING.read().unwrap_or_else(PoisonError::into_inner);
     let temp = common::temp();
     assert!(
         supervise::stop(temp.path()).is_ok(),
@@ -80,6 +86,7 @@ fn stopping_an_absent_supervisor_is_idempotent() {
 
 #[test]
 fn second_start_returns_live_pid_after_parent_has_exited() {
+    let _timing = SLOT_TIMING.read().unwrap_or_else(PoisonError::into_inner);
     let temp = common::temp();
     let store = temp.path().join("store");
     fs::create_dir(&store).unwrap();
@@ -139,6 +146,7 @@ fn second_start_returns_live_pid_after_parent_has_exited() {
 
 #[test]
 fn detached_supervisor_keeps_its_exit_diagnostic() {
+    let _timing = SLOT_TIMING.read().unwrap_or_else(PoisonError::into_inner);
     let temp = common::temp();
     let store = temp.path().join("store");
     fs::create_dir(&store).unwrap();
@@ -232,6 +240,7 @@ impl Neighbours for Fake {
 
 #[test]
 fn restart_resumes_without_repeating_completed_step() {
+    let _timing = SLOT_TIMING.read().unwrap_or_else(PoisonError::into_inner);
     axiom::cli::compose::compose();
     let temp = common::temp();
     let repo = temp.path().join("repo");
@@ -689,6 +698,7 @@ impl Neighbours for PoolFixture {
 
 #[test]
 fn failed_verify_is_dispatched_with_a_new_lease() {
+    let _timing = SLOT_TIMING.read().unwrap_or_else(PoisonError::into_inner);
     let f = PoolFixture::new(1, 1, "verify_retry");
     let brief = f.store.join("u0.brief");
     let content = fs::read_to_string(&brief).unwrap();
@@ -713,6 +723,7 @@ fn failed_verify_is_dispatched_with_a_new_lease() {
 
 #[test]
 fn failed_implementation_rpc_is_dispatched_with_a_new_lease() {
+    let _timing = SLOT_TIMING.read().unwrap_or_else(PoisonError::into_inner);
     let f = PoolFixture::new(1, 1, "real_ready");
     f.reject_first_implementation_rpc();
     let (last, result) = f.run_until(|s| {
@@ -745,6 +756,7 @@ fn failed_implementation_rpc_is_dispatched_with_a_new_lease() {
 
 #[test]
 fn pre_turn_codex_exit_is_dispatched_with_a_new_lease() {
+    let _timing = SLOT_TIMING.read().unwrap_or_else(PoisonError::into_inner);
     let f = PoolFixture::new(1, 1, "real_ready");
     f.respond_to_first_rpc("thread/start", Value::Null);
     let (last, result) = f.run_until(|s| {
@@ -761,6 +773,7 @@ fn pre_turn_codex_exit_is_dispatched_with_a_new_lease() {
 
 #[test]
 fn deterministic_worker_failure_is_not_retried_as_verify_failure() {
+    let _timing = SLOT_TIMING.read().unwrap_or_else(PoisonError::into_inner);
     let f = PoolFixture::new(1, 1, "real_ready");
     f.respond_to_first_implementation_rpc(json!({
         "completed_error":{"message":"fixture context limit","codexErrorInfo":"contextWindowExceeded"}
@@ -782,6 +795,7 @@ fn deterministic_worker_failure_is_not_retried_as_verify_failure() {
 
 #[test]
 fn reported_transport_failure_retries_with_a_new_lease() {
+    let _timing = SLOT_TIMING.read().unwrap_or_else(PoisonError::into_inner);
     let f = PoolFixture::new(1, 1, "reported_transport");
     f.respond_to_first_implementation_rpc(json!({
         "repeat": 2,
@@ -851,6 +865,7 @@ fn assert_deterministic_failure(f: &PoolFixture, reason: &str, turns: usize, wri
 
 #[test]
 fn oversized_supervised_brief_requires_adjudication_before_any_rpc() {
+    let _timing = SLOT_TIMING.read().unwrap_or_else(PoisonError::into_inner);
     let f = PoolFixture::with_git_writers(1, 1, "real_ready", 0..0);
     let path = f.store.join("u0.brief");
     let brief = fs::read_to_string(&path).unwrap();
@@ -861,6 +876,7 @@ fn oversized_supervised_brief_requires_adjudication_before_any_rpc() {
 
 #[test]
 fn an_out_of_scope_write_requires_adjudication_before_verify() {
+    let _timing = SLOT_TIMING.read().unwrap_or_else(PoisonError::into_inner);
     let f = PoolFixture::new(1, 1, "real_ready");
     let path = f.store.join("u0.brief");
     let brief = fs::read_to_string(&path).unwrap();
@@ -880,12 +896,14 @@ fn an_out_of_scope_write_requires_adjudication_before_verify() {
 
 #[test]
 fn rejected_writer_requires_adjudication_before_any_rpc() {
+    let _timing = SLOT_TIMING.read().unwrap_or_else(PoisonError::into_inner);
     let f = PoolFixture::with_git_writers(1, 1, "reject_writer", 0..0);
     assert_deterministic_failure(&f, "writer_held", 0, 1);
 }
 
 #[test]
 fn rejected_brief_requires_adjudication_before_any_rpc() {
+    let _timing = SLOT_TIMING.read().unwrap_or_else(PoisonError::into_inner);
     let f = PoolFixture::with_git_writers(1, 1, "reject_brief", 0..0);
     assert_deterministic_failure(&f, "invalid_brief", 0, 1);
     assert_eq!(f.calls.lock().unwrap().releases, ["u0"]);
@@ -893,6 +911,7 @@ fn rejected_brief_requires_adjudication_before_any_rpc() {
 
 #[test]
 fn stopping_during_settlement_still_publishes_adjudication() {
+    let _timing = SLOT_TIMING.read().unwrap_or_else(PoisonError::into_inner);
     let f = PoolFixture::with_git_writers(1, 1, "stop_on_brief_rejection", 0..0);
     let (_, result) = f.run_until(|_| false);
     result.unwrap();
@@ -908,6 +927,7 @@ fn stopping_during_settlement_still_publishes_adjudication() {
 
 #[test]
 fn a_brief_read_failure_escalates_without_stopping_other_ready_units() {
+    let _timing = SLOT_TIMING.read().unwrap_or_else(PoisonError::into_inner);
     let f = PoolFixture::with_git_writers(2, 1, "unreadable_brief", 1..2);
     let (last, result) = f.run_until(|s| {
         s["steps"]["u1"]["stage"] == "done" && !pending_adjudications(&f).is_empty()
@@ -927,6 +947,7 @@ fn a_brief_read_failure_escalates_without_stopping_other_ready_units() {
 
 #[test]
 fn legacy_failed_entry_escalates_when_no_retry_reason_was_recorded() {
+    let _timing = SLOT_TIMING.read().unwrap_or_else(PoisonError::into_inner);
     let f = PoolFixture::with_git_writers(1, 1, "real_ready", 0..0);
     f.expired("failed");
     let (last, result) = f.run_until(|s| {
@@ -943,6 +964,7 @@ fn legacy_failed_entry_escalates_when_no_retry_reason_was_recorded() {
 
 #[test]
 fn repeated_lint_waits_for_matching_adjudication() {
+    let _timing = SLOT_TIMING.read().unwrap_or_else(PoisonError::into_inner);
     let f = PoolFixture::new(1, 1, "lint_ruling");
     let lease = assert_deterministic_failure(&f, "pre_review_lint", 2, 1);
     {
@@ -983,6 +1005,7 @@ fn repeated_lint_waits_for_matching_adjudication() {
 
 #[test]
 fn forbidden_implementation_rpc_stops_the_supervisor() {
+    let _timing = SLOT_TIMING.read().unwrap_or_else(PoisonError::into_inner);
     let f = PoolFixture::new(1, 1, "real_ready");
     f.respond_to_first_implementation_rpc(json!({
         "error": {"code": 403, "message": "access refused"}
@@ -1001,6 +1024,7 @@ fn forbidden_implementation_rpc_stops_the_supervisor() {
 
 #[test]
 fn unacknowledged_implementation_rpc_requires_adjudication() {
+    let _timing = SLOT_TIMING.read().unwrap_or_else(PoisonError::into_inner);
     let f = PoolFixture::new(1, 1, "real_ready");
     f.respond_to_first_implementation_rpc(json!({"result": {"turn": {"status": "inProgress"}}}));
     let (last, result) = f.run_until(|s| {
@@ -1025,6 +1049,7 @@ fn unacknowledged_implementation_rpc_requires_adjudication() {
 
 #[test]
 fn fix_round_readiness_releases_a_done_entry() {
+    let _timing = SLOT_TIMING.read().unwrap_or_else(PoisonError::into_inner);
     let f = PoolFixture::new(1, 1, "real_ready");
     f.expired("done");
     let (last, result) = f.run_until(|s| {
@@ -1039,6 +1064,7 @@ fn fix_round_readiness_releases_a_done_entry() {
 
 #[test]
 fn adjudication_releases_only_its_interrupted_lease() {
+    let _timing = SLOT_TIMING.read().unwrap_or_else(PoisonError::into_inner);
     let f = PoolFixture::new(1, 1, "real_ready");
     f.expired("interrupted");
     let resolution = |attempt: &str, fence: u64| {
@@ -1076,6 +1102,7 @@ fn adjudication_releases_only_its_interrupted_lease() {
 
 #[test]
 fn urgent_base_red_unit_uses_default_service_tier() {
+    let _timing = SLOT_TIMING.read().unwrap_or_else(PoisonError::into_inner);
     let f = PoolFixture::new(1, 1, "real_ready");
     let brief = f.store.join("u0.brief");
     let text = fs::read_to_string(&brief).unwrap();
@@ -1119,6 +1146,7 @@ fn urgent_base_red_unit_uses_default_service_tier() {
 
 #[test]
 fn decision_dispatch_failure_does_not_stop_an_unrelated_worker() {
+    let _timing = SLOT_TIMING.read().unwrap_or_else(PoisonError::into_inner);
     const CHILD: &str = "AXIOM_SUPERVISE_BAD_DECISION_LIMIT_FIXTURE";
     if std::env::var_os(CHILD).is_none() {
         let home = common::temp();
@@ -1170,6 +1198,7 @@ fn decision_dispatch_failure_does_not_stop_an_unrelated_worker() {
 
 #[test]
 fn implementation_error_does_not_settle_partial_tests_first_usage() {
+    let _timing = SLOT_TIMING.read().unwrap_or_else(PoisonError::into_inner);
     let f = PoolFixture::new(1, 1, "single_attempt");
     fs::write(f.writer("u0").path.join("u0.txt"), "base\n").unwrap();
     assert!(Command::new("git")
@@ -1212,6 +1241,7 @@ fn implementation_error_does_not_settle_partial_tests_first_usage() {
 
 #[test]
 fn lint_correction_uses_the_existing_codex_thread() {
+    let _timing = SLOT_TIMING.read().unwrap_or_else(PoisonError::into_inner);
     let f = PoolFixture::new(1, 1, "real_ready");
     const CORRECTION: &str = "remove the unused branch\nFAKE_WRITE u0.txt";
     let lint = |store: &Path, unit: &str, _: &Path| {
@@ -1258,6 +1288,7 @@ fn lint_correction_uses_the_existing_codex_thread() {
 
 #[test]
 fn supervised_worker_uses_the_lease_attempt() {
+    let _timing = SLOT_TIMING.read().unwrap_or_else(PoisonError::into_inner);
     let f = PoolFixture::new(1, 1, "");
     let (status, outcome) = f.run_until(|s| s["steps"]["u0"]["stage"] == "done");
     outcome.unwrap();
@@ -1271,6 +1302,7 @@ fn supervised_worker_uses_the_lease_attempt() {
 
 #[test]
 fn stale_token_finish_refused() {
+    let _timing = SLOT_TIMING.read().unwrap_or_else(PoisonError::into_inner);
     let f = PoolFixture::new(1, 1, "stale");
     let (status, _) = f.run_until(|s| s["steps"]["u0"]["lease"]["attempt_id"] == "successor");
     assert_eq!(status["steps"]["u0"]["lease"]["attempt_id"], "successor");
@@ -1283,6 +1315,7 @@ fn stale_token_finish_refused() {
 
 #[test]
 fn interrupted_commit_marked_interrupted_not_retried() {
+    let _timing = SLOT_TIMING.read().unwrap_or_else(PoisonError::into_inner);
     let f = PoolFixture::new(1, 1, "merge_cut");
     let (state, result) = f.run_until(|s| {
         matches!(
@@ -1300,6 +1333,7 @@ fn interrupted_commit_marked_interrupted_not_retried() {
 
 #[test]
 fn lost_active_turn_requires_adjudication_without_verify() {
+    let _timing = SLOT_TIMING.read().unwrap_or_else(PoisonError::into_inner);
     let f = PoolFixture::new(1, 1, "");
     let path = f.store.join("u0.brief");
     let brief = fs::read_to_string(&path).unwrap();
@@ -1327,6 +1361,7 @@ fn lost_active_turn_requires_adjudication_without_verify() {
 
 #[test]
 fn completed_verify_resumes_at_accept_only() {
+    let _timing = SLOT_TIMING.read().unwrap_or_else(PoisonError::into_inner);
     let f = PoolFixture::new(1, 1, "");
     f.expired("ready_accept");
     let (state, result) = f.run_until(|s| {
@@ -1349,6 +1384,7 @@ fn completed_verify_resumes_at_accept_only() {
 
 #[test]
 fn malformed_accept_never_completes_a_unit() {
+    let _timing = SLOT_TIMING.read().unwrap_or_else(PoisonError::into_inner);
     let f = PoolFixture::new(1, 1, "invalid_accept");
     let (state, result) =
         f.run_until(|s| matches!(s["steps"]["u0"]["stage"].as_str(), Some("done" | "failed")));
@@ -1361,6 +1397,7 @@ fn malformed_accept_never_completes_a_unit() {
 
 #[test]
 fn killed_worker_lease_expires_and_reclaims_once() {
+    let _timing = SLOT_TIMING.read().unwrap_or_else(PoisonError::into_inner);
     let f = PoolFixture::new(1, 1, "");
     f.expired("claimed");
     let (state, result) = f.run_until(|s| s["steps"]["u0"]["stage"] == "done");
@@ -1384,6 +1421,7 @@ fn killed_worker_lease_expires_and_reclaims_once() {
 
 #[test]
 fn killed_codex_bootstrap_reclaims_after_expiry() {
+    let _timing = SLOT_TIMING.read().unwrap_or_else(PoisonError::into_inner);
     let f = PoolFixture::new(1, 1, "");
     let marker = f.temp.path().join("first-process");
     let wrapper = f.temp.path().join("bootstrap.py");
@@ -1448,6 +1486,7 @@ fn killed_codex_bootstrap_reclaims_after_expiry() {
 
 #[test]
 fn supervisor_starts_only_registered_roles() {
+    let _timing = SLOT_TIMING.read().unwrap_or_else(PoisonError::into_inner);
     let f = PoolFixture::new(0, 1, "no_ready");
     let emit = |id: &str, role: &str| {
         axiom::orch::events::append_event(
@@ -1492,6 +1531,7 @@ fn supervisor_starts_only_registered_roles() {
 
 #[test]
 fn successful_accept_schedules_review_for_returned_units() {
+    let _timing = SLOT_TIMING.read().unwrap_or_else(PoisonError::into_inner);
     let f = PoolFixture::new(1, 1, "review");
     let (status, result) = f.run_until(|s| s["steps"]["u0"]["stage"] == "done");
     result.unwrap();
@@ -1509,6 +1549,7 @@ fn successful_accept_schedules_review_for_returned_units() {
 
 #[test]
 fn killed_launcher_leaves_real_units_progressing() {
+    let _timing = SLOT_TIMING.read().unwrap_or_else(PoisonError::into_inner);
     use std::{io::Write, process::Stdio};
     let f = PoolFixture::new(1, 1, "");
     let home = f.temp.path();
@@ -1627,6 +1668,7 @@ fn killed_launcher_leaves_real_units_progressing() {
 
 #[test]
 fn slot_refilled_on_settle_within_target() {
+    let _timing = SLOT_TIMING.read().unwrap_or_else(PoisonError::into_inner);
     let f = PoolFixture::new(2, 1, "refill");
     let (state, result) = f.run_until(|s| {
         ["u0", "u1"]
@@ -1643,6 +1685,7 @@ fn slot_refilled_on_settle_within_target() {
 
 #[test]
 fn refill_uses_a_fresh_thread_on_an_idle_transport() {
+    let _timing = SLOT_TIMING.read().unwrap_or_else(PoisonError::into_inner);
     let f = PoolFixture::new(2, 1, "refill");
     let (_, result) = f.run_until(|s| f.units.iter().all(|id| s["steps"][id]["stage"] == "done"));
     result.unwrap();
@@ -1663,6 +1706,7 @@ fn refill_uses_a_fresh_thread_on_an_idle_transport() {
 
 #[test]
 fn eight_free_slots_start_eight_eligible_workers() {
+    let _timing = SLOT_TIMING.read().unwrap_or_else(PoisonError::into_inner);
     let f = PoolFixture::new(8, 8, "");
     let gate = f.temp.path().join("all-started");
     for id in &f.units {
@@ -1748,6 +1792,7 @@ fn monotonic() -> f64 {
 
 #[test]
 fn eligible_slot_idle_and_refill() {
+    let _timing = SLOT_TIMING.write().unwrap_or_else(PoisonError::into_inner);
     let f = PoolFixture::new(3, 1, "");
     for id in &f.units {
         let path = f.store.join(format!("{id}.brief"));
@@ -1810,6 +1855,7 @@ fn eligible_slot_idle_and_refill() {
 
 #[test]
 fn a_finished_registration_is_not_a_live_supervisor() {
+    let _timing = SLOT_TIMING.read().unwrap_or_else(PoisonError::into_inner);
     let f = PoolFixture::new(0, 1, "");
     f.run_until(|s| s["running"] == true).1.unwrap();
     let observation = fs::OpenOptions::new()
@@ -1836,6 +1882,7 @@ fn a_finished_registration_is_not_a_live_supervisor() {
 
 #[test]
 fn supervisor_clock_preserves_the_store_floor() {
+    let _timing = SLOT_TIMING.read().unwrap_or_else(PoisonError::into_inner);
     let f = PoolFixture::new(1, 1, "");
     let floor = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1859,6 +1906,7 @@ fn supervisor_clock_preserves_the_store_floor() {
 
 #[test]
 fn supervisor_clock_rejects_a_corrupt_floor() {
+    let _timing = SLOT_TIMING.read().unwrap_or_else(PoisonError::into_inner);
     let f = PoolFixture::new(0, 1, "no_ready");
     fs::write(f.store.join("timestamp.ms"), "broken").unwrap();
     let (_, result) = f.run_until(|s| s["running"] == true);
@@ -1874,6 +1922,7 @@ fn supervisor_clock_rejects_a_corrupt_floor() {
 
 #[test]
 fn hold_interrupts_running_worker_and_no_write_lands() {
+    let _timing = SLOT_TIMING.read().unwrap_or_else(PoisonError::into_inner);
     let f = PoolFixture::new(1, 1, "hold");
     let (state, result) = f.run_until(|s| {
         if s["held"] != true && f.rpc().iter().any(|r| r["method"] == "turn/start") {
@@ -1892,6 +1941,7 @@ fn hold_interrupts_running_worker_and_no_write_lands() {
 
 #[test]
 fn worker_progress_is_visible_to_watch() {
+    let _timing = SLOT_TIMING.read().unwrap_or_else(PoisonError::into_inner);
     let f = PoolFixture::new(1, 1, "");
     let (state, result) = f.run_until(|s| s["steps"]["u0"]["stage"] == "done");
     result.unwrap();
@@ -1912,6 +1962,7 @@ fn worker_progress_is_visible_to_watch() {
 
 #[test]
 fn next_brief_is_prepared_while_a_slot_is_busy() {
+    let _timing = SLOT_TIMING.read().unwrap_or_else(PoisonError::into_inner);
     let f = PoolFixture::new(2, 1, "hold");
     let began = Instant::now();
     f.run_until(|_| {
@@ -1930,6 +1981,7 @@ fn next_brief_is_prepared_while_a_slot_is_busy() {
 
 #[test]
 fn tool_gap_opens_follow_on_unit() {
+    let _timing = SLOT_TIMING.read().unwrap_or_else(PoisonError::into_inner);
     let f = PoolFixture::new(1, 1, "no_ready");
     let post = || {
         axiom::orch::events::append_event(
@@ -1961,6 +2013,7 @@ fn tool_gap_opens_follow_on_unit() {
 
 #[test]
 fn owner_only_tool_gap_opens_one_person_request() {
+    let _timing = SLOT_TIMING.read().unwrap_or_else(PoisonError::into_inner);
     let f = PoolFixture::new(0, 1, "");
     for _ in 0..2 {
         axiom::orch::events::append_event(&f.store,"tool_gap",Some("m"),Some("missing"),
@@ -1991,6 +2044,7 @@ fn owner_only_tool_gap_opens_one_person_request() {
 
 #[test]
 fn security_event_stops_new_claims() {
+    let _timing = SLOT_TIMING.read().unwrap_or_else(PoisonError::into_inner);
     let f = PoolFixture::new(1, 1, "security_403");
     let result = supervise::run_with(&f.store, f.temp.path(), &f);
     assert!(
