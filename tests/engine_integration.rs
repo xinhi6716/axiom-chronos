@@ -382,6 +382,87 @@ fn selected_pstack_skill_reaches_the_real_core_packet() {
 }
 
 #[test]
+fn hosted_wish_dispatches_with_and_without_a_saved_map() {
+    use axiom::service::{client::Client, protocol::StartRequest};
+
+    let mut f = Fixture::new();
+    let dispatcher = f.home.join("dispatcher.py");
+    fs::write(&dispatcher, r#"import json, sys
+prompt = sys.stdin.read()
+print('AXIOM_FAKE_TRANSCRIPT ' + json.dumps({'prompt': prompt}), file=sys.stderr, flush=True)
+print(json.dumps({'type':'result', 'subtype':'success', 'is_error':False,
+    'result':json.dumps({'decision':'continue', 'reason':'fixture dispatch'})}))
+"#).unwrap();
+    let calls = f.home.join("dispatcher.jsonl");
+    let flag = format!("--fake-log={}", calls.display());
+    let python = common::compact_python(&f.home.join("fixture-python"));
+    let mut command = f.cli();
+    common::set_home(&mut command, &f.home);
+    let mut service = FixtureChild(command.args(["serve", "--no-tray"])
+        .env("AXIOM_CLAUDE_CMD", json!([python, "-I", dispatcher, flag]).to_string())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn().unwrap());
+    let deadline = || Instant::now() + Duration::from_secs(30);
+    let client = wait_until(deadline(), || Client::connect(&f.home).ok()).unwrap();
+    struct StopService<'a>(&'a Client);
+    impl Drop for StopService<'_> {
+        fn drop(&mut self) {
+            let _ = self.0.quit(true);
+        }
+    }
+    let _stop = StopService(&client);
+    let wish = "Use autopilot-stack for the hosted fixture";
+    let handle = client.start(StartRequest {
+        wish: wish.into(),
+        cwd: f.repo.display().to_string(),
+        ..StartRequest::default()
+    }).unwrap();
+    let running = || wait_until(deadline(), || {
+        let view = client.snapshot().unwrap().wishes.remove(0);
+        (view.state == "running").then_some(view.session).flatten()
+    });
+    let id = running().expect("the service-hosted wish must start under its supervisor");
+    let goal = axiom::goal::load(&f.home, &id).unwrap().unwrap();
+    f.store = orch::store_for_goal(&f.home, &goal).unwrap();
+    assert_eq!(orch::supervise::status(&f.store).unwrap()["running"], true);
+    assert!(!f.store.join("modules.md").exists());
+
+    let check_decision = |marker: &str, count: usize| {
+        client.interject(&handle, marker).unwrap();
+        let call = wait_until(deadline(), || {
+            rows(&calls).into_iter().find(|row| row["prompt"].as_str()
+                .is_some_and(|prompt| prompt.contains(marker)))
+        }).expect("the real supervisor must deliver the pending decision packet");
+        let prompt = call["prompt"].as_str().unwrap();
+        assert!(prompt.contains(wish));
+        assert_eq!(prompt.contains("fixture-mapped-unit"), count == 2);
+        wait_until(deadline(), || {
+            let events = base::events::read_events(&f.store, 0).unwrap();
+            (events.iter().filter(|event| event.kind == "decision_resolved").count() == count)
+                .then_some(())
+        }).expect("the supervisor must apply each core decision exactly once");
+        let log = fs::read_to_string(f.store.join("decisions.tsv")).unwrap();
+        assert_eq!(log.lines().filter(|line| line.contains("fixture dispatch")).count(), count);
+    };
+    check_decision("unmapped decision marker", 1);
+    client.stop(&handle).unwrap();
+    wait_until(deadline(), || {
+        (client.snapshot().unwrap().wishes[0].state == "ended"
+            && orch::supervise::status(&f.store).unwrap()["running"] == false).then_some(())
+    }).expect("stopping the hosted wish must stop the real supervisor");
+
+    f.map(&block("m", "src/", "none", "echo accepted"));
+    f.unit("fixture-mapped-unit", "m", "verified", &brief("src/", ""));
+    assert_eq!(client.resume(&handle, None).unwrap(), handle);
+    assert_eq!(running().as_deref(), Some(id.as_str()));
+    check_decision("mapped decision marker", 2);
+    client.quit(true).unwrap();
+    assert!(wait_until(deadline(), || service.0.try_wait().unwrap()).unwrap().success());
+    assert_eq!(orch::supervise::status(&f.store).unwrap()["running"], false);
+}
+
+#[test]
 fn a_cold_core_decision_is_replayed_after_the_real_supervisor_is_killed() {
     let mut f = Fixture::new();
     open_fixture_goal(&mut f);
