@@ -213,6 +213,7 @@
     "answer_shape": "Add the requested conclusions and their source locations to the answer artifact.",
     "approval_denied": "Read the denial and revise or withdraw the action.",
     "architect_required": "Add the architect's decision and evidence before retrying.",
+    "arena_required": "Close and activate the map arena for the current ruled plan, then retry the map.",
     "arms_required": "Register both candidate arms and their shared comparison criteria.",
     "artifact_modified": "Regenerate the artifact from its recorded inputs and refresh its hash.",
     "artifact_required": "Record the investigated artifacts and their provenance.",
