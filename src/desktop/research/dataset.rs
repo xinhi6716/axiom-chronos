@@ -21,7 +21,6 @@ pub(crate) use super::adapter::dataset::load_page;
 const PAGE: usize = 200;
 const COLUMNS: [&str; 4] = ["variable", "entity", "condition_id", "paper_or_source"];
 const T: Table = &[
-    ("No research open", "尚未開啟研究"),
     ("Extracted", "擷取資料"),
     ("Raw", "原始資料"),
     ("variable", "變數"),
@@ -161,8 +160,7 @@ impl DatasetPanel {
             .gap(gap)
             .text_color(colors.text);
         if matches!(wb.load, LoadState::NoResearch) {
-            return panel
-                .child(tr(lang, "No research open").test_text(tr(lang, "No research open")));
+            return panel.child(super::empty_state(lang));
         }
         let mut layers = div().flex().gap(gap);
         for (key, label) in [("extracted", "Extracted"), ("raw", "Raw")] {
@@ -437,13 +435,7 @@ impl DatasetPanel {
                     let left = (widths[0] + delta.as_f32()).clamp(0., available);
                     let next = vec![left, (available - left).max(0.)];
                     this.sizes = Some(next.clone());
-                    if cx.try_global::<persist::LayoutState>().is_some()
-                        && this.wb.read(cx).layout_persistence_safe()
-                    {
-                        if let Err(error) = persist::remember("research.dataset", next, cx) {
-                            eprintln!("axiom: {error}");
-                        }
-                    }
+                    this.wb.update(cx, |wb, cx| wb.remember_layout("research.dataset", next, cx));
                     cx.notify();
                 })
             });

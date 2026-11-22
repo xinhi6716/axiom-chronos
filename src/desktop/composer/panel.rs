@@ -1,8 +1,11 @@
+use super::adapter::{ClaudeOptimizer, RealGh, GITHUB_TIMEOUT, OPTIMIZE_TIMEOUT};
 use super::github::{self, ImportError};
 use super::optimizer::{self, OptimizerState};
 use super::*;
 use crate::desktop::i18n::Lang;
 use crate::desktop::ux::seams::{GhRunner, ModeKind, OptimizerRunner};
+
+const DIFF_VIEWPORT_HEIGHT: f32 = 100.0;
 
 fn optimize_with_timeout(
     runner: Arc<dyn OptimizerRunner>,
@@ -92,8 +95,8 @@ impl OptimizerPanel {
             github_error: None,
             generation: 0,
             github_generation: 0,
-            optimizer_timeout: optimizer::OPTIMIZE_TIMEOUT,
-            github_timeout: Duration::from_secs(20),
+            optimizer_timeout: OPTIMIZE_TIMEOUT,
+            github_timeout: GITHUB_TIMEOUT,
         }
     }
     pub(super) fn wish_locked(&self) -> bool {
@@ -126,7 +129,7 @@ impl Composer {
         let view = cx.entity().downgrade();
         let routine_state = self.state.clone();
         Some(
-            super::modes::mode_picker_with_routine(current, None, lang, &t, d, move |mode, _, cx| {
+            super::mode_picker::mode_picker_with_routine(current, None, lang, &t, d, move |mode, _, cx| {
                 let _ = view.update(cx, |this, cx| {
                     let typed = this.wish.read(cx).value().to_string();
                     this.state.update(cx, |s, cx| {
@@ -149,14 +152,8 @@ impl Composer {
         )
     }
     fn run_optimizer(&mut self, original: String, window: &mut Window, cx: &mut Context<Self>) {
-        let runner: Arc<dyn OptimizerRunner> = self
-            .state
-            .read(cx)
-            .ux
-            .seams
-            .optimizer
-            .clone()
-            .unwrap_or_else(|| Arc::new(optimizer::ClaudeOptimizer));
+        let runner = self.state.read(cx).ux.seams.optimizer.clone()
+            .unwrap_or_else(|| Arc::new(ClaudeOptimizer));
         let lang = *cx.global::<Lang>();
         self.panel.generation += 1;
         let generation = self.panel.generation;
@@ -223,14 +220,8 @@ impl Composer {
                 return;
             }
         };
-        let runner: Arc<dyn GhRunner> = self
-            .state
-            .read(cx)
-            .ux
-            .seams
-            .github
-            .clone()
-            .unwrap_or_else(|| Arc::new(github::RealGh));
+        let runner = self.state.read(cx).ux.seams.github.clone()
+            .unwrap_or_else(|| Arc::new(RealGh));
         self.panel.github_generation += 1;
         let generation = self.panel.github_generation;
         self.panel.github_error = None;
@@ -261,6 +252,7 @@ impl Composer {
     }
     pub(super) fn panel_ui(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let lang = *cx.global::<Lang>();
+        let t = cx.tokens();
         let locked = self.panel.wish_locked();
         let mut root = v_flex().gap_2();
         root = root.child(
@@ -268,19 +260,15 @@ impl Composer {
                 .gap_2()
                 .flex_wrap()
                 .child(
-                    Button::new("wish-templates")
-                        .small()
+                    Button::new("wish-templates", text(lang, "Templates", "範本"), &t)
                         .disabled(locked || self.panel.github_running)
-                        .label(text(lang, "Templates", "範本"))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.panel.templates_open = !this.panel.templates_open;
                             cx.notify();
                         })),
                 )
                 .child(
-                    Button::new("optimizer-run")
-                        .small()
-                        .label(text(lang, "Optimize", "最佳化"))
+                    Button::new("optimizer-run", text(lang, "Optimize", "最佳化"), &t)
                         .disabled(
                             locked
                                 || self.panel.github_running
@@ -292,10 +280,8 @@ impl Composer {
                         })),
                 )
                 .child(
-                    Button::new("github-import")
-                        .small()
+                    Button::new("github-import", text(lang, "From GitHub issue", "從 GitHub issue 匯入"), &t)
                         .disabled(locked || self.panel.github_running)
-                        .label(text(lang, "From GitHub issue", "從 GitHub issue 匯入"))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.panel.github_open = !this.panel.github_open;
                             cx.notify();
@@ -307,9 +293,7 @@ impl Composer {
             for template in super::templates::templates() {
                 let body = text(lang, template.body.0, template.body.1);
                 menu = menu.child(
-                    Button::new(template.id)
-                        .small()
-                        .label(text(lang, template.title.0, template.title.1))
+                    Button::new(template.id, text(lang, template.title.0, template.title.1), &t)
                         .on_click(cx.listener(move |this, _, window, cx| {
                             let target = this.wish.clone();
                             if asks_before_discarding(&target.read(cx).value()) {
@@ -347,14 +331,10 @@ impl Composer {
                 .gap_1()
                 .child(div().child(text(lang, "Issue reference", "議題參照")))
                 .child(
-                    Input::new(&self.panel.reference)
-                        .id("github-import-field")
-                        .small(),
+                    TextField::new("github-import-field", &self.panel.reference, &t),
                 )
                 .child(
-                    Button::new("github-import-go")
-                        .small()
-                        .label(text(lang, "Import", "匯入"))
+                    Button::new("github-import-go", text(lang, "Import", "匯入"), &t)
                         .disabled(self.panel.github_running)
                         .on_click(cx.listener(|this, _, window, cx| this.import_issue(window, cx))),
                 );
@@ -388,9 +368,7 @@ impl Composer {
                 };
                 root = root.child(
                     v_flex().gap_1().child(msg).child(
-                        Button::new("optimizer-retry")
-                            .small()
-                            .label(text(lang, "Try again", "重試"))
+                        Button::new("optimizer-retry", text(lang, "Try again", "重試"), &t)
                             .disabled(
                                 self.panel.github_running
                                     || self.wish.read(cx).value().trim().is_empty(),
@@ -411,9 +389,7 @@ impl Composer {
                 let values = answers.clone();
                 for (i, question) in proposal.ambiguities.iter().enumerate() {
                     panel = panel.child(div().child(question.clone())).child(
-                        Input::new(&self.panel.answers[i])
-                            .id(("optimizer-answer", i))
-                            .small(),
+                        TextField::new(("optimizer-answer", i), &self.panel.answers[i], &t),
                     );
                 }
                 let composed = optimizer::compose(original, proposal, &values, lang);
@@ -436,9 +412,7 @@ impl Composer {
                         h_flex()
                             .gap_2()
                             .child(
-                                Button::new("optimizer-adopt")
-                                    .small()
-                                    .label(text(lang, "Adopt", "採用"))
+                                Button::new("optimizer-adopt", text(lang, "Adopt", "採用"), &t)
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         let unchanged = matches!(&this.panel.state, OptimizerState::Proposed { original, .. } if original == this.wish.read(cx).value().as_ref());
                                         if let Some(value) = adoption(&this.panel.state, lang).filter(|_| unchanged) {
@@ -450,9 +424,7 @@ impl Composer {
                                     })),
                             )
                             .child(
-                                Button::new("optimizer-cancel")
-                                    .small()
-                                    .label(text(lang, "Keep original", "保留原文"))
+                                Button::new("optimizer-cancel", text(lang, "Keep original", "保留原文"), &t)
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         dismiss(&mut this.panel.state);
                                         cx.notify();
@@ -462,7 +434,7 @@ impl Composer {
                     .child(
                         div()
                             .id("optimizer-diff")
-                            .max_h(px(100.))
+                            .max_h(px(DIFF_VIEWPORT_HEIGHT))
                             .overflow_y_scroll()
                             .child(diff.clone().test_text(diff))
                             .test_support(),
@@ -483,15 +455,34 @@ mod tests {
     };
     use std::{
         prelude::v1::test,
-        sync::atomic::{AtomicUsize, Ordering},
+        sync::{atomic::{AtomicUsize, Ordering}, Mutex},
     };
 
-    struct BlockingOptimizer(AtomicUsize);
+    struct FirstCall {
+        calls: AtomicUsize,
+        entered: mpsc::Sender<()>,
+        release: Mutex<mpsc::Receiver<()>>,
+    }
+
+    impl FirstCall {
+        fn blocked() -> (Self, mpsc::Receiver<()>, mpsc::Sender<()>) {
+            let (entered, started) = mpsc::channel();
+            let (stop, release) = mpsc::channel();
+            (Self { calls: AtomicUsize::new(0), entered, release: Mutex::new(release) }, started, stop)
+        }
+
+        fn wait(&self) {
+            if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                let _ = self.entered.send(());
+                let _ = self.release.lock().unwrap().recv();
+            }
+        }
+    }
+
+    struct BlockingOptimizer(FirstCall);
     impl OptimizerRunner for BlockingOptimizer {
         fn propose(&self, _: &str, _: crate::desktop::ux::seams::ProposalLang) -> Res<Proposal> {
-            if self.0.fetch_add(1, Ordering::SeqCst) == 0 {
-                std::thread::sleep(Duration::from_millis(150));
-            }
+            self.0.wait();
             Ok(Proposal {
                 goal: "goal".into(),
                 scope: "scope".into(),
@@ -501,12 +492,10 @@ mod tests {
             })
         }
     }
-    struct BlockingGh(AtomicUsize);
+    struct BlockingGh(FirstCall);
     impl GhRunner for BlockingGh {
         fn run(&self, _: &[String], _: Duration) -> GhOutcome {
-            if self.0.fetch_add(1, Ordering::SeqCst) == 0 {
-                std::thread::sleep(Duration::from_millis(150));
-            }
+            self.0.wait();
             GhOutcome::Exit {
                 code: 0,
                 stdout: r#"{"number":1,"title":"title","body":"body","url":"url","labels":[]}"#
@@ -518,22 +507,29 @@ mod tests {
     #[test]
     fn blocking_runners_time_out_and_retry() {
         let short = Duration::from_millis(25);
-        let optimizer = Arc::new(BlockingOptimizer(AtomicUsize::new(0)));
+        let retry = Duration::from_secs(5);
+        let (blocked, entered, release) = FirstCall::blocked();
+        let optimizer = Arc::new(BlockingOptimizer(blocked));
         let result = optimize_with_timeout(optimizer.clone(), "original".into(), Lang::En, short);
         assert!(
             matches!(result, Err(OptimizerState::Failed { original, timeout: true, .. }) if original == "original")
         );
-        assert!(optimize_with_timeout(optimizer, "original".into(), Lang::En, short).is_ok());
-        let gh = Arc::new(BlockingGh(AtomicUsize::new(0)));
+        entered.recv_timeout(retry).expect("the first optimizer attempt entered its runner");
+        assert!(optimize_with_timeout(optimizer, "original".into(), Lang::En, retry).is_ok());
+        release.send(()).unwrap();
+        let (blocked, entered, release) = FirstCall::blocked();
+        let gh = Arc::new(BlockingGh(blocked));
         let issue = github::parse_reference("o/r#1").unwrap();
         assert_eq!(
             import_with_timeout(gh.clone(), issue.clone(), short),
             Err(ImportError::TimedOut)
         );
+        entered.recv_timeout(retry).expect("the first GitHub attempt entered its runner");
         assert_eq!(
-            import_with_timeout(gh, issue, short).unwrap().title,
+            import_with_timeout(gh, issue, retry).unwrap().title,
             "title"
         );
+        release.send(()).unwrap();
     }
     #[test]
     fn optimizer_non_timeout_error_is_preserved() {

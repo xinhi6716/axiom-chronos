@@ -1,16 +1,77 @@
 use super::*;
-pub(super) fn targets() -> Vec<Target> { vec![
- entry("palette", "overlays", Opening::Overlay("palette")),
- entry("composer", "overlays", Opening::Overlay("composer")),
- entry("dialog.close", "overlays", Opening::Dialog("close")),
- entry("dialog.control", "overlays", Opening::Dialog("control")),
- entry("dialog.interjection", "overlays", Opening::Dialog("interjection")),
- entry("dialog.composer", "overlays", Opening::Dialog("composer")),
- entry("dialog.evolve", "overlays", Opening::Dialog("evolve"))
-] }
-pub(super) fn prepare(t: &Target, s: CaptureState, state: &mut AppState) -> Result<(), Unregistered> { super::prepare_basic(t,s,state) }
+use crate::desktop::control::{open_control_dialog, open_interjection_dialog};
+use crate::desktop::evolve::open_evolve_dialog;
+use gpui_kit::{App, Entity, Window};
 
-pub(crate) fn open(t: &Target, s: CaptureState, state: &gpui_kit::Entity<AppState>, window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) -> Result<(), Unregistered> {
- let _ = (state, window, cx);
- Err(super::unavailable(t, s))
+const TARGETS: &[(&str, Opening)] = &[
+    ("palette", Opening::Overlay("palette")),
+    ("composer", Opening::Overlay("composer")),
+    ("dialog.close", Opening::Dialog("close")),
+    ("dialog.control", Opening::Dialog("control")),
+    ("dialog.interjection", Opening::Dialog("interjection")),
+    ("dialog.composer", Opening::Dialog("composer")),
+    ("dialog.evolve", Opening::Dialog("evolve")),
+];
+
+pub(super) fn targets() -> Vec<Target> {
+    TARGETS.iter().map(|&(id, ref opening)| {
+        let mut target = entry(id, "overlays", opening.clone());
+        if matches!(opening, Opening::Dialog("control" | "interjection" | "evolve")) {
+            target.states = &[CaptureState::Live];
+        }
+        target
+    }).collect()
+}
+
+fn validate(target: &Target, capture: CaptureState) -> Result<(), Unregistered> {
+    if target.group == "overlays"
+        && capture == CaptureState::Live
+        && target.states.contains(&capture)
+        && TARGETS.iter().any(|(id, opening)| {
+            *id == target.id && *opening == target.opening
+        })
+    {
+        Ok(())
+    } else {
+        Err(unavailable(target, capture))
+    }
+}
+
+pub(super) fn prepare(
+    target: &Target,
+    capture: CaptureState,
+    state: &mut AppState,
+) -> Result<(), Unregistered> {
+    validate(target, capture)?;
+    match target.opening {
+        Opening::Dialog("interjection") if state.run().is_none() => {
+            Err(unavailable(target, capture))
+        }
+        Opening::Dialog("control" | "interjection") => {
+            state.view = Screen::Run;
+            state.ux.page = None;
+            Ok(())
+        }
+        Opening::Dialog("evolve") => Ok(()),
+        _ => prepare_basic(target, capture, state),
+    }
+}
+
+pub(crate) fn open(
+    target: &Target,
+    capture: CaptureState,
+    state: &Entity<AppState>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Result<(), Unregistered> {
+    validate(target, capture)?;
+    match target.opening {
+        Opening::Dialog("control") => open_control_dialog(state, window, cx),
+        Opening::Dialog("interjection") if state.read(cx).run().is_some() => {
+            open_interjection_dialog(state, window, cx);
+        }
+        Opening::Dialog("evolve") => open_evolve_dialog(state, window, cx),
+        _ => return Err(unavailable(target, capture)),
+    }
+    Ok(())
 }

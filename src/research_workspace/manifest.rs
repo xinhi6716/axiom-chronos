@@ -245,6 +245,17 @@ impl Located {
             inventory_path,
         )
     }
+    pub(super) fn declared_source_paths(&self) -> impl Iterator<Item = PathBuf> + '_ {
+        std::iter::once(self.root.clone())
+            .chain(
+                self.manifest
+                    .roots
+                    .iter()
+                    .filter(|(name, _)| name.as_str() != "project")
+                    .map(|(_, path)| self.root.join(path)),
+            )
+            .chain(self.store.iter().cloned())
+    }
     pub fn roots(&self) -> Vec<PathBuf> {
         let mut out = vec![self.root.clone()];
         for n in self.manifest.roots.keys() {

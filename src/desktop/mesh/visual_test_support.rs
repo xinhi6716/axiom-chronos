@@ -1,4 +1,8 @@
-use super::*;
+use super::geometry::{Pt, Rect, clamp_view};
+use super::labels::{TIP_MAX_H, TIP_W, label_boxes, tip_rect};
+use super::layout::{initial_view, panel_layout};
+use crate::desktop::model::Selection;
+
 use crate::desktop::ornament::Box2;
 
 pub struct Scene {
@@ -27,7 +31,7 @@ pub fn demo_scene(panel: (f32, f32), sizes: [(f32, f32); 4], tip_size: (f32, f32
     assert_eq!(tip_size, (TIP_W, TIP_MAX_H), "probe must use the rendered tooltip envelope");
     let tooltips = graph.modules.iter().map(|m| {
         let anchor = view.rect(m.rect);
-        let place = super::place_tip(Pt { x: anchor.x, y: anchor.bottom() + 6.0 }, anchor, panel.0, panel.1, &obstacles);
+        let place = super::labels::place_tip(Pt { x: anchor.x, y: anchor.bottom() + 6.0 }, anchor, panel.0, panel.1, &obstacles);
         (format!("module:{}", run.modules[m.index].id), box2(tip_rect(place, panel.0, panel.1)))
     }).collect();
     Scene {

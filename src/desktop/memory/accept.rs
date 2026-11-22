@@ -145,7 +145,7 @@ fn delete_calls_only_in_confirmation(source: &str) -> bool {
 
 #[test]
 fn deletion_is_called_only_from_confirmation() {
-    let source = include_str!("../memory.rs").replace("\r\n", "\n");
+    let source = concat!(include_str!("detail.rs"), "\n", include_str!("../memory.rs")).replace("\r\n", "\n");
     let production = source.split("\n#[cfg(test)]\nmod tests").next().unwrap();
     assert!(delete_calls_only_in_confirmation(production));
     let extra_call = format!("{production}\nfn bypass() {{ state.delete_memory(id, cx); }}");
@@ -162,6 +162,7 @@ fn deletion_is_called_only_from_confirmation() {
     assert!(has_animation_frame("window.request_animation_frame();"));
     assert!(!has_animation_frame("// request_animation_frame\r\n#[cfg(test)]\r\nmod tests { window.request_animation_frame(); }"));
     assert!(!has_animation_frame(include_str!("../memory.rs")));
+    assert!(!has_animation_frame(include_str!("detail.rs")));
 }
 
 // HANDOFF OPEN

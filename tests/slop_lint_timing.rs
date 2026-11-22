@@ -47,8 +47,10 @@ fn a_two_thousand_line_diff_takes_under_one_second() {
         {"layer": 1, "name": "higher", "modules": ["b"]},
     ]);
     let start = Instant::now();
-    let violations = lint_diff(repo.path(), &base, &head, Some(&layers)).expect("valid revision diff must lint");
+    let violations = lint_diff(repo.path(), &base, &head, Some(&layers))
+        .expect("valid revision diff must lint");
     let elapsed = start.elapsed();
+    eprintln!("2,000-line lint: {elapsed:?}");
     let rules: Vec<_> = violations.iter().map(|v| (v.rule_id.as_str(), v.line)).collect();
     assert_eq!(
         rules,

@@ -70,11 +70,54 @@ fn canonical_future(path: &Path) -> Res<PathBuf> {
     }
     Ok(result)
 }
+fn source_boundaries(l: &Located) -> impl Iterator<Item = Res<PathBuf>> + '_ {
+    l.declared_source_paths().map(|path| {
+        if path.components().any(|part| part == Component::ParentDir) {
+            fs::canonicalize(&path).map_err(io)
+        } else {
+            canonical_future(&path)
+        }
+    })
+}
+fn within(path: &Path, root: &Path) -> bool {
+    if !cfg!(windows) {
+        return path.starts_with(root);
+    }
+    let mut parts = path.components();
+    root.components().all(|root_part| {
+        parts.next().is_some_and(|path_part| {
+            path_part.as_os_str().to_string_lossy().to_uppercase()
+                == root_part.as_os_str().to_string_lossy().to_uppercase()
+        })
+    })
+}
+#[cfg(feature = "app")]
+pub(crate) fn home_is_separate_from_sources(l: &Located, home: &Path) -> bool {
+    separate_home(l, home).is_ok()
+}
+
+#[cfg(feature = "app")]
+pub(crate) fn separate_home(l: &Located, home: &Path) -> Res<PathBuf> {
+    if !home.is_absolute() || home.components().any(|part| part == Component::ParentDir) {
+        return Err(Failure::new("invalid_argument", "invalid research home"));
+    }
+    let home = canonical_future(home)?;
+    for root in source_boundaries(l) {
+        let root = root?;
+        if within(&home, &root) || within(&root, &home) {
+            return Err(Failure::new(
+                "invalid_argument",
+                "research home overlaps source",
+            ));
+        }
+    }
+    Ok(home)
+}
 pub fn check_dest(l: &Located, dest: &Path) -> Res<PathBuf> {
     let dest = canonical_future(dest)?;
-    for root in l.roots() {
-        let root = canonical_future(&root)?;
-        if dest.starts_with(&root) {
+    for root in source_boundaries(l) {
+        let root = root?;
+        if within(&dest, &root) {
             return Err(Failure::new(
                 "dest_in_source",
                 format!("{} is inside {}", dest.display(), root.display()),

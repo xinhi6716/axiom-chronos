@@ -225,6 +225,29 @@ fn raw_only_and_restored_selection(cx: &mut TestAppContext) {
     assert_eq!(tree_hash(&copy), before);
 }
 #[gpui_kit::test]
+fn registered_research_ids_are_rendered_by_the_real_page(cx: &mut TestAppContext) {
+    use axiom::desktop::targets;
+    use gpui_kit::{ElementId, SharedString};
+
+    let (window, _) = open_shell(cx, Lang::En, ThemeMode::Dark, (1100., 700.), ResearchSeams::default(), true);
+    for key in [None, Some("map"), Some("sources"), Some("evidence"), Some("dataset"), Some("exports")] {
+        let target = if let Some(key) = key {
+            click(cx, window, &format!("research-tab-{key}"));
+            targets::find(&format!("research.{key}")).expect("registered Research tab")
+        } else {
+            targets::find("research").expect("registered Research page")
+        };
+        frame(cx, window);
+        cx.update_window(window, |_, window, _| {
+            for &id in target.panels.iter().chain(target.actions) {
+                let id = ElementId::from(SharedString::from(id));
+                assert!(window.try_find(id.clone()).is_some(), "{} must render registered id {id:?}", target.id);
+            }
+        }).unwrap();
+    }
+}
+
+#[gpui_kit::test]
 fn unopened_research_is_a_plain_state(cx: &mut TestAppContext) {
     let (window, _) = open_shell(
         cx,
@@ -235,11 +258,12 @@ fn unopened_research_is_a_plain_state(cx: &mut TestAppContext) {
         true,
     );
     click(cx, window, "research-tab-evidence");
-    assert!(shows(
-        &capture(cx, window),
-        "research-evidence-panel",
-        "No research open or indexing"
-    ));
+    let lines = capture(cx, window);
+    let notices = lines.iter().filter(|(path, text)| {
+        path.split('/').any(|id| id == "research-evidence-panel")
+            && text.split_whitespace().collect::<Vec<_>>().join(" ") == "No research open"
+    }).count();
+    assert_eq!(notices, 1, "the unopened Evidence panel must show its empty-state copy once");
 }
 
 #[gpui_kit::test]

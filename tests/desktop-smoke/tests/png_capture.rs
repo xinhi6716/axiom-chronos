@@ -15,6 +15,150 @@ fn canvas() -> png_support::Png {
     }
 }
 
+#[test]
+fn prototype_capture_is_bound_to_scope_and_label() {
+    use png_support::prototype::capture_variant;
+    let temp = tempfile::tempdir().unwrap();
+    let scratch = temp.path().join("arena-1");
+    std::fs::create_dir(&scratch).unwrap();
+    let artifact = scratch.join("first.png");
+    let bytes = panel_and_text().encode().unwrap();
+    std::fs::write(&artifact, &bytes).unwrap();
+    let outside = temp.path().join("outside.png");
+    std::fs::write(&outside, &bytes).unwrap();
+    let result = capture_variant(&scratch, "arena-1", "first", &artifact);
+    assert!(result.is_ok(), "capture must issue a receipt for an observation in the active scratch: {result:?}");
+    let receipt = result.unwrap();
+    assert_eq!(receipt.scratch, scratch.canonicalize().unwrap());
+    assert_eq!((receipt.scope.as_str(), receipt.label.as_str()), ("arena-1", "first"));
+    assert_eq!(receipt.artifact, std::path::Path::new("first.png"));
+    assert_eq!(receipt.sha256, png_support::hash(&bytes));
+    for (scope, label, path) in [
+        ("another-arena", "first", artifact.as_path()),
+        ("arena-1", "../first", artifact.as_path()),
+        ("arena-1", "first", outside.as_path()),
+        ("arena-1", "first", &scratch.join("../outside.png")),
+        ("arena-1", "first", &scratch.join("missing.png")),
+    ] {
+        assert!(capture_variant(&scratch, scope, label, path).is_err(), "refuse {scope} {label} {path:?}");
+    }
+}
+
+#[test]
+fn prototype_launch_scopes_switcher_and_requires_fresh_observation() {
+    use png_support::prototype::launch_with;
+    let temp = tempfile::tempdir().unwrap();
+    let scratch = temp.path().join("arena-1");
+    std::fs::create_dir(&scratch).unwrap();
+    let exe = temp.path().join("fake-switcher.exe");
+    std::fs::write(&exe, b"fake switcher").unwrap();
+    let root = scratch.canonicalize().unwrap();
+    let result = launch_with(&scratch, "arena-1", "first", "first.png".as_ref(), &exe, |command, policy| {
+        assert_eq!(policy.read, vec![root.clone(), exe.canonicalize().unwrap()]);
+        assert_eq!(policy.write.len(), 1);
+        assert!(!policy.write[0].starts_with(&root));
+        assert!(!policy.network);
+        assert_eq!(command.get_current_dir(), Some(root.as_path()));
+        let args = command.get_args().collect::<Vec<_>>();
+        assert_eq!(&args[..5], &["--scope", "arena-1", "--variant", "first", "--capture"]);
+        std::fs::write(args[5], b"captured").unwrap();
+        Ok(())
+    });
+    assert!(result.is_ok(), "a scoped, successful switcher must produce a receipt: {result:?}");
+    assert_eq!(result.unwrap().sha256, png_support::hash(b"captured"));
+    for bad in ["first.png", "../outside.png"] {
+        let response = launch_with(&scratch, "arena-1", "first", bad.as_ref(), &exe, |_, _| {
+            panic!("must refuse {bad} before starting the switcher")
+        });
+        assert!(response.is_err());
+    }
+    let failure = launch_with(&scratch, "arena-1", "first", "second.png".as_ref(), &exe, |_, _| {
+        Err(axiom::base::Failure::new("fake_switcher", "failed"))
+    }).unwrap_err();
+    assert_eq!(failure.kind, "fake_switcher", "switcher errors must fail the receipt");
+    assert!(launch_with(&scratch, "arena-1", "first", "second.png".as_ref(), &exe, |_, _| Ok(())).is_err(),
+        "a successful process without a fresh artifact must fail");
+}
+
+#[test]
+fn switcher_inputs_are_readonly() {
+    use png_support::prototype::launch_with;
+    let temp = tempfile::tempdir().unwrap();
+    let scratch = temp.path().join("arena-1");
+    std::fs::create_dir(&scratch).unwrap();
+    let exe = scratch.join("switcher.exe");
+    std::fs::write(&exe, b"fake executable").unwrap();
+    let root = scratch.canonicalize().unwrap();
+    let receipt = launch_with(&scratch, "arena-1", "first", "first.png".as_ref(), &exe, |command, policy| {
+        assert_eq!(policy.read, vec![root.clone()], "the in-frame switcher and assets must be read-only sandbox inputs");
+        std::fs::write(command.get_args().last().unwrap(), b"observation").unwrap();
+        Ok(())
+    });
+    assert_eq!(receipt.unwrap().sha256, png_support::hash(b"observation"));
+    #[cfg(windows)]
+    {
+        use png_support::prototype::run_sandboxed;
+        let executable = std::env::current_exe().unwrap();
+        std::fs::copy(executable, &exe).unwrap();
+        std::fs::write(scratch.join("asset.txt"), b"native switcher asset").unwrap();
+        let artifact = std::path::Path::new("native.png");
+        let launch = |reject| {
+            launch_with(&scratch, "arena-1", "first", artifact, &exe, |planned, policy| {
+                let mut command = axiom::base::proc::checked_cmd(planned.get_program())?;
+                command.current_dir(planned.get_current_dir().unwrap())
+                    .args(["--exact", "fake_prototype_switcher"])
+                    .env("AXIOM_TEST_PROTOTYPE_OUTPUT", planned.get_args().last().unwrap());
+                run_sandboxed(command, policy, |_| move || {
+                    if reject {
+                        Err(axiom::base::Failure::new("prototype_isolation", "rejected test observation"))
+                    } else {
+                        Ok(())
+                    }
+                })
+            })
+        };
+        let failed = launch(true);
+        assert_eq!(failed.unwrap_err().kind, "prototype_isolation", "the Windows sandboxed switcher must execute before isolation rejects it");
+        assert!(!scratch.join(artifact).exists(), "rejected native output remains private");
+        let valid = launch(false);
+        assert!(valid.is_ok(), "a Windows sandboxed switcher can retry the same observation: {valid:?}");
+        assert_eq!(valid.unwrap().sha256, png_support::hash(b"native switcher asset"));
+        assert_eq!(std::fs::read(scratch.join(artifact)).unwrap(), b"native switcher asset");
+    }
+}
+
+#[test]
+fn fake_prototype_switcher() {
+    let Some(output) = std::env::var_os("AXIOM_TEST_PROTOTYPE_OUTPUT") else { return; };
+    let asset = std::fs::read("asset.txt").unwrap();
+    assert!(std::fs::write("asset.txt", b"mutated").is_err(), "sandbox input cannot be modified");
+    std::fs::write(output, asset).unwrap();
+}
+
+#[test]
+fn failed_switcher_observation_can_retry() {
+    use png_support::prototype::launch_with;
+    let temp = tempfile::tempdir().unwrap();
+    let scratch = temp.path().join("arena-1");
+    std::fs::create_dir(&scratch).unwrap();
+    let exe = temp.path().join("switcher.exe");
+    std::fs::write(&exe, b"fake executable").unwrap();
+    let root = scratch.canonicalize().unwrap();
+    let launch = |run| launch_with(&scratch, "arena-1", "first", "first.png".as_ref(), &exe, run);
+    let failure = launch(|command: std::process::Command, _| {
+        let output = std::path::Path::new(command.get_args().last().unwrap());
+        std::fs::write(output, b"failed observation").unwrap();
+        Err(axiom::base::Failure::new("prototype_isolation", "transient foreground"))
+    }).unwrap_err();
+    assert_eq!(failure.kind, "prototype_isolation");
+    assert!(!root.join("first.png").exists(), "a failed observation must leave the final path free");
+    let receipt = launch_with(&scratch, "arena-1", "first", "first.png".as_ref(), &exe, |command, _| {
+        std::fs::write(command.get_args().last().unwrap(), b"retry observation").unwrap();
+        Ok(())
+    });
+    assert_eq!(receipt.unwrap().sha256, png_support::hash(b"retry observation"));
+}
+
 fn paint(png: &mut png_support::Png, rect: (u32, u32, u32, u32), rgb: [u8; 3]) {
     for y in rect.1..rect.3 {
         for x in rect.0..rect.2 {
@@ -126,6 +270,7 @@ fn splash_only_fixture_fails_gate() {
 #[test]
 fn wait_ready_times_out_without_content_ready() {
     use png_support::*;
+    use std::cell::Cell;
     use std::time::{Duration, Instant};
     let dir = tempfile::tempdir().unwrap();
     let log = dir.path().join("perf.jsonl");
@@ -141,14 +286,26 @@ fn wait_ready_times_out_without_content_ready() {
         ("later ordered pair", format!("{ready}{first}{ready}"), true),
     ] {
         std::fs::write(&log, text).unwrap();
-        let deadline = Instant::now() + Duration::from_millis(20);
-        let result = wait_ready(log.to_str().unwrap(), deadline);
-        let finished = Instant::now();
+        let start = Instant::now();
+        let clock = Cell::new(start);
+        let deadline = start + Duration::from_millis(20);
+        let result = wait_ready_with_clock(
+            log.to_str().unwrap(),
+            deadline,
+            || Ok(()),
+            || clock.get(),
+            |delay| clock.set(clock.get() + delay),
+        );
+        let finished = clock.get();
         match result {
-            Ok(()) if should_be_ready => {}
+            Ok(()) if should_be_ready => {
+                if finished != start {
+                    errors.push(format!("{label}: existing readiness should not require a poll interval"));
+                }
+            }
             Err(error) if !should_be_ready && error.contains("content_ready timed out") => {
-                if finished < deadline {
-                    errors.push(format!("{label}: returned timeout before the deadline"));
+                if finished != deadline {
+                    errors.push(format!("{label}: must return timeout at the deadline"));
                 }
             }
             other => errors.push(format!("{label}: ready={should_be_ready}, got {other:?}")),

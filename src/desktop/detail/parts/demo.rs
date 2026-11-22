@@ -123,7 +123,7 @@ impl Detail {
     }
 }
 
-const SCENE_BRIEF: &str = "GOAL\nModule m01-core passes its ACCEPT test: Shared infrastructure that every later module uses.\n\nSCOPE\n`hf6_study/hf6/core/` (`__init__.py`, `paths.py`, `legacy.py`), `hf6_study/data/manifest.json`\n(all paths relative to E:/codex/ML_RRAM; create parents as needed)\n\nVERIFY\npython -m pytest -q E:/codex/ML_RRAM/hf6_study/hf6/core\n\nCONTEXT\nLegacy sources to import read-only through `legacy.py`: tools/C31/V7/sealed_preflight.py, tools/C31/V7/guard.py.\n\nStudy-wide decisions:\n\n1. **Own directory, own repo.** The whole study lives in `ML_RRAM/hf6_study/`.\n2. **Python layout.** Package `hf6` at `hf6_study/hf6/`, one subpackage per module.\n";
+const SCENE_BRIEF: &str = "GOAL\nModule m01-core passes its ACCEPT test: Shared infrastructure that every later module uses.\n\nSCOPE\n`hf6_study/hf6/core/` (`__init__.py`, `paths.py`, `legacy.py`), `hf6_study/data/manifest.json`\n(all paths relative to the workspace root; create parents as needed)\n\nVERIFY\npython -m pytest -q hf6_study/hf6/core\n\nCONTEXT\nLegacy sources to import read-only through `legacy.py`: tools/C31/V7/sealed_preflight.py, tools/C31/V7/guard.py.\n\nStudy-wide decisions:\n\n1. **Own directory, own repo.** The whole study lives in `hf6_study/`.\n2. **Python layout.** Package `hf6` at `hf6_study/hf6/`, one subpackage per module.\n";
 const SCENE_REPORT: &str = "# 結果\n\n把頁面算圖改走快取，並補上版面測試。\n\n- 改動 `src/pdftext/render.py:42` 的 `render_page`，快取鍵加上 dpi\n- 新增 tests/test_pdftext.py::test_tile 與 tests/test_cache.py:17\n- 18 tests passed\n- SCOPE 之外沒有改動；C:/Windows/win.ini 與 ../outside/notes.md 不在專案內，不會變成連結\n\n```text\nrender_page(pdf, sha, page, cache, dpi=300)\n```\n\n詳見 [說明](https://example.com/notes)。\n";
 const SCENE_VERIFY: &str = "$ python -m pytest tests/test_pdftext.py -q\r\n..................\t[100%]\r\n\u{1b}[32m18 passed\u{1b}[0m in 2.41s\r\n  File \"src/pdftext/render.py\", line 42, in render_page\r\nprogress 10%\rprogress 100%\n";
 /// Files the scene's documents cite, created in its folder so the links lead somewhere.
@@ -135,3 +135,26 @@ const SCENE_CITED: [&str; 5] = [
     "tests/adoption_doc.rs",
 ];
 const SCENE_REVIEW: &str = "{\"unit\":\"bridge-no-gemini\",\"verdict\":\"pass\",\"findings\":[{\"check\":\"untested\",\"severity\":\"minor\",\"location\":\"tests/bridge_tools.rs\",\"evidence\":\"bridge_status description not asserted\",\"fix\":\"assert description\"},{\"severity\":\"minor\",\"file\":\"tests/adoption_doc.rs\",\"text\":\"14/167 label not tied to figure\"}]}";
+
+#[cfg(test)]
+mod accept {
+    use super::SCENE_BRIEF;
+    use std::path::{Component, Path};
+    use std::prelude::v1::test;
+
+    #[test]
+    fn detail_demo_brief_uses_workspace_relative_paths() {
+        let verify_target = SCENE_BRIEF
+            .lines()
+            .find_map(|line| line.strip_prefix("python -m pytest -q "));
+        let has_rooted_path = SCENE_BRIEF.split_whitespace().any(|word| {
+            let path = Path::new(word.trim_matches(['`', '(', ')', ',', ';']));
+            matches!(path.components().next(), Some(Component::Prefix(_) | Component::RootDir))
+        });
+        assert_eq!(
+            (verify_target, has_rooted_path),
+            (Some("hf6_study/hf6/core"), false),
+            "the Detail demo brief must use workspace-relative paths in scope and verification"
+        );
+    }
+}

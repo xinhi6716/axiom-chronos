@@ -34,6 +34,89 @@ fn item(id: &str, reclaimable: bool) -> StorageItem {
 }
 
 #[gpui_kit::test]
+fn login_start_row_is_immediately_before_mini_on_top(cx: &mut TestAppContext) {
+    use axiom::desktop::settings::LOGIN_START_ID;
+    use gpui_kit::{test::TestQueryExt as _, ElementId};
+
+    let (window, _) = ux_support::open(cx, Lang::En, demo::state(), Screen::Doctor);
+    cx.update_window(window, |_, window, _| {
+        let elements = window.elements();
+        let row_for = |id: &'static str| {
+            let control = window.find(id);
+            let row = elements.iter().filter(|row| {
+                row.path().len() < control.path().len() && control.path().starts_with(row.path())
+            }).max_by_key(|row| row.path().len()).expect("preference row containing the control");
+            row
+        };
+        let login = row_for(LOGIN_START_ID);
+        let mini = row_for("mini-on-top");
+        let preferences = ElementId::from("Preferences");
+        let siblings = login.path().strip_suffix(&[ElementId::from("Start at login")])
+            .filter(|path| path.last() == Some(&preferences))
+            .expect("the login switch must be inside its Settings preference row");
+        let mut rows = elements.iter().filter(|row| {
+            row.path().len() == siblings.len() + 1 && row.path().starts_with(siblings)
+        }).collect::<Vec<_>>();
+        rows.sort_by(|a, b| a.bounds().top().partial_cmp(&b.bounds().top()).unwrap());
+        assert!(rows.windows(2).any(|pair| pair[0].path() == login.path() && pair[1].path() == mini.path()),
+            "the login-start preference must render immediately before the Mini always-on-top preference");
+    }).unwrap();
+}
+
+#[gpui_kit::test]
+fn storage_groups_render_only_measured_totals(cx: &mut TestAppContext) {
+    let measured = |id, category: &str, bytes, reclaimable| StorageItem {
+        category: category.into(), bytes, ..item(id, reclaimable)
+    };
+    let unmeasured = |id, category| StorageItem { measured: false, ..measured(id, category, 999, true) };
+    let fake = Arc::new(FakeStorage::new(vec![
+        unmeasured("unknown", "absent"),
+        measured("zero", "measured", 0, true),
+        measured("known", "mixed", 1, true),
+        unmeasured("missing", "mixed"),
+        measured("max", "overflow", u64::MAX, true),
+        measured("extra", "overflow", 1, true),
+    ], None));
+    let window = open_storage(cx, Lang::En, &fake);
+    for _ in 0..20 {
+        if shows(cx, window, "storage-row", "overflow") { break; }
+        tick(cx, window, Duration::from_millis(60));
+        std::thread::sleep(Duration::from_millis(55));
+    }
+    let lines = ux_support::capture(cx, window);
+    for label in [
+        "absent — unknown total, unknown reclaimable",
+        "measured — 0 B total, 0 B reclaimable",
+        "mixed — at least 1 B total, at least 1 B reclaimable",
+        "overflow — unknown total, unknown reclaimable",
+    ] {
+        assert!(ux_support::shows(&lines, "storage-row", label),
+            "storage group heading must distinguish exact, partial and unknown sizes: {label}; {lines:?}");
+    }
+}
+
+#[gpui_kit::test]
+fn cleanup_confirmation_keeps_unmeasured_sizes_unknown(cx: &mut TestAppContext) {
+    let unmeasured = StorageItem { measured: false, bytes: 0, ..item("unmeasured", true) };
+    let fake = Arc::new(FakeStorage::new(vec![unmeasured], None));
+    let window = open_storage(cx, Lang::En, &fake);
+    for _ in 0..20 {
+        if shows(cx, window, "storage-row", "cache") { break; }
+        tick(cx, window, Duration::from_millis(60));
+        std::thread::sleep(Duration::from_millis(55));
+    }
+    click(cx, window, ("storage-item", 0_usize));
+    click(cx, window, "action:storage.preview");
+    for _ in 0..20 {
+        if shows(cx, window, "storage-confirm-label", "Delete 1 items") { break; }
+        tick(cx, window, Duration::from_millis(60));
+        std::thread::sleep(Duration::from_millis(55));
+    }
+    assert!(shows(cx, window, "storage-confirm-label", "Delete 1 items (unknown)"),
+        "cleanup confirmation must not show an unmeasured total as zero");
+}
+
+#[gpui_kit::test]
 fn settings_and_storage_faults_retry_without_hiding_quota(cx: &mut TestAppContext) {
     for panel in ["settings.page", "storage.page"] {
         for fault in [Fault::Corrupt, Fault::Panic] {
@@ -144,7 +227,6 @@ fn preview(cx: &mut TestAppContext, window: AnyWindowHandle, lang: Lang) {
 #[gpui_kit::test]
 fn storage_cleanup_flow(cx: &mut TestAppContext) {
     for lang in [Lang::En, Lang::ZhTw] {
-        // Preview and waiting are non-destructive; cancel returns to the list.
         let fake = storage();
         let window = open_storage(cx, lang, &fake);
         preview(cx, window, lang);
@@ -276,7 +358,6 @@ fn settings_extreme_and_storage_entry(cx: &mut TestAppContext) {
                 (Lang::ZhTw, false) => "快速用量成本：—",
             };
             assert!(ux_support::shows(&lines, "settings-extreme", cost_text));
-            // Open an isolated persistent store after ux_support initialized the real Shell.
             let settings_path = home.path.join("app-settings.json");
             if settings_path.exists() {
                 std::fs::remove_file(&settings_path).unwrap();
@@ -330,4 +411,39 @@ fn settings_extreme_and_storage_entry(cx: &mut TestAppContext) {
             ));
         }
     }
+}
+
+#[gpui_kit::test]
+fn settings_rounds_input_validates_and_persists_only_rounds(cx: &mut TestAppContext) {
+    let home = Home::new();
+    let path = home.path.join("app-settings.json");
+    let (window, _) = ux_support::open(cx, Lang::En, demo::state(), Screen::Doctor);
+    cx.update(|cx| cx.set_global(Store::at(Some(path.clone()))));
+    let mut expected = cx.update(|cx| Store::current(cx).council_budgets.clone());
+    for _ in 0..20 {
+        if shows(cx, window, "settings-extreme", "Applies from the next Codex turn") { break; }
+        tick(cx, window, Duration::from_millis(60));
+        std::thread::sleep(Duration::from_millis(55));
+    }
+    let input_id = |index: usize| (gpui_kit::ElementId::from(("council-budget", index)), "input");
+    cx.update_window(window, |_, window, _| {
+        for index in 0..3_usize {
+            assert!(window.try_find(input_id(index)).is_none());
+        }
+        assert!(window.try_find(input_id(3)).is_some());
+    }).unwrap();
+    click(cx, window, input_id(3));
+    for value in ["0", "1.5", "9"] {
+        cx.update_window(window, |_, window, cx| {
+            window.press(if cfg!(target_os = "macos") { "cmd-a" } else { "ctrl-a" }, cx);
+            window.input(value, cx);
+        }).unwrap();
+        let lines = ux_support::capture(cx, window);
+        expected.rounds = value.into();
+        assert_eq!(cx.update(|cx| Store::current(cx).council_budgets.clone()), expected);
+        assert_eq!(ux_support::shows(&lines, "council-budget-error", "Tokens and rounds must be positive whole numbers."), value != "9");
+    }
+    tick(cx, window, Duration::from_secs(1));
+    cx.update(|cx| cx.set_global(Store::at(Some(path))));
+    assert_eq!(cx.update(|cx| Store::current(cx).council_budgets.clone()), expected);
 }

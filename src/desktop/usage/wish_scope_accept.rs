@@ -124,7 +124,7 @@ fn usage_sessions_include_unmatched_metadata_and_count_missing_once() {
     assert_eq!(aggregate(&sessions, Some("a")).total_usd, None);
     let mut summary = super::Summary::default();
     for s in selected { super::add_usage_details(&mut summary, &s.usage); }
-    assert_eq!((summary.input, summary.output), (3, 3));
+    assert_eq!((summary.input.value, summary.output.value), (Some(3), Some(3)));
     let mut run = crate::desktop::demo::sample_run();
     run.session = "known".into();
     run.usage.total_usd = Some(8.0);

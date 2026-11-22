@@ -25,14 +25,15 @@ fn press(cx: &mut TestAppContext, w: AnyWindowHandle, key: &str) {
     ux_support::capture(cx, w);
 }
 fn input(cx: &mut TestAppContext, w: AnyWindowHandle, id: &'static str, text: &str) {
-    click(cx, w, (ElementId::from(id), "input"));
+    let editor: ElementId = (ElementId::from(id), "input").into();
+    click(cx, w, editor.clone());
     cx.update_window(w, |_, w, cx| w.input(text, cx)).unwrap();
     ux_support::capture(cx, w);
     let value = cx
         .update_window(w, |_, w, _| {
             w.elements()
                 .into_iter()
-                .find(|e| e.path().contains(&id.into()) && e.value().is_some())
+                .find(|e| e.path().contains(&editor) && e.value().is_some())
                 .and_then(|e| e.value().map(str::to_owned))
         })
         .unwrap();
@@ -134,8 +135,44 @@ fn recent_events_are_summaries_with_expandable_evidence(cx: &mut TestAppContext)
 }
 
 #[gpui_kit::test]
-#[ignore = "3.0.0-beta.1: the unfinished run page clips the approval receipt out of view; the official 3.0.0 re-enables this test"]
 fn approvals_are_idempotent_and_require_fresh_review(cx: &mut TestAppContext) {
+    fn receipt_on_run(
+        cx: &mut TestAppContext,
+        w: AnyWindowHandle,
+        state: &gpui_kit::Entity<AppState>,
+        lang: Lang,
+        expected: &str,
+    ) {
+        assert_eq!(state.read_with(cx, |s, _| s.view), Screen::Run);
+        assert_eq!(
+            state.read_with(cx, |s, _| s.selection.clone()),
+            Selection::None
+        );
+        let lines = ux_support::capture(cx, w);
+        assert!(ux_support::shows(&lines, "approval-receipt", expected),
+            "{lang:?}: run page omitted approval receipt {expected:?}: {lines:#?}");
+        cx.update_window(w, |_, window, _| {
+            let id: ElementId = "approval-receipt".into();
+            let viewport = window.viewport_size();
+            let texts = gpui_kit::base::test_support::texts(window);
+            let text = texts
+                .iter()
+                .find(|t| t.visible() && t.path().contains(&id) && t.text().contains(expected))
+                .expect("receipt must be painted, not merely retained in approval state");
+            let b = text.bounds();
+            assert!(
+                b.size.width > gpui_kit::px(0.)
+                    && b.size.height > gpui_kit::px(0.)
+                    && b.origin.x >= gpui_kit::px(0.)
+                    && b.origin.y >= gpui_kit::px(0.)
+                    && b.origin.x + b.size.width <= viewport.width
+                    && b.origin.y + b.size.height <= viewport.height,
+                "{lang:?}: approval receipt must be fully inside the run viewport: {b:?}"
+            );
+        })
+        .unwrap();
+    }
+
     for lang in [Lang::En, Lang::ZhTw] {
         let mut s = clean();
         let approvals = Arc::new(FakeApprovals::new(vec![card(&s, "approve")]));
@@ -144,10 +181,11 @@ fn approvals_are_idempotent_and_require_fresh_review(cx: &mut TestAppContext) {
         shows(cx, w, "approval-card", "Publish");
         click(cx, w, "approval-approve");
         press(cx, w, "enter");
-        shows(
+        receipt_on_run(
             cx,
             w,
-            "approval-receipt",
+            &state,
+            lang,
             tr(lang, "Done: Publish: Report", "已執行：Publish: Report"),
         );
         click(cx, w, "approval-approve");
@@ -163,34 +201,35 @@ fn approvals_are_idempotent_and_require_fresh_review(cx: &mut TestAppContext) {
         state.update(cx, |s, cx| s.select(Selection::Unit(index), cx));
         ux_support::capture(cx, w);
         click(cx, w, "detail-back");
-        shows(cx, w, "approval-receipt", tr(lang, "Done:", "已執行："));
+        receipt_on_run(cx, w, &state, lang, tr(lang, "Done:", "已執行："));
         click(cx, w, "approval-approve");
         assert_eq!(approvals.executions("approve"), 1);
 
         let mut s = clean();
         let reject = Arc::new(FakeApprovals::new(vec![card(&s, "reject")]));
         s.ux.seams.approvals = Some(reject.clone());
-        let (w, _) = ux_support::open(cx, lang, s, Screen::Run);
+        let (w, state) = ux_support::open(cx, lang, s, Screen::Run);
         disabled(cx, w, "approval-reject", true);
         click(cx, w, "approval-reject");
         assert_eq!(reject.pending().len(), 1);
         input(cx, w, "approval-reason", "not yet");
         disabled(cx, w, "approval-reject", false);
         click(cx, w, "approval-reject");
-        shows(cx, w, "approval-receipt", tr(lang, "Rejected", "已拒絕"));
+        receipt_on_run(cx, w, &state, lang, tr(lang, "Rejected", "已拒絕"));
         assert_eq!(reject.executions("reject"), 0);
 
         let mut s = clean();
         let stale = Arc::new(FakeApprovals::new(vec![card(&s, "stale")]));
         s.ux.seams.approvals = Some(stale.clone());
-        let (w, _) = ux_support::open(cx, lang, s, Screen::Run);
+        let (w, state) = ux_support::open(cx, lang, s, Screen::Run);
         shows(cx, w, "approval-card", "Publish");
         stale.bump_version("stale");
         click(cx, w, "approval-approve");
-        shows(
+        receipt_on_run(
             cx,
             w,
-            "approval-receipt",
+            &state,
+            lang,
             tr(
                 lang,
                 "Changed since you looked. Review it again.",
@@ -200,9 +239,66 @@ fn approvals_are_idempotent_and_require_fresh_review(cx: &mut TestAppContext) {
         assert_eq!(stale.executions("stale"), 0);
         assert_eq!(stale.pending()[0].version, 2);
         click(cx, w, "approval-approve");
-        shows(cx, w, "approval-receipt", tr(lang, "Done:", "已執行："));
+        receipt_on_run(cx, w, &state, lang, tr(lang, "Done:", "已執行："));
         assert_eq!(stale.executions("stale"), 1);
     }
+}
+
+#[gpui_kit::test]
+fn an_approval_in_one_wish_keeps_another_wishs_live_overview(cx: &mut TestAppContext) {
+    use axiom::desktop::ux::{
+        activity::Projection,
+        events::{Notice, NoticeKind},
+    };
+
+    let mut s = clean();
+    let approvals = Arc::new(FakeApprovals::new(vec![card(&s, "approve")]));
+    s.ux.seams.approvals = Some(approvals.clone());
+    let mut other = s.runs[0].clone();
+    let (w, state) = ux_support::open(cx, Lang::En, s, Screen::Run);
+    click(cx, w, "approval-approve");
+    press(cx, w, "enter");
+    assert_eq!(approvals.executions("approve"), 1, "record a real approval before switching wishes");
+    shows(cx, w, "approval-receipt", "Done: Publish: Report");
+
+    other.session = "other-live-wish".into();
+    other.status = axiom::desktop::model::RunStatus::Active;
+    other.units[0].state = axiom::desktop::model::UnitState::Running;
+    let session = other.session.clone();
+    state.update(cx, |s, cx| {
+        s.ux.activity.insert(session.clone(), Projection::default());
+        s.ux.notices.insert(session.clone(), vec![Notice {
+            key: "other-wish-scope".into(),
+            at_ms: None,
+            kind: NoticeKind::ScopeFailure {
+                unit: other.units[0].id.to_string(),
+                allowed: vec![],
+                outside: vec!["live-wish.txt".into()],
+                outside_count: 1,
+                ignored: vec![],
+            },
+        }]);
+        s.ux.seams.sessions = Some(Arc::new(FakeSessions::new(vec![WorkerSession {
+            id: "other-worker-session".into(),
+            run: session.to_string(),
+            unit: Some(other.units[0].id.to_string()),
+            title: "Other worker".into(),
+            kind: SessionKind::Terminal,
+        }])));
+        s.runs.push(other);
+        s.open_run(1, cx);
+    });
+    let lines = ux_support::capture(cx, w);
+    assert!(ux_support::shows(&lines, "who-running", "Working now"),
+        "another wish's approval receipt must leave the worker activity visible");
+    assert!(ux_support::shows(&lines, "watch-session", "Watch"));
+    assert!(ux_support::shows(&lines, "notice-scope-failure", "live-wish.txt"));
+    assert!(!ux_support::shows(&lines, "approval-receipt", "Done: Publish: Report"));
+    assert!(cx.update_window(w, |_, window, _| {
+        window.elements().iter().any(|element| element.path().contains(&"overview-board".into()))
+    }).unwrap(), "another wish's approval receipt must leave the board visible");
+    state.update(cx, |s, cx| s.open_run(0, cx));
+    shows(cx, w, "approval-receipt", "Done: Publish: Report");
 }
 
 fn failed_state() -> (AppState, Arc<FakeUnitActions>, String) {
@@ -275,12 +371,15 @@ fn watch_session_opens_the_selected_worker_session(cx: &mut TestAppContext, lang
     s.selection = Selection::Unit(index);
     s.ux.seams.sessions = Some(sessions);
     let (w, state) = ux_support::open(cx, lang, s, Screen::Run);
-    let label = cx
-        .update_window(w, |_, w, _| w.find("watch-session").label().map(str::to_owned))
-        .unwrap();
+    let label = cx.update_window(w, |_, w, _| {
+        w.try_find("watch-session")
+            .filter(|button| button.visible())
+            .and_then(|button| button.label().map(str::to_owned))
+    }).unwrap();
     assert_eq!(
         label.as_deref(),
-        Some(tr(lang, "Watch session", "觀看工作階段"))
+        Some(tr(lang, "Watch session", "觀看工作階段")),
+        "{lang:?}: the visible Watch action must expose its localized name"
     );
     click(cx, w, "watch-session");
     assert_eq!(

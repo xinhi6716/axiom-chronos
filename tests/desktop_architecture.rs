@@ -561,6 +561,9 @@ fn component_widget(path: &[&str]) -> bool {
     if tail.is_empty() {
         return true;
     } // A glob can include widgets.
+    if matches!(tail, ["input", "Enter" | "Escape" | "MoveUp"]) {
+        return false;
+    }
     let non_widgets = [
         "h_flex",
         "v_flex",
@@ -744,6 +747,8 @@ impl Scan<'_> {
     }
 }
 impl<'ast> Visit<'ast> for Scan<'_> {
+    fn visit_visibility(&mut self, _: &'ast syn::Visibility) {}
+
     fn visit_item(&mut self, i: &'ast Item) {
         if cfg_test(item_attrs(i)) {
             return;
@@ -960,6 +965,9 @@ mod classify {
     use super::*;
     #[test]
     fn component_state_and_index_are_not_widgets() {
+        for action in ["Enter", "Escape", "MoveUp"] {
+            assert!(!component_widget(&["gpui_kit", "component", "input", action]));
+        }
         assert!(!component_widget(&["gpui_kit", "component", "input", "TextareaState"]));
         assert!(!component_widget(&["gpui_kit", "component", "IndexPath"]));
         assert!(component_widget(&["gpui_kit", "component", "input", "Textarea"]));
@@ -1256,6 +1264,18 @@ mod rules {
         }
         assert!(!check("mini.rs", "use crate::base::{Failure, Res}; use crate::desktop::{model::Thing, ux::seams::Thing};", false, "view dependency"));
     }
+    #[test]
+    fn restricted_visibility_is_not_a_dependency() {
+        assert!(
+            !check("composer/inputs.rs", "pub(in crate::desktop) struct Visible;", false, "view dependency"),
+            "the path in pub(in ...) restricts visibility without importing a view"
+        );
+        assert!(
+            check("composer/inputs.rs", "use crate::orch::Thing;", false, "view dependency"),
+            "the scanner must still refuse a real forbidden import"
+        );
+    }
+
     #[test]
     fn parent_private_foundation_alias() {
         let fs = vec![

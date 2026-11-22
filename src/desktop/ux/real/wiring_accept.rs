@@ -462,3 +462,23 @@ fn demo_outboxes_and_default_negative_control() {
             .accepted
     );
 }
+
+#[test]
+fn every_unwired_seam_registered() {
+    let home = tempfile::tempdir().unwrap();
+    let mut seams = production(home.path(), home.path());
+    let actual = super::wiring::unwired_seams(&seams);
+    assert_eq!(
+        actual.iter().map(|(seam, adapter, _, _)| (*seam, *adapter)).collect::<Vec<_>>(),
+        [("optimizer", "ClaudeOptimizer"), ("github", "RealGh")],
+        "both unwired seams have their existing production fallback registered"
+    );
+    assert!(actual.iter().all(|(_, _, owner, reason)| !owner.is_empty() && !reason.is_empty()));
+    seams.background = None;
+    assert!(
+        super::wiring::unwired_seams(&seams).iter().any(|(seam, adapter, _, _)| {
+            *seam == "background" && adapter.is_empty()
+        }),
+        "an unwired adapter without an intended fallback is reported"
+    );
+}

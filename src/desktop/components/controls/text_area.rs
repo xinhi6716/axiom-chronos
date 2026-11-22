@@ -9,8 +9,9 @@ use gpui_kit::component::input::{
 use gpui_kit::{
     div, App, AppContext, Context, ElementId, Entity, EventEmitter, FocusHandle, Focusable,
     InteractiveElement, IntoElement, MouseButton, ParentElement, RenderOnce, SharedString,
-    StatefulInteractiveElement, Styled, Window,
+    StatefulInteractiveElement, Styled, Window, Pixels,
 };
+use gpui_kit::prelude::FluentBuilder;
 use std::rc::Rc;
 
 /// Events forwarded from the underlying editor after committed changes or submit.
@@ -158,6 +159,8 @@ pub struct TextArea {
     owned: bool,
     configure: bool,
     rows_configured: bool,
+    height: Option<Pixels>,
+    read_only: bool,
 }
 impl TextArea {
     pub fn new(id: impl Into<ElementId>, state: &Entity<TextareaState>, tokens: &Tokens) -> Self {
@@ -171,6 +174,8 @@ impl TextArea {
             owned: false,
             configure: true,
             rows_configured: false,
+            height: None,
+            read_only: false,
         }
     }
     pub fn from_state(
@@ -201,6 +206,15 @@ impl TextArea {
         callback: impl Fn(SharedString, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.on_submit = Some(Rc::new(callback));
+        self
+    }
+    pub fn height(mut self, height: Pixels) -> Self {
+        self.height = Some(height);
+        self.configure = false;
+        self
+    }
+    pub fn read_only(mut self, read_only: bool) -> Self {
+        self.read_only = read_only;
         self
     }
 }
@@ -280,6 +294,8 @@ impl RenderOnce for TextArea {
                 Textarea::new(&self.state)
                     .appearance(false)
                     .bordered(false)
+                    .readonly(self.read_only)
+                    .when_some(self.height, |area, height| area.h(height))
                     .accessibility_id(format!("{:?}", input_id(&id))),
             )
             .capture_key_down(move |event, window, cx| {

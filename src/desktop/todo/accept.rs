@@ -1,4 +1,5 @@
 use super::*;
+use crate::desktop::model::{PanelState, UnitFiles, Usage};
 use std::prelude::v1::test;
 
 fn run() -> Run {
@@ -45,17 +46,6 @@ fn menu_anchor_is_the_bounds_center() {
     assert_eq!(menu_anchor(Bounds::default()), point(px(0.0), px(0.0)));
 }
 
-fn handles_context_menu(source: &str) -> bool {
-    source.contains(".on_action(cx.listener(Self::open_cursor_menu))")
-        && source.contains("_: &palette::ContextMenu")
-}
-
-#[test]
-fn checklist_handles_context_menu_action() {
-    assert!(handles_context_menu(include_str!("../todo.rs")));
-    assert!(!handles_context_menu(".on_action(cx.listener(Self::other)) // ContextMenu"));
-}
-
 #[test]
 fn feed_views_cover_planless_and_planned() {
     for planless in [false, true] {
@@ -88,9 +78,9 @@ fn unlisted<'a>(keys: &'a [String], listed: &[&str]) -> Vec<&'a str> {
 
 #[test]
 fn handled_keys_are_checklist_shortcuts() {
-    use super::super::palette::{Area, SHORTCUTS};
-    let source = include_str!("../todo.rs");
-    let handler = source.split_once("    fn on_key(").unwrap().1.split_once("    fn render_row(").unwrap().0;
+    use crate::desktop::model::facade::keys::{Area, SHORTCUTS};
+    let source = super::production_source();
+    let handler = source.split_once("fn on_key(").unwrap().1.split_once("fn open_cursor_menu(").unwrap().0;
     let arms = regex::Regex::new(r#"(?m)^\s*((?:"[a-z0-9-]+"\s*\|\s*)*"[a-z0-9-]+")\s*=>"#).unwrap();
     let literal = regex::Regex::new(r#""([a-z0-9-]+)""#).unwrap();
     let keys: Vec<String> = arms.captures_iter(handler).flat_map(|a| literal.captures_iter(a.get(1).unwrap().as_str()).map(|m| m[1].to_owned()).collect::<Vec<_>>()).collect();
@@ -99,8 +89,6 @@ fn handled_keys_are_checklist_shortcuts() {
     assert_eq!(unlisted(&keys, &listed), Vec::<&str>::new());
     assert_eq!(unlisted(&["not-listed".into()], &listed), vec!["not-listed"]);
 }
-
-// No literal spacing or type sizes are allowed; height, width and border calls are outside the scanner.
 const ALLOWLIST: &[(&str, &str)] = &[];
 fn raw_scale_literals(source: &str) -> Vec<String> {
     let pattern = regex::Regex::new(r"\.(?:p|px|py|pt|pb|pl|pr|gap|gap_x|gap_y|text_size)\(px\(\s*-?(?:\d+(?:\.\d*)?|\.\d+)\s*\)\)").unwrap();
@@ -108,10 +96,7 @@ fn raw_scale_literals(source: &str) -> Vec<String> {
 }
 #[test]
 fn render_spacing_and_type_use_scales() {
-    let source = include_str!("../todo.rs");
-    for (start, end) in [("    fn render_row(", "    /// How far a row"), ("    fn render_header(", "    fn frame("), ("    fn render_list(", "    fn apply_scene("), ("fn placeholder(", "// HANDOFF OPEN:")] {
-        let body = source.split_once(start).unwrap().1.split_once(end).unwrap().0;
-        assert_eq!(raw_scale_literals(body), Vec::<String>::new(), "{start}");
-    }
+    let source = super::production_source();
+    assert_eq!(raw_scale_literals(&source), Vec::<String>::new());
     assert_eq!(raw_scale_literals("div().gap(px(7.0))"), vec![".gap(px(7.0))"]);
 }
