@@ -281,6 +281,7 @@ fn restart_resumes_without_repeating_completed_step() {
     .unwrap();
     let log = temp.path().join("codex.log");
     let mut command = common::fake("fake_codex");
+    command[0] = common::compact_python(&temp.path().join("fixture-python"));
     command.push(format!("--fake-log={}", log.display()));
     slots::save_runtime(
         temp.path(),
@@ -1590,6 +1591,9 @@ fn supervised_selfcheck_and_review_use_confined_app_server() {
 #[cfg(windows)]
 fn protected_review_fixture(fault: &'static str) -> (PoolFixture, PathBuf, PathBuf) {
     let f = PoolFixture::new(1, 1, fault);
+    let (mut runtime, _) = slots::load_runtime(f.temp.path()).unwrap().unwrap();
+    runtime.codex_command[0] = common::compact_python(&f.temp.path().join("fixture-python"));
+    slots::save_runtime(f.temp.path(), &runtime).unwrap();
     let repo = f.writer("u0").path;
     fs::write(repo.join("u0.txt"), "baseline\n".repeat(10_000)).unwrap();
     fs::write(repo.join("undeclared.txt"), "outside the review manifest").unwrap();
@@ -1677,7 +1681,8 @@ else:
 print(json.dumps({'type': 'result', 'result': json.dumps(verdict)}))
 "#).unwrap();
         let command = [
-            common::python(), "-I".into(), fake.display().to_string(),
+            common::compact_python(&temp.path().join("fixture-python")),
+            "-I".into(), fake.display().to_string(),
             outside.display().to_string(), wrong_binding.into(),
         ];
         let output = proc::cmd(&std::env::current_exe().unwrap())
@@ -1832,7 +1837,8 @@ fn assert_review_refuses_replacement(replace_attempt: bool, message: &str) {
         }
         Ok(())
     }));
-    let judge = AppServer::new(common::fake("fake_codex")).with_slots_home(f.temp.path().into());
+    let (runtime, _) = axiom::codex::slots::load_runtime(f.temp.path()).unwrap().unwrap();
+    let judge = AppServer::new(runtime.codex_command).with_slots_home(f.temp.path().into());
     let result = roles::engine_review_with_home(&judge, Some(f.temp.path()), &f.store, "u0", &repo);
     assert!(result.as_ref().is_err_and(|error| error.kind == "stale_review"),
         "{message}: {result:?}");

@@ -254,7 +254,8 @@ print(json.dumps({'type':'result','subtype':'success','is_error':False,
     'structured_output':{'comments':[{'file':'src/lib.rs','line':1,'snippet':snippet,
       'verdict':'MUST KILL','directive':'Remove the unsupported Windows claim','encoding':None}]}}))
 "#).unwrap();
-        command.env("AXIOM_CLAUDE_CMD", json!([common::python(), "-I", reviewer]).to_string());
+        let python = common::compact_python(&f.home.join("fixture-python"));
+        command.env("AXIOM_CLAUDE_CMD", json!([python, "-I", reviewer]).to_string());
     }
     let mut supervisor = f.start_supervisor(1, command);
     let writer = wait_until(Instant::now() + Duration::from_secs(30), || {
