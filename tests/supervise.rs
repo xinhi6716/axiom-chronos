@@ -240,7 +240,7 @@ impl Neighbours for Fake {
 
 #[test]
 fn restart_resumes_without_repeating_completed_step() {
-    let _timing = SLOT_TIMING.read().unwrap_or_else(PoisonError::into_inner);
+    let _timing = SLOT_TIMING.write().unwrap_or_else(PoisonError::into_inner);
     axiom::cli::compose::compose();
     let temp = common::temp();
     let repo = temp.path().join("repo");
@@ -324,7 +324,8 @@ fn restart_resumes_without_repeating_completed_step() {
                 thread::sleep(Duration::from_millis(25));
             };
             supervise::stop(&store).unwrap();
-            worker.join().unwrap().unwrap();
+            let result = worker.join().unwrap();
+            assert!(result.is_ok(), "supervisor returned {result:?}: {observed}");
             assert_eq!(
                 observed["steps"]["one"]["stage"], "done",
                 "supervisor worker did not complete: {observed}"
