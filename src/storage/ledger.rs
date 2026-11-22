@@ -298,7 +298,7 @@ impl Ledger {
         Ok(())
     }
     pub fn register(&self, path: &Path, class: Class, owner: &Owner, meta: Value) -> Res<Entry> {
-        self.register_inner(path, class, owner, meta, false)
+        self.transaction(|| self.register_inner(path, class, owner, meta, false))
     }
     fn register_inner(
         &self,
@@ -313,24 +313,28 @@ impl Ledger {
         }
         let normalized = normalize(path);
         let k = key(&normalized);
-        self.transaction(|| {
-            let t = now();
-            if let Some(mut existing) = self.get_key(&k)? {
-                let system_handoff = take_over && existing.owner.project == super::SYSTEM_PROJECT
-                    && existing.owner.wish.is_none() && owner.project != super::SYSTEM_PROJECT
-                    && owner.wish.as_deref().is_some_and(base::is_wish_id);
-                if existing.class != class || (existing.owner != *owner && !system_handoff) {
-                    return Err(Failure::new("ownership_conflict", format!("ownership conflict: {}", path.display())));
-                }
-                if existing.state == EntryState::Deleted { self.invalidate_ancestors(&normalized)?; self.conn.execute("UPDATE ledger_entries SET size_bytes=NULL, measured_ms=NULL WHERE id=?1", [existing.id]).map_err(err)?; }
-                merge(&mut existing.meta, meta);
-                self.conn.execute("UPDATE ledger_entries SET last_used_ms=?1, state='present', meta=?2, project=?3, wish=?4 WHERE path_key=?5", params![t, existing.meta.to_string(), owner.project, owner.wish, k]).map_err(err)?;
-            } else { self.invalidate_ancestors(&normalized)?; self.conn.execute("INSERT INTO ledger_entries(path,path_key,class,project,wish,created_ms,last_used_ms,state,meta) VALUES(?1,?2,?3,?4,?5,?6,?6,'present',?7)", params![normalized.to_string_lossy(), k, class.as_str(), owner.project, owner.wish, t, meta.to_string()]).map_err(err)?; }
-            self.get_key(&k)?.ok_or_else(|| err("entry disappeared"))
-        })
+        let t = now();
+        if let Some(mut existing) = self.get_key(&k)? {
+            let system_handoff = take_over && existing.owner.project == super::SYSTEM_PROJECT
+                && existing.owner.wish.is_none() && owner.project != super::SYSTEM_PROJECT
+                && owner.wish.as_deref().is_some_and(base::is_wish_id);
+            if existing.class != class || (existing.owner != *owner && !system_handoff) {
+                return Err(Failure::new("ownership_conflict", format!("ownership conflict: {}", path.display())));
+            }
+            if existing.state == EntryState::Deleted {
+                self.invalidate_ancestors(&normalized)?;
+                self.conn.execute("UPDATE ledger_entries SET size_bytes=NULL, measured_ms=NULL WHERE id=?1", [existing.id]).map_err(err)?;
+            }
+            merge(&mut existing.meta, meta);
+            self.conn.execute("UPDATE ledger_entries SET last_used_ms=?1, state='present', meta=?2, project=?3, wish=?4 WHERE path_key=?5", params![t, existing.meta.to_string(), owner.project, owner.wish, k]).map_err(err)?;
+        } else {
+            self.invalidate_ancestors(&normalized)?;
+            self.conn.execute("INSERT INTO ledger_entries(path,path_key,class,project,wish,created_ms,last_used_ms,state,meta) VALUES(?1,?2,?3,?4,?5,?6,?6,'present',?7)", params![normalized.to_string_lossy(), k, class.as_str(), owner.project, owner.wish, t, meta.to_string()]).map_err(err)?;
+        }
+        self.get_key(&k)?.ok_or_else(|| err("entry disappeared"))
     }
     pub fn take_over(&self, path: &Path, class: Class, owner: &Owner, meta: Value) -> Res<Entry> {
-        self.register_inner(path, class, owner, meta, true)
+        self.transaction(|| self.register_inner(path, class, owner, meta, true))
     }
     pub fn touch(&self, path: &Path, now_ms: i64) -> Res<()> {
         self.conn
@@ -531,13 +535,28 @@ impl Ledger {
         super::retention::check_claim(self, Path::new(&path_key))?;
         let conn = Connection::open(&self.db).map_err(err)?;
         conn.busy_timeout(Duration::from_secs(10)).map_err(err)?;
+        let id = Self::insert_lease(&conn, &path_key)?;
+        Ok(Lease { conn, id })
+    }
+
+    pub(crate) fn register_scratch_and_lease(self, path: &Path, owner: &Owner) -> Res<Lease> {
+        let _paths = self.lock_paths()?;
+        let path_key = key(path);
+        super::retention::check_claim(&self, Path::new(&path_key))?;
+        let id = self.transaction(|| {
+            self.register_inner(path, Class::Scratch, owner, serde_json::json!({}), false)?;
+            Self::insert_lease(&self.conn, &path_key)
+        })?;
+        Ok(Lease { conn: self.conn, id })
+    }
+
+    fn insert_lease(conn: &Connection, path_key: &str) -> Res<i64> {
         conn.execute(
             "INSERT INTO ledger_leases(path,pid) VALUES(?1,?2)",
             params![path_key, std::process::id()],
         )
         .map_err(err)?;
-        let id = conn.last_insert_rowid();
-        Ok(Lease { conn, id })
+        Ok(conn.last_insert_rowid())
     }
     /// A keep on a tree covers its descendants and its private out-of-tree cache.
     /// A keep on a nested target also prevents removal of the containing tree.

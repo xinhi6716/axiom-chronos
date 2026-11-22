@@ -54,8 +54,8 @@ pub(super) fn run_scratch(
     build: Build,
 ) -> Res<(ShellRun, Option<usize>)> {
     let (home, owner) = crate::orch::store::storage_context(store)?;
-    crate::storage::ensure_dir(&home, dir, crate::storage::Class::Scratch, &owner)?;
-    let lease = crate::storage::Ledger::open(&home)?.lease(dir)?;
+    std::fs::create_dir_all(dir).map_err(io)?;
+    let lease = crate::storage::Ledger::open(&home)?.register_scratch_and_lease(dir, &owner)?;
     let result = (|| {
         crate::orch::validation::check_build_space()?;
         let (mut env, runtime) = crate::orch::validation::scratch_environment(
