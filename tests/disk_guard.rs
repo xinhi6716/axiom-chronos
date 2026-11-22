@@ -223,11 +223,9 @@ fn assert_polled(flag: &AtomicUsize, count: usize) {
         "disk wait did not reach poll {count}"
     );
 }
-fn locked() -> (std::sync::MutexGuard<'static, ()>, Env) {
-    (
-        ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner()),
-        Env::new(),
-    )
+fn locked() -> (Env, std::sync::MutexGuard<'static, ()>) {
+    let guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    (Env::new(), guard)
 }
 fn error(f: &Fixture, resume: Option<&str>) -> axiom::base::Failure {
     match f.spawn(resume) {
