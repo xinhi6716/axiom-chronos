@@ -55,6 +55,22 @@ pub fn lint_diff(
     lint(&git, &base, &head, layers.map(layer_map).transpose()?.as_ref())
 }
 
+pub(crate) fn lint_candidate(
+    repo: &Path,
+    base: &str,
+    head: &str,
+    layers: Option<&Value>,
+    paths: Option<&BTreeSet<String>>,
+) -> Res<Vec<Violation>> {
+    if paths.is_some_and(|paths| {
+        !paths.iter().any(|path| path.ends_with(".rs") || path == inventory::INVENTORY)
+    }) {
+        layers.map(layer_map).transpose()?;
+        return Ok(Vec::new());
+    }
+    lint_diff(repo, base, head, layers)
+}
+
 fn lint(
     git: &Git<'_>,
     base: &str,

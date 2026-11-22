@@ -4,7 +4,10 @@ use crate::seams::contracts::{
     FixRoute, RowKind, TestRow, UnitId, CODEX_INPUT_LIMIT, INPUT_TOO_LARGE,
 };
 use serde_json::Value;
-use std::path::{Path, PathBuf};
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+};
 
 pub fn routed_store(store: &Path) -> Res<bool> {
     let text = match std::fs::read_to_string(store.join("modules.md")) {
@@ -384,7 +387,7 @@ pub(super) fn portable_steps(command: &str) -> Res<Vec<Vec<String>>> {
     }
     Ok(parsed.steps)
 }
-type CandidateLint = fn(&Path, &str, &str, Option<&Value>) -> Res<Vec<Value>>;
+type CandidateLint = fn(&Path, &str, &str, Option<&Value>, Option<&BTreeSet<String>>) -> Res<Vec<Value>>;
 type CommentReview = fn(&Path, &str, &Path, &str, &str, &mut Vec<Value>) -> Res<()>;
 static CANDIDATE_LINT: std::sync::OnceLock<CandidateLint> = std::sync::OnceLock::new();
 static COMMENT_REVIEW: std::sync::OnceLock<CommentReview> = std::sync::OnceLock::new();
@@ -398,11 +401,11 @@ pub(crate) fn install_comment_review(review: CommentReview) {
 }
 
 pub fn pre_review_lint(store: &Path, unit: &str, repo: &Path) -> Res<Vec<Value>> {
-    pre_review_lint_with(store, unit, repo, |repo, base, head, layers| {
+    pre_review_lint_candidate(store, unit, repo, |repo, base, head, layers, paths| {
         let lint = CANDIDATE_LINT.get().ok_or_else(|| {
             Failure::new("seam_not_installed", "install candidate lint during application composition")
         })?;
-        lint(repo, base, head, layers)
+        lint(repo, base, head, layers, paths)
     })
 }
 
@@ -411,6 +414,17 @@ pub fn pre_review_lint_with(
     unit: &str,
     repo: &Path,
     lint: impl FnOnce(&Path, &str, &str, Option<&Value>) -> Res<Vec<Value>>,
+) -> Res<Vec<Value>> {
+    pre_review_lint_candidate(store, unit, repo, |repo, base, head, layers, _| {
+        lint(repo, base, head, layers)
+    })
+}
+
+fn pre_review_lint_candidate(
+    store: &Path,
+    unit: &str,
+    repo: &Path,
+    lint: impl FnOnce(&Path, &str, &str, Option<&Value>, Option<&BTreeSet<String>>) -> Res<Vec<Value>>,
 ) -> Res<Vec<Value>> {
     crate::base::require_slug("unit id", unit)?;
     let worker = super::lifecycle::active_worker_base(store, unit)?;
@@ -559,6 +573,7 @@ pub fn pre_review_lint_with(
             &base,
             &head,
             record.as_ref().and_then(|r| r.pointer("/structure/layers")),
+            worker.is_some().then_some(&paths),
         )?;
         if candidate_findings.iter().any(|row| row["lane"] == "comment-sicko") {
             let review = COMMENT_REVIEW.get().ok_or_else(|| {
