@@ -1426,7 +1426,8 @@ fn launch(
     words: &[&str],
 ) -> (Value, std::process::Output) {
     let mut c = Command::new(env!("CARGO_BIN_EXE_axiom"));
-    c.env("AXIOM_HOME", home)
+    c.current_dir(home)
+        .env("AXIOM_HOME", home)
         .env_remove("AXIOM_DATA_HOME").env_remove("CLAUDE_PLUGIN_DATA")
         .env_remove(council::ENV)
         .env(
