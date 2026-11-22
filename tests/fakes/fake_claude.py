@@ -180,7 +180,7 @@ if scenario == 'rolling':
         emit({'type': 'system', 'subtype': 'task_notification', 'task_id': module, 'status': 'completed'})
         schedule()
         emit({'type': 'result', 'is_error': False, 'result': 'completion turn', 'total_cost_usd': .2})
-if scenario == 'tick':
+if scenario in ('tick', 'tick_until_eof'):
     emit_lock = threading.Lock()
     def emit_text(text):
         with emit_lock:
@@ -195,6 +195,8 @@ if scenario == 'tick':
     while True:
         message = incoming.get()
         if message is None:
+            if scenario == 'tick_until_eof':
+                sys.exit(0)
             # Keep ticking until killed, even after stdin closes.
             threading.Event().wait()
         text = message.get('message', {}).get('content', [{}])[0].get('text', '')
