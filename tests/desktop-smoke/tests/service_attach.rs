@@ -172,6 +172,9 @@ fn open(cx: &mut TestAppContext, home: PathBuf) -> (AnyWindowHandle, Entity<AppS
 }
 fn open_with_request(cx: &mut TestAppContext, home: Option<PathBuf>, requested: bool) -> (AnyWindowHandle, Entity<AppState>) {
     let mut initial = demo::state();
+    if home.is_some() {
+        initial.ux.seams.background = None;
+    }
     initial.feeds.quit_requested = requested;
     initial.runs.clear();
     initial.current = None;
@@ -510,6 +513,10 @@ fn quit_dialog_stop_and_quit_stops_wish_and_service(cx: &mut TestAppContext) {
     let handle = start_running(cx, &fixture, &state);
     show_quit(cx, window, &state);
     click(cx, window, "stop-and-quit");
+    assert!(
+        cx.update_window(window, |_, _, _| ()).is_err(),
+        "Stop and quit must close the window after the service accepts the request"
+    );
     let server = fixture.server.take().unwrap();
     let (done, finished) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -559,7 +566,9 @@ fn quit_dialog_stays_open_when_service_is_gone(cx: &mut TestAppContext) {
             .any(|t| t.visible() && t.text() == "Quit Chronos?"));
     })
     .unwrap();
-    close(cx, window);
+    cx.update_window(window, |_, window, _| window.remove_window())
+        .unwrap();
+    cx.run_until_parked();
 }
 
 struct LoginRow {
