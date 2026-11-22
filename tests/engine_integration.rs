@@ -1,6 +1,6 @@
 mod common;
 
-use axiom::{base, orch};
+use axiom::{base, orch, service::{client::Client, protocol::StartRequest}};
 use serde_json::{json, Value};
 use std::{
     fs::{self, File},
@@ -381,8 +381,6 @@ fn selected_pstack_skill_reaches_the_real_core_packet() {
     );
 }
 
-use axiom::service::{client::Client, protocol::StartRequest};
-
 struct HostedFixture {
     client: Client,
     process: FixtureChild,
@@ -612,15 +610,18 @@ fn hosted_new_task_turn_uses_the_committed_checkout_and_playbook() {
     let service = hosted_fixture(&f, r#"import json, os, sys
 prompt = sys.stdin.read()
 request = json.loads(next(line[9:] for line in prompt.splitlines() if line.startswith('Request: ')))
-schema = json.loads(sys.argv[sys.argv.index('--json-schema') + 1])
+schema = next((json.loads(line.split(': ', 1)[1]) for line in prompt.splitlines()
+               if line.startswith('Respond with a JSON object matching: ')), {})
 print('AXIOM_FAKE_TRANSCRIPT ' + json.dumps({'prompt': prompt, 'cwd': os.getcwd(), 'request': request}),
       file=sys.stderr, flush=True)
 answer = {'decision':'initial plan', 'reason':'fixture planning', 'action':'plan',
           'content':'### Route17 Inspect the checkout\n\nPlan the work.\n'}
 if request.get('message', '').startswith('new task:'):
     answer = {'decision':'separate wish', 'reason':'fixture new task'}
-    if 'new_task' in schema['properties']['action']['enum']:
+    if 'new_task' in schema.get('properties', {}).get('action', {}).get('enum', []):
         answer['action'] = 'new_task'
+elif request.get('message') == 'phase-before-new-task':
+    answer = {'decision':'acknowledge', 'reason':'fixture prior interjection'}
 print(json.dumps({'type':'result', 'subtype':'success', 'is_error':False,
     'total_cost_usd':0.25, 'usage':{'input_tokens':12,'output_tokens':7},
     'result':json.dumps(answer)}))
@@ -628,19 +629,30 @@ print(json.dumps({'type':'result', 'subtype':'success', 'is_error':False,
     let client = &service.client;
     let (handle, id) = start_hosted(client, &mut f, "Use autopilot-stack for the original wish");
     let original = axiom::goal::load(&f.home, &id).unwrap().unwrap();
+    client.interject(&handle, "phase-before-new-task").unwrap();
+    wait_until(hosted_deadline(), || base::events::read_events(&f.store, 0).unwrap().into_iter()
+        .find(|event| event.kind == "decision_resolved" && event.data["id"] == "steer-ij-1"))
+        .expect("an earlier completed interjection must still go through the normal decision path");
     let message = "new task: figure it out for the replacement checkout";
     client.interject(&handle, message).unwrap();
     let replaced = wait_until(Instant::now() + Duration::from_secs(10), || {
         let next = axiom::goal::load(&f.home, &id).unwrap()?;
         (next.wish_id != original.wish_id).then_some(next)
-    }).expect("a hosted new_task decision must durably replace the active wish");
+    }).unwrap_or_else(|| {
+        let events: Vec<_> = base::events::read_events(&f.store, 0).unwrap().into_iter()
+            .filter(|event| event.kind == "supervisor_decision" && event.data["id"] == "steer-ij-2")
+            .map(|event| event.data).collect();
+        panic!("a hosted new_task decision must durably replace the active wish: {events:?}; {}",
+            fs::read_to_string(f.store.join("supervise.log")).unwrap_or_default());
+    });
     assert_eq!(replaced.wish, message);
     assert_eq!(replaced.other["playbook"], "figure-it-out");
     let parked = axiom::goal::load(&f.home, original.wish_id.as_deref().unwrap()).unwrap().unwrap();
     assert_eq!(parked.status, "waiting");
     let next = orch::store_for_goal(&f.home, &replaced).unwrap();
     let receipts = axiom::engine::interjections::receipts(&f.store).unwrap();
-    let states: Vec<_> = receipts[0].states.iter().map(|(kind, _)| kind.as_str()).collect();
+    let receipt = receipts.iter().find(|receipt| receipt.id == "ij-2").unwrap();
+    let states: Vec<_> = receipt.states.iter().map(|(kind, _)| kind.as_str()).collect();
     assert_eq!(states, ["interjection_sent", "interjection_received", "interjection_classified", "interjection_applied"]);
     let calls = f.home.join("dispatcher.jsonl");
     let checkout = Path::new(replaced.cwd.as_deref().unwrap());
@@ -652,8 +664,19 @@ print(json.dumps({'type':'result', 'subtype':'success', 'is_error':False,
     assert!(first["prompt"].as_str().unwrap().contains("PLAYBOOK: figure-it-out"));
     assert!(first["prompt"].as_str().unwrap().contains(message));
     assert_eq!(orch::supervise::status(&f.store).unwrap()["running"], false);
+    let prior_events = base::events::read_events(&f.store, 0).unwrap();
+    assert!(prior_events.iter().any(|event| event.kind == "decision_resolved" && event.data["id"] == "steer-ij-2"));
+    assert!(prior_events.iter().any(|event| event.kind == "supervisor_decision"
+        && event.data["id"] == "steer-ij-2" && event.data["status"] == "RESULT"
+        && event.data["detail"]["input_tokens"] == 12 && event.data["detail"]["output_tokens"] == 7));
+    wait_until(hosted_deadline(), || {
+        let view = client.snapshot().unwrap().wishes.remove(0);
+        (view.text == message && Path::new(&view.cwd).canonicalize().ok() == checkout.canonicalize().ok()).then_some(())
+    }).expect("the same service handle must report the replacement wish and checkout");
     wait_until(hosted_deadline(), || next.join("astra/plan-final.md").is_file().then_some(()))
         .expect("the first turn must save its plan in the replacement store");
+    let policy: Value = serde_json::from_slice(&fs::read(next.join("merge-policy.json")).unwrap()).unwrap();
+    assert_eq!(policy["land"], false);
     stop_hosted(client, &handle, &next);
 }
 
