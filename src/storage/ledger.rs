@@ -80,13 +80,20 @@ pub struct Ledger {
 }
 pub struct Lease {
     conn: Connection,
-    id: i64,
+    id: Option<i64>,
+}
+impl Lease {
+    pub(crate) fn release(&mut self) -> Res<()> {
+        if let Some(id) = self.id {
+            self.conn.execute("DELETE FROM ledger_leases WHERE id=?1", [id]).map_err(err)?;
+            self.id = None;
+        }
+        Ok(())
+    }
 }
 impl Drop for Lease {
     fn drop(&mut self) {
-        let _ = self
-            .conn
-            .execute("DELETE FROM ledger_leases WHERE id=?1", [self.id]);
+        let _ = self.release();
     }
 }
 fn err(e: impl std::fmt::Display) -> Failure {
@@ -536,7 +543,7 @@ impl Ledger {
         let conn = Connection::open(&self.db).map_err(err)?;
         conn.busy_timeout(Duration::from_secs(10)).map_err(err)?;
         let id = Self::insert_lease(&conn, &path_key)?;
-        Ok(Lease { conn, id })
+        Ok(Lease { conn, id: Some(id) })
     }
 
     pub(crate) fn register_scratch_and_lease(self, path: &Path, owner: &Owner) -> Res<Lease> {
@@ -547,7 +554,7 @@ impl Ledger {
             self.register_inner(path, Class::Scratch, owner, serde_json::json!({}), false)?;
             Self::insert_lease(&self.conn, &path_key)
         })?;
-        Ok(Lease { conn: self.conn, id })
+        Ok(Lease { conn: self.conn, id: Some(id) })
     }
 
     fn insert_lease(conn: &Connection, path_key: &str) -> Res<i64> {
