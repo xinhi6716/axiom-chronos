@@ -220,7 +220,7 @@ impl Workbench {
         cx.spawn(async move |this, cx| {
             preview_ready.await;
             let _ = this.update(cx, |this, cx| {
-                if this.generation == generation {
+                if this.generation == generation && this.map_pending {
                     let dataset = this.map_adapter.dataset_feed(cx);
                     dataset.observe(cx);
                     this.dataset_feed = dataset;
@@ -232,31 +232,6 @@ impl Workbench {
         let ready = self
             .map_adapter
             .after_map(cx.background_executor().is_test());
-        cx.spawn(async move |this, cx| {
-            ready.await;
-            let _ = this.update(cx, |this, cx| {
-                if this.generation == generation {
-                    let feed = this.map_adapter.map_feed(cx);
-                    feed.observe(cx);
-                    this.map_feed = feed;
-                    let sources = this.map_adapter.sources_feed(cx);
-                    let evidence = this.map_adapter.evidence_feed(cx);
-                    sources.observe(cx);
-                    evidence.observe(cx);
-                    this.sources_feed = sources;
-                    this.evidence_feed = evidence;
-                    let dataset = this.map_adapter.dataset_feed(cx);
-                    let exports = this.map_adapter.exports_feed(cx);
-                    dataset.observe(cx);
-                    exports.observe(cx);
-                    this.dataset_feed = dataset;
-                    this.exports_feed = exports;
-                    this.map_pending = false;
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
         self.current = Some(r.clone());
         self.located = None;
         self.blocker = None;
@@ -266,6 +241,7 @@ impl Workbench {
         let deterministic = cx.background_executor().is_test();
         cx.spawn(async move |this, cx| {
             let mut rx = rx;
+            let mut ready = Some(ready);
             loop {
                 let result = if deterministic {
                     std::future::poll_fn(|cx| match rx.try_recv() {
@@ -292,10 +268,26 @@ impl Workbench {
                 };
                 let Ok(event) = result else { break };
                 let terminal = matches!(event, OpenEvent::Ready { .. } | OpenEvent::Failed(..));
+                if terminal {
+                    ready.take().expect("one terminal Research event").await;
+                }
                 let active = this
                     .update(cx, |this, cx| {
                         if this.generation != generation {
                             return false;
+                        }
+                        if terminal {
+                            this.map_feed = this.map_adapter.map_feed(cx);
+                            this.sources_feed = this.map_adapter.sources_feed(cx);
+                            this.evidence_feed = this.map_adapter.evidence_feed(cx);
+                            this.dataset_feed = this.map_adapter.dataset_feed(cx);
+                            this.exports_feed = this.map_adapter.exports_feed(cx);
+                            this.map_feed.observe(cx);
+                            this.sources_feed.observe(cx);
+                            this.evidence_feed.observe(cx);
+                            this.dataset_feed.observe(cx);
+                            this.exports_feed.observe(cx);
+                            this.map_pending = false;
                         }
                         match event {
                             OpenEvent::Located(l, total) => {
