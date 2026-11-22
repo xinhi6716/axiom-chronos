@@ -114,6 +114,18 @@ fn fix_rounds_adjudication_requires_current_standing_premise() {
     let base = axiom::orch::snapshot(repo, &scope);
     fs::write(repo.join("src/a"), "broken\n").unwrap();
     let tree = axiom::orch::snapshot(repo, &scope);
+    let git = |args: &[&str]| {
+        let output = axiom::base::proc::cmd("git").current_dir(repo)
+            .args(["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                "-c", "commit.gpgsign=false", "-c", "core.hooksPath=.git/no-hooks"])
+            .args(args).output().unwrap();
+        assert!(output.status.success(), "{args:?}: {}", String::from_utf8_lossy(&output.stderr));
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let why = "The fixture records the candidate before checking its premise.";
+    git(&["add", "--", "src/a"]);
+    git(&["commit", "-qm", "Record fixture candidate", "-m", why]);
+    let source = git(&["rev-parse", "HEAD"]);
     let row = |kind: &str, commit: &str, exit_code| Evidence {
         kind: kind.into(), commit: commit.into(), exit_code,
         command: if kind == "review" { "claude-review" } else { "echo ok" }.into(),
@@ -122,9 +134,11 @@ fn fix_rounds_adjudication_requires_current_standing_premise() {
     for (kind, commit, exit) in [("run", &base, 0), ("verify", &tree, 0), ("review", &tree, 1)] {
         append_evidence(p, "fix2", &row(kind, commit, exit)).unwrap();
     }
-    fs::write(p.join("reports/fix2.verdict.json"), json!({
-        "unit":"fix2", "tree":tree, "verdict":"fail", "findings":[{"severity":"major"}]
-    }).to_string()).unwrap();
+    for unit in ["u", "fix2"] {
+        fs::write(p.join(format!("reports/{unit}.verdict.json")), json!({
+            "unit":unit, "tree":tree, "verdict":"fail", "findings":[{"severity":"major", "location":"src/a:1"}]
+        }).to_string()).unwrap();
+    }
     brief_gate::pre_review_lint(p, "fix2", repo).unwrap();
     policy::set(p, "adjudicator", "on").unwrap();
     let case = Case::FixRounds { unit: "u".into() };
@@ -132,14 +146,15 @@ fn fix_rounds_adjudication_requires_current_standing_premise() {
     let script = p.join("script.json");
     fs::write(&script, json!([{
         "match":"AXIOM-ENGINE adjudicator",
-        "reply":{"decision":"waive","reason":"fixture","evidence":["E1"]}
+        "reply":{"decision":"waive","reason":"fixture","evidence":["E1"],
+            "why_answer":{"cited":[{"source":source.trim(),"quote":why}],"inferred":[],"unanswered":[]}}
     }]).to_string()).unwrap();
     let server = AppServer::new(common::fake_codex(&[
         &format!("--fake-log={}", log.display()),
         &format!("--fake-script={}", script.display()),
     ])).with_slots_home(p.join("slots"));
     let decide = || adjudicator::adjudicate(&server, p, repo, &case, vec![Item {
-        id: "E1".into(), path: None, text: "fixture".into(),
+        id: "E1".into(), path: Some(p.join("reports/fix2.premise.json")), text: "fixture".into(),
     }], false);
     let ruling = Ruling { id: "adj-1".into(), decision: "waive".into(), reason: "fixture".into(), evidence: vec!["E1".into()], answer: None };
     let apply = || adjudicator::apply(p, &case, &ruling);
@@ -168,7 +183,8 @@ fn fix_rounds_adjudication_requires_current_standing_premise() {
         "real third-fix registration must preserve evidence and persist rebrief: {third:?}");
     assert!(begin_unit(p, "fix2", "terra", repo, false).is_err_and(|e| e.kind == "rebrief"),
         "rebrief must prevent another worker launch under the invalidated brief");
-    let Outcome::Ruled(valid) = decide().unwrap() else { panic!("expected a ruling for a valid receipt") };
+    let outcome = decide().unwrap();
+    let Outcome::Ruled(valid) = outcome else { panic!("expected a ruling for a valid receipt: {outcome:?}") };
     assert_eq!(valid.decision, "waive");
     adjudicator::apply(p, &case, &valid).unwrap();
     adjudicator::apply(p, &case, &valid).unwrap();
