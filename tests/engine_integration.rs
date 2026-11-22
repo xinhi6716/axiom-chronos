@@ -398,20 +398,28 @@ print(json.dumps({'type':'result', 'subtype':'success', 'is_error':False,
     let python = common::compact_python(&f.home.join("fixture-python"));
     let mut command = f.cli();
     common::set_home(&mut command, &f.home);
-    let mut service = FixtureChild(command.args(["serve", "--no-tray"])
+    let process = FixtureChild(command.args(["serve", "--no-tray"])
         .env("AXIOM_CLAUDE_CMD", json!([python, "-I", dispatcher, flag]).to_string())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn().unwrap());
     let deadline = || Instant::now() + Duration::from_secs(30);
     let client = wait_until(deadline(), || Client::connect(&f.home).ok()).unwrap();
-    struct StopService<'a>(&'a Client);
-    impl Drop for StopService<'_> {
+    struct HostedFixture {
+        client: Client,
+        process: FixtureChild,
+    }
+    impl Drop for HostedFixture {
         fn drop(&mut self) {
-            let _ = self.0.quit(true);
+            if self.client.quit(true).is_ok() {
+                let _ = wait_until(Instant::now() + Duration::from_secs(30), || {
+                    self.process.0.try_wait().ok().flatten()
+                });
+            }
         }
     }
-    let _stop = StopService(&client);
+    let mut service = HostedFixture { client, process };
+    let client = &service.client;
     let wish = "Use autopilot-stack for the hosted fixture";
     let handle = client.start(StartRequest {
         wish: wish.into(),
@@ -422,7 +430,7 @@ print(json.dumps({'type':'result', 'subtype':'success', 'is_error':False,
         let view = client.snapshot().unwrap().wishes.remove(0);
         (view.state == "running").then_some(view.session).flatten()
     });
-    let id = running().expect("the service-hosted wish must start under its supervisor");
+    let id = running().unwrap_or_else(|| panic!("the service-hosted wish must start under its supervisor: {:?}", client.snapshot()));
     let goal = axiom::goal::load(&f.home, &id).unwrap().unwrap();
     f.store = orch::store_for_goal(&f.home, &goal).unwrap();
     assert_eq!(orch::supervise::status(&f.store).unwrap()["running"], true);
@@ -436,7 +444,7 @@ print(json.dumps({'type':'result', 'subtype':'success', 'is_error':False,
         }).expect("the real supervisor must deliver the pending decision packet");
         let prompt = call["prompt"].as_str().unwrap();
         assert!(prompt.contains(wish));
-        assert_eq!(prompt.contains("fixture-mapped-unit"), count == 2);
+        assert_eq!(prompt.contains("- fixture-child [waiting fixture-parent]"), count == 2);
         wait_until(deadline(), || {
             let events = base::events::read_events(&f.store, 0).unwrap();
             (events.iter().filter(|event| event.kind == "decision_resolved").count() == count)
@@ -445,20 +453,22 @@ print(json.dumps({'type':'result', 'subtype':'success', 'is_error':False,
         let log = fs::read_to_string(f.store.join("decisions.tsv")).unwrap();
         assert_eq!(log.lines().filter(|line| line.contains("fixture dispatch")).count(), count);
     };
-    check_decision("unmapped decision marker", 1);
+    check_decision("phase-unmapped-only", 1);
     client.stop(&handle).unwrap();
     wait_until(deadline(), || {
         (client.snapshot().unwrap().wishes[0].state == "ended"
             && orch::supervise::status(&f.store).unwrap()["running"] == false).then_some(())
     }).expect("stopping the hosted wish must stop the real supervisor");
 
-    f.map(&block("m", "src/", "none", "echo accepted"));
-    f.unit("fixture-mapped-unit", "m", "verified", &brief("src/", ""));
+    f.map(&format!("{}{}",
+        block("fixture-parent", "src/", "none", "echo accepted"),
+        block("fixture-child", "tests/", "fixture-parent", "echo accepted"),
+    ));
     assert_eq!(client.resume(&handle, None).unwrap(), handle);
     assert_eq!(running().as_deref(), Some(id.as_str()));
-    check_decision("mapped decision marker", 2);
+    check_decision("phase-with-saved-map", 2);
     client.quit(true).unwrap();
-    assert!(wait_until(deadline(), || service.0.try_wait().unwrap()).unwrap().success());
+    assert!(wait_until(deadline(), || service.process.0.try_wait().unwrap()).unwrap().success());
     assert_eq!(orch::supervise::status(&f.store).unwrap()["running"], false);
 }
 

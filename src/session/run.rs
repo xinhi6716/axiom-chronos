@@ -23,6 +23,7 @@ mod output;
 pub(crate) use output::install_owner_lint;
 mod spawn;
 mod supervised;
+pub(crate) use supervised::HostedSupervisor;
 use spawn::spawn_internal;
 pub use spawn::{spawn, spawn_with};
 #[cfg(test)]
@@ -406,7 +407,7 @@ fn run_observed_locked(
             return Ok(75);
         }
         if skill == "wish" {
-            if let Some(id) = supervised::start(config, text, project, resume, launch)? {
+            if let Some((id, _)) = supervised::start(config, text, project, resume, launch)? {
                 observe(&json!({"type":"system","subtype":"init","session_id":id}));
                 writeln!(out, "wish {id} is running under the supervisor").map_err(failure)?;
                 return Ok(0);
@@ -431,6 +432,22 @@ fn run_observed_locked(
     };
     forward_input_keeping(Arc::clone(&spawned.writer), input, hand_back);
     drive(spawned, config, out, &INTERRUPTED, observe)
+}
+
+pub(crate) fn start_supervised_hosted(
+    config: &Config,
+    text: &str,
+    project: &Path,
+    resume: Option<&str>,
+    launch: &Launch,
+) -> Res<Option<HostedSupervisor>> {
+    let (_, check) = start_check(config, project, launch)?;
+    if let Some(check) = check {
+        record_start_pause(config, resume, &check)?;
+        return Err(Failure::new(preflight::REASON, check.owner_line()));
+    }
+    Ok(supervised::start(config, text, project, resume, launch)?
+        .map(|(id, store)| HostedSupervisor::new(config.home.clone(), id, store)))
 }
 
 fn start_check(

@@ -12,6 +12,7 @@ use std::{
         mpsc, Arc,
     },
     thread::JoinHandle,
+    time::Duration,
 };
 
 #[derive(Debug, Clone, Default)]
@@ -143,7 +144,7 @@ impl Translator {
 
 /// One running wish. Dropping it stops the wish and waits for the process tree to die.
 pub struct Wish {
-    writer: Writer,
+    input: Input,
     stop: Arc<AtomicBool>,
     /// Set before `Exited` or `Failed` is sent, so a caller that has seen either never hears
     /// "waiting" while the worker thread is still unwinding.
@@ -151,6 +152,12 @@ pub struct Wish {
     events: mpsc::Receiver<Event>,
     worker: Option<JoinHandle<Res<i32>>>,
 }
+
+enum Input {
+    Claude(Writer),
+    Supervised(Arc<session::HostedSupervisor>),
+}
+
 impl Wish {
     pub fn start(config: Config, project: &Path, wish: &str, options: &Options) -> Res<Self> {
         if wish.trim().is_empty() && !options.creative {
@@ -170,6 +177,9 @@ impl Wish {
             need_bytes: options.need_bytes,
             ..session::Launch::default()
         };
+        if let Some(supervisor) = session::start_supervised_hosted(&config, &text, project, None, &launch)? {
+            return Ok(Self::supervised(supervisor));
+        }
         let spawned = session::spawn_with(
             &config,
             "wish",
@@ -189,25 +199,57 @@ impl Wish {
         max_turns: Option<u32>,
     ) -> Res<Self> {
         let (prompt, cwd) = session::resume_target(&config, session, message)?;
+        if let Some(supervisor) = session::start_supervised_hosted(
+            &config, &prompt, &cwd, Some(session), &session::Launch::default(),
+        )? {
+            return Ok(Self::supervised(supervisor));
+        }
         let spawned = session::spawn(&config, "wish", &prompt, &cwd, max_turns, Some(session))?;
         Ok(Self::drive(config, spawned))
     }
     fn drive(config: Config, spawned: session::Spawned) -> Self {
-        let writer = Arc::clone(&spawned.writer);
+        let input = Input::Claude(Arc::clone(&spawned.writer));
+        Self::manage(input, move |stop, tx| {
+            let mut translator = Translator::default();
+            session::drive(spawned, &config, &mut std::io::sink(), stop,
+                &mut |event| translator.event(event, tx))
+        })
+    }
+
+    fn supervised(supervisor: session::HostedSupervisor) -> Self {
+        let supervisor = Arc::new(supervisor);
+        let input = Input::Supervised(Arc::clone(&supervisor));
+        Self::manage(input, move |stop, tx| {
+            let _ = tx.send(Event::Started { session: supervisor.id.clone() });
+            let mut stopping = false;
+            loop {
+                if !stopping && stop.load(Ordering::SeqCst) {
+                    supervisor.stop()?;
+                    stopping = true;
+                }
+                if !supervisor.running()? {
+                    if stopping {
+                        supervisor.interrupt()?;
+                        return Ok(130);
+                    }
+                    return Err(Failure::new("supervisor_exited", "the wish supervisor exited"));
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        })
+    }
+
+    fn manage(
+        input: Input,
+        drive: impl FnOnce(&AtomicBool, &mpsc::Sender<Event>) -> Res<i32> + Send + 'static,
+    ) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let (tx, events) = mpsc::channel();
         let flag = Arc::clone(&stop);
         let ended = Arc::new(AtomicBool::new(false));
         let ended_flag = Arc::clone(&ended);
         let worker = std::thread::spawn(move || {
-            let mut translator = Translator::default();
-            let result = session::drive(
-                spawned,
-                &config,
-                &mut std::io::sink(),
-                &flag,
-                &mut |event| translator.event(event, &tx),
-            );
+            let result = drive(&flag, &tx);
             ended_flag.store(true, Ordering::SeqCst);
             let _ = tx.send(match &result {
                 Ok(code) => Event::Exited { code: *code },
@@ -216,7 +258,7 @@ impl Wish {
             result
         });
         Self {
-            writer,
+            input,
             stop,
             ended,
             events,
@@ -232,7 +274,16 @@ impl Wish {
         if line.trim().is_empty() {
             return Err(Failure::new("invalid_argument", "nothing to send"));
         }
-        let mut guard = self.writer.lock().unwrap_or_else(|e| e.into_inner());
+        let writer = match &self.input {
+            Input::Claude(writer) => writer,
+            Input::Supervised(supervisor) => {
+                if self.stop.load(Ordering::SeqCst) || !self.is_running() {
+                    return Err(Failure::new("finished", "the wish has finished"));
+                }
+                return supervisor.steer(line);
+            }
+        };
+        let mut guard = writer.lock().unwrap_or_else(|e| e.into_inner());
         let Some(stdin) = guard.as_mut() else {
             return Err(if !self.ended.load(Ordering::SeqCst) && self.is_running() {
                 Failure::new("waiting", "claude is waiting for its usage limit to reset")

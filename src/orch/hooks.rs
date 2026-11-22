@@ -174,6 +174,11 @@ pub trait SupervisorCtl: Send + Sync {
     fn stop(&self, store: &Path) -> Res<()>;
 }
 pub struct RealSupervisor;
+impl RealSupervisor {
+    pub(crate) fn start_configured(&self, store: &Path, repo: &Path, bin: &Path) -> Res<u32> {
+        supervise::start_with_bin(store, repo, bin)
+    }
+}
 impl SupervisorCtl for RealSupervisor {
     fn start(&self, store: &Path, repo: &Path) -> Res<u32> {
         supervise::start(store, repo)
