@@ -391,18 +391,20 @@ fn hosted_wish_dispatches_with_and_without_a_saved_map() {
 prompt = sys.stdin.read()
 print('AXIOM_FAKE_TRANSCRIPT ' + json.dumps({'prompt': prompt}), file=sys.stderr, flush=True)
 answer = {'decision':'continue', 'reason':'fixture dispatch'}
+request = next(line for line in prompt.splitlines() if line.startswith('Request: '))
 def module(name, path, depends):
-    return (f'## {name}\nPURPOSE fixture\nPATHS {path}\nDEPENDS {depends}\n'
-            'CONTRACT fixture\nACCEPT check `echo accepted`\nSERVES P1\n\n')
-if 'phase-write-plan' in prompt:
+    reason = '' if depends == 'none' else f'DEPENDS_REASON {depends} supplies the fixture API\n'
+    return (f'## {name}\nPURPOSE fixture\nPATHS {path}\nDEPENDS {depends}\n{reason}'
+            f'CONTRACT USAGE fixture()\nDOC {path}\nACCEPT {path} `echo accepted`\nSERVES P1\n\n')
+if 'phase-write-plan' in request:
     answer = {'decision':'ruled plan', 'reason':'fixture planning', 'action':'plan',
               'content':'### P1 Fixture change\n\nChange the fixture.\n'}
-elif 'phase-write-map' in prompt:
+elif 'phase-write-map' in request:
     answer = {'decision':'single-file map', 'reason':'fixture mapping', 'action':'map',
               'content':module('fixture-single', 'src/lib.rs', 'none')}
-elif 'phase-reject-map' in prompt:
+elif 'phase-reject-map' in request:
     answer = {'decision':'multi-module map', 'reason':'fixture mapping', 'action':'map',
-              'content':module('fixture-parent', 'src/lib.rs', 'none') +
+              'content':'ALTERNATIVES one shared module\n' + module('fixture-parent', 'src/lib.rs', 'none') +
                         module('fixture-child', 'Cargo.toml', 'fixture-parent')}
 print(json.dumps({'type':'result', 'subtype':'success', 'is_error':False,
     'result':json.dumps(answer)}))
@@ -450,7 +452,7 @@ print(json.dumps({'type':'result', 'subtype':'success', 'is_error':False,
     assert_eq!(orch::supervise::status(&f.store).unwrap()["running"], true);
     assert!(!f.store.join("modules.md").exists());
 
-    let check_decision = |marker: &str, count: usize| {
+    let check_decision = |marker: &str, count: usize, resolved: usize, module: Option<&str>| {
         client.interject(&handle, marker).unwrap();
         let call = wait_until(deadline(), || {
             rows(&calls).into_iter().find(|row| row["prompt"].as_str()
@@ -458,17 +460,20 @@ print(json.dumps({'type':'result', 'subtype':'success', 'is_error':False,
         }).expect("the real supervisor must deliver the pending decision packet");
         let prompt = call["prompt"].as_str().unwrap();
         assert!(prompt.contains(wish));
-        assert_eq!(prompt.contains("- fixture-child [waiting fixture-parent]"), count == 2);
+        if let Some(module) = module {
+            assert!(prompt.contains(module), "the dispatcher must see the persisted map: {module}");
+        } else {
+            assert!(!prompt.contains("- fixture-child [waiting fixture-parent]"));
+        }
         wait_until(deadline(), || {
             let events = base::events::read_events(&f.store, 0).unwrap();
-            (events.iter().filter(|event| event.kind == "decision_resolved").count()
-                == if count == 1 { 1 } else { 4 })
+            (events.iter().filter(|event| event.kind == "decision_resolved").count() == resolved)
                 .then_some(())
         }).expect("the supervisor must apply each core decision exactly once");
         let log = fs::read_to_string(f.store.join("decisions.tsv")).unwrap();
         assert_eq!(log.lines().filter(|line| line.contains("fixture dispatch")).count(), count);
     };
-    check_decision("phase-unmapped-only", 1);
+    check_decision("phase-unmapped-only", 1, 1, None);
 
     let apply = |marker: &str, decision: &str| {
         client.interject(&handle, marker).unwrap();
@@ -490,14 +495,16 @@ print(json.dumps({'type':'result', 'subtype':'success', 'is_error':False,
         "the hosted typed plan must persist through orch decide");
     let refused = apply("phase-reject-map", "multi-module map");
     assert_eq!(refused["status"], "NOT_APPLIED");
-    assert_eq!(refused["reason"], "arena_required");
+    assert_eq!(refused["reason"], "arena_required", "{refused}");
     assert!(!f.store.join("modules.md").exists(), "refused map must stay unavailable to dispatch");
-    assert_eq!(apply("phase-write-map", "single-file map")["status"], "DONE");
+    let accepted = apply("phase-write-map", "single-file map");
+    assert_eq!(accepted["status"], "DONE", "{accepted}");
     let mapped = fs::read_to_string(f.store.join("modules.md")).unwrap();
     assert_eq!(orch::parse_map(&mapped).unwrap().modules[0].id, "fixture-single");
     let decisions = fs::read_to_string(f.store.join("decisions.tsv")).unwrap();
     assert_eq!(decisions.lines().filter(|line| line.contains("\tplan\truled plan\t")).count(), 1);
     assert_eq!(decisions.lines().filter(|line| line.contains("\tmap\tsingle-file map\t")).count(), 1);
+    check_decision("phase-with-typed-map", 2, 4, Some("- fixture-single ["));
 
     client.stop(&handle).unwrap();
     wait_until(deadline(), || {
@@ -511,7 +518,7 @@ print(json.dumps({'type':'result', 'subtype':'success', 'is_error':False,
     ));
     assert_eq!(client.resume(&handle, None).unwrap(), handle);
     assert_eq!(running().as_deref(), Some(id.as_str()));
-    check_decision("phase-with-saved-map", 2);
+    check_decision("phase-with-saved-map", 3, 5, Some("- fixture-child [waiting fixture-parent]"));
     client.quit(true).unwrap();
     assert!(wait_until(deadline(), || service.process.0.try_wait().unwrap()).unwrap().success());
     assert_eq!(orch::supervise::status(&f.store).unwrap()["running"], false);

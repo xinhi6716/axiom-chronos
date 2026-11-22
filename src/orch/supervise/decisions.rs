@@ -305,7 +305,11 @@ pub(super) fn dispatch(
             "Role: {}\nDecision: {}\nRequest: {}\n\n{}",
             t.role, t.id, t.detail, packet
         ),
-        schema: json!({"type":"object","properties":{"decision":{"type":"string"},"reason":{"type":"string"}},"required":["decision","reason"],"additionalProperties":false}),
+        schema: json!({"type":"object","properties":{
+            "decision":{"type":"string"}, "reason":{"type":"string"},
+            "action":{"type":"string","enum":["plan","map"],"description":"Set for a ruled plan or module map write"},
+            "content":{"type":"string","description":"Complete ruled plan Markdown for plan or modules.md Markdown for map"}
+        },"required":["decision","reason"],"additionalProperties":false}),
         timeout: Duration::from_secs(1800),
     };
     let call = match seams::claude_call() {
@@ -366,7 +370,10 @@ pub(super) fn dispatch(
         Ok(r) => r,
         Err(e) => return record("INTERRUPTED", &e.kind, json!(e.message)),
     };
-    let row = json!({"id":t.id,"role":t.role,"unit":t.unit,"answer":answer});
+    let mut row = json!({"id":t.id,"role":t.role,"unit":t.unit,"answer":answer});
+    if row["answer"].get("action").is_some() {
+        row["repo"] = json!(repo);
+    }
     record(
         "RESULT",
         "model_returned",
