@@ -54,9 +54,7 @@ pub(crate) fn note_writes(state: &Entity<AppState>, cx: &mut App) -> (Vec<(Share
     let book = cx.default_global::<motion::Writes>();
     let (moment, _) = book.moment(now);
     let Some((session, working)) = working else { return (vec![], moment) };
-    if book.observe(&session, working, moment) > 0 {
-        crate::desktop::data::motion_started("write");
-    }
+    book.observe(&session, working, moment);
     (book.showing(&session, moment), moment)
 }
 

@@ -138,6 +138,9 @@ impl RunView {
 
 impl Render for RunView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if cx.default_global::<motion::Writes>().take_began() > 0 {
+            crate::desktop::data::motion_started("write");
+        }
         self.sync_status(window, cx);
         let t = cx.tokens();
         let entity = self.state.clone();

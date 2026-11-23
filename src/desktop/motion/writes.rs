@@ -16,6 +16,7 @@ pub struct Writes {
     working: HashMap<SharedString, HashMap<SharedString, bool>>,
     started: HashMap<(SharedString, SharedString), Instant>,
     moment: Option<Instant>,
+    began: usize,
 }
 
 impl Global for Writes {}
@@ -51,7 +52,13 @@ impl Writes {
             }
         }
         self.started.retain(|_, at| now.saturating_duration_since(*at) < span());
+        self.began = self.began.saturating_add(began);
         began
+    }
+
+    /// How many writes began since the last call.
+    pub fn take_began(&mut self) -> usize {
+        std::mem::take(&mut self.began)
     }
 
     /// When the write of `unit` began, while it still shows.
@@ -115,6 +122,7 @@ mod tests {
         assert!(w.showing(&s, t0).is_empty(), "the baseline");
         assert_eq!(w.observe(&s, units(&[("a", true), ("b", true)]), t0), 1, "b began");
         assert_eq!(w.observe(&s, units(&[("a", true), ("b", true)]), t0 + Duration::from_millis(5)), 0);
+        assert_eq!((w.take_began(), w.take_began()), (1, 0), "each write is reported once");
         assert_eq!(w.showing(&s, t0), vec![("b".into(), t0)], "one write, from the moment it began");
         assert_eq!(w.of(&s, &"b".into(), t0 + span()), None, "gone once it has shown");
     }
