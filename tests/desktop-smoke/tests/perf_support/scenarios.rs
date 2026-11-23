@@ -498,6 +498,7 @@ pub fn motion() -> Vec<Value> {
         let values: Vec<f64> = raw.iter().map(|v| v["cost_us"].as_f64().unwrap() / 1000.0).collect();
         let rel = results::write_raw(home.path(), "final", &format!("{scenario}.jsonl"), &raw);
         let m = results::measurement("frame", "run", scenario, &rel, &values, None, &matrix.budgets);
+        println!("{scenario}: {m}; costs in order (ms): {:?}", values.iter().map(|v| (v * 10.0).round() / 10.0).collect::<Vec<_>>());
         if m["result"] != "pass" {
             let mut slow: Vec<(f64, f64)> = raw.iter().map(|v| ((v["start_us"].as_u64().unwrap() as f64 - from as f64) / 1000.0, v["cost_us"].as_f64().unwrap() / 1000.0)).collect();
             slow.sort_by(|a, b| b.1.total_cmp(&a.1));
@@ -505,6 +506,14 @@ pub fn motion() -> Vec<Value> {
             failures.push(format!("{scenario}: over the frame budget: {m}; slowest (ms after start, cost ms): {slow:?}"));
         }
         out.push(m);
+    }
+    if let Some(end) = played(&log, "write", after_launch).last().and_then(|f| f["start_us"].as_u64()) {
+        let after = frames_between(&log, end + 200_000, Duration::from_millis(1000));
+        if !after.is_empty() {
+            let costs: Vec<f64> = after.iter().map(|v| v["cost_us"].as_f64().unwrap() / 1000.0).collect();
+            let rel = results::write_raw(home.path(), "final", "after.jsonl", &after);
+            println!("after (the same Run view once the write has shown; not gated): {}", results::measurement("frame", "run", "after", &rel, &costs, None, &matrix.budgets));
+        }
     }
     drop(app);
     assert!(failures.is_empty(), "{}", failures.join("\n"));
