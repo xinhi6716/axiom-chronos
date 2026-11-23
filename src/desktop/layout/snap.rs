@@ -1,0 +1,76 @@
+//! Regions that end on a whole item, so no row, card or line is cut by the region's bottom edge.
+//!
+//! Each frame records where the items and the region were painted; the next render clips the
+//! region to the last whole item of that record. The record does not depend on the clip, so the
+//! height settles after one frame, and a frame is asked for only when the record moves.
+use super::grid::whole_items_height;
+use gpui_kit::{App, Bounds, Pixels, Window};
+use std::{cell::{Cell, RefCell}, rc::Rc};
+
+#[derive(Default)]
+struct Record {
+    items: RefCell<Vec<(f32, f32)>>,
+    previous: RefCell<Vec<(f32, f32)>>,
+    region: Cell<(f32, f32)>,
+}
+
+/// Shared between a view and the prepaint callbacks of its region and items.
+#[derive(Clone, Default)]
+pub struct Snap(Rc<Record>);
+
+impl Snap {
+    /// Starts a frame and returns the height the region shows: the last whole item of the
+    /// previous frame, or `None` before anything has been measured.
+    pub fn begin(&self) -> Option<f32> {
+        let items = std::mem::take(&mut *self.0.items.borrow_mut());
+        *self.0.previous.borrow_mut() = items;
+        let (top, available) = self.0.region.get();
+        (available > 0.0).then(|| {
+            let relative: Vec<(f32, f32)> = self.0.previous.borrow().iter().map(|(a, b)| (a - top, b - top)).collect();
+            whole_items_height(&relative, available)
+        })
+    }
+
+    /// The height the region could show at the last frame, or 0 before it was measured.
+    pub fn available(&self) -> f32 {
+        self.0.region.get().1
+    }
+
+    /// Records the top of the region and the height it may show, in window coordinates.
+    pub fn region(&self, top: f32, available: f32, window: &mut Window) {
+        if self.0.region.replace((top, available)) != (top, available) {
+            window.request_animation_frame();
+        }
+    }
+
+    /// Records one item's painted bounds.
+    pub fn item(&self, bounds: Bounds<Pixels>, window: &mut Window) {
+        let edge = (f32::from(bounds.origin.y), f32::from(bounds.origin.y + bounds.size.height));
+        let mut items = self.0.items.borrow_mut();
+        if self.0.previous.borrow().get(items.len()) != Some(&edge) {
+            window.request_animation_frame();
+        }
+        items.push(edge);
+    }
+
+    /// A prepaint callback that records an item.
+    pub fn marker(&self) -> impl FnOnce(Bounds<Pixels>, &mut Window, &mut App) + 'static {
+        let snap = self.clone();
+        move |bounds, window, _| snap.item(bounds, window)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Snap;
+
+    #[test]
+    fn the_region_shows_whole_items_of_the_last_frame() {
+        let snap = Snap::default();
+        assert_eq!(snap.begin(), None, "nothing measured yet");
+        snap.0.region.set((100.0, 100.0));
+        snap.0.items.borrow_mut().extend([(100.0, 140.0), (140.0, 180.0), (180.0, 220.0)]);
+        assert_eq!(snap.begin(), Some(80.0), "the third item would be cut");
+        assert_eq!(snap.begin(), Some(100.0), "a frame with no items keeps the full height");
+    }
+}

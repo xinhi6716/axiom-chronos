@@ -737,6 +737,8 @@ pub struct Todo {
     viewport: Rc<Cell<(f32, f32)>>,
     list_bounds: Rc<Cell<Bounds<Pixels>>>,
     row_bounds: Rc<RefCell<HashMap<RowKey, Bounds<Pixels>>>>,
+    /// Ends the list on a whole row, so the bottom edge never cuts one.
+    snap: crate::desktop::layout::snap::Snap,
     measured: (f32, f32),
     measured_density: Option<theme::Density>,
     /// The scroll position when the last frame was prepainted, to notice the user scrolling.

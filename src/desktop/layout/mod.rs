@@ -34,6 +34,7 @@ impl Breakpoint {
 #[cfg(test)]
 mod accept;
 pub mod grid;
+pub mod snap;
 pub mod persist;
 pub mod split;
 pub mod window;

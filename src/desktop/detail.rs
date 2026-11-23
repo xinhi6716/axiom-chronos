@@ -349,6 +349,8 @@ fn quiet_panel(icon: IconName, text: impl Into<SharedString>, detail: Option<Sha
 pub struct Detail {
     state: Entity<AppState>,
     event_viewport: event_viewport::EventViewport,
+    /// Ends the overview on a whole section or event, so its bottom edge never cuts one.
+    overview_snap: crate::desktop::layout::snap::Snap,
     event_log_changed: bool,
     expanded_events: std::collections::HashSet<String>,
     approval_cards: Vec<super::ux::seams::ApprovalCard>,
@@ -394,6 +396,7 @@ impl Detail {
         let mut this = Self {
             state,
             event_viewport: event_viewport::EventViewport::new(),
+            overview_snap: Default::default(),
             event_log_changed: true,
             expanded_events: std::collections::HashSet::new(),
             approval_cards: Vec::new(),

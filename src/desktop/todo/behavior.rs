@@ -29,6 +29,7 @@ impl Todo {
             viewport: Rc::new(Cell::new((0.0, 0.0))),
             list_bounds: Rc::new(Cell::new(Bounds::default())),
             row_bounds: Rc::default(),
+            snap: Default::default(),
             measured: (0.0, 0.0),
             measured_density: None,
             painted_scroll: Rc::new(Cell::new(0.0)),
