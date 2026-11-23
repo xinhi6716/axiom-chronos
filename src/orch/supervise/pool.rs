@@ -1,3 +1,6 @@
+#[path = "accept.rs"]
+mod accept;
+
 use super::{
     cycle, io, now_ms, process,
     state::{self, Lease, Stage},
@@ -137,6 +140,18 @@ pub(super) fn run(store: &Path, repo: &Path, n: &dyn Neighbours, lint: UnitLint)
                     decisions.observe(&event);
                 }
                 for (unit, entry) in &mut journal.entries {
+                    if entry.stage == Stage::RecoverClaim
+                        && entry.lease.owner == owner && !tasks.0.contains_key(unit)
+                    {
+                        match n.settle(store, &entry.lease.attempt_id, AttemptEnd::Crashed, &entry.usage) {
+                            Err(error) if error.kind == "attempt_not_open" && !entry.receipt_open => (),
+                            result => result?,
+                        }
+                        lifecycle::clear_unsubmitted_claim(store, unit, &entry.lease.attempt_id)?;
+                        n.release_writer(store, repo, unit)?;
+                        state::transition(store, unit, &entry.lease, Stage::RecoverClaim, Stage::Released, None)?;
+                        entry.stage = Stage::Released;
+                    }
                     if !entry.needs_adjudication() || tasks.0.contains_key(unit) {
                         continue;
                     }
@@ -180,7 +195,7 @@ pub(super) fn run(store: &Path, repo: &Path, n: &dyn Neighbours, lint: UnitLint)
                     }
                 }
                 for (unit, entry) in &journal.entries {
-                    if entry.stage != Stage::ReadyAccept
+                    if !matches!(entry.stage, Stage::ReadyAccept | Stage::RecoverAccept)
                         || entry.lease.owner != owner
                         || tasks.0.contains_key(unit)
                     {
@@ -189,8 +204,7 @@ pub(super) fn run(store: &Path, repo: &Path, n: &dyn Neighbours, lint: UnitLint)
                     let writer = entry.writer.clone().ok_or_else(|| {
                         Failure::new("supervisor_state", "verified unit is missing its writer")
                     })?;
-                    let lease = entry.lease.clone();
-                    let (opened, usage) = (entry.receipt_open, entry.usage.clone());
+                    let entry = entry.clone();
                     let unit = unit.clone();
                     let tx = tx.clone();
                     tasks.0.insert(
@@ -201,8 +215,12 @@ pub(super) fn run(store: &Path, repo: &Path, n: &dyn Neighbours, lint: UnitLint)
                         }),
                     );
                     scope.spawn(move || {
-                        let result =
-                            accept_verified(store, repo, n, &unit, &lease, &writer, opened, &usage);
+                        let result = if entry.stage == Stage::RecoverAccept {
+                            accept::recover(store, repo, n, &unit, &writer, &entry)
+                        } else {
+                            accept::accept_verified(store, repo, n, &unit, &entry.lease,
+                                &writer, entry.receipt_open, &entry.usage)
+                        };
                         let _ = tx.send(Wake::Finished(unit, result));
                     });
                 }
@@ -386,6 +404,7 @@ fn unit_cycle(
                 resources,
                 w,
                 begin,
+                lease,
                 &input,
                 stop,
                 &mut |model, effort, reason| {
@@ -422,7 +441,7 @@ fn unit_cycle(
     })();
     free();
     if result.is_ok() {
-        return accept_verified(
+        return accept::accept_verified(
             store,
             repo,
             n,
@@ -444,77 +463,6 @@ fn unit_cycle(
         &usage,
         writer.is_some(),
         result.map(|_| ()),
-    )
-}
-
-fn accept_verified(
-    store: &Path,
-    repo: &Path,
-    n: &dyn Neighbours,
-    unit: &str,
-    lease: &Lease,
-    writer: &Writer,
-    opened: bool,
-    usage: &Usage,
-) -> Res<()> {
-    state::transition(store, unit, lease, Stage::ReadyAccept, Stage::Accept, None)?;
-    cycle::progress("ACCEPT start");
-    let result = n.accept(store, &writer.path, unit).and_then(|outcome| {
-        if let Some(reason) = outcome["Skipped"]["reason"].as_str() {
-            return match reason {
-                "already_accepted" | "already_passed" | "not_module" | "units_pending"
-                | "units_running" | "claimed" => Ok(()),
-                _ => Err(Failure::new("accept_blocked", outcome.to_string())),
-            };
-        }
-        let ran = outcome.get("Ran").unwrap_or(&outcome);
-        match ran["exit_code"].as_i64() {
-            Some(0) => {
-                let units: Vec<(String, String)> = match ran.get("states") {
-                    Some(value) => serde_json::from_value(value.clone())
-                        .map_err(|e| Failure::new("invalid_accept", e.to_string()))?,
-                    None => Vec::new(),
-                };
-                state::checkpoint(store, unit, lease, Stage::Accept, |_| ())?;
-                for (review_unit, status) in units {
-                    if status != "built" {
-                        continue;
-                    }
-                    base::require_slug("review unit", &review_unit)?;
-                    let id = format!("review/{}/{review_unit}", lease.attempt_id);
-                    let review_attempt = orch::current_attempt(store, &review_unit)?;
-                    orch::events::append_event(
-                        store,
-                        "review_pending",
-                        Some(&writer.module),
-                        Some(&review_unit),
-                        json!({"id":id,"role":"reviewer","attempt":lease.attempt_id,"review_attempt":review_attempt}),
-                    )?;
-                }
-                Ok(())
-            }
-            Some(code) => Err(Failure::new(
-                "accept_failed",
-                format!("ACCEPT for {unit} exited {code}"),
-            )),
-            None => Err(Failure::new(
-                "invalid_accept",
-                format!("ACCEPT for {unit} has no exit or skip reason"),
-            )),
-        }
-    });
-    cycle::progress("ACCEPT end");
-    settle(
-        store,
-        repo,
-        n,
-        unit,
-        lease,
-        Stage::Accept,
-        opened,
-        usage,
-        true,
-        result,
     )
 }
 
@@ -603,6 +551,7 @@ fn worker(
     resources: &Resources,
     writer: &Writer,
     begin: Option<Begin>,
+    lease: &Lease,
     input: &str,
     stop: &AtomicBool,
     open: &mut dyn FnMut(String, String, String) -> Res<()>,
@@ -630,6 +579,9 @@ fn worker(
         }
     }
     let mut release = Release(store, unit, &attempt, true);
+    state::checkpoint(store, unit, lease, Stage::Worker, |entry| entry.turn_started = Some(false))?;
+    let mut before_turn = || state::checkpoint(store, unit, lease, Stage::Worker,
+        |entry| entry.turn_started = Some(true));
     let command = cycle::worker_command(home)?;
     let server = resources.checkout(home, &command);
     let protected = AppServer::in_home(command.clone(), home.to_owned());
@@ -686,15 +638,19 @@ fn worker(
     }
     let implementation = cycle::tests_first(store, unit, &attempt, repo, &mut req, |req| {
         let report =
-            server.run_unit_turns(req, store, Some(stop), &env, &roots, &mut |_| Ok(None))?;
+            server.run_unit_turns(req, store, Some(stop), &env, &roots, &mut |report| {
+                if report.is_none() {
+                    before_turn()?;
+                }
+                Ok(None)
+            })?;
         *usage = meter(&req.model, &report, price);
         Ok(report)
     })
     .and_then(|()| {
         *usage = Usage::default();
-        cycle::implementation_with_lint(&server, &req, store, Some(stop), &env, &roots, &mut || {
-            (resources.lint)(store, unit, repo)
-        })
+        cycle::implementation_with_lint(&server, &req, store, Some(stop), &env, &roots,
+            &mut before_turn, &mut || (resources.lint)(store, unit, repo))
     });
     if let Err(error) = &implementation {
         if error.kind == "interrupted"

@@ -1,8 +1,12 @@
 mod common;
 
-use axiom::{base, orch, service::{client::Client, protocol::StartRequest}};
+use axiom::{
+    base, orch,
+    service::{client::Client, protocol::StartRequest},
+};
 use serde_json::{json, Value};
 use std::{
+    collections::BTreeSet,
     fs::{self, File},
     path::{Path, PathBuf},
     process::{Child, Command, Output, Stdio},
@@ -13,9 +17,14 @@ use std::{
 #[path = "fixtures/orch_command_cost.rs"]
 mod orch_command_cost;
 
+#[allow(dead_code, unused_imports)]
+#[path = "../tools/pstack/guard.rs"]
+mod guard;
+
 const WISH: &str = "w-1234567890123-abcdef";
 const INTEGRATION: &str = "refs/heads/integration/w-1234567890123-abcdef";
 const HEADER: &str = "id\ttrack\tstate\tbranch\tpr\tsha\tbrief\n";
+const REGISTRY: &str = "engine/registry/gates.json";
 
 struct Fixture {
     _temp: tempfile::TempDir,
@@ -91,6 +100,14 @@ impl Fixture {
         brief
     }
 
+    fn registry(&self) {
+        let path = self.repo.join(REGISTRY);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::copy(common::repo_root().join(REGISTRY), path).unwrap();
+        self.git(&["add", REGISTRY]);
+        self.git(&["commit", "-qm", "real registry"]);
+    }
+
     fn cli(&self) -> Command {
         let mut command = base::proc::cmd(env!("CARGO_BIN_EXE_axiom"));
         let log = format!("--fake-log={}", self.home.join("codex.jsonl").display());
@@ -154,12 +171,401 @@ fn detail(output: &Output) -> String {
     )
 }
 
+fn refusal(output: &Output, expected: &str) {
+    assert!(
+        !output.status.success() && detail(output).contains(expected),
+        "expected {expected} refusal: {}",
+        detail(output)
+    );
+}
+
 fn block(module: &str, paths: &str, depends: &str, accept: &str) -> String {
     format!("## {module}\nPURPOSE fixture {module}\nPATHS {paths}\nDEPENDS {depends}\nCONTRACT preserve each unit result\nACCEPT check `{accept}`\n")
 }
 
 fn brief(path: &str, context: &str) -> String {
     format!("GOAL implement {path}\nRISK trivial\nSCOPE {path}\nVERIFY echo verified\nCONTEXT\n{context}\n")
+}
+
+#[test]
+fn missing_contract_refuses_unit_registration() {
+    let f = Fixture::new();
+    f.map(&(block("m", "src/", "none", "echo accepted") + "SERVES A01\n"));
+    let path = f.store.join("missing.md");
+    fs::write(
+        &path,
+        "GOAL preserve data\nSCOPE src/lib.rs\nVERIFY echo verified\n",
+    )
+    .unwrap();
+    let output = f
+        .orch()
+        .args(["unit", "add", "one", "--track", "m", "--brief"])
+        .arg(path)
+        .output()
+        .unwrap();
+    refusal(&output, "missing CONTRACT");
+    let parsed = orch::brief_gate::check_brief(
+        &f.store,
+        "m",
+        "GOAL preserve data\nSCOPE src/lib.rs\nVERIFY echo verified\n",
+    );
+    assert!(
+        matches!(parsed, Err(error) if error.kind == "brief_incomplete"),
+        "brief gate must preserve the typed missing-contract refusal"
+    );
+    assert!(
+        orch::read_units(&f.store).unwrap().is_empty(),
+        "invalid brief must leave no registered unit"
+    );
+}
+
+#[test]
+fn registry_conflict_refuses_map_amend_without_mutation() {
+    let f = Fixture::new();
+    f.registry();
+    fs::create_dir_all(f.repo.join("engine/agents")).unwrap();
+    fs::write(f.repo.join("engine/agents/dispatcher.md"), "fixture prompt").unwrap();
+    let map = block("m", "src/ engine/agents/", "none", "echo accepted");
+    f.map(&map);
+    let amendment = f.store.join("amendment.md");
+    fs::write(
+        &amendment,
+        "Keep both the engine prompts and product source in this module.",
+    )
+    .unwrap();
+    let output = f
+        .orch()
+        .args(["map", "amend", "m", "--text"])
+        .arg(amendment)
+        .arg("--repo")
+        .arg(&f.repo)
+        .output()
+        .unwrap();
+    refusal(&output, "separate engine prompts");
+    assert_eq!(
+        fs::read_to_string(f.store.join("modules.md")).unwrap(),
+        map,
+        "conflicting amendment must preserve the committed contract"
+    );
+}
+
+#[test]
+fn fulltest_refuses_to_run_without_real_registry_coverage() {
+    let f = Fixture::new();
+    f.registry();
+    f.map("FULL TEST echo sentinel-must-not-execute\n");
+    let output = f
+        .orch()
+        .args(["fulltest", "--platform", "windows", "--repo"])
+        .arg(&f.repo)
+        .output()
+        .unwrap();
+    let gates: Value = serde_json::from_slice(&fs::read(f.repo.join(REGISTRY)).unwrap()).unwrap();
+    let text = detail(&output);
+    let missing = gates["ci_suites"].as_array().unwrap().iter().any(|suite| {
+        suite
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .is_some_and(|s| text.contains(s))
+            || suite["command"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .is_some_and(|s| text.contains(s))
+    });
+    assert!(
+        !output.status.success() && missing,
+        "FULL TEST must name a missing registered CI suite: {text}"
+    );
+}
+
+#[test]
+fn prompt_caps_measure_all_registered_installed_prompts() {
+    let root = common::repo_root();
+    let registry: Value = serde_json::from_slice(&fs::read(root.join(REGISTRY)).unwrap()).unwrap();
+    let mut prompts = BTreeSet::new();
+    for entry in registry["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["kind"] == "prompt_cap")
+    {
+        let quantity = entry["asserts"]["quantity"].as_str().unwrap();
+        if !matches!(quantity, "prompt_bytes" | "aggregate_prompt_bytes") {
+            continue;
+        }
+        let measured = entry["scope"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .try_fold(0_u64, |sum, path| {
+                let name = path.as_str().unwrap().strip_prefix("engine/").unwrap();
+                let text = axiom::engine::asset(name)
+                    .unwrap_or_else(|| panic!("registered prompt must be installed: {name}"));
+                if quantity == "prompt_bytes" {
+                    assert!(prompts.insert(name), "duplicate prompt cap for {name}");
+                }
+                sum.checked_add(u64::try_from(text.replace("\r\n", "\n").len()).unwrap())
+            })
+            .unwrap();
+        assert!(
+            measured <= entry["value"].as_u64().unwrap(),
+            "installed prompt {} exceeds its registered cap: {measured}",
+            entry["id"]
+        );
+    }
+    assert!(
+        prompts.contains("agents/reviewer.md") && prompts.contains("skills/wish/SKILL.md"),
+        "real registry must cover reviewer and wish prompts"
+    );
+}
+
+#[test]
+fn accept_p95_on_150_units() {
+    orch_command_cost::p95_on_150_units(true);
+}
+
+#[cfg(windows)]
+#[path = "../src/orch/lifecycle/core/command_cost_fixture.rs"]
+mod command_cost_fixture;
+
+#[cfg(windows)]
+#[test]
+fn commands_read_events_and_map_at_most_once_on_150_units() {
+    use std::collections::BTreeMap;
+
+    const ROOT: &str = "AXIOM_INTEGRATION_READ_ROOT";
+    const FILE: &str = "AXIOM_INTEGRATION_READ_FILE";
+    const TEST: &str = "commands_read_events_and_map_at_most_once_on_150_units";
+    const PADDING: i128 = 128 * 1024;
+    const TOLERANCE: i128 = 4096;
+    if let Some(root) = std::env::var_os(ROOT) {
+        run_read_budget_variant(
+            Path::new(&root),
+            &std::env::var(FILE).unwrap(),
+            usize::try_from(PADDING).unwrap(),
+        );
+        return;
+    }
+    let mut reads = BTreeMap::<String, [u64; 3]>::new();
+    let mut failures = Vec::new();
+    for (variant, padded_file) in ["", "modules.md", "events.jsonl"].into_iter().enumerate() {
+        let temp = common::temp();
+        let home = temp.path().join("home");
+        let mut child = base::proc::cmd(std::env::current_exe().unwrap());
+        let output = common::set_home(&mut child, &home)
+            .env("AXIOM_TEST_FORBID_DEFAULT_HOME", "1")
+            .env(ROOT, temp.path())
+            .env(FILE, padded_file)
+            .env_remove("ORCH_STORE")
+            .env(
+                "AXIOM_CODEX_CMD",
+                json!(common::fake("fake_codex")).to_string(),
+            )
+            .env(
+                "AXIOM_CLAUDE_CMD",
+                json!(common::fake("fake_claude")).to_string(),
+            )
+            .env(
+                "AXIOM_AGY_CMD",
+                json!(common::fake("fake_member")).to_string(),
+            )
+            .args(["--exact", TEST, "--nocapture"])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "read budget fixture ({padded_file:?}): {}",
+            detail(&output)
+        );
+        let records = String::from_utf8(output.stdout).unwrap();
+        let mut names = BTreeSet::new();
+        for record in records
+            .lines()
+            .filter_map(|line| line.strip_prefix("A11_READ "))
+        {
+            let (name, bytes, exit, error): (String, u64, i32, String) =
+                serde_json::from_str(record).unwrap();
+            assert!(
+                names.insert(name.clone()),
+                "repeated read result for {name}"
+            );
+            if exit != 0 {
+                failures.push(format!("{name} ({padded_file:?}): exit {exit} {error}"));
+            }
+            reads.entry(name).or_default()[variant] = bytes;
+        }
+        assert_eq!(
+            names.len(),
+            41,
+            "each read fixture must run the full command workload"
+        );
+    }
+    assert_eq!(reads.len(), 41);
+    for (name, [baseline, with_map, with_events]) in reads {
+        let map = i128::from(with_map) - i128::from(baseline);
+        let events = i128::from(with_events) - i128::from(baseline);
+        let needs_map = matches!(name.as_str(), "ready" | "map" | "module-context");
+        let needs_events = matches!(
+            name.as_str(),
+            "activity start" | "activity finish" | "schedule next"
+        );
+        writeln_read_counts(&name, map, events);
+        for (file, delta, required) in [
+            ("modules.md", map, needs_map),
+            ("events.jsonl", events, needs_events),
+        ] {
+            if delta > PADDING + TOLERANCE || (required && delta < PADDING - TOLERANCE) {
+                failures.push(format!(
+                    "{name}: {file} transferred {delta} extra bytes (one read adds {PADDING})"
+                ));
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "each 150-unit command must read modules.md and events.jsonl at most once:\n{}",
+        failures.join("\n")
+    );
+}
+
+#[cfg(windows)]
+fn run_read_budget_variant(root: &Path, file: &str, padding_len: usize) {
+    use command_cost_fixture::{accept_receipts, commands, generate, label, UNITS};
+    let fixture = generate(root);
+    assert_eq!(orch::read_units(&fixture.store).unwrap().len(), UNITS);
+    accept_receipts(&fixture);
+    std::env::set_current_dir(&fixture.repo).unwrap();
+    axiom::cli::compose::compose();
+    let padding = " ".repeat(padding_len);
+    for args in commands(&fixture) {
+        if !file.is_empty() {
+            let path = fixture.store.join(file);
+            let mut contents = fs::read_to_string(&path).unwrap().replace(&padding, "");
+            let offset = if file == "modules.md" {
+                contents.len()
+            } else {
+                contents.find('\n').unwrap()
+            };
+            contents.insert_str(offset, &padding);
+            fs::write(path, contents).unwrap();
+        }
+        let label = label(&args);
+        let args = args.into_iter().map(str::to_owned).collect::<Vec<_>>();
+        let before = process_read_bytes();
+        let result = orch::run(&fixture.store, &args, true, false);
+        let bytes = process_read_bytes().checked_sub(before).unwrap();
+        println!(
+            "A11_READ {}",
+            json!([label, bytes, result.exit_code, result.stderr.trim()])
+        );
+    }
+}
+
+#[cfg(windows)]
+fn process_read_bytes() -> u64 {
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentProcess, GetProcessIoCounters, IO_COUNTERS,
+    };
+    let mut counters = std::mem::MaybeUninit::<IO_COUNTERS>::uninit();
+    let result = unsafe { GetProcessIoCounters(GetCurrentProcess(), counters.as_mut_ptr()) };
+    assert_ne!(
+        result,
+        0,
+        "read process I/O counters: {}",
+        std::io::Error::last_os_error()
+    );
+    unsafe { counters.assume_init() }.ReadTransferCount
+}
+
+#[cfg(windows)]
+fn writeln_read_counts(name: &str, map: i128, events: i128) {
+    use std::io::Write;
+    writeln!(
+        std::io::stderr().lock(),
+        "A11 {name} modules.md={map} events.jsonl={events} extra read bytes"
+    )
+    .unwrap();
+}
+
+#[test]
+fn base_and_orch_share_the_same_event_log_and_error_boundary() {
+    let f = Fixture::new();
+    let start = base::events::heartbeat(&f.store).unwrap();
+    let finish = orch::events::heartbeat(&f.store).unwrap();
+    assert_eq!(
+        start.seq.checked_add(1),
+        Some(finish.seq),
+        "both entry points must allocate the same event sequence"
+    );
+    assert_eq!(
+        base::events::read_events(&f.store, start.seq).unwrap(),
+        vec![finish],
+        "orch writes must reach the shared base reader"
+    );
+    fs::rename(
+        f.store.join("events.jsonl"),
+        f.store.join("events-saved.jsonl"),
+    )
+    .unwrap();
+    fs::create_dir(f.store.join("events.jsonl")).unwrap();
+    assert!(
+        orch::events::heartbeat(&f.store).is_err(),
+        "the shared writer must refuse an unreadable event log"
+    );
+}
+
+#[test]
+fn foreign_events_lock_cannot_block_an_orch_command_past_deadline() {
+    let f = Fixture::new();
+    let lock = File::create(f.store.join("events.lock")).unwrap();
+    lock.lock().unwrap();
+    let mut cli = f.orch();
+    let mut child = FixtureChild(
+        cli.args([
+            "activity",
+            "start",
+            "--module",
+            "m",
+            "--actor",
+            "dispatcher",
+            "--phase",
+            "brief",
+        ])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap(),
+    );
+    let deadline = base::locks::Rank::Events.deadline() + Duration::from_secs(2);
+    let exit = wait_until(deadline, || child.0.try_wait().unwrap());
+    assert!(
+        base::events::read_events(&f.store, 0).unwrap().is_empty(),
+        "a contended event write must leave no partial row"
+    );
+    assert!(
+        exit.is_some_and(|status| !status.success()),
+        "orch activity start must return a refusal while the foreign events lock remains held"
+    );
+    drop(lock);
+    let output = f
+        .orch()
+        .args([
+            "activity",
+            "start",
+            "--module",
+            "m",
+            "--actor",
+            "dispatcher",
+            "--phase",
+            "brief",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "activity start must recover after the lock is released: {}",
+        detail(&output)
+    );
 }
 
 struct FixtureChild(Child);
@@ -185,6 +591,10 @@ fn wait_until<T>(deadline: Instant, mut check: impl FnMut() -> Option<T>) -> Opt
 }
 
 impl Fixture {
+    fn supervisor(&self, slots: u64) -> FixtureChild {
+        self.start_supervisor(slots, self.orch())
+    }
+
     fn start_supervisor(&self, slots: u64, mut cli: Command) -> FixtureChild {
         axiom::codex::slots::save_runtime(
             &self.home,
@@ -213,135 +623,834 @@ impl Fixture {
         )
     }
 
+    fn bridge(&self, tool: &str, arguments: Value) -> Value {
+        use std::io::Write;
+        let mut child = self
+            .cli()
+            .arg("bridge")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        writeln!(
+            child.stdin.take().unwrap(),
+            "{}",
+            json!({
+                "jsonrpc":"2.0", "id":1, "method":"tools/call",
+                "params":{"name":tool,"arguments":arguments},
+            })
+        )
+        .unwrap();
+        let output = base::proc::capture(child, Duration::from_secs(60)).unwrap();
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        let response = stdout
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .find(|row| row["id"] == 1);
+        assert!(
+            response.is_some(),
+            "composed bridge must return the tool result: {stdout} {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        response.unwrap()["result"]["structuredContent"].clone()
+    }
 }
 
 #[test]
-#[ignore = "engine-integration ACCEPT after the accept-gate A11 fix (AM-2026-11-21-05)"]
-fn accept_p95_on_150_units() {
-    orch_command_cost::p95_on_150_units(true);
-}
-
-#[test]
-fn real_slop_finding_reaches_the_worker_before_verify() {
-    slop_correction(false);
-}
-
-#[test]
-fn external_constraint_runs_comment_lane_and_returns_to_same_worker() {
-    slop_correction(true);
-}
-
-fn slop_correction(external_constraint: bool) {
+fn claim_opens_attempt_and_dead_owner_reconciles_exactly_once() {
+    if let Some(store) = std::env::var_os("AXIOM_INTEGRATION_CLAIM_STORE") {
+        let repo = std::env::current_dir().unwrap();
+        let result = orch::begin_unit(Path::new(&store), "one", "sol", &repo, false);
+        assert!(
+            matches!(result, Ok(orch::Begin::Run { .. })),
+            "real claim must start the first unit"
+        );
+        loop {
+            thread::park();
+        }
+    }
     let f = Fixture::new();
-    let gate = f.home.join("slop");
     f.map(&block("m", "src/", "none", "echo accepted"));
+    f.unit("one", "m", "pending", &brief("src/lib.rs", ""));
+    let mut command = base::proc::cmd(std::env::current_exe().unwrap());
+    let log = File::create(f.home.join("claim.log")).unwrap();
+    let mut child = FixtureChild(
+        command
+            .args([
+                "--exact",
+                "claim_opens_attempt_and_dead_owner_reconciles_exactly_once",
+                "--nocapture",
+            ])
+            .current_dir(&f.repo)
+            .env("AXIOM_INTEGRATION_CLAIM_STORE", &f.store)
+            .env("AXIOM_HOME", &f.home)
+            .env_remove("AXIOM_DATA_HOME")
+            .env("CLAUDE_PLUGIN_DATA", f.home.join("data"))
+            .env("AXIOM_TEST_FORBID_DEFAULT_HOME", "1")
+            .stdout(Stdio::null())
+            .stderr(log)
+            .spawn()
+            .unwrap(),
+    );
+    let journal = f.store.join("receipts/attempts.jsonl");
+    let open = wait_until(Instant::now() + Duration::from_secs(20), || {
+        rows(&journal)
+            .into_iter()
+            .find(|row| row["kind"] == "open" && row["unit"] == "one")
+            .or_else(|| child.0.try_wait().unwrap().map(|_| Value::Null))
+    });
+    assert!(
+        open.as_ref()
+            .is_some_and(|row| row["attempt_id"].is_string()),
+        "claim must durably open the unit's attempt: {open:?}; {}",
+        fs::read_to_string(f.home.join("claim.log")).unwrap()
+    );
+    let opened = open.unwrap();
+    child.0.kill().unwrap();
+    child.0.wait().unwrap();
+    let id = opened["attempt_id"].as_str().unwrap().to_owned();
+    assert_eq!(
+        orch::attempts::reconcile(&f.store).unwrap(),
+        [id.clone()],
+        "reconcile must settle the dead process's open attempt"
+    );
+    assert!(
+        orch::attempts::reconcile(&f.store).unwrap().is_empty(),
+        "repeated reconcile must publish no duplicate terminal receipt"
+    );
+    let terminal: Vec<_> = rows(&journal)
+        .into_iter()
+        .filter(|row| row["kind"] == "settle" && row["attempt_id"] == id)
+        .collect();
+    assert_eq!(
+        terminal.len(),
+        1,
+        "claim must have exactly one terminal receipt"
+    );
+    assert_eq!(
+        terminal[0]["end"], "crashed",
+        "dead owner must settle as crashed"
+    );
+    assert!(
+        terminal[0]["usage"]["output"].is_null(),
+        "unknown output usage must remain unknown"
+    );
+    let retry = orch::begin_unit(&f.store, "one", "sol", &f.repo, false);
+    let next = match retry {
+        Ok(orch::Begin::Run { attempt_id, .. }) => attempt_id,
+        Ok(orch::Begin::Reused) => panic!("a crashed attempt cannot stand in for completed work"),
+        Err(error) => panic!("the dead claim must permit one new attempt: {error}"),
+    };
+    let records = rows(&journal);
+    let opened: Vec<_> = records
+        .iter()
+        .filter(|row| row["kind"] == "open" && row["unit"] == "one")
+        .collect();
+    assert_eq!(
+        opened.len(),
+        2,
+        "retry must durably open exactly one new receipt"
+    );
+    assert_eq!(
+        opened[0]["attempt_id"], id,
+        "retry must preserve the crashed receipt's identity"
+    );
+    assert!(
+        opened[1]["attempt_id"]
+            .as_str()
+            .is_some_and(|receipt| receipt != id),
+        "retry must use a fresh accounting identity even when it resumes a checkpoint"
+    );
+    assert!(
+        orch::abort_unit(&f.store, "one", &next),
+        "retry must be able to release its own claim"
+    );
+}
+
+#[test]
+fn first_writer_worktree_registers_the_unit() {
+    let f = Fixture::new();
+    f.map(&block("m", "src/", "none", "echo accepted"));
+    f.unit("one", "m", "pending", &brief("src/lib.rs", ""));
+    let mut supervisor = f.supervisor(1);
+    let observed = wait_until(Instant::now() + Duration::from_secs(32), || {
+        let status = orch::supervise::status(&f.store).unwrap();
+        let writer = &status["steps"]["one"]["writer"];
+        (writer["path"].is_string() || supervisor.0.try_wait().unwrap().is_some())
+            .then(|| writer.clone())
+    });
+    assert!(
+        observed.as_ref().is_some_and(|writer| writer["path"]
+            .as_str()
+            .is_some_and(|path| Path::new(path).is_dir() && Path::new(path) != f.repo)),
+        "first unit must get an isolated writer without ownership_conflict: {}",
+        f.supervisor_diagnostics()
+    );
+    orch::supervise::stop(&f.store).unwrap();
+    assert!(
+        wait_until(Instant::now() + Duration::from_secs(30), || supervisor
+            .0
+            .try_wait()
+            .unwrap())
+        .is_some_and(|exit| exit.success()),
+        "supervisor must stop cleanly after the first writer: {}",
+        f.supervisor_diagnostics()
+    );
+}
+
+#[test]
+fn supervisor_starts_eight_distinct_writers_within_targets() {
+    let f = Fixture::new();
+    let gate = f.home.join("go");
+    f.map(&block("m", "src/", "none", "echo accepted"));
+    for index in 0..8 {
+        let path = format!("src/u{index}.rs");
+        f.unit(
+            &format!("u{index}"),
+            "m",
+            "pending",
+            &brief(
+                &path,
+                &format!("FAKE_GATE {}\nFAKE_WRITE {path}", gate.display()),
+            ),
+        );
+    }
+    let start = Instant::now();
+    let mut supervisor = f.supervisor(8);
+    let writers = wait_until(start + Duration::from_secs(30), || {
+        let status = orch::supervise::status(&f.store).unwrap();
+        let paths: BTreeSet<_> = (0..8)
+            .filter_map(|index| {
+                status["steps"][format!("u{index}")]["writer"]["path"]
+                    .as_str()
+                    .map(PathBuf::from)
+            })
+            .collect();
+        (paths.len() == 8 || supervisor.0.try_wait().unwrap().is_some()).then_some(paths)
+    });
+    assert!(
+        writers.as_ref().is_some_and(
+            |paths| paths.len() == 8 && paths.iter().all(|p| p.is_dir() && p != &f.repo)
+        ),
+        "eight ready units must get distinct writer worktrees within 30 seconds: {}",
+        f.supervisor_diagnostics()
+    );
+    let turns = wait_until(start + Duration::from_secs(60), || {
+        let turns = f.turns();
+        (turns.len() >= 8 || supervisor.0.try_wait().unwrap().is_some()).then_some(turns)
+    });
+    let skill = axiom::engine::pstack::skill("show-me-your-work").unwrap();
+    let starts = rows(&f.home.join("codex.jsonl"))
+        .into_iter()
+        .filter(|row| row["method"] == "thread/start")
+        .collect::<Vec<_>>();
+    fs::write(gate, "release fake turns").unwrap();
+    orch::supervise::stop(&f.store).unwrap();
+    assert_eq!(
+        starts.len(),
+        8,
+        "each active writer must have its own model thread"
+    );
+    assert!(
+        starts
+            .iter()
+            .all(|row| row["params"]["developerInstructions"]
+                .as_str()
+                .is_some_and(|value| value.contains(skill.trim()))),
+        "the production runner must pass the selected skill through developer instructions"
+    );
+    assert!(
+        turns.is_some_and(|turns| turns.len() == 8),
+        "all eight fake Codex turns must start within 60 seconds before any is released: {}",
+        f.supervisor_diagnostics()
+    );
+    assert!(
+        wait_until(Instant::now() + Duration::from_secs(30), || supervisor
+            .0
+            .try_wait()
+            .unwrap())
+        .is_some_and(|exit| exit.success()),
+        "the real lock order must let the supervisor stop cleanly: {}",
+        f.supervisor_diagnostics()
+    );
+}
+
+#[test]
+fn oversized_codex_turn_is_refused_before_provider_rpc() {
+    use axiom::seams::contracts::CODEX_INPUT_LIMIT;
+    let f = Fixture::new();
+    let result = f.bridge(
+        "codex_run",
+        json!({
+            "role":"astra", "cwd":f.repo, "sandbox":"read-only",
+            "brief":"small fixture", "developer_instructions":"x".repeat(CODEX_INPUT_LIMIT),
+        }),
+    );
+    assert_eq!(
+        result["error"]["kind"], "input_too_large",
+        "combined turn must fail preflight: {result}"
+    );
+    assert!(
+        result["error"]["message"]
+            .as_str()
+            .is_some_and(|s| s.contains("developer_instructions")),
+        "oversize refusal must identify the offending section: {result}"
+    );
+    assert!(
+        f.turns().is_empty(),
+        "oversize refusal must precede every provider turn"
+    );
+}
+
+#[test]
+fn production_wiring_has_no_stub_default() {
+    let f = Fixture::new();
+    let output = f
+        .orch()
+        .args(["defect", "add", "fixture", "--evidence", "fixture"])
+        .output()
+        .unwrap();
+    refusal(&output, "planned (3.1)");
+    assert!(
+        detail(&output).contains("evolve-loop"),
+        "the planned defect refusal must name its owner: {}",
+        detail(&output)
+    );
+}
+
+#[test]
+fn deferred_race_has_a_named_refusal_and_cannot_register() {
+    let f = Fixture::new();
+    f.map(&block("m", "src/", "none", "echo accepted"));
+    let path = f.store.join("race.md");
+    fs::write(&path, "GOAL race\nSCOPE src/lib.rs\nVERIFY echo verified\nRACE first_pass 2\nRACE_ARM gpt-6.2-sol high\nRACE_ARM gpt-6.2-astra high\n").unwrap();
+    let output = f
+        .orch()
+        .args(["unit", "add", "race", "--track", "m", "--brief"])
+        .arg(path)
+        .output()
+        .unwrap();
+    assert!(
+        !output.status.success()
+            && detail(&output).contains("race-dispatch")
+            && detail(&output).contains("planned (3.1)"),
+        "RACE must give the ruled named refusal rather than silently dispatch one worker: {}",
+        detail(&output)
+    );
+    assert!(
+        orch::read_units(&f.store).unwrap().is_empty(),
+        "a deferred RACE brief must publish no unit"
+    );
+}
+
+#[test]
+fn command_routes_reach_real_help_lints_and_steering() {
+    let f = Fixture::new();
+    let help = f.cli().args(["help", "prove it works"]).output().unwrap();
+    assert!(
+        help.status.success() && detail(&help).contains("pstack/principles/prove-it-works.md"),
+        "help must resolve an installed Pstack principle: {}",
+        detail(&help)
+    );
+    let prose = f
+        .cli()
+        .args(["lint", "--prose", "missing-prose.md"])
+        .output()
+        .unwrap();
+    refusal(&prose, "missing-prose.md");
+    let code = f
+        .cli()
+        .args(["lint", "--code", "--repo"])
+        .arg(f.repo.join("missing-repo"))
+        .output()
+        .unwrap();
+    assert!(
+        !code.status.success() && !detail(&code).contains("not_implemented"),
+        "code lint must reach repository validation: {}",
+        detail(&code)
+    );
+    for args in [
+        &["attach", "--wish", WISH][..],
+        &["steer", "--wish", WISH, "--text", "Check the fixture"],
+        &["release", "--wish", WISH],
+    ] {
+        let output = f.cli().args(args).output().unwrap();
+        refusal(&output, "service_unavailable");
+    }
+}
+
+#[test]
+fn two_accepts_run_the_real_portable_command_once() {
+    use orch::{hooks, validation};
+    use std::sync::Barrier;
+    let f = Fixture::new();
+    fs::write(
+        f.repo.join("accept.py"),
+        "with open('accept-starts', 'a') as log:\n    log.write('started\\n')\n",
+    )
+    .unwrap();
+    let command = format!("\"{}\" accept.py", common::python().replace('\\', "/"));
+    f.map(&block("m", "src/", "none", &command));
+    let key = validation::key_for(&f.store, "m", &f.repo).unwrap();
+    let portable = validation::parse_portable(&key.command).unwrap();
+    let enter = Barrier::new(2);
+    thread::scope(|scope| {
+        for _ in 0..2 {
+            scope.spawn(|| {
+                enter.wait();
+                let result = hooks::accept_once(&f.store, &key, &mut || {
+                    let run = validation::run_portable(&portable, &f.repo, Duration::from_secs(30), &[])?;
+                    Ok(json!({"exit_code":run.exit_code,"output":run.output,"timed_out":run.timed_out}))
+                });
+                assert!(matches!(result, Ok(ref row) if row["exit_code"] == 0 && row["timed_out"] == false),
+                    "both callers must receive the real ACCEPT pass: {result:?}");
+            });
+        }
+    });
+    assert_eq!(
+        fs::read_to_string(f.repo.join("accept-starts"))
+            .unwrap()
+            .lines()
+            .collect::<Vec<_>>(),
+        ["started"],
+        "concurrent requests for the same validation key must start just one command"
+    );
+}
+
+#[test]
+fn red_gate_and_failed_build_leave_the_integration_ref_unmoved() {
+    for (broken_build, expected) in [(false, "full"), (true, "build_red")] {
+        let f = Fixture::new();
+        f.map(&block("m", "src/", "none", "echo accepted"));
+        let before = f.git(&["rev-parse", INTEGRATION]);
+        f.git(&["switch", "-qc", "candidate"]);
+        let source = if broken_build {
+            "this is not rust\n"
+        } else {
+            "pub fn fixture() -> u32 { 7 }\n"
+        };
+        fs::write(f.repo.join("src/lib.rs"), source).unwrap();
+        f.git(&["commit", "-qam", "candidate"]);
+        let commit = f.git(&["rev-parse", "HEAD"]);
+        f.git(&["switch", "-q", "main"]);
+        let brief = f.unit("one", "m", "verified", &brief("src/lib.rs", ""));
+        fs::write(
+            f.store.join("units.tsv"),
+            format!(
+                "{HEADER}one\tm\tverified\tcandidate\t\t{commit}\t{}\n",
+                brief.display()
+            ),
+        )
+        .unwrap();
+        let queued = orch::worktrees::enqueue(&f.store, &f.repo, "m", "candidate", &[commit]);
+        assert!(
+            queued.is_ok(),
+            "the verified branch must enter the real merge queue: {queued:?}"
+        );
+        let landed = orch::worktrees::merge_next(&f.store, &f.repo);
+        assert_eq!(
+            f.git(&["rev-parse", INTEGRATION]),
+            before,
+            "a red candidate must leave integration untouched: {landed:?}"
+        );
+        let refused = match &landed {
+            Ok(Some(row)) => {
+                row["state"] == "red"
+                    && row["reason"].as_str().is_some_and(|s| s.contains(expected))
+            }
+            Err(error) => {
+                !broken_build
+                    && error.kind == "integration_gate"
+                    && error.message.contains(expected)
+            }
+            _ => false,
+        };
+        assert!(
+            refused,
+            "real merge must publish the candidate rejection ({expected}): {landed:?}"
+        );
+    }
+}
+
+#[test]
+fn proof_refusal_precedes_reviewer_dispatch() {
+    let f = Fixture::new();
+    f.map(&block("m", "src/", "none", "echo accepted"));
+    f.unit("one", "m", "built", &brief("src/lib.rs", ""));
+    fs::create_dir(f.store.join("reports")).unwrap();
+    fs::write(f.store.join("reports/one.selfcheck.json"), json!({
+        "findings":[{"kind":"vacuous_check","reference":"t1","detail":"no assertion","fixed":false}]
+    }).to_string()).unwrap();
+    let result = f
+        .orch()
+        .args(["review-pack", "one", "--repo"])
+        .arg(&f.repo)
+        .output()
+        .unwrap();
+    refusal(&result, "vacuous_check");
+    assert!(
+        !f.home.join("claude.json").exists() && f.turns().is_empty(),
+        "proof refusal must occur before any external reviewer turn"
+    );
+    assert!(
+        !orch::pack_path(&f.store, "one").exists(),
+        "refused proof must not publish a pack"
+    );
+}
+
+#[test]
+fn desktop_unit_without_capture_is_blocked_by_the_real_proof_gate() {
+    let f = Fixture::new();
+    f.unit("one", "m", "built", &brief("src/desktop/", ""));
+    let evidence = f.store.join("evidence");
+    fs::create_dir(&evidence).unwrap();
+    let proof = json!({"v":1,"unit":"one","attempt_id":"a1","tree":"tree:123",
+        "e01_revision":{"status":"PASS","commit":"abc123"},
+        "e02_repro":{"status":"PASS","command":"cargo test --test red","red_output_sha256":"a".repeat(64)},
+        "e03_run":[
+            {"status":"PASS","kind":"types","command":"cargo check","exit":0},
+            {"status":"PASS","kind":"lint","command":"axiom lint --code","exit":0},
+            {"status":"PASS","kind":"matrix","command":"cargo test","exit":0}
+        ],
+        "e05_limits":{"status":"PASS","not_run":[]}
+    });
+    fs::write(evidence.join("proof.jsonl"), format!("{proof}\n")).unwrap();
+    let result = orch::proof::gate(&f.store, "one");
+    assert_eq!(
+        result.err().map(|error| error.kind).as_deref(),
+        Some("blocked_missing_check"),
+        "missing capture must return a named proof refusal"
+    );
+    assert_eq!(
+        orch::read_units(&f.store).unwrap()[0].state,
+        "blocked_missing_check",
+        "missing desktop evidence must persist the blocked state"
+    );
+}
+
+#[test]
+fn installed_pstack_drift_guard_checks_the_real_tree() {
+    let repo = common::repo_root();
+    let root = repo.join("third_party/pstack");
+    let findings = guard::check_tree(&root, &repo.join("engine/pstack-map"), &repo);
+    assert!(
+        findings.is_empty(),
+        "vendored Pstack 0.15.42 must pass the real drift checker: {findings:#?}"
+    );
+}
+
+#[test]
+fn production_arena_rejects_a_nonexistent_record() {
+    let f = Fixture::new();
+    let output = f
+        .orch()
+        .args(["arena", "close", "missing-arena", "--synthesis"])
+        .arg(f.repo.join("missing-synthesis.md"))
+        .output()
+        .unwrap();
+    let message = detail(&output);
+    assert!(
+        !output.status.success()
+            && !message.contains("not_implemented")
+            && message.contains("missing"),
+        "the arena close route must reach record or synthesis validation: {message}"
+    );
+}
+
+fn write_evidence(f: &Fixture, unit: &str, kind: &str, command: &str) {
+    orch::append_evidence(
+        &f.store,
+        unit,
+        &orch::Evidence {
+            kind: kind.into(),
+            command: command.into(),
+            exit_code: 0,
+            commit: "tree:fixture".into(),
+            ts: base::now_iso(),
+        },
+    )
+    .unwrap();
+}
+
+#[test]
+fn supervisor_starts_dependent_after_only_its_input_is_verified() {
+    let f = Fixture::new();
+    f.map(&(block("a", "a/", "none", "echo accepted") + &block("b", "b/", "a", "echo accepted")));
+    let input = f.unit("a1", "a", "verified", &brief("a/first.rs", ""));
+    let input_branch = format!("w/{WISH}/a1");
+    let head = f.git(&["rev-parse", "HEAD"]);
+    f.git(&["branch", &input_branch, &head]);
+    fs::write(
+        f.store.join("units.tsv"),
+        format!(
+            "{HEADER}a1\ta\tverified\t{input_branch}\t\t{head}\t{}\n",
+            input.display()
+        ),
+    )
+    .unwrap();
+    f.unit("a2", "a", "pending", &brief("a/second.rs", ""));
+    f.unit(
+        "b1",
+        "b",
+        "pending",
+        &brief("b/first.rs", "").replace("VERIFY", "DEPENDS a1\nVERIFY"),
+    );
+    f.unit("b2", "b", "pending", &brief("b/second.rs", ""));
+    for (kind, command) in [
+        ("run", "sol"),
+        ("verify", "echo verified"),
+        ("review", "chronos:reviewer"),
+    ] {
+        write_evidence(&f, "a1", kind, command);
+    }
+    assert!(
+        matches!(
+            orch::begin_unit(&f.store, "a2", "sol", &f.repo, false),
+            Ok(orch::Begin::Run { .. })
+        ),
+        "the second unit in the prerequisite module must still be in flight"
+    );
+    let mut supervisor = f.supervisor(1);
+    let started = wait_until(Instant::now() + Duration::from_secs(30), || {
+        let status = orch::supervise::status(&f.store).unwrap();
+        (status["steps"]["b1"]["writer"]["path"].is_string()
+            || supervisor.0.try_wait().unwrap().is_some())
+        .then_some(status)
+    });
+    orch::supervise::stop(&f.store).unwrap();
+    let finished = wait_until(Instant::now() + Duration::from_secs(30), || {
+        supervisor.0.try_wait().unwrap()
+    });
+    assert!(started.as_ref().is_some_and(|row| row["steps"]["b1"]["writer"]["path"].is_string() && row["steps"]["b2"].is_null()),
+        "only the unit whose explicit input is verified may start while its sibling waits: {started:?}; {}", f.supervisor_diagnostics());
+    assert!(
+        finished.is_some_and(|exit| exit.success()),
+        "the real lock order must permit dependency dispatch and shutdown: {}",
+        f.supervisor_diagnostics()
+    );
+}
+
+#[test]
+fn real_watch_reclaims_a_hung_fake_turn_within_two_minutes() {
+    let f = Fixture::new();
+    f.map(&block("m", "src/", "none", "echo accepted"));
+    let gate = f.home.join("go");
     f.unit(
         "one",
         "m",
         "pending",
-        &brief("src/", &format!("FAKE_GATE {}", gate.display())),
+        &brief("src/lib.rs", &format!("FAKE_GATE {}", gate.display())),
     );
-    let mut command = f.orch();
-    if external_constraint {
-        let reviewer = f.home.join("comment-review.py");
-        fs::write(&reviewer, r#"
-import json, os, pathlib, sys
-assert os.environ['AXIOM_FAKE_CONFINED'] == '1'
-assert 'Why record trail:' in sys.stdin.read()
-snippet = '// Windows requires this order'
-assert pathlib.Path('src/lib.rs').read_text().splitlines()[0] == snippet
-print(json.dumps({'type':'result','subtype':'success','is_error':False,
-    'structured_output':{'comments':[{'file':'src/lib.rs','line':1,'snippet':snippet,
-      'verdict':'MUST KILL','directive':'Remove the unsupported Windows claim','encoding':None}]}}))
-"#).unwrap();
-        let python = common::compact_python(&f.home.join("fixture-python"));
-        command.env("AXIOM_CLAUDE_CMD", json!([python, "-I", reviewer]).to_string());
-    }
-    let mut supervisor = f.start_supervisor(1, command);
-    let writer = wait_until(Instant::now() + Duration::from_secs(30), || {
+    let mut supervisor = f.supervisor(1);
+    let journal = f.store.join("receipts/attempts.jsonl");
+    let observed = wait_until(Instant::now() + Duration::from_secs(60), || {
         if supervisor.0.try_wait().unwrap().is_some() {
             return Some(None);
         }
         if f.turns().is_empty() {
             return None;
         }
-        orch::supervise::status(&f.store).unwrap()["steps"]["one"]["writer"]["path"]
-            .as_str()
-            .map(|p| Some(PathBuf::from(p)))
+        rows(&journal)
+            .into_iter()
+            .find(|row| row["kind"] == "open" && row["stage"] == "codex")
+            .map(Some)
     })
     .flatten();
-    if let Some(writer) = &writer {
-        fs::write(
-            writer.join("src/lib.rs"),
-            if external_constraint {
-                "// Windows requires this order\npub fn fixture() {}\n"
-            } else {
-                "pub fn fixture() {} // added narrative\n"
-            },
-        )
-        .unwrap();
-    }
-    fs::write(&gate, "release first turn").unwrap();
-    let observed = writer.as_ref().and_then(|_| {
-        wait_until(Instant::now() + Duration::from_secs(30), || {
-            let turns = f.turns();
-            let status = orch::supervise::status(&f.store).unwrap();
-            let terminal = status["steps"]["one"]["stage"]
-                .as_str()
-                .is_some_and(|s| matches!(s, "failed" | "done" | "interrupted"));
-            (turns.len() > 1 || terminal || supervisor.0.try_wait().unwrap().is_some())
-                .then_some(turns)
+    let verdict = observed.as_ref().map(|opened| {
+        let two_minutes = opened["claimed_ms"]
+            .as_u64()
+            .unwrap()
+            .checked_add(120_000)
+            .unwrap();
+        wait_until(hosted_deadline(), || {
+            match orch::watch::tick_at(&f.store, two_minutes, |_| Some(true)) {
+                Ok(verdicts) => Some(verdicts),
+                Err(error) if error.kind == "watch_busy" => None,
+                Err(error) => panic!("Watch tick failed: {error}"),
+            }
         })
+        .expect("Watch must release its lock so the fixed two-minute tick can run")
     });
+    let status = fs::read(f.store.join("status.json")).unwrap();
+    fs::write(gate, "release fake turn").unwrap();
+    orch::supervise::stop(&f.store).unwrap();
+    let finished = wait_until(Instant::now() + Duration::from_secs(30), || {
+        supervisor.0.try_wait().unwrap()
+    });
+    assert!(
+        observed.is_some(),
+        "Watch must observe a real supervisor attempt and a live fake Codex turn: {}",
+        f.supervisor_diagnostics()
+    );
+    assert!(
+        verdict.as_ref().is_some_and(|rows| rows
+            .iter()
+            .any(|row| row["why"] == "no_progress" && row["action"] == "reclaim")),
+        "Watch must publish reclaim within two minutes of the hung turn: {verdict:?}"
+    );
+    let status: Value = serde_json::from_slice(&status).unwrap();
+    assert_eq!(
+        status["wish"], WISH,
+        "Watch status must name the active wish"
+    );
+    assert!(
+        status["generated_ms"].is_u64()
+            && status["seq"].is_u64()
+            && status["running"].is_array()
+            && status["stuck"].is_array()
+            && status["remaining"]["units"].is_u64()
+            && status["waiting_on_owner"].is_array()
+            && status["inconclusive_checks"].is_array(),
+        "Watch must publish typed status fields: {status}"
+    );
+    assert!(
+        finished.is_some_and(|exit| exit.success()),
+        "the real lock order must permit Watch and supervisor shutdown: {}",
+        f.supervisor_diagnostics()
+    );
+}
+
+#[test]
+fn bug_fix_wish_cannot_close_without_a_red_repro() {
+    let f = Fixture::new();
+    let goal = axiom::goal::open(
+        &f.home,
+        "fixture",
+        "Fix a bug: the saved result disappears",
+        f.repo.to_str(),
+    )
+    .unwrap();
+    axiom::goal::set_mode(&f.home, "fixture", "change").unwrap();
+    let store = orch::store_for_goal(&f.home, &goal).unwrap();
+    fs::create_dir_all(&store).unwrap();
+    let result = axiom::playbook::done_gate(&store);
+    assert!(
+        result
+            .as_ref()
+            .is_err_and(|e| e.to_string().to_ascii_lowercase().contains("red")
+                || e.to_string().to_ascii_lowercase().contains("repro")),
+        "bug-fix done gate must require fail-first repro evidence: {result:?}"
+    );
+}
+
+#[test]
+fn self_check_sees_unit_delta_and_cannot_write_outside_its_scope() {
+    let f = Fixture::new();
+    axiom::cli::compose::compose();
+    let peer = f.repo.join("peer.txt");
+    let untouched = f.home.join("self-check-must-not-write.txt");
+    fs::write(&untouched, "untouched").unwrap();
+    f.unit("one", "m", "built", &brief("src/lib.rs", &format!(
+        "FAKE_SELFCHECK {{\"status\":\"pass\",\"changed\":false,\"fixed\":0,\"findings\":[]}}\nFAKE_SELFCHECK_EXPECT_DENIED yes\nFAKE_SELFCHECK_READ src/lib.rs\nFAKE_SELFCHECK_WRITE {}", untouched.display()
+    )));
+    let baseline = orch::snapshot(&f.repo, &["src/lib.rs".into()]);
+    fs::create_dir(f.store.join("checkpoints")).unwrap();
+    fs::write(
+        f.store.join("checkpoints/one.json"),
+        json!({"attempt_id":"a1","base_tree":baseline}).to_string(),
+    )
+    .unwrap();
+    fs::write(f.repo.join("src/lib.rs"), "fake-written\n").unwrap();
+    fs::write(peer, "peer-only-delta").unwrap();
+    let trace = f.home.join("selfcheck.jsonl");
+    let flag = format!("--fake-log={}", trace.display());
+    let codex =
+        axiom::codex::AppServer::new(common::fake_codex(&[&common::tested_codex_flag(), &flag]))
+            .with_slots_home(f.home.clone());
+    let result =
+        axiom::engine::self_check::run(&codex, Some(&f.home), &f.store, "one", "a1", &f.repo);
+    assert!(
+        matches!(&result, Ok(check) if check.status == "pass"),
+        "the strict self-check must run and pass after the outside write is denied: {result:?}"
+    );
+    let trace = fs::read_to_string(trace).unwrap();
+    assert!(
+        trace.contains("+fake-written") && !trace.contains("peer-only-delta"),
+        "self-check must get the unit's diff without its peer's change"
+    );
+    assert_eq!(
+        fs::read_to_string(untouched).unwrap(),
+        "untouched",
+        "readonly judge must leave the outside sentinel unchanged"
+    );
+}
+
+#[test]
+fn research_gate_runs_through_the_installed_domain() {
+    let f = Fixture::new();
+    axiom::cli::compose::compose();
+    orch::record_stage(&f.store, "astra", "gpt-6.2-astra", true).unwrap();
+    fs::create_dir(f.store.join("astra")).unwrap();
+    for name in ["plan.json", "review.json", "ruling.md", "plan-final.md"] {
+        fs::write(f.store.join("astra").join(name), "fixture stage evidence").unwrap();
+    }
+    assert!(
+        orch::astra_gate(&f.store).is_ok(),
+        "a wish without an advanced research program may use the regular stage"
+    );
+    let program = f.store.join("research/program");
+    fs::create_dir_all(&program).unwrap();
+    fs::write(program.join("state.json"), r#"{"run_id":"case","question":"fixture","brief_sha256":"fixture","stages":[],"complete":false}"#).unwrap();
+    let result = orch::astra_gate(&f.store);
+    assert!(
+        matches!(&result, Err(error) if error.kind == "astra_gate" && error.message.contains("missing done stage")),
+        "installed research domain must block incomplete advanced research: {result:?}"
+    );
+}
+
+#[test]
+fn red_witness_is_produced_by_the_tests_first_turn() {
+    let f = Fixture::new();
+    let gate = f.home.join("implement");
+    f.map(&block("m", "src/ tests/", "none", "echo accepted"));
+    let python = common::python().replace('\\', "/");
+    f.unit("one", "m", "pending", &format!(
+        "GOAL preserve the saved result\nRISK trivial\nSCOPE src/lib.rs tests/\nVERIFY echo verified\nCONTRACT fn fixture preserves the saved result\n  FAKE_MATRIX_STUB tests/matrix.py src/lib.rs\nTEST_MATRIX\nred | failure | tests/matrix.py::test_seed_result | requires the implementation | \"{python}\" tests/matrix.py\nCONTEXT\nFAKE_GATE {}\nFAKE_WRITE src/lib.rs\n",
+        gate.display(),
+    ));
+    let mut supervisor = f.supervisor(1);
+    let observed = wait_until(Instant::now() + Duration::from_secs(60), || {
+        let evidence = orch::evidence(&f.store, "one").unwrap();
+        (evidence.iter().any(|row| row.kind == "red") || supervisor.0.try_wait().unwrap().is_some())
+            .then_some(evidence)
+    });
+    let journal = base::events::read_events(&f.store, 0).unwrap();
+    let turns = f.turns();
+    fs::write(gate, "release implementation").unwrap();
     orch::supervise::stop(&f.store).unwrap();
     let exit = wait_until(Instant::now() + Duration::from_secs(30), || {
         supervisor.0.try_wait().unwrap()
     });
     assert!(
-        writer.is_some(),
-        "the real supervisor must start the candidate writer: {}",
-        f.supervisor_diagnostics()
-    );
-    let evidence = base::events::read_events(&f.store, 0).unwrap();
-    if external_constraint {
-        assert!(evidence.iter().any(|event| event.kind == "review_lane"
-            && event.unit.as_deref() == Some("one")
-            && event.data["lane"] == "comment_sicko" && event.data["status"] == "completed"),
-            "unlinked external constraint must reach the real CommentSicko lane: {}",
-            f.supervisor_diagnostics());
-        assert!(evidence.iter().any(|event| event.kind == "why_trail"
-            && event.unit.as_deref() == Some("one") && event.data["tree"].is_string()),
-            "CommentSicko must receive and persist the candidate why trail");
-    }
-    assert!(
-        observed
-            .as_ref()
-            .is_some_and(|turns| turns.iter().skip(1).any(|row| {
-                turns[0]["params"]["threadId"].as_str().is_some_and(|thread| {
-                    row["params"]["threadId"] == thread
-                })
-                    && row["params"]["input"][0]["text"]
-                    .as_str()
-                    .is_some_and(|text| text.contains("[RULE S01] at src/lib.rs")
-                        && (!external_constraint || text.contains("Remove the unsupported Windows claim")))
-            })),
-        "real S01 correction must reach the fake worker on a subsequent turn: {}",
-        f.supervisor_diagnostics()
-    );
-    assert!(
-        !orch::evidence(&f.store, "one")
-            .unwrap()
+        observed.as_ref().is_some_and(|rows| rows
             .iter()
-            .any(|row| row.kind == "verify"),
-        "unfixed slop must not reach VERIFY"
+            .any(|row| row.kind == "red" && row.exit_code != 0)),
+        "supervisor must record an actual failing test as RED: {}",
+        f.supervisor_diagnostics()
     );
-    assert!(evidence.iter().any(|event| {
-        event.kind == "candidate_slop" && event.unit.as_deref() == Some("one")
-            && event.data["detail"]["slop"] == json!({"rule_id": "S01", "location": "src/lib.rs:1"})
-    }), "Watch must receive the S01 rule and location");
     assert!(
-        exit.is_some_and(|status| status.success()),
-        "the supervisor must stop after the lint check: {}",
+        turns
+            .first()
+            .and_then(|turn| turn["params"]["input"][0]["text"].as_str())
+            .is_some_and(|input| input.starts_with("TESTS-FIRST\n")),
+        "the fake provider must observe the tests-first turn before implementation: {turns:?}"
+    );
+    let writing = journal
+        .iter()
+        .find(|row| row.kind == "tests_first_usage" && row.unit.as_deref() == Some("one"));
+    let run = journal
+        .iter()
+        .find(|row| row.kind == "matrix_start" && row.unit.as_deref() == Some("one"));
+    assert!(
+        writing
+            .zip(run)
+            .is_some_and(|(write, red)| write.seq < red.seq),
+        "the persisted tests-first result must precede the RED command"
+    );
+    assert!(
+        exit.is_some_and(|exit| exit.success()),
+        "the real lock order must permit tests-first and shutdown: {}",
         f.supervisor_diagnostics()
     );
 }
@@ -358,6 +1467,51 @@ fn open_fixture_goal(f: &mut Fixture) -> String {
     fs::create_dir_all(f.store.join("inbox")).unwrap();
     fs::write(f.store.join("units.tsv"), HEADER).unwrap();
     goal.wish_id.unwrap()
+}
+
+#[test]
+fn selected_pstack_skill_reaches_the_production_review_pack() {
+    let f = Fixture::new();
+    f.map(&block("m", "src/", "none", "echo accepted"));
+    f.unit("one", "m", "built", &brief("src/lib.rs", ""));
+    let baseline = orch::snapshot(&f.repo, &["src/lib.rs".into()]);
+    orch::append_evidence(
+        &f.store,
+        "one",
+        &orch::Evidence {
+            kind: "run".into(),
+            command: "gpt-6.2-sol".into(),
+            exit_code: 0,
+            commit: baseline,
+            ts: base::now_iso(),
+        },
+    )
+    .unwrap();
+    fs::write(f.repo.join("src/lib.rs"), "pub fn fixture() -> u32 { 8 }\n").unwrap();
+    let verify = orch::record_verify(&f.store, "one", &f.repo);
+    assert!(
+        matches!(&verify, Ok(run) if run.exit_code == 0),
+        "the real VERIFY command must pass before packing: {}",
+        verify
+            .as_ref()
+            .map(|run| run.output.clone())
+            .unwrap_or_else(|error| error.to_string())
+    );
+    let pack = orch::report::review_pack(&f.store, "one", &f.repo);
+    assert!(
+        pack.is_ok(),
+        "passing VERIFY must produce its review pack: {pack:?}"
+    );
+    let text = fs::read_to_string(pack.unwrap().path)
+        .unwrap()
+        .replace("\r\n", "\n");
+    let selected = axiom::engine::pstack::skill("show-me-your-work")
+        .unwrap()
+        .replace("\r\n", "\n");
+    assert!(
+        text.contains(selected.trim()),
+        "review pack must carry the selected skill's actual text"
+    );
 }
 
 #[test]
@@ -379,6 +1533,24 @@ fn selected_pstack_skill_reaches_the_real_core_packet() {
         text.contains(selected.trim()),
         "core packet must carry the selected dispatcher skill text"
     );
+}
+
+#[test]
+fn planned_reflect_keys_are_hidden_in_effective_models() {
+    let f = Fixture::new();
+    let model = axiom::engine::policy::effective_models(Some(&f.home), &f.store).unwrap();
+    let value = serde_json::to_value(model.models).unwrap();
+    let settings = value.as_object().unwrap();
+    assert!(
+        settings.contains_key("core") && settings.contains_key("self_check"),
+        "real model settings must retain live role controls"
+    );
+    for key in ["reflect_tooling", "reflect_judgment"] {
+        assert!(
+            !settings.contains_key(key),
+            "planned model setting {key} must not be exposed as an active control"
+        );
+    }
 }
 
 struct HostedFixture {
@@ -722,11 +1894,12 @@ print(json.dumps({"type":"result","subtype":"success","is_error":False,
     .unwrap();
     let entered = f.home.join("decision-calls.jsonl");
     let flag = format!("--fake-log={}", entered.display());
+    let python = common::compact_python(&f.home.join("fixture-python"));
     let start = |phase| {
         let mut cli = f.orch();
         cli.env(
             "AXIOM_CLAUDE_CMD",
-            json!([common::python(), "-I", script, phase, flag]).to_string(),
+            json!([python, "-I", script, phase, flag]).to_string(),
         );
         f.start_supervisor(1, cli)
     };
@@ -811,4 +1984,503 @@ print(json.dumps({"type":"result","subtype":"success","is_error":False,
     }
     eprintln!("mid-decision recovery {:.3}s, largest fake Claude prompt {} estimated tokens",
         recovery.as_secs_f64(), max_prompt);
+}
+
+#[test]
+fn a_dead_supervisor_claim_reopens_with_one_new_fenced_attempt() {
+    let mut f = Fixture::new();
+    open_fixture_goal(&mut f);
+    f.map(&block("m", "src/", "none", "echo accepted"));
+    f.unit(
+        "one",
+        "m",
+        "pending",
+        &brief("src/restart.txt", "FAKE_WRITE src/restart.txt"),
+    );
+    let journal = f.store.join("receipts/attempts.jsonl");
+    let attempts = || {
+        rows(&journal)
+            .into_iter()
+            .filter(|row| row["unit"] == "one" && row["stage"] == "codex" && row["kind"] == "open")
+            .collect::<Vec<_>>()
+    };
+    let fake_log = format!("--fake-log={}", f.home.join("codex.jsonl").display());
+    let mut command = f.orch();
+    command.env(
+        "AXIOM_CODEX_CMD",
+        json!(common::fake_codex(&[
+            &common::tested_codex_flag(),
+            &fake_log,
+            "--fake-break=thread/start:silent"
+        ]))
+        .to_string(),
+    );
+    let mut first = f.start_supervisor(1, command);
+    let initial = wait_until(Instant::now() + Duration::from_secs(180), || {
+        let status = orch::supervise::status(&f.store).unwrap();
+        let lease = &status["steps"]["one"]["lease"];
+        let opened = attempts();
+        let thread_requested = rows(&f.home.join("codex.jsonl"))
+            .iter()
+            .any(|row| row["method"] == "thread/start");
+        (opened.len() == 1 && lease["attempt_id"] == opened[0]["attempt_id"] && thread_requested)
+            .then(|| lease.clone())
+    })
+    .unwrap_or_else(|| {
+        panic!(
+            "the real supervisor must durably claim the unit before the worker can complete: {}",
+            f.supervisor_diagnostics()
+        )
+    });
+    let cut = Instant::now();
+    first.0.kill().unwrap();
+    first.0.wait().unwrap();
+    assert!(
+        f.turns().is_empty(),
+        "the cut must precede the first worker turn"
+    );
+    let mut replacement = f.supervisor(1);
+    let snapshot = wait_until(cut + Duration::from_secs(60), || {
+        let status = orch::supervise::status(&f.store).unwrap();
+        let lease = &status["steps"]["one"]["lease"];
+        let opened = attempts();
+        (opened.len() > 1 && lease["attempt_id"] != initial["attempt_id"]).then(|| lease.clone())
+    });
+    let elapsed = cut.elapsed();
+    orch::supervise::stop(&f.store).unwrap();
+    let _ = wait_until(hosted_deadline(), || replacement.0.try_wait().unwrap());
+    let records = rows(&journal);
+    let terminal = records
+        .iter()
+        .filter(|row| row["kind"] == "settle" && row["attempt_id"] == initial["attempt_id"])
+        .collect::<Vec<_>>();
+    assert_eq!(
+        terminal.len(),
+        1,
+        "the dead claimed worker must have exactly one terminal receipt"
+    );
+    assert_eq!(terminal[0]["end"], "crashed");
+    let next = snapshot.unwrap_or_else(|| panic!(
+        "the supervisor must reclaim the dead worker within 60 seconds and open a new fenced attempt: {}",
+        f.supervisor_diagnostics()
+    ));
+    assert_eq!(
+        attempts().len(),
+        2,
+        "restart must claim exactly one replacement"
+    );
+    assert!(next["fence"].as_u64().unwrap() > initial["fence"].as_u64().unwrap());
+    assert!(
+        elapsed <= Duration::from_secs(60),
+        "post-claim recovery took {elapsed:?}"
+    );
+    eprintln!("post-claim recovery {:.3}s", elapsed.as_secs_f64());
+}
+
+#[cfg(windows)]
+#[test]
+fn a_supervisor_restart_preserves_completed_accept_without_rerunning_it() {
+    const VERIFY_STORE: &str = "AXIOM_INTEGRATION_VERIFY_STORE";
+    if let Some(store) = std::env::var_os(VERIFY_STORE) {
+        let store = Path::new(&store);
+        let repo = std::env::current_dir().unwrap();
+        let scope = orch::unit_brief(store, "one").unwrap().scope;
+        let tree = orch::snapshot(&repo, &scope);
+        let checks = [
+            ("types", "cargo", &["check", "--locked", "--offline"][..]),
+            ("lint", env!("CARGO_BIN_EXE_axiom"), &["lint", "--code"][..]),
+        ];
+        for (kind, program, args) in checks {
+            let output = base::proc::cmd(program).args(args).output().unwrap();
+            assert!(
+                output.status.success(),
+                "fixture {kind}: {}",
+                detail(&output)
+            );
+            orch::append_evidence(
+                store,
+                "one",
+                &orch::Evidence {
+                    kind: kind.into(),
+                    command: if kind == "lint" {
+                        "axiom lint --code"
+                    } else {
+                        "cargo check --locked --offline"
+                    }
+                    .into(),
+                    exit_code: 0,
+                    commit: tree.clone(),
+                    ts: base::now_iso(),
+                },
+            )
+            .unwrap();
+        }
+        return;
+    }
+    let mut f = Fixture::new();
+    let wish = open_fixture_goal(&mut f);
+    let integration = format!("refs/heads/integration/{wish}");
+    let calls = f.home.join("accept-starts");
+    let target = serde_json::to_string(&calls).unwrap();
+    fs::write(
+        f.repo.join("accept.py"),
+        format!(
+            "with open({target}, 'a', encoding='utf-8') as log:\n    log.write('started\\n')\n"
+        ),
+    )
+    .unwrap();
+    fs::write(f.repo.join("src/restart.txt"), "before ACCEPT\n").unwrap();
+    f.git(&["add", "accept.py", "src/restart.txt"]);
+    f.git(&["commit", "-qm", "install fixture ACCEPT command"]);
+    f.git(&["update-ref", &integration, "HEAD"]);
+    let python = common::python().replace('\\', "/");
+    let accept = format!("\"{python}\" accept.py");
+    f.map(&block("m", "src/ tests/", "none", &accept));
+    let verify = format!(
+        "set \"{VERIFY_STORE}={}\" && \"{}\" --exact a_supervisor_restart_preserves_completed_accept_without_rerunning_it --quiet",
+        f.store.display(), std::env::current_exe().unwrap().display()
+    );
+    f.unit(
+        "one",
+        "m",
+        "pending",
+        &format!(
+            "GOAL preserve accepted work\n\
+             RISK trivial\n\
+             SCOPE src/restart.txt tests/seed.py\n\
+             VERIFY {verify}\n\
+             CONTRACT preserve the saved result\n  FAKE_MATRIX_STUB tests/seed.py src/restart.txt\n\
+             TEST_MATRIX seed | failure | tests/seed.py::test_seed_result | requires implementation | \"{python}\" tests/seed.py\n\
+             CONTEXT\n\
+             FAKE_WRITE src/restart.txt\n\
+             FAKE_SELFCHECK {{\"status\":\"pass\",\"changed\":false,\"fixed\":0,\"findings\":[]}}\n"
+        ),
+    );
+    let accept_rows = || {
+        orch::evidence(&f.store, "one")
+            .unwrap()
+            .into_iter()
+            .filter(|row| row.kind == "accept" && row.exit_code == 0)
+            .collect::<Vec<_>>()
+    };
+    let mut first = f.supervisor(1);
+    let accepted = wait_until(Instant::now() + Duration::from_secs(180), || {
+        let status = orch::supervise::status(&f.store).unwrap();
+        if status["steps"]["one"]["stage"] == "failed" {
+            let verify = fs::read_to_string(f.store.join("reports/one.verify.txt"))
+                .unwrap_or_default();
+            panic!(
+                "fixture must reach ACCEPT through VERIFY: {}; {verify}",
+                f.supervisor_diagnostics()
+            );
+        }
+        calls
+            .is_file()
+            .then(accept_rows)
+            .and_then(|rows| rows.into_iter().next())
+    })
+    .unwrap_or_else(|| {
+        panic!(
+            "the real supervisor must persist a successful ACCEPT before the cut: {}",
+            f.supervisor_diagnostics()
+        )
+    });
+    let cut = Instant::now();
+    first.0.kill().unwrap();
+    first.0.wait().unwrap();
+    let before = orch::read_units(&f.store)
+        .unwrap()
+        .into_iter()
+        .find(|row| row.id == "one")
+        .unwrap();
+    let implementation_turns = || {
+        f.turns()
+            .into_iter()
+            .filter(|turn| turn["params"]["outputSchema"].is_null())
+            .collect::<Vec<_>>()
+    };
+    let turns = implementation_turns();
+    assert!(!turns.is_empty(), "the original worker must have run");
+    let attempt = orch::current_attempt(&f.store, "one").unwrap().unwrap();
+    let tree = f.git(&["rev-parse", &format!("{integration}^{{tree}}")]);
+    let mut restarted = f.supervisor(1);
+    let recovered = wait_until(cut + Duration::from_secs(60), || {
+        let status = orch::supervise::status(&f.store).unwrap();
+        (status["running"] == true && status["steps"]["one"]["stage"] == "done").then_some(())
+    });
+    let elapsed = cut.elapsed();
+    orch::supervise::stop(&f.store).unwrap();
+    let _ = wait_until(hosted_deadline(), || restarted.0.try_wait().unwrap());
+    assert!(
+        recovered.is_some(),
+        "the real supervisor must recover the completed ACCEPT within 60 seconds: {}",
+        f.supervisor_diagnostics()
+    );
+    assert!(
+        elapsed <= Duration::from_secs(60),
+        "post-ACCEPT recovery took {elapsed:?}"
+    );
+    let after = orch::read_units(&f.store)
+        .unwrap()
+        .into_iter()
+        .find(|row| row.id == "one")
+        .unwrap();
+    assert_eq!(
+        after.state, before.state,
+        "restart must preserve the accepted unit state"
+    );
+    assert_eq!(
+        after.sha, before.sha,
+        "restart must preserve the accepted revision"
+    );
+    assert_eq!(
+        f.git(&["rev-parse", &format!("{integration}^{{tree}}")]),
+        tree,
+        "restart must preserve the accepted integration tree"
+    );
+    assert_eq!(
+        orch::current_attempt(&f.store, "one").unwrap().as_deref(),
+        Some(attempt.as_str())
+    );
+    assert_eq!(
+        implementation_turns(),
+        turns,
+        "restart must not issue another worker turn for completed work"
+    );
+    let outcomes = accept_rows();
+    assert_eq!(
+        outcomes.len(),
+        1,
+        "restart must preserve one successful ACCEPT result"
+    );
+    assert_eq!(
+        outcomes[0].commit, accepted.commit,
+        "restart must preserve the accepted scope tree"
+    );
+    assert_eq!(
+        fs::read_to_string(calls)
+            .unwrap()
+            .lines()
+            .collect::<Vec<_>>(),
+        ["started"],
+        "restart must not rerun the real ACCEPT command"
+    );
+    let terminal = rows(&f.store.join("receipts/attempts.jsonl"))
+        .into_iter()
+        .filter(|row| row["kind"] == "settle" && row["attempt_id"] == attempt)
+        .count();
+    assert_eq!(terminal, 1, "the accepted attempt must settle exactly once");
+    eprintln!("post-ACCEPT recovery {:.3}s", elapsed.as_secs_f64());
+}
+
+#[test]
+fn fresh_checkout_claims_its_first_unit_after_system_registration() {
+    use axiom::storage::{ledger::Ledger, worktree, Owner};
+    let f = Fixture::new();
+    let checkout = f.home.join("first-checkout");
+    f.git(&[
+        "worktree",
+        "add",
+        "-qb",
+        "new-checkout",
+        checkout.to_str().unwrap(),
+    ]);
+    let system = Owner {
+        project: "_chronos".into(),
+        wish: None,
+    };
+    let initial = worktree::register(&f.home, &checkout, &system)
+        .unwrap()
+        .unwrap();
+    let project = Owner {
+        project: "demo".into(),
+        wish: Some(WISH.into()),
+    };
+    let assigned = worktree::register(&f.home, &checkout, &project);
+    assert!(matches!(&assigned, Ok(Some(entry)) if entry.id == initial.id && entry.owner == project),
+        "the first goal registration must take over its fresh checkout without ownership_conflict: {assigned:?}");
+    f.map(&block("m", "src/", "none", "echo accepted"));
+    f.unit("one", "m", "pending", &brief("src/lib.rs", ""));
+    let claim = orch::begin_unit(&f.store, "one", "sol", &checkout, false);
+    let attempt = match claim {
+        Ok(orch::Begin::Run { attempt_id, .. }) => attempt_id,
+        Ok(orch::Begin::Reused) => panic!("first checkout cannot reuse a previous claim"),
+        Err(error) => panic!("first checkout must claim its unit: {error}"),
+    };
+    let stored = Ledger::open(&f.home)
+        .unwrap()
+        .get(&checkout)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        stored.owner, project,
+        "the actual first claim must keep the goal's ledger ownership"
+    );
+    assert!(
+        orch::abort_unit(&f.store, "one", &attempt),
+        "the first claim must release its own attempt"
+    );
+}
+
+#[test]
+fn real_slop_finding_reaches_the_worker_before_verify() {
+    slop_correction(false);
+}
+
+#[test]
+fn external_constraint_runs_comment_lane_and_returns_to_same_worker() {
+    slop_correction(true);
+}
+
+fn slop_correction(external_constraint: bool) {
+    let f = Fixture::new();
+    let gate = f.home.join("slop");
+    f.map(&block("m", "src/", "none", "echo accepted"));
+    f.unit(
+        "one",
+        "m",
+        "pending",
+        &brief("src/", &format!("FAKE_GATE {}", gate.display())),
+    );
+    let mut command = f.orch();
+    if external_constraint {
+        let reviewer = f.home.join("comment-review.py");
+        fs::write(&reviewer, r#"
+import json, os, pathlib, sys
+assert os.environ['AXIOM_FAKE_CONFINED'] == '1'
+assert 'Why record trail:' in sys.stdin.read()
+snippet = '// Windows requires this order'
+assert pathlib.Path('src/lib.rs').read_text().splitlines()[0] == snippet
+print(json.dumps({'type':'result','subtype':'success','is_error':False,
+    'structured_output':{'comments':[{'file':'src/lib.rs','line':1,'snippet':snippet,
+      'verdict':'MUST KILL','directive':'Remove the unsupported Windows claim','encoding':None}]}}))
+"#).unwrap();
+        let python = common::compact_python(&f.home.join("fixture-python"));
+        command.env("AXIOM_CLAUDE_CMD", json!([python, "-I", reviewer]).to_string());
+    }
+    let mut supervisor = f.start_supervisor(1, command);
+    let writer = wait_until(Instant::now() + Duration::from_secs(30), || {
+        if supervisor.0.try_wait().unwrap().is_some() {
+            return Some(None);
+        }
+        if f.turns().is_empty() {
+            return None;
+        }
+        orch::supervise::status(&f.store).unwrap()["steps"]["one"]["writer"]["path"]
+            .as_str()
+            .map(|p| Some(PathBuf::from(p)))
+    })
+    .flatten();
+    if let Some(writer) = &writer {
+        fs::write(
+            writer.join("src/lib.rs"),
+            if external_constraint {
+                "// Windows requires this order\npub fn fixture() {}\n"
+            } else {
+                "pub fn fixture() {} // added narrative\n"
+            },
+        )
+        .unwrap();
+    }
+    fs::write(&gate, "release first turn").unwrap();
+    let observed = writer.as_ref().and_then(|_| {
+        wait_until(Instant::now() + Duration::from_secs(30), || {
+            let turns = f.turns();
+            let status = orch::supervise::status(&f.store).unwrap();
+            let terminal = status["steps"]["one"]["stage"]
+                .as_str()
+                .is_some_and(|s| matches!(s, "failed" | "done" | "interrupted"));
+            (turns.len() > 1 || terminal || supervisor.0.try_wait().unwrap().is_some())
+                .then_some(turns)
+        })
+    });
+    orch::supervise::stop(&f.store).unwrap();
+    let exit = wait_until(Instant::now() + Duration::from_secs(30), || {
+        supervisor.0.try_wait().unwrap()
+    });
+    assert!(
+        writer.is_some(),
+        "the real supervisor must start the candidate writer: {}",
+        f.supervisor_diagnostics()
+    );
+    let evidence = base::events::read_events(&f.store, 0).unwrap();
+    if external_constraint {
+        assert!(evidence.iter().any(|event| event.kind == "review_lane"
+            && event.unit.as_deref() == Some("one")
+            && event.data["lane"] == "comment_sicko" && event.data["status"] == "completed"),
+            "unlinked external constraint must reach the real CommentSicko lane: {}",
+            f.supervisor_diagnostics());
+        assert!(evidence.iter().any(|event| event.kind == "why_trail"
+            && event.unit.as_deref() == Some("one") && event.data["tree"].is_string()),
+            "CommentSicko must receive and persist the candidate why trail");
+    }
+    assert!(
+        observed
+            .as_ref()
+            .is_some_and(|turns| turns.iter().skip(1).any(|row| {
+                turns[0]["params"]["threadId"].as_str().is_some_and(|thread| {
+                    row["params"]["threadId"] == thread
+                })
+                    && row["params"]["input"][0]["text"]
+                    .as_str()
+                    .is_some_and(|text| text.contains("[RULE S01] at src/lib.rs")
+                        && (!external_constraint || text.contains("Remove the unsupported Windows claim")))
+            })),
+        "real S01 correction must reach the fake worker on a subsequent turn: {}",
+        f.supervisor_diagnostics()
+    );
+    assert!(
+        !orch::evidence(&f.store, "one")
+            .unwrap()
+            .iter()
+            .any(|row| row.kind == "verify"),
+        "unfixed slop must not reach VERIFY"
+    );
+    assert!(evidence.iter().any(|event| {
+        event.kind == "candidate_slop" && event.unit.as_deref() == Some("one")
+            && event.data["detail"]["slop"] == json!({"rule_id": "S01", "location": "src/lib.rs:1"})
+    }), "Watch must receive the S01 rule and location");
+    assert!(
+        exit.is_some_and(|status| status.success()),
+        "the supervisor must stop after the lint check: {}",
+        f.supervisor_diagnostics()
+    );
+}
+
+#[test]
+fn substantial_feature_map_refuses_legacy_arms_without_an_active_record() {
+    let f = Fixture::new();
+    fs::write(f.store.join("goal.json"), r#"{"playbook":"feature","wish":"Build the independent feature modules","status":"active","mode":"change"}"#).unwrap();
+    fs::write(
+        f.store.join("plan.json"),
+        r#"{"modules":["a","b"],"locations":["src/lib.rs"]}"#,
+    )
+    .unwrap();
+    fs::create_dir(f.store.join("grounding")).unwrap();
+    fs::write(
+        f.store.join("grounding/how.md"),
+        "The existing boundary is in src/lib.rs",
+    )
+    .unwrap();
+    assert!(
+        axiom::playbook::check_step(&f.store, "architect").is_ok(),
+        "valid grounding must reach the feature map gate"
+    );
+    let missing = axiom::playbook::check_step(&f.store, "map");
+    assert!(
+        matches!(&missing, Err(error) if error.kind.contains("arms") || error.kind.contains("arena")),
+        "a multi-module feature must refuse an absent engine arena record: {missing:?}"
+    );
+    for name in ["a.md", "b.md", "synthesis.md"] {
+        fs::write(f.store.join(name), "independent design artifact").unwrap();
+    }
+    fs::write(f.store.join("arms.json"), json!({
+        "candidates":[{"model":"claude-a","artifact":"a.md"},{"model":"gpt-b","artifact":"b.md"}],
+        "synthesis":"synthesis.md"
+    }).to_string()).unwrap();
+    let forged = axiom::playbook::check_step(&f.store, "map");
+    assert!(
+        matches!(&forged, Err(error) if error.kind.contains("arms") || error.kind.contains("arena")),
+        "a standalone arms.json cannot substitute for the active engine arena record: {forged:?}"
+    );
 }

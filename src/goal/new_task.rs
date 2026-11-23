@@ -133,13 +133,21 @@ pub(crate) fn switch_task(
     home: &Path,
     session: &str,
     record: Option<&Recorder<'_>>,
-    supervised_id: Option<&str>,
+    supervised: Option<(&Path, &str)>,
 ) -> Res<Goal> {
-    let _lock = lock(home)?;
+    let mut guard = Some(lock(home)?);
     let current = required(home, session)?;
+    let supervised_id = match supervised {
+        Some((store, id)) if crate::orch::store_for_goal(home, &current)? == store => Some(id),
+        Some(_) => return Err(stale_decision()),
+        None => None,
+    };
     let file = path(home, session)?.with_extension("new-task");
     let mut handoff = match read(&file)? {
         Some(handoff) if handoff.parked.wish_id == current.wish_id => {
+            if handoff.supervised && supervised_id.is_none() {
+                return Err(Failure::new("held", "the supervisor is preparing the new_task checkout"));
+            }
             if supervised_id.is_some_and(|id| handoff.interjection_id.as_deref() != Some(id)) {
                 return Err(stale_decision());
             }
@@ -175,9 +183,26 @@ pub(crate) fn switch_task(
         _ => None,
     };
     fs::create_dir_all(&store).map_err(io_error)?;
+    if handoff.supervised {
+        drop(guard.take());
+    }
     crate::orch::wish_checkout::ensure_checkout(
         home, &store, handoff.parked.cwd.as_deref(), &mut handoff.next, handoff.supervised,
     )?;
+    let _guard = match guard {
+        Some(guard) => guard,
+        None => {
+            let guard = lock(home)?;
+            let active = required(home, session)?;
+            if active.wish_id == handoff.next.wish_id {
+                return Ok(active);
+            }
+            if active.wish_id != handoff.parked.wish_id {
+                return Err(stale_decision());
+            }
+            guard
+        }
+    };
     if handoff.supervised {
         super::write_land_policy(&store, false)?;
     }

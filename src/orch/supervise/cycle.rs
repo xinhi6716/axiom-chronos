@@ -251,7 +251,7 @@ pub(crate) fn implement(
     env: &[(String, String)],
     roots: &[PathBuf],
 ) -> Res<Value> {
-    implementation_with_lint(server, req, store, stop, env, roots, &mut || {
+    implementation_with_lint(server, req, store, stop, env, roots, &mut || Ok(()), &mut || {
         orch::brief_gate::pre_review_lint(store, unit, repo)
     })
 }
@@ -263,12 +263,17 @@ pub(super) fn implementation_with_lint(
     stop: Option<&AtomicBool>,
     env: &[(String, String)],
     roots: &[PathBuf],
+    before_turn: &mut dyn FnMut() -> Res<()>,
     lint: &mut dyn FnMut() -> Res<Vec<Value>>,
 ) -> Res<Value> {
     request_preflight(req)?;
     progress("worker started");
     let mut previous = None;
-    server.run_unit_turns(req, store, stop, env, roots, &mut |_| {
+    server.run_unit_turns(req, store, stop, env, roots, &mut |report| {
+        if report.is_none() {
+            before_turn()?;
+            return Ok(None);
+        }
         let rows = lint()?;
         if rows.is_empty() {
             return Ok(None);
