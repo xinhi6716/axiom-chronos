@@ -60,14 +60,17 @@ pub(crate) fn open_with_land(
     load_for_update(home, session)?;
     let goal = fresh(home, wish, cwd);
     if let Some(land) = wish_land(wish, land).filter(|_| cwd.is_some()) {
-        let store = crate::orch::store_for_goal(home, &goal)?;
-        std::fs::create_dir_all(&store).map_err(io_error)?;
-        let policy = serde_json::json!({"land": land});
-        base::atomic_write(&store.join("merge-policy.json"), policy.to_string().as_bytes()).map_err(io_error)?;
+        write_land_policy(&crate::orch::store_for_goal(home, &goal)?, land)?;
     }
     save(home, session, &goal)?;
     progress::clear(home, session)?;
     Ok(goal)
+}
+
+fn write_land_policy(store: &Path, land: bool) -> Res<()> {
+    std::fs::create_dir_all(store).map_err(io_error)?;
+    let policy = serde_json::json!({"land": land});
+    base::atomic_write(&store.join("merge-policy.json"), policy.to_string().as_bytes()).map_err(io_error)
 }
 
 pub(crate) fn wish_land(wish: &str, explicit: Option<bool>) -> Option<bool> {
@@ -159,10 +162,20 @@ fn leave_waiting(goal: &mut Goal, end: Option<BatchEnd>) {
     }
 }
 pub fn interrupt(home: &Path, session: &str, cause: &str) -> Res<Option<Goal>> {
+    interrupt_in(home, session, cause, false)
+}
+pub(crate) fn interrupt_supervised(home: &Path, session: &str, cause: &str) -> Res<Option<Goal>> {
+    interrupt_in(home, session, cause, true)
+}
+fn interrupt_in(home: &Path, session: &str, cause: &str, supervised: bool) -> Res<Option<Goal>> {
     let _lock = lock(home)?;
-    let Some(mut goal) = load_for_update(home, session)? else {
+    let Some(mut goal) = load(home, session)? else {
         return Ok(None);
     };
+    if supervised && new_task::supervised_pending(home, session, &goal)? {
+        return Ok(None);
+    }
+    new_task::check_pending(home, session, &goal)?;
     if goal.status != "active" {
         return Ok(None);
     }
@@ -171,7 +184,9 @@ pub fn interrupt(home: &Path, session: &str, cause: &str) -> Res<Option<Goal>> {
     goal.note = Some(format!(
         "{cause}. Resume with: axiom wish --resume {session}"
     ));
-    goal.interjection = None;
+    if !supervised {
+        goal.interjection = None;
+    }
     save(home, session, &goal)?;
     Ok(Some(goal))
 }
@@ -258,8 +273,18 @@ pub fn cut_off(home: &Path, session: &str, turn_limit: u32) -> Res<Option<Goal>>
     Ok(Some(goal))
 }
 pub fn reopen(home: &Path, session: &str) -> Res<Goal> {
+    reopen_in(home, session, false)
+}
+pub(crate) fn reopen_supervised(home: &Path, session: &str) -> Res<Goal> {
+    reopen_in(home, session, true)
+}
+fn reopen_in(home: &Path, session: &str, supervised: bool) -> Res<Goal> {
     let _lock = lock(home)?;
-    let mut goal = required_for_update(home, session)?;
+    let mut goal = required(home, session)?;
+    if supervised && new_task::supervised_pending(home, session, &goal)? {
+        return Ok(goal);
+    }
+    new_task::check_pending(home, session, &goal)?;
     if goal.status == "done" {
         return Err(Failure::new(
             "invalid_argument",
@@ -272,7 +297,9 @@ pub fn reopen(home: &Path, session: &str) -> Res<Goal> {
     goal.batch = None;
     goal.reason = None;
     goal.turn_limit = None;
-    goal.interjection = None;
+    if !supervised {
+        goal.interjection = None;
+    }
     save(home, session, &goal)?;
     progress::clear(home, session)?;
     Ok(goal)
@@ -336,7 +363,7 @@ pub(crate) fn interject_with_receipt(
 }
 pub fn classify(home: &Path, session: &str, kind: &str) -> Res<Goal> {
     if kind == "new_task" {
-        return switch_task(home, session, None);
+        return switch_task(home, session, None, None);
     }
     let _lock = lock(home)?;
     let mut goal = required_for_update(home, session)?;

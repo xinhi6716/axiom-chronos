@@ -5,9 +5,24 @@ use std::path::Path;
 type SteerCommand = fn(&str, &[String]) -> i32;
 type LintCommand = fn(&[String]) -> Option<i32>;
 type SetupCommand = fn(&Path, &[String]) -> Option<Res<Value>>;
+type CandidateReviewer = fn(&Path, &Path, &Path, &str, &str, &str) -> Res<Value>;
 static STEER: std::sync::OnceLock<SteerCommand> = std::sync::OnceLock::new();
 static LINT: std::sync::OnceLock<LintCommand> = std::sync::OnceLock::new();
 static SETUP: std::sync::OnceLock<SetupCommand> = std::sync::OnceLock::new();
+static CANDIDATE_REVIEWER: std::sync::OnceLock<CandidateReviewer> = std::sync::OnceLock::new();
+
+pub(crate) fn install_candidate_reviewer(review: CandidateReviewer) {
+    CANDIDATE_REVIEWER.set(review).expect("candidate reviewer already installed");
+}
+
+pub(crate) fn candidate_review(
+    home: &Path, store: &Path, checkout: &Path, base: &str, tree: &str, worker: &str,
+) -> Res<Value> {
+    let review = CANDIDATE_REVIEWER.get().ok_or_else(|| {
+        Failure::new("seam_not_installed", "install candidate review during application composition")
+    })?;
+    review(home, store, checkout, base, tree, worker)
+}
 
 pub(crate) fn install_steer(command: SteerCommand) {
     STEER.set(command).expect("steer command already installed");

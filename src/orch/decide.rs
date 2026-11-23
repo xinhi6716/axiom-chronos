@@ -25,6 +25,14 @@ struct Citation<'a> {
     decision_changed: &'a str,
 }
 
+#[derive(Deserialize)]
+#[serde(tag = "action", content = "content", rename_all = "snake_case")]
+enum PlanningAction {
+    Plan(String),
+    Map(String),
+    NewTask,
+}
+
 
 fn id(s: &str) -> bool {
     !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
@@ -127,13 +135,64 @@ fn record_supervised(store: &Path, row: &Value) -> Res<()> {
     if resolved.is_some_and(|event| event.data["result_seq"] != result.seq) {
         return Err(invalid("ticket was resolved by a different decision"));
     }
+    let answer = &row["answer"];
+    let action = (answer.get("action").is_some() || answer.get("content").is_some()).then(|| {
+        PlanningAction::deserialize(answer)
+            .map_err(|error| Failure::new("invalid_decision", error.to_string()))
+    }).transpose()?;
+    let phase = match &action {
+        Some(PlanningAction::Plan(_)) => "plan",
+        Some(PlanningAction::Map(_)) => "map",
+        Some(PlanningAction::NewTask) | None => "core",
+    };
+    if let (None, Some(action)) = (resolved, action) {
+        apply_planning(store, row, action)?;
+    }
     let evidence = format!("events.jsonl#{}", result.seq);
-    write_row(store, &result.ts, ["core", decision, why, &evidence, "recorded"], Dedupe::Exact)?;
+    write_row(store, &result.ts, [phase, decision, why, &evidence, "recorded"], Dedupe::Exact)?;
     if resolved.is_none() {
         super::events::append_event(store, "decision_resolved", None, None,
             json!({"id":ticket,"role":"core","result_seq":result.seq}))?;
     }
     Ok(())
+}
+
+fn apply_planning(store: &Path, row: &Value, action: PlanningAction) -> Res<()> {
+    let plan_path = store.join("astra/plan-final.md");
+    let (path, text) = match action {
+        PlanningAction::NewTask => return Ok(()),
+        PlanningAction::Plan(text) => (plan_path, text),
+        PlanningAction::Map(text) => {
+            let repo = row["repo"].as_str().map(Path::new).filter(|p| p.is_dir())
+                .ok_or_else(|| Failure::new("invalid_decision", "typed map requires its supervised repo"))?;
+            let plan = fs::read_to_string(plan_path).map_err(io)?;
+            let problems = super::lint_map(&text, Some(&plan), Some(repo));
+            if let Some(problem) = problems.first() {
+                return Err(Failure::new("invalid_map", problem.message.clone()));
+            }
+            let map = super::parse_map(&text).map_err(|why| Failure::new("invalid_map", why))?;
+            if !matches!(map.modules.as_slice(), [module]
+                if matches!(module.paths.as_slice(), [path] if !path.ends_with('/')))
+            {
+                return Err(Failure::new("arena_required", "map requires a validated active map arena"));
+            }
+            (store.join("modules.md"), text)
+        }
+    };
+    if text.trim().is_empty() {
+        return Err(Failure::new("invalid_decision", "planning content must not be empty"));
+    }
+    match fs::read(&path) {
+        Ok(previous) if previous == text.as_bytes() => Ok(()),
+        Ok(_) => Err(Failure::new("conflict", "planning artifact already exists")),
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent).map_err(io)?;
+            }
+            base::atomic_write(&path, text.as_bytes()).map_err(io)
+        }
+        Err(error) => Err(io(error)),
+    }
 }
 
 #[derive(Clone, Copy)]

@@ -291,7 +291,7 @@ fn next_row(
 
 pub fn merge_next(store: &Path, repo: &Path) -> Res<Option<Value>> {
     with_os_space(|space| {
-        merge_next_space(
+        merge_in_space(
             store,
             repo,
             &|path, _| {
@@ -300,7 +300,7 @@ pub fn merge_next(store: &Path, repo: &Path) -> Res<Option<Value>> {
                 let _lock = lock(&target.join("axiom-merge.lock"), "lane_busy")?;
                 cargo_check(path, &target, space)
             },
-            &validation::integration_gate,
+            None,
             space,
         )
     })
@@ -423,6 +423,16 @@ pub fn merge_next_space(
     gate: &dyn Fn(&Path, &Path, &str) -> Res<()>,
     space: &Space,
 ) -> Res<Option<Value>> {
+    merge_in_space(store, repo, build, Some(gate), space)
+}
+
+fn merge_in_space(
+    store: &Path,
+    repo: &Path,
+    build: &dyn Fn(&Path, &str) -> Res<()>,
+    gate: Option<&dyn Fn(&Path, &Path, &str) -> Res<()>>,
+    space: &Space,
+) -> Res<Option<Value>> {
     let ctx = Context::new(store, repo)?;
     let _lock = lock(&ctx.lock_dir()?.join("merge.lock"), "merge_busy")?;
     sweep_checkouts(&ctx, store, repo)?;
@@ -463,7 +473,12 @@ pub fn merge_next_space(
         if attempt_base != row.pre_ref {
             crate::orch::hooks::check_registry_candidate(&checkout.path, &row.pre_ref)?;
         }
-        gate(store, &checkout.path, &row.candidate_tree)?;
+        if let Some(gate) = gate {
+            gate(store, &checkout.path, &row.candidate_tree)?;
+        } else {
+            review_candidate(&ctx, store, &checkout.path, &head, &row)?;
+            validation::integration_gate(store, &checkout.path, &row.candidate_tree)?;
+        }
         clean_checkout(&checkout.path, &head)?;
         Ok(head)
     })();
@@ -513,4 +528,30 @@ pub fn merge_next_space(
     }
     row.state = State::Merged;
     record(store, &row).map(Some)
+}
+
+fn writer_model(store: &Path, row: &Row) -> Res<String> {
+    let invalid = || Failure::new("integration_gate", "candidate verdict requires a current writer receipt");
+    let unit = read_units(store)?.into_iter().find(|unit| {
+        unit.track == row.module && unit.branch == row.branch && unit.sha == row.tip
+            && unit.state == "verified" && unit.superseded_by().is_none()
+    }).ok_or_else(invalid)?;
+    super::super::evidence(store, &unit.id)?.into_iter().rfind(|record| record.kind == "run")
+        .filter(|record| record.exit_code == 0 && base::family_of(&record.command) != base::Family::Unknown)
+        .map(|record| record.command)
+        .ok_or_else(invalid)
+}
+
+fn review_candidate(ctx: &Context, store: &Path, checkout: &Path, head: &str, row: &Row) -> Res<()> {
+    validation::require_integration_suite(store, checkout, &row.candidate_tree)?;
+    let writer = writer_model(store, row)?;
+    let verdict = super::super::ext::candidate_review(
+        &ctx.home, store, checkout, &row.pre_ref, &row.candidate_tree, &writer,
+    )?;
+    clean_checkout(checkout, head)?;
+    if writer_model(store, row)? != writer {
+        return Err(Failure::new("integration_gate", "candidate writer changed during review"));
+    }
+    let bytes = serde_json::to_vec(&verdict).map_err(io)?;
+    base::atomic_write(&store.join("evidence/candidate-verdict.json"), &bytes).map_err(io)
 }

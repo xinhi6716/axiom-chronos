@@ -27,6 +27,16 @@ pub(crate) fn install_unit_services() {
         },
         tdd_skill: || pstack::skill("tdd"),
         finish_matrix: self_check::finish_matrix,
+        run_selfcheck: |server, home, store, unit, attempt, repo| {
+            crate::engine::budgets::check(store, crate::engine::budgets::Role::Dispatcher, "selfcheck")?;
+            let check = self_check::run_settled(server, Some(home), store, unit, attempt, repo)?;
+            if check.status != "pass" {
+                return Err(self_check::block(store, unit, attempt, &check.tree)?);
+            }
+            Ok(())
+        },
+        run_review: crate::review::roles::supervised_review,
+        classify_new_task: crate::engine::interjections::classify_supervised_task,
         decision_model: |home, store, role| {
             let models = policy::effective_models(Some(home), store)?.models.core;
             Ok(match role {

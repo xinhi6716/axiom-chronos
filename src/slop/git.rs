@@ -47,8 +47,24 @@ impl Git<'_> {
         self.resolve(name, "commit")
     }
 
-    pub fn tree(&self, name: &str) -> Res<String> {
-        self.resolve(name, "tree")
+    pub fn trees(&self, base: &str, head: &str) -> Res<(String, String)> {
+        if object_id(base) && object_id(head) {
+            let result = self.text(&[
+                "rev-parse",
+                "--revs-only",
+                "--end-of-options",
+                &format!("{base}^{{tree}}"),
+                &format!("{head}^{{tree}}"),
+            ])?;
+            let mut trees = result.lines();
+            if let (Some(base), Some(head), None) = (trees.next(), trees.next(), trees.next()) {
+                if object_id(base) && object_id(head) {
+                    return Ok((base.to_owned(), head.to_owned()));
+                }
+            }
+            return Err(error("slop_git", "git rev-parse did not resolve both trees"));
+        }
+        Ok((self.resolve(base, "tree")?, self.resolve(head, "tree")?))
     }
 
     fn resolve(&self, name: &str, kind: &str) -> Res<String> {
@@ -59,7 +75,7 @@ impl Git<'_> {
             &format!("{name}^{{{kind}}}"),
         ])?;
         let id = id.trim();
-        if !matches!(id.len(), 40 | 64) || !id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        if !object_id(id) {
             return Err(error(
                 "slop_git",
                 "git rev-parse returned an invalid object ID",
@@ -165,6 +181,10 @@ impl Git<'_> {
         }
         Ok(changes)
     }
+}
+
+fn object_id(id: &str) -> bool {
+    matches!(id.len(), 40 | 64) && id.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 fn bad_diff(detail: &str) -> Failure {

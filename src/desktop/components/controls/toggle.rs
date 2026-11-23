@@ -35,6 +35,14 @@ impl Toggle {
         self.checked = checked;
         self
     }
+    pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.button = self.button.accessibility_label(label);
+        self
+    }
+    pub fn tooltip(mut self, text: impl Into<SharedString>) -> Self {
+        self.button = self.button.tooltip(text);
+        self
+    }
     pub fn track_focus(mut self, focus: &FocusHandle) -> Self {
         self.button = self.button.track_focus(focus);
         self

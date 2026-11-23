@@ -1,11 +1,8 @@
 use crate::desktop::{
-    components::{Button, TextField},
     i18n::{translate, Lang, Table},
     model::AppState,
-    theme::{self, Density, Step, Tokened as _},
     ux::seams::Interjections,
 };
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     base::{TestSupportExt as _, TestTextExt as _},
     component::input::InputState,
@@ -45,9 +42,12 @@ mod exports_accept;
 mod map;
 #[cfg(test)]
 mod map_accept;
+mod page;
 mod sources;
 #[cfg(test)]
 mod sources_accept;
+#[cfg(test)]
+mod split_accept;
 
 pub use crate::desktop::ux::seams::research::{
     Filter, LoadState, ManifestSource, ResearchRef, SessionPrefs, Tab, TabView,
@@ -55,65 +55,17 @@ pub use crate::desktop::ux::seams::research::{
 pub use adapter::ResearchSeams;
 
 #[cfg(test)]
-mod production_seams_tests {
-    use super::ResearchSeams;
-    use std::{ffi::OsString, sync::Mutex};
-
-    static CURL_ENV: Mutex<()> = Mutex::new(());
-
-    struct RestoreEnv(Option<OsString>);
-    impl Drop for RestoreEnv {
-        fn drop(&mut self) {
-            match self.0.take() {
-                Some(value) => std::env::set_var("AXIOM_CURL_CMD", value),
-                None => std::env::remove_var("AXIOM_CURL_CMD"),
-            }
-        }
-    }
-
-    #[test]
-    fn production_seams_install_paper_without_vault() {
-        let _lock = CURL_ENV.lock().unwrap_or_else(|e| e.into_inner());
-        let _restore = RestoreEnv(std::env::var_os("AXIOM_CURL_CMD"));
-        let executable = std::env::current_exe().unwrap();
-        std::env::set_var(
-            "AXIOM_CURL_CMD",
-            serde_json::to_string(&[executable]).unwrap(),
-        );
-        let tmp = tempfile::tempdir().unwrap();
-        let seams = ResearchSeams::production(tmp.path());
-        assert_eq!(seams.snapshot_consumer.unwrap().name(), "paper");
-        assert!(seams.vault.is_none());
-    }
-
-    #[test]
-    fn production_seams_skip_paper_when_curl_config_is_invalid() {
-        let _lock = CURL_ENV.lock().unwrap_or_else(|e| e.into_inner());
-        let _restore = RestoreEnv(std::env::var_os("AXIOM_CURL_CMD"));
-        std::env::set_var("AXIOM_CURL_CMD", "invalid-json");
-        let tmp = tempfile::tempdir().unwrap();
-        let seams = ResearchSeams::production(tmp.path());
-        assert!(seams.snapshot_consumer.is_none());
-        assert!(seams.vault.is_none());
-    }
-
-    #[test]
-    fn production_seams_skip_paper_when_curl_command_is_missing() {
-        let _lock = CURL_ENV.lock().unwrap_or_else(|e| e.into_inner());
-        let _restore = RestoreEnv(std::env::var_os("AXIOM_CURL_CMD"));
-        let tmp = tempfile::tempdir().unwrap();
-        let missing = tmp.path().join("nonexistent-curl-executable");
-        std::env::set_var("AXIOM_CURL_CMD", serde_json::to_string(&[missing]).unwrap());
-        let seams = ResearchSeams::production(tmp.path());
-        assert!(seams.snapshot_consumer.is_none());
-        assert!(seams.vault.is_none());
-    }
+pub(crate) fn hold_curl_for_test() -> crate::research_workspace::curl_env::CurlEnvGuard {
+    crate::research_workspace::curl_env::CurlEnvGuard::hold()
 }
+
+#[cfg(test)]
+mod production_seams_tests;
 
 use crate::desktop::ux::seams::research::OpenEvent;
 #[cfg(test)]
 use crate::research_workspace::index::Index;
-use adapter::{session_queue, Clock, SessionCommand};
+use adapter::{session_queue, Clock, OpenWrites, SessionCommand, SessionUpdate};
 
 fn restore_tab(prefs: &SessionPrefs, id: &str) -> Tab {
     prefs
@@ -137,6 +89,7 @@ pub struct Workbench {
     map_adapter: adapter::ResearchAdapter,
     map_pending: bool,
     page_feed: crate::desktop::data::Feed<Vec<()>>,
+    preference_notices: crate::desktop::data::Feed<Vec<String>>,
     pub map_feed: crate::desktop::data::Feed<crate::desktop::ux::seams::research::MapDisplay>,
     pub sources_feed:
         crate::desktop::data::Feed<crate::desktop::ux::seams::research::SourcesDisplay>,
@@ -150,7 +103,6 @@ pub struct Workbench {
     pub interjections: Option<Arc<dyn Interjections>>,
     pub located: Option<crate::desktop::ux::seams::research::ResearchInfo>,
     blocker: Option<(Option<String>, Option<String>)>,
-    persistence_safe: bool,
     pub load: LoadState,
     pub tab: Tab,
     target_tab: Option<Tab>,
@@ -161,6 +113,7 @@ pub struct Workbench {
     loading_prefs: bool,
     generation: u64,
     saves: Option<mpsc::Sender<SessionCommand>>,
+    open_writes: Option<Arc<OpenWrites>>,
     notice_text: Option<String>,
 }
 impl Workbench {
@@ -181,6 +134,8 @@ impl Workbench {
         let adapter = adapter::ResearchAdapter::new(seams.clone(), interjections.clone());
         let feeds = adapter.feeds(cx);
         feeds.page.observe(cx);
+        let preference_notices = adapter.preference_notices(cx);
+        preference_notices.observe(cx);
         feeds.sources.observe(cx);
         feeds.evidence.observe(cx);
         feeds.dataset.observe(cx);
@@ -213,6 +168,7 @@ impl Workbench {
             map_adapter: adapter,
             map_pending: false,
             page_feed: feeds.page,
+            preference_notices,
             map_feed: feeds.map,
             sources_feed: feeds.sources,
             evidence_feed: feeds.evidence,
@@ -222,7 +178,6 @@ impl Workbench {
             interjections,
             located: None,
             blocker: None,
-            persistence_safe: false,
             load: LoadState::NoResearch,
             tab: Tab::Map,
             target_tab: None,
@@ -233,12 +188,13 @@ impl Workbench {
             loading_prefs,
             generation: 0,
             saves,
+            open_writes: None,
             notice_text: None,
         }
     }
-    fn save(&self) {
-        if let Some(tx) = &self.saves {
-            let _ = tx.send(SessionCommand::Save(self.prefs.clone()));
+    fn save(&self, change: SessionUpdate) {
+        if let Some(writes) = &self.open_writes {
+            writes.save(change);
         }
     }
     pub fn open_paths(&mut self, root: PathBuf, store: Option<PathBuf>, cx: &mut Context<Self>) {
@@ -257,14 +213,14 @@ impl Workbench {
             .map_adapter
             .after_preview(cx.background_executor().is_test());
         let (tx, rx) = mpsc::channel();
-        self.port
-            .open_observed(r.root.clone(), r.store.clone(), self.clock.now_ms(), tx);
+        self.open_writes =
+            self.map_adapter.open_workbench(&r, self.clock.now_ms(), tx, self.saves.clone());
         self.generation = self.generation.wrapping_add(1);
         let generation = self.generation;
         cx.spawn(async move |this, cx| {
             preview_ready.await;
             let _ = this.update(cx, |this, cx| {
-                if this.generation == generation {
+                if this.generation == generation && this.map_pending {
                     let dataset = this.map_adapter.dataset_feed(cx);
                     dataset.observe(cx);
                     this.dataset_feed = dataset;
@@ -276,42 +232,16 @@ impl Workbench {
         let ready = self
             .map_adapter
             .after_map(cx.background_executor().is_test());
-        cx.spawn(async move |this, cx| {
-            ready.await;
-            let _ = this.update(cx, |this, cx| {
-                if this.generation == generation {
-                    let feed = this.map_adapter.map_feed(cx);
-                    feed.observe(cx);
-                    this.map_feed = feed;
-                    let sources = this.map_adapter.sources_feed(cx);
-                    let evidence = this.map_adapter.evidence_feed(cx);
-                    sources.observe(cx);
-                    evidence.observe(cx);
-                    this.sources_feed = sources;
-                    this.evidence_feed = evidence;
-                    let dataset = this.map_adapter.dataset_feed(cx);
-                    let exports = this.map_adapter.exports_feed(cx);
-                    dataset.observe(cx);
-                    exports.observe(cx);
-                    this.dataset_feed = dataset;
-                    this.exports_feed = exports;
-                    this.map_pending = false;
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
         self.current = Some(r.clone());
         self.located = None;
         self.blocker = None;
-        self.persistence_safe = false;
         self.tab = Tab::Map;
         self.load = LoadState::Opening;
-        self.port.remember(&mut self.prefs, r.clone());
-        self.save();
+        self.port.remember(&mut self.prefs, r);
         let deterministic = cx.background_executor().is_test();
         cx.spawn(async move |this, cx| {
             let mut rx = rx;
+            let mut ready = Some(ready);
             loop {
                 let result = if deterministic {
                     std::future::poll_fn(|cx| match rx.try_recv() {
@@ -338,10 +268,26 @@ impl Workbench {
                 };
                 let Ok(event) = result else { break };
                 let terminal = matches!(event, OpenEvent::Ready { .. } | OpenEvent::Failed(..));
+                if terminal {
+                    ready.take().expect("one terminal Research event").await;
+                }
                 let active = this
                     .update(cx, |this, cx| {
                         if this.generation != generation {
                             return false;
+                        }
+                        if terminal {
+                            this.map_feed = this.map_adapter.map_feed(cx);
+                            this.sources_feed = this.map_adapter.sources_feed(cx);
+                            this.evidence_feed = this.map_adapter.evidence_feed(cx);
+                            this.dataset_feed = this.map_adapter.dataset_feed(cx);
+                            this.exports_feed = this.map_adapter.exports_feed(cx);
+                            this.map_feed.observe(cx);
+                            this.sources_feed.observe(cx);
+                            this.evidence_feed.observe(cx);
+                            this.dataset_feed.observe(cx);
+                            this.exports_feed.observe(cx);
+                            this.map_pending = false;
                         }
                         match event {
                             OpenEvent::Located(l, total) => {
@@ -359,10 +305,9 @@ impl Workbench {
                             OpenEvent::Ready {
                                 blocker_en,
                                 blocker_zh,
-                                safe,
+                                ..
                             } => {
                                 this.blocker = Some((blocker_en, blocker_zh));
-                                this.persistence_safe = safe;
                                 this.load = LoadState::Ready;
                             }
                             OpenEvent::Failed(e) => {
@@ -400,7 +345,7 @@ impl Workbench {
         self.tab = t;
         if let Some(l) = &self.located {
             self.prefs.views.entry(l.id.clone()).or_default().tab = t.key().into();
-            self.save();
+            self.save(SessionUpdate::Tab(l.id.clone(), t.key().into()));
         }
         cx.notify();
     }
@@ -428,8 +373,10 @@ impl Workbench {
     pub fn set_view(&mut self, t: Tab, f: impl FnOnce(&mut TabView), cx: &mut Context<Self>) {
         if let Some(l) = &self.located {
             update_view(&mut self.prefs, &l.id, t, f);
-            self.save();
-            self.port.set_view(t, self.view(t));
+            let id = l.id.clone();
+            let view = self.view(t);
+            self.save(SessionUpdate::View(id, t.key().into(), view.clone()));
+            self.map_adapter.view_saved(t, view);
             self.refresh_tab_feeds(cx);
             cx.notify();
         }
@@ -469,8 +416,41 @@ impl Workbench {
         );
         self.set_tab(Tab::Evidence, cx);
     }
-    pub(crate) fn layout_persistence_safe(&self) -> bool {
-        self.persistence_safe
+    pub(crate) fn remember_layout(&mut self, id: &str, sizes: Vec<f32>, cx: &mut Context<Self>) {
+        use crate::desktop::layout::persist;
+        if !matches!(self.load, LoadState::Ready) {
+            return;
+        }
+        let Some(writes) = self.open_writes.clone() else { return };
+        let Some(path) = persist::output_path(cx) else { return };
+        if !writes.layout_safe(path) {
+            self.notice(preference_save_notice(*cx.global::<Lang>(), "layout overlaps a research source"), cx);
+            return;
+        }
+        let guarded = writes.clone();
+        let result = persist::remember_guarded(id, sizes, move |path| {
+            if guarded.layout_safe(path) {
+                Ok(())
+            } else {
+                Err(crate::base::Failure::new("protected_source", "layout overlaps a research source"))
+            }
+        }, cx);
+        let reply = match result {
+            Ok(reply) => reply,
+            Err(error) => {
+                self.notice(preference_save_notice(*cx.global::<Lang>(), &error.to_string()), cx);
+                return;
+            }
+        };
+        cx.spawn(async move |workbench, cx| {
+            if let Err(error) = persist::write_result(reply, cx).await {
+                let _ = workbench.update(cx, |this, cx| {
+                    if this.open_writes.as_ref().is_some_and(|open| Arc::ptr_eq(open, &writes)) {
+                        this.notice(preference_save_notice(*cx.global::<Lang>(), &error.to_string()), cx);
+                    }
+                });
+            }
+        }).detach();
     }
     pub(crate) fn show_evidence_rows(&mut self, id: &str, cx: &mut Context<Self>) {
         self.show_rows(
@@ -495,6 +475,14 @@ impl Workbench {
     pub fn notice(&mut self, text: String, cx: &mut Context<Self>) {
         self.notice_text = Some(text);
         cx.notify();
+    }
+    fn visible_notice(&self, lang: Lang) -> Option<String> {
+        self.notice_text.clone().or_else(|| {
+            let notices = self.preference_notices.snapshot().value?;
+            notices
+                .first()
+                .map(|error| preference_save_notice(lang, error))
+        })
     }
 }
 
@@ -549,6 +537,10 @@ const T: Table = &[
     ("Dataset", "資料集"),
     ("Exports", "匯出"),
     ("No research open", "尚未開啟研究"),
+    (
+        "Could not save research preferences",
+        "無法儲存研究偏好設定",
+    ),
     ("Opening", "正在開啟"),
     ("Indexing", "正在建立索引"),
     ("indexer stopped", "索引器已停止"),
@@ -563,6 +555,13 @@ const T: Table = &[
     ("Stalled", "已停滯"),
     ("Recent", "最近開啟"),
 ];
+fn preference_save_notice(lang: Lang, error: &str) -> String {
+    format!(
+        "{}: {error}",
+        tr(lang, "Could not save research preferences")
+    )
+}
+
 fn tr(lang: Lang, key: &'static str) -> &'static str {
     translate(lang, T, key)
 }
@@ -647,6 +646,10 @@ fn marked(id: impl Into<ElementId>, text: String) -> impl IntoElement {
         .child(text.clone().test_text(text))
 }
 
+fn empty_state(lang: Lang) -> impl IntoElement {
+    marked("research-load", load_text(&LoadState::NoResearch, lang))
+}
+
 fn form_ref(root: &str, store: &str) -> Option<ResearchRef> {
     let root = root.trim();
     if root.is_empty() {
@@ -700,232 +703,5 @@ impl ResearchPage {
             return;
         };
         self.wb.update(cx, |wb, cx| wb.open(r, cx));
-    }
-}
-impl ResearchPage {
-    fn render_content(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let lang = *cx.global::<Lang>();
-        let colors = cx.tokens();
-        let wb = self.wb.read(cx);
-        let ready_map = if matches!(wb.load, LoadState::Ready) {
-            wb.blocker.as_ref()
-        } else {
-            None
-        };
-        let blocked = ready_map.and_then(|(en, zh)| match lang {
-            Lang::En => en.clone(),
-            Lang::ZhTw => zh.clone(),
-        });
-        let primary = primary_action(&wb.load, ready_map.is_some(), blocked.is_some());
-        let blocker = if ready_map.is_some() {
-            blocked.unwrap_or_else(|| tr(lang, "Nothing is blocking this research").into())
-        } else if matches!(
-            wb.load,
-            LoadState::Opening | LoadState::Indexing { .. } | LoadState::Ready
-        ) {
-            tr(lang, "Reading the research...").into()
-        } else {
-            load_text(&wb.load, lang)
-        };
-        let title = wb
-            .located
-            .as_ref()
-            .map(|l| l.title.clone())
-            .unwrap_or_else(|| tr(lang, "Research").into());
-        let info = wb.located.as_ref().map(|l| {
-            let source = match &l.source {
-                ManifestSource::File => tr(lang, "Manifest file").to_string(),
-                ManifestSource::Adapter { name } => format!("{}: {name}", tr(lang, "Adapter")),
-            };
-            format!("{} · {}", l.version, source)
-        });
-        let load = load_text(&wb.load, lang);
-        let current = wb.tab;
-        let ready = matches!(wb.load, LoadState::Ready);
-        let view_state = view_state_text(&wb.tab_view(current), lang);
-        let recent = wb.prefs.recent.clone();
-        let notice = wb.notice_text.clone();
-        let panel: AnyElement = match current {
-            Tab::Map => self.map.clone().into_any_element(),
-            Tab::Sources => self.sources.clone().into_any_element(),
-            Tab::Evidence => self.evidence.clone().into_any_element(),
-            Tab::Dataset => self.dataset.clone().into_any_element(),
-            Tab::Exports => self.exports.clone().into_any_element(),
-        };
-        let mut rail = div()
-            .flex()
-            .gap(theme::space(Density::default(), Step::Sm))
-            .border_b_1()
-            .border_color(colors.orbit);
-        for tab in [
-            Tab::Map,
-            Tab::Sources,
-            Tab::Evidence,
-            Tab::Dataset,
-            Tab::Exports,
-        ] {
-            let id = format!("research-tab-{}", tab.key());
-            let handle = self.wb.clone();
-            rail = rail.child(
-                div()
-                    .id(SharedString::from(format!(
-                        "action:research.{}.open",
-                        tab.key()
-                    )))
-                    .test_support()
-                    .child(
-                        div()
-                            .id(SharedString::from(id))
-                            .test_support()
-                            .cursor_pointer()
-                            .p(theme::space(Density::default(), Step::Sm))
-                            .text_color(if current == tab {
-                                colors.gold
-                            } else {
-                                colors.text
-                            })
-                            .when(current == tab, |d| d.border_b_2().border_color(colors.gold))
-                            .child(tr(lang, tab_label(tab)).test_text(tr(lang, tab_label(tab))))
-                            .on_click(move |_, _, cx| {
-                                handle.update(cx, |wb, cx| wb.set_tab(tab, cx))
-                            }),
-                    ),
-            );
-        }
-        let mut list = div().flex().flex_col();
-        for (i, r) in recent.into_iter().enumerate() {
-            let title = r.root.display().to_string();
-            let handle = self.wb.clone();
-            list = list.child(
-                div()
-                    .id(SharedString::from(format!("research-recent-{i}")))
-                    .test_support()
-                    .cursor_pointer()
-                    .child(title.clone().test_text(title))
-                    .on_click(move |_, _, cx| handle.update(cx, |wb, cx| wb.open(r.clone(), cx))),
-            );
-        }
-        div()
-            .flex()
-            .flex_col()
-            .id("research-page")
-            .test_support()
-            .size_full()
-            .overflow_y_scroll()
-            .p(theme::space(Density::default(), Step::Xl))
-            .gap(theme::space(Density::default(), Step::Md))
-            .text_color(colors.text)
-            .child(div().id("action:research.back").test_support().child(
-                Button::new("research-back", tr(lang, "Back"), &colors).on_click({
-                    let state = self.state.clone();
-                    move |_, _, cx| state.update(cx, |s, cx| s.close_page(cx))
-                }),
-            ))
-            .child(title)
-            .children(info)
-            .child(
-                div()
-                    .when(ready_map.is_some(), |d| {
-                        d.text_color(colors.gold).child("●")
-                    })
-                    .child(marked("research-blocker", blocker)),
-            )
-            .child(
-                Button::new("research-primary", tr(lang, primary.label()), &colors).on_click(
-                    cx.listener(move |this, _, window, cx| match primary {
-                        PrimaryAction::Retry => this.wb.update(cx, |wb, cx| wb.refresh(cx)),
-                        PrimaryAction::Blocker => {
-                            this.wb.update(cx, |wb, cx| wb.set_tab(Tab::Map, cx))
-                        }
-                        PrimaryAction::Freeze => {
-                            this.wb.update(cx, |wb, cx| wb.set_tab(Tab::Exports, cx))
-                        }
-                        PrimaryAction::Open => {
-                            this.path.read(cx).focus_handle(cx).focus(window, cx)
-                        }
-                    }),
-                ),
-            )
-            .child(marked("research-load", load))
-            .children(notice)
-            .child(rail)
-            .children(if ready {
-                view_state.map(|text| marked("research-view-state", text))
-            } else {
-                None
-            })
-            .child(
-                div()
-                    .id(SharedString::from(format!(
-                        "research.{}.panel",
-                        current.key()
-                    )))
-                    .test_support()
-                    .w_full()
-                    .child(panel),
-            )
-            .child(tr(lang, "Research folder"))
-            .child({
-                let path = self.path.clone();
-                div()
-                    .id("research-open-path")
-                    .test_support()
-                    .on_click(move |_, window, cx| path.read(cx).focus_handle(cx).focus(window, cx))
-                    .child(TextField::new(
-                        "research-open-path-field",
-                        &self.path,
-                        &colors,
-                    ))
-            })
-            .child(tr(lang, "Store folder (optional)"))
-            .child({
-                let store = self.store.clone();
-                div()
-                    .id("research-open-store")
-                    .test_support()
-                    .on_click(move |_, window, cx| {
-                        store.read(cx).focus_handle(cx).focus(window, cx)
-                    })
-                    .child(TextField::new(
-                        "research-open-store-field",
-                        &self.store,
-                        &colors,
-                    ))
-            })
-            .child(
-                div().id("action:research.open").test_support().child(
-                    Button::new("research-open-button", tr(lang, "Open"), &colors)
-                        .on_click(cx.listener(|this, _, window, cx| this.open_form(window, cx))),
-                ),
-            )
-            .child(tr(lang, "Recent"))
-            .child(list)
-    }
-}
-
-impl Render for ResearchPage {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let feed = self.wb.read(cx).page_feed.clone();
-        let mut state = feed.snapshot().state;
-        let active = crate::desktop::data::faults::active("research.page", cx)
-            == Some(crate::desktop::data::faults::Fault::Panic);
-        if active && state == crate::desktop::components::panel::PanelState::Ready {
-            self.panic_pending = true;
-        }
-        if self.panic_pending && !active {
-            state = crate::desktop::components::panel::PanelState::Failed {
-                reason: "panel rendering failed".into(),
-            };
-        }
-        let handle = cx.entity().clone();
-        crate::desktop::components::panel::Panel::new("research.page", &state)
-            .retry(cx.listener(|this, _, _, cx| {
-                this.panic_pending = false;
-                this.wb.read(cx).page_feed.retry();
-                cx.notify();
-            }))
-            .content(move |_, cx| {
-                handle.update(cx, |this, cx| this.render_content(cx).into_any_element())
-            })
     }
 }

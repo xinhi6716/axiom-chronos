@@ -14,7 +14,10 @@ pub(crate) struct Services {
     pub worker_skills: fn(&Brief, &str, bool) -> Vec<String>,
     pub tdd_skill: fn() -> Res<String>,
     pub finish_matrix: fn(&Path, &str, &Path, &str) -> Res<()>,
+    pub run_selfcheck: fn(&AppServer, &Path, &Path, &str, &str, &Path) -> Res<()>,
+    pub run_review: fn(&AppServer, &Path, &Path, &str, &Path, (&str, &str)) -> Res<Option<Value>>,
     pub decision_model: fn(&Path, &Path, &str) -> Res<String>,
+    pub classify_new_task: fn(&Path, &Path, &str, &str) -> Res<()>,
     pub model_settings_version: fn(&Path, &Path) -> Res<String>,
     pub worker_price: fn(&str, u64, u64, u64) -> Option<f64>,
 }
@@ -316,6 +319,32 @@ pub(crate) fn final_matrix(store: &Path, unit: &str, repo: &Path, attempt: &str)
     let result = (services()?.finish_matrix)(store, unit, repo, attempt);
     progress("matrix end");
     result
+}
+
+pub(super) fn worker_command(home: &Path) -> Res<Vec<String>> {
+    match crate::codex::slots::load_runtime(home)? {
+        Some((settings, _))
+            if std::env::var_os("AXIOM_CODEX_CMD").is_none()
+                && !settings.codex_command.is_empty() =>
+        {
+            Ok(settings.codex_command)
+        }
+        _ => base::resolve_command("AXIOM_CODEX_CMD", "codex"),
+    }
+}
+
+pub(super) fn run_selfcheck(
+    server: &AppServer, home: &Path, store: &Path, unit: &str, attempt: &str, repo: &Path,
+) -> Res<()> {
+    if matches!(orch::selfcheck_state(store, unit)?, orch::SelfCheckState::NotRequired | orch::SelfCheckState::Passed) {
+        return Ok(());
+    }
+    match (services()?.run_selfcheck)(server, home, store, unit, attempt, repo) {
+        Err(error) if error.kind == "sandbox_unavailable" => {
+            Err(protected_unavailable(store, unit, attempt, "selfcheck", &error.message)?)
+        }
+        result => result,
+    }
 }
 
 pub(crate) fn review_pack(store: &Path, unit: &str, repo: &Path) -> Res<orch::report::PackInfo> {

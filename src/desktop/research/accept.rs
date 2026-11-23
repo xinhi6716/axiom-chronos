@@ -2,6 +2,98 @@ use super::*;
 use std::prelude::v1::test;
 
 #[test]
+fn switching_projects_keeps_indexing_preferences() {
+    use std::time::Duration;
+
+    let temp = Temp::new();
+    let home = temp.0.join("home");
+    let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/research");
+    let first = temp.0.join("first");
+    copy_tree(&fixtures.join("rawonly"), &first);
+    let second = temp.0.join("second");
+    copy_tree(&fixtures.join("rawonly"), &second);
+    let manifest = second.join("research-manifest.json");
+    let json = std::fs::read_to_string(&manifest).unwrap();
+    std::fs::write(&manifest, json.replace("\"rawonly\"", "\"second\"")).unwrap();
+    let timeout = Duration::from_secs(30);
+    let (result, observed) = mpsc::channel();
+    let (exited, exit) = mpsc::channel();
+    let app_home = home.clone();
+    let app = std::thread::spawn(move || {
+        gpui_kit::platform::headless().run(move |cx| {
+            let wb = cx.new(|cx| {
+                Workbench::new(
+                    ResearchSeams {
+                        research_home: Some(app_home),
+                        ..Default::default()
+                    },
+                    None,
+                    Arc::new(crate::seams::SystemClock),
+                    cx,
+                )
+            });
+            let (release, resume) = mpsc::channel();
+            let mut switch = Some((second, release));
+            let (ready, opened) = mpsc::channel();
+            let mut ready = Some(ready);
+            wb.update(cx, |wb, cx| {
+                cx.observe_self(move |wb, cx| {
+                    if matches!(wb.load, LoadState::Indexing { .. }) {
+                        if let Some((second, release)) = switch.take() {
+                            wb.set_tab(Tab::Evidence, cx);
+                            wb.set_view(Tab::Dataset, |view| view.offset = 42, cx);
+                            wb.set_tab(Tab::Dataset, cx);
+                            wb.open_paths(second, None, cx);
+                            release.send(()).unwrap();
+                        }
+                    }
+                    if matches!(wb.load, LoadState::Ready) {
+                        if let Some(ready) = ready.take() {
+                            let id = wb.located.as_ref().map(|located| located.id.clone());
+                            ready.send((id, wb.tab)).unwrap();
+                        }
+                    }
+                })
+                .detach();
+                wb.map_adapter.before_index(move || {
+                    resume.recv_timeout(timeout).unwrap();
+                });
+                wb.open_paths(first, None, cx);
+            });
+            cx.spawn(async move |cx| {
+                let actual = cx
+                    .background_executor()
+                    .spawn(async move { opened.recv_timeout(timeout) })
+                    .await;
+                drop(wb);
+                let _ = cx.update(|cx| cx.quit());
+                let _ = result.send(actual);
+            })
+            .detach();
+        });
+        let _ = exited.send(());
+    });
+    let (id, tab) = observed
+        .recv_timeout(timeout)
+        .expect("the headless Workbench must complete")
+        .expect("the second project must be ready after the barrier");
+    exit.recv_timeout(timeout).expect("the headless Workbench must quit");
+    app.join().unwrap();
+    assert_eq!(id.as_deref(), Some("second"));
+    assert_eq!(tab, Tab::Map);
+    let (reply, loaded) = mpsc::channel();
+    assert!(session_queue(&home).send(SessionCommand::Load(reply)).is_ok());
+    let saved = loaded.recv_timeout(timeout).unwrap();
+    assert_eq!(
+        saved.views.get("rawonly").map(|view| view.tab.as_str()),
+        Some("dataset"),
+        "switching projects during indexing must save the first project's latest tab"
+    );
+    assert_eq!(saved.views["rawonly"].tabs["dataset"].offset, 42);
+    assert!(!saved.views.contains_key("second"));
+}
+
+#[test]
 fn restored_view_text_localizes_and_omits_default_parts() {
     use crate::desktop::ux::seams::research::{Filter, FilterOp as Op, TabView};
 
@@ -95,7 +187,7 @@ fn palette_only_offers_research_when_configured() {
     let find = |s: &crate::desktop::model::AppState, lang| {
         palette::index(s, lang, true, &UxPrefs::default())
             .into_iter()
-            .find(|item| item.target == Target::Command(Command::Research))
+            .find(|item| matches!(item.target, Target::Command(Command::Page(page)) if page.kind == "research"))
     };
     assert!(find(&state, Lang::En).is_none());
     state.ux.research.research_home = Some("research".into());

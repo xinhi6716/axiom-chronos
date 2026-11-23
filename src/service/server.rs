@@ -488,6 +488,14 @@ impl State {
             let item = &mut self.items[i];
             let (kind, data, log) = match e {
                 host::Event::Started { session } => {
+                    if item.view.session.as_deref() == Some(&session) {
+                        if let Ok(Some(goal)) = base::goal::load(&self.home, &session) {
+                            if let Some(cwd) = goal.cwd.filter(|cwd| cwd != &item.view.cwd) {
+                                item.view.cwd = cwd;
+                                item.view.text = goal.wish;
+                            }
+                        }
+                    }
                     item.view.session = Some(session.clone());
                     item.view.key = session.clone();
                     item.view.state = "running".into();

@@ -362,7 +362,12 @@ impl AppState {
                 self.composing = true;
             }
             ModeKind::Chat => self.select_page(Some(Page::Chat)),
-            ModeKind::QuickTask => self.select_page(Some(Page::QuickTask)),
+            ModeKind::QuickTask => {
+                if let Some(carry) = carry {
+                    self.ux.composer_prefill = Some(carry);
+                }
+                self.select_page(Some(Page::QuickTask));
+            }
             ModeKind::Plaza => self.select_page(Some(Page::Plaza)),
         }
     }

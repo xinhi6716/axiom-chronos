@@ -37,7 +37,9 @@ fn git(cwd: &Path, args: &[&str]) -> Res<Vec<u8>> {
     Ok(out.stdout)
 }
 
-pub(crate) fn ensure_checkout(home: &Path, store: &Path, source: Option<&str>, next: &mut Goal) -> Res<()> {
+pub(crate) fn ensure_checkout(
+    home: &Path, store: &Path, source: Option<&str>, next: &mut Goal, include_main_checkout: bool,
+) -> Res<()> {
     let Some(cwd) = source.map(Path::new) else {
         return Ok(());
     };
@@ -50,10 +52,12 @@ pub(crate) fn ensure_checkout(home: &Path, store: &Path, source: Option<&str>, n
         Ok(_) => {}
     }
     let cwd = fs::canonicalize(cwd).map_err(io_error)?;
-    let Some(root) = worktree_root(&cwd)? else {
-        return Ok(());
+    let root = match worktree_root(&cwd)? {
+        Some(root) => root,
+        None if include_main_checkout && worktree::common_dir(&cwd)?.is_some() => &cwd,
+        None => return Ok(()),
     };
-    let checkout = store.join("worktree");
+    let checkout = normalize(&store.join("worktree"));
     let checkout_path = checkout
         .to_str()
         .ok_or_else(|| io_error("worktree path is not UTF-8"))?;

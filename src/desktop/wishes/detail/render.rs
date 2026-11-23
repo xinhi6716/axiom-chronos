@@ -1,4 +1,21 @@
 use super::*;
+
+#[cfg(debug_assertions)]
+struct BuiltEventRows(std::rc::Rc<std::cell::Cell<usize>>);
+
+#[cfg(debug_assertions)]
+impl Global for BuiltEventRows {}
+
+#[cfg(debug_assertions)]
+impl crate::desktop::model::AppState {
+    #[doc(hidden)]
+    pub fn observe_detail_event_rows(cx: &mut App) -> std::rc::Rc<std::cell::Cell<usize>> {
+        let rows = std::rc::Rc::new(std::cell::Cell::new(0));
+        cx.set_global(BuiltEventRows(rows.clone()));
+        rows
+    }
+}
+
 impl Detail {
     pub(super) fn back_button(&self, cx: &App) -> Button {
         Button::new("detail-back", tr(cx, TABLE, "Overview"), &cx.tokens())
@@ -25,14 +42,33 @@ impl Detail {
             }))
     }
 
-    pub(super) fn overview(&self, run: &Run, cx: &Context<Self>) -> AnyElement {
+    pub(super) fn overview(&mut self, run: &Run, cx: &Context<Self>) -> AnyElement {
+        let density = theme::density(cx);
+        let row_height = theme::row_height(density) + theme::space(density, Step::Sm);
+        if std::mem::take(&mut self.event_log_changed) {
+            self.event_viewport.sync(&run.session, &run.log, row_height);
+        }
+        let session = run.session.clone();
+        let render_row = cx.processor(move |this, index, _, cx| {
+            let Some(run) = this.state.read(cx).run().filter(|run| run.session == session) else {
+                return div().into_any_element();
+            };
+            if index == 0 {
+                this.overview_header(run, cx).into_any_element()
+            } else {
+                this.event_item(run, index, cx)
+            }
+        });
+        self.event_viewport
+            .element(row_height, theme::space(density, Step::Lg), render_row)
+            .into_any_element()
+    }
+
+    fn overview_header(&self, run: &Run, cx: &Context<Self>) -> impl IntoElement {
         let t = cx.tokens();
         let lost = self.lost_in.as_ref() == Some(&run.session);
         v_flex()
-            .size_full()
-            .p(theme::space(theme::density(cx), Step::Lg))
             .gap(theme::space(theme::density(cx), Step::Xl))
-            .overflow_y_scrollbar()
             .child(div().text_size(theme::font(theme::density(cx), TypeSize::Title)).font_weight(FontWeight::SEMIBOLD).child(tr(cx, TABLE, "Overview")))
             .when(lost, |this| {
                 this.child(quiet_line(tr(cx, TABLE, "The item you selected is no longer in this run."), &t))
@@ -52,8 +88,14 @@ impl Detail {
                     .filter_map(|card| self.approval_reasons.get(&(card.action_id.clone(), card.version)).map(|reason| approvals::approval_card(&self.state, card, reason, cx)))
             ))
             .child(self.decisions_section(run, cx))
-            .child(self.events_section(run, cx))
-            .into_any_element()
+            .child(
+                v_flex()
+                    .gap(theme::space(theme::density(cx), Step::Sm))
+                    .child(section_title("Recent events", &t, cx))
+                    .when(run.log.is_empty(), |this| {
+                        this.child(quiet_line(tr(cx, TABLE, "Nothing has been logged yet."), &t))
+                    }),
+            )
     }
 
     pub(super) fn running_section(&self, run: &Run, cx: &Context<Self>) -> impl IntoElement {
@@ -177,45 +219,56 @@ impl Detail {
             }))
     }
 
-    pub(super) fn events_section(&self, run: &Run, cx: &Context<Self>) -> impl IntoElement {
-        let t = cx.tokens();
-        let mono = cx.theme().mono_font_family.clone();
-        v_flex()
-            .gap(theme::space(theme::density(cx), Step::Sm))
-            .child(section_title("Recent events", &t, cx))
-            .when(run.log.is_empty(), |this| {
-                this.child(quiet_line(tr(cx, TABLE, "Nothing has been logged yet."), &t))
-            })
-            .children(run.log.iter().rev().take(RECENT_EVENTS).enumerate().map(|(i, line)| {
-                let event_key = format!("{}\0{}\0{}", line.time, line.source, line.text);
-                h_flex()
-                    .id(("event", i))
-                    .gap(theme::space(theme::density(cx), Step::Sm))
-                    .items_start()
-                    .child(Icon::new(("detail-event-icon", i), level_icon(line.level), &t).size(Step::Md).color(match line.level { LogLevel::Info => IconColor::Info, LogLevel::Ok => IconColor::Success, LogLevel::Warn => IconColor::Warning, LogLevel::Error => IconColor::Danger }))
+    fn event_item(&self, run: &Run, index: usize, cx: &Context<Self>) -> AnyElement {
+        let Some(line) = event_viewport::event_at(&run.log, index) else {
+            return div().into_any_element();
+        };
+        #[cfg(debug_assertions)]
+        if let Some(BuiltEventRows(count)) = cx.try_global::<BuiltEventRows>() {
+            count.set(count.get() + 1);
+        }
+        let tokens = cx.tokens();
+        let density = theme::density(cx);
+        let spacing = theme::space(density, Step::Sm);
+        let event_key = format!("{}\0{}\0{}", line.time, line.source, line.text);
+        let color = match line.level {
+            LogLevel::Info => IconColor::Info,
+            LogLevel::Ok => IconColor::Success,
+            LogLevel::Warn => IconColor::Warning,
+            LogLevel::Error => IconColor::Danger,
+        };
+        let row = index - 1;
+        h_flex()
+            .id(("event", row))
+            .pt(spacing)
+            .gap(spacing)
+            .items_start()
+            .child(Icon::new(("detail-event-icon", row), level_icon(line.level), &tokens).size(Step::Md).color(color))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
                     .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .child(
-                                h_flex()
-                                    .gap(theme::space(theme::density(cx), Step::Sm))
-                                    .text_size(theme::font(theme::density(cx), TypeSize::Caption))
-                                    .text_color(t.muted)
-                                    .child(div().flex_none().font_family(mono.clone()).child(line.time.clone()))
-                                    .child(div().min_w_0().truncate().child(crate::desktop::control::source_label(&line.source, cx))),
-                            )
-                            .child(events::event_row(
-                                &crate::desktop::model::facade::work::summarize_text(&line.text),
-                                self.expanded_events.contains(&event_key),
-                                *cx.global::<i18n::Lang>(), &t, theme::density(cx),
-                                cx.listener(move |this, _, _, cx| {
-                                    if !this.expanded_events.insert(event_key.clone()) { this.expanded_events.remove(&event_key); }
-                                    cx.notify();
-                                }),
-                            )),
+                        h_flex()
+                            .gap(spacing)
+                            .text_size(theme::font(density, TypeSize::Caption))
+                            .text_color(tokens.muted)
+                            .child(div().flex_none().font_family(cx.theme().mono_font_family.clone()).child(line.time.clone()))
+                            .child(div().min_w_0().truncate().child(crate::desktop::control::source_label(&line.source, cx))),
                     )
-            }))
+                    .child(events::event_row(
+                        &crate::desktop::model::facade::work::summarize_text(&line.text),
+                        self.expanded_events.contains(&event_key),
+                        *cx.global::<i18n::Lang>(), &tokens, density,
+                        cx.listener(move |this, _, _, cx| {
+                            if !this.expanded_events.insert(event_key.clone()) {
+                                this.expanded_events.remove(&event_key);
+                            }
+                            cx.notify();
+                        }),
+                    )),
+            )
+            .into_any_element()
     }
 
     pub(super) fn module_page(&self, run: &Run, index: usize, cx: &Context<Self>) -> AnyElement {

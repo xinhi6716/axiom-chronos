@@ -23,6 +23,7 @@ mod output;
 pub(crate) use output::install_owner_lint;
 mod spawn;
 mod supervised;
+pub(crate) use supervised::HostedSupervisor;
 use spawn::spawn_internal;
 pub use spawn::{spawn, spawn_with};
 #[cfg(test)]
@@ -269,6 +270,18 @@ pub fn resume_target(
     session: &str,
     message: Option<&str>,
 ) -> Res<(String, PathBuf)> {
+    resume_target_in(config, session, message, false)
+}
+
+pub(crate) fn resume_hosted_target(
+    config: &Config, session: &str, message: Option<&str>,
+) -> Res<(String, PathBuf)> {
+    resume_target_in(config, session, message, true)
+}
+
+fn resume_target_in(
+    config: &Config, session: &str, message: Option<&str>, hosted: bool,
+) -> Res<(String, PathBuf)> {
     let goal = goal::load(&config.home, session)?
         .ok_or_else(|| Failure::new("not_found", format!("no goal for session {session}")))?;
     if goal.status == "done" {
@@ -289,14 +302,18 @@ pub fn resume_target(
             )
         })?
         .to_path_buf();
-    goal::resume_disk_space(&config.home, session, &*preflight::os_probe())?;
-    let prompt = match message {
-        Some(text) => {
-            goal::reopen(&config.home, session)?;
-            text.to_owned()
-        }
-        None => continue_prompt(config, session)?,
+    let supervised = hosted && supervised::resume_store(&config.home, session, &cwd)?.is_some();
+    if !supervised || goal.reason.as_deref() == Some(base::goal::DISK_SPACE_REASON) {
+        goal::resume_disk_space(&config.home, session, &*preflight::os_probe())?;
+    }
+    let reopened = if supervised {
+        goal::reopen_supervised(&config.home, session)?
+    } else {
+        goal::reopen(&config.home, session)?
     };
+    let prompt = message.map_or_else(|| format!(
+        "{CONTINUE_TAG} {}", hook::stop_reason_in(&config.home, session, &reopened),
+    ), str::to_owned);
     Ok((prompt, cwd))
 }
 
@@ -406,7 +423,7 @@ fn run_observed_locked(
             return Ok(75);
         }
         if skill == "wish" {
-            if let Some(id) = supervised::start(config, text, project, resume, launch)? {
+            if let Some((id, _)) = supervised::start(config, text, project, resume, launch, false)? {
                 observe(&json!({"type":"system","subtype":"init","session_id":id}));
                 writeln!(out, "wish {id} is running under the supervisor").map_err(failure)?;
                 return Ok(0);
@@ -431,6 +448,18 @@ fn run_observed_locked(
     };
     forward_input_keeping(Arc::clone(&spawned.writer), input, hand_back);
     drive(spawned, config, out, &INTERRUPTED, observe)
+}
+
+pub(crate) fn start_supervised_hosted(
+    config: &Config,
+    text: &str,
+    project: &Path,
+    resume: Option<&str>,
+    launch: &Launch,
+) -> Res<Option<HostedSupervisor>> {
+    spawn::check_wish_start(config, project, resume, launch)?;
+    Ok(supervised::start(config, text, project, resume, launch, true)?
+        .map(|(id, store)| HostedSupervisor::new(config, id, store)))
 }
 
 fn start_check(

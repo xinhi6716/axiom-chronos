@@ -1,7 +1,7 @@
 use super::{Goal, fresh, io_error, load, lock, path, progress, required, save};
 use crate::base::{self, Failure, Res};
 use serde::{Deserialize, Serialize};
-use std::{fs, path::Path};
+use std::{collections::HashSet, fs, path::Path};
 
 #[derive(Serialize, Deserialize)]
 struct Handoff {
@@ -9,6 +9,8 @@ struct Handoff {
     next: Goal,
     interjection_id: Option<String>,
     receipt_required: bool,
+    #[serde(default)]
+    supervised: bool,
 }
 
 fn read(file: &Path) -> Res<Option<Handoff>> {
@@ -28,6 +30,11 @@ pub(crate) fn committed_switch(home: &Path, session: &str, store: &Path) -> Res<
         return Ok(None);
     }
     Ok(load(home, session)?.filter(|current| current.wish_id == handoff.next.wish_id))
+}
+
+pub(super) fn supervised_pending(home: &Path, session: &str, current: &Goal) -> Res<bool> {
+    let file = path(home, session)?.with_extension("new-task");
+    Ok(read(&file)?.is_some_and(|handoff| handoff.supervised && handoff.parked.wish_id == current.wish_id))
 }
 
 pub(super) fn check_pending(home: &Path, session: &str, current: &Goal) -> Res<()> {
@@ -59,7 +66,9 @@ pub(super) fn check_pending(home: &Path, session: &str, current: &Goal) -> Res<(
     Ok(())
 }
 
-fn prepare(home: &Path, session: &str, mut parked: Goal, receipt_required: bool) -> Res<Handoff> {
+fn prepare(
+    home: &Path, session: &str, mut parked: Goal, receipt_required: bool, supervised_id: Option<&str>,
+) -> Res<Handoff> {
     let pending = parked
         .interjection
         .take()
@@ -73,6 +82,18 @@ fn prepare(home: &Path, session: &str, mut parked: Goal, receipt_required: bool)
             "invalid_argument",
             "new_task needs a project wish and an independent session id",
         ));
+    }
+    if let Some(id) = supervised_id {
+        if pending.id.as_deref() != Some(id) {
+            return Err(stale_decision());
+        }
+        let store = crate::orch::store_for_goal(home, &parked)?;
+        let events = base::events::read_events(&store, 0)?;
+        let resolved: HashSet<_> = events.iter()
+            .filter(|event| event.kind == "decision_resolved")
+            .filter_map(|event| event.data["id"].as_str()?.strip_prefix("steer-"))
+            .collect();
+        parked.queued.retain(|item| !item.id.as_deref().is_some_and(|id| resolved.contains(id)));
     }
     if !parked.queued.is_empty() || parked.batch.is_some() {
         return Err(Failure::new(
@@ -98,7 +119,12 @@ fn prepare(home: &Path, session: &str, mut parked: Goal, receipt_required: bool)
         next,
         interjection_id: pending.id,
         receipt_required,
+        supervised: supervised_id.is_some(),
     })
+}
+
+fn stale_decision() -> Failure {
+    Failure::new("stale_interjection", "new_task does not match the pending interjection")
 }
 
 type Recorder<'a> = dyn Fn(&Goal, &str, &Goal) -> Res<()> + 'a;
@@ -107,12 +133,18 @@ pub(crate) fn switch_task(
     home: &Path,
     session: &str,
     record: Option<&Recorder<'_>>,
+    supervised_id: Option<&str>,
 ) -> Res<Goal> {
     let _lock = lock(home)?;
     let current = required(home, session)?;
     let file = path(home, session)?.with_extension("new-task");
     let mut handoff = match read(&file)? {
-        Some(handoff) if handoff.parked.wish_id == current.wish_id => handoff,
+        Some(handoff) if handoff.parked.wish_id == current.wish_id => {
+            if supervised_id.is_some_and(|id| handoff.interjection_id.as_deref() != Some(id)) {
+                return Err(stale_decision());
+            }
+            handoff
+        }
         Some(handoff)
             if handoff.next.wish_id == current.wish_id && current.interjection.is_none() =>
         {
@@ -120,7 +152,7 @@ pub(crate) fn switch_task(
         }
         _ => {
             check_pending(home, session, &current)?;
-            let handoff = prepare(home, session, current, record.is_some())?;
+            let handoff = prepare(home, session, current, record.is_some(), supervised_id)?;
             base::atomic_write(&file, &serde_json::to_vec(&handoff).map_err(io_error)?)
                 .map_err(io_error)?;
             handoff
@@ -143,7 +175,12 @@ pub(crate) fn switch_task(
         _ => None,
     };
     fs::create_dir_all(&store).map_err(io_error)?;
-    crate::orch::wish_checkout::ensure_checkout(home, &store, handoff.parked.cwd.as_deref(), &mut handoff.next)?;
+    crate::orch::wish_checkout::ensure_checkout(
+        home, &store, handoff.parked.cwd.as_deref(), &mut handoff.next, handoff.supervised,
+    )?;
+    if handoff.supervised {
+        super::write_land_policy(&store, false)?;
+    }
     progress::clear(home, session)?;
     if let Some((id, record)) = receipt {
         record(&handoff.parked, id, &handoff.next)?;

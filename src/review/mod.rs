@@ -4,6 +4,7 @@
 //! agy ends in `skipped` with exit 0. The unit gate does not use this; it stays with
 //! `chronos:reviewer`.
 pub mod roles;
+pub(crate) mod candidate;
 use crate::{
     base::{self, schema, Failure, Family, Res},
     codex::{AppServer, RunRequest},

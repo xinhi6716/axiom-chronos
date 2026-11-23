@@ -1,6 +1,7 @@
 //! Token-coloured, keyboard-operable button.
 use crate::desktop::components::tokens::{button_colors, radius, ButtonVariant, Radius, Tokens};
 use crate::desktop::motion::{self, Driver, Settling, Spring, SpringValue};
+use gpui_kit::base::TestTextExt as _;
 use gpui_kit::component::button::{Button as KitButton, ButtonCustomVariant, ButtonVariants as _};
 use gpui_kit::component::FocusableExt as _;
 use gpui_kit::component::{Disableable as _, Selectable as _};
@@ -322,7 +323,13 @@ impl RenderOnce for Button {
             button = button.icon(icon);
         }
         if !self.icon_only {
-            button = button.label(self.label);
+            button = button.child(
+                div()
+                    .min_w_0()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .child(self.label.clone().test_text(self.label)),
+            );
         }
         if self.loading && !has_icon {
             button = button.child("…");

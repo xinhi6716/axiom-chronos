@@ -9,9 +9,9 @@ Production desktop wiring is installed by `ux::real::wiring::production` on a no
 | `interjections` | wired | `EngineInterjections` with `ServiceTransport`; sending requires the service. |
 | `approvals` | wired | `EngineApprovals`. |
 | `storage` | wired | `LedgerStorage`. |
-| `background` | wired | `real::background::ServiceBackground`. After startup, `desktop::live::connect_service` installs its own private `ServiceBackground`, outside this wiring's scope. |
+| `background` | wired | `real::background::ServiceBackground`. `desktop::live::connect_service` connects through the adapter installed by production wiring. |
 | `modes` | wired | `ModesEngine`; see launch and provider/router details below. |
-| `sessions` | wired | `ServiceSessions` over the service snapshot and subscribe (`Client::snapshot`, `Client::subscribe`), client side only. Take-over, input and hand-back return a `Controller::Refused` reason because the protocol has no such operations. |
+| `sessions` | wired | `ServiceSessions` reads snapshots and subscribes through `Client::snapshot` and `Client::subscribe`. Takeover, input and handback use the service steering protocol. |
 | `unit_actions` | wired | `OrchUnitActions`. |
 | `optimizer` | unwired | `None` retains the `ClaudeOptimizer` fallback. |
 | `github` | unwired | `None` retains the `RealGh` fallback. |

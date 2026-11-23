@@ -34,6 +34,21 @@ pub fn fake(name: &str) -> Vec<String> {
             .into_owned(),
     ]
 }
+
+pub fn compact_python(root: &Path) -> String {
+    if !cfg!(windows) {
+        return python();
+    }
+    let output = Command::new(python())
+        .args(["-I", "-B"])
+        .arg(repo_root().join("tests/fakes/stage_python.py"))
+        .arg(root)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "fixture Python staging: {}",
+        String::from_utf8_lossy(&output.stderr));
+    root.join("python.exe").to_string_lossy().into_owned()
+}
 pub fn fake_codex(flags: &[&str]) -> Vec<String> {
     let mut command = fake("fake_codex");
     command.extend(flags.iter().map(|flag| flag.to_string()));

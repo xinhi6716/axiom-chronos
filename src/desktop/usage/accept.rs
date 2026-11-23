@@ -5,7 +5,7 @@
 //! Focus rings paint immediately on focused run rows.
 //! Retry button clicks reach AppState::retry for Usage.
 use super::{logic::*, Scope};
-use crate::desktop::{i18n::Lang, model::PanelState, settings::{BoardTokens, ViewMemory}, theme};
+use crate::desktop::{i18n::Lang, model::PanelState, model::facade::settings::{BoardTokens, ViewMemory}, theme};
 
 #[test] fn compact_order_and_warning_text() {
     assert!(one_column_order(1));
@@ -79,6 +79,7 @@ fn forbidden(source: &str) -> bool {
     assert!(!forbidden("x.rounded(px(4.))"));
     assert!(!forbidden("let ok = true;\r\n#[cfg(test)]\r\nmod tests { x.rounded_xl(); }"));
     assert!(!forbidden(include_str!("../usage.rs")));
+    assert!(!forbidden(include_str!("tables.rs")));
 }
 #[test] fn animation_frame_source_scan_and_negative_control() {
     let has_animation_frame = |source: &str| {
@@ -90,4 +91,47 @@ fn forbidden(source: &str) -> bool {
     assert!(has_animation_frame("window.request_animation_frame();"));
     assert!(!has_animation_frame("// request_animation_frame\r\n#[cfg(test)]\r\nmod tests { window.request_animation_frame(); }"));
     assert!(!has_animation_frame(include_str!("../usage.rs")));
+    assert!(!has_animation_frame(include_str!("tables.rs")));
+}
+
+
+#[test]
+fn model_labels_are_short_and_recognizable() {
+    for (model, expected) in [
+        ("claude-opus-4-6", "Opus"), ("claude-sonnet-4-6", "Sonnet"),
+        ("claude-haiku-4-5-20251001", "Haiku"), ("claude-fable-5", "Fable"),
+        ("gpt-6.1-terra", "terra"), ("gemini-4-hydrogen-xhigh", "Hydrogen"),
+        ("gemini-4-neon-high", "Neon"), ("gemini-4-neon-xhigh", "Neon"),
+        ("custom-model", "custom-model"),
+    ] {
+        assert_eq!(model_label(model), expected, "M3 model label must identify the model without the provider prefix");
+    }
+}
+
+#[test]
+fn context_chart_keeps_peaks_on_both_sides_of_the_warning_line() {
+    use crate::desktop::{components::controls::headless::with_headless_app, i18n, viz};
+    use super::{context_chart, ContextRow, CONTEXT_WARNING_TOKENS as LIMIT};
+
+    if let Err(panic) = with_headless_app(|cx| {
+        i18n::set(Lang::En, cx);
+        let row = |peak| ContextRow {
+            agent: "agent".into(), ids: vec![], peak, project: "project".into(),
+            runs_seen: 1, runs_over: usize::from(peak > LIMIT),
+        };
+        let spec = context_chart(&[row(LIMIT / 2), row(LIMIT * 2)], cx);
+        assert_eq!(spec.kind, viz::ChartKind::Line, "the warning must be a line, not a bar over the peaks");
+        let warning = spec.series[1].1.iter().map(|(&x, &y)| (x, y)).collect::<Vec<_>>();
+        assert_eq!(warning.len(), 2, "the threshold must be drawn once across the plot");
+        assert!(warning.iter().all(|&(_, y)| y == LIMIT as f64));
+        let peaks = &spec.series[0].1;
+        assert!(peaks.iter().any(|(&x, &y)| x > warning[0].0 && y == (LIMIT / 2) as f64),
+            "the peak below the warning must remain in the plot");
+        assert!(peaks.iter().any(|(&x, &y)| x < warning[1].0 && y == (LIMIT * 2) as f64),
+            "the peak above the warning must remain in the plot");
+        let single = context_chart(&[row(LIMIT / 2)], cx);
+        assert!(single.series[0].1.iter().count() > 1, "a single peak must also draw a stroke");
+    }) {
+        std::panic::resume_unwind(panic);
+    }
 }

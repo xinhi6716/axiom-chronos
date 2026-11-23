@@ -134,9 +134,11 @@ fn fix_rounds_adjudication_requires_current_standing_premise() {
     for (kind, commit, exit) in [("run", &base, 0), ("verify", &tree, 0), ("review", &tree, 1)] {
         append_evidence(p, "fix2", &row(kind, commit, exit)).unwrap();
     }
-    fs::write(p.join("reports/fix2.verdict.json"), json!({
-        "unit":"fix2", "tree":tree, "verdict":"fail", "findings":[{"severity":"major","location":"src/a:1"}]
-    }).to_string()).unwrap();
+    for unit in ["u", "fix2"] {
+        fs::write(p.join(format!("reports/{unit}.verdict.json")), json!({
+            "unit":unit, "tree":tree, "verdict":"fail", "findings":[{"severity":"major", "location":"src/a:1"}]
+        }).to_string()).unwrap();
+    }
     brief_gate::pre_review_lint(p, "fix2", repo).unwrap();
     policy::set(p, "adjudicator", "on").unwrap();
     let case = Case::FixRounds { unit: "u".into() };

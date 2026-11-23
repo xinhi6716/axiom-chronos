@@ -1,5 +1,8 @@
 #[path = "../src/orch/lifecycle/core/completion_fixture.rs"]
 mod proof_fixture;
+mod common;
+#[path = "fixtures/candidate_review.rs"]
+mod candidate_review;
 
 use axiom::{
     base::{Failure, Res},
@@ -753,8 +756,7 @@ fn merge_build_is_refused_when_disk_drops_after_checkout() {
 fn cargo_fixture() -> Fixture {
     let mut f = Fixture::new();
     proof_fixture::init_completion_repo(&f.repo);
-    fs::write(f.repo.join("engine/registry/gates.json"),
-        r#"{"version":1,"includes":["tests/desktop-smoke/release-gates.json"],"entries":[],"ci_suites":["git diff --check"]}"#).unwrap();
+    candidate_review::registry(&f.repo);
     fs::write(f.store.join("modules.md"),
         "## m\nPURPOSE fixture\nPATHS note.txt src/lib.rs\nDEPENDS none\nCONTRACT fixture\nACCEPT test `echo ok`\n").unwrap();
     fs::create_dir_all(f.repo.join("src")).unwrap();
@@ -785,33 +787,21 @@ fn real_lane() -> (MutexGuard<'static, ()>, PathBuf) {
     static LOCK: Mutex<()> = Mutex::new(());
     static DATA: OnceLock<tempfile::TempDir> = OnceLock::new();
     let guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    axiom::cli::compose::compose();
     let data = DATA.get_or_init(|| tempfile::tempdir().unwrap());
     std::env::set_var("CLAUDE_PLUGIN_DATA", data.path());
     (guard, data.path().join("build-lanes").join("0"))
 }
 
 fn record_candidate_full_passes(f: &Fixture, commit: &str) {
-    use axiom::orch;
-
     git(&f.repo, &["switch", "--detach", commit]);
-    let brief = f.store.join("a.brief");
-    fs::write(&brief, "GOAL candidate\nSCOPE note.txt\nVERIFY echo ok\n").unwrap();
-    f.units(&[&format!("a\tm\tverified\tgood\t\t{commit}\t{}", brief.display())]);
-    orch::append_evidence(&f.store, "a", &orch::Evidence {
-        kind: "run".into(),
-        command: "gpt-worker".into(),
-        exit_code: 0,
-        commit: String::new(),
-        ts: axiom::base::now_iso(),
-    }).unwrap();
-    assert_eq!(orch::record_verify(&f.store, "a", &f.repo).unwrap().exit_code, 0);
-    proof_fixture::proof_for_verify(&f.store, "a", commit);
-    assert_eq!(orch::record_accept(&f.store, "m", &f.repo).unwrap().exit_code, 0);
-    orch::record_review(&f.store, &["a".into()], "claude-review", true, &f.repo).unwrap();
-    proof_fixture::full_passes(&f.store, &f.repo, axiom::base::now_iso);
+    candidate_review::full_passes(&f.store, &f.repo, "good", commit);
     git(&f.repo, &["switch", "main"]);
 }
 
+fn fake_candidate_reviewer(f: &Fixture, response: &str) {
+    std::env::set_var("AXIOM_CLAUDE_CMD", candidate_review::reviewer(&f.home, response));
+}
 fn fake_candidate_verdict(f: &Fixture, tree: &str, reviewer: &str) {
     fs::write(f.store.join("evidence/candidate-verdict.json"), serde_json::json!({
         "tree": tree, "verdict": "pass", "reviewer": reviewer, "worker": "gpt-6.2-sol"
@@ -825,23 +815,70 @@ fn real_merge_lands_a_building_candidate_and_rejects_a_broken_one() {
     let good = f.queue("good", "note.txt", "note");
     record_candidate_full_passes(&f, &good);
     let tree = git(&f.repo, &["rev-parse", &format!("{good}^{{tree}}")]);
-    let stale = git(&f.repo, &["rev-parse", "HEAD^{tree}"]);
-    for receipt in [None, Some((&tree, "gpt-6.2-astra")), Some((&stale, "claude-opus"))] {
-        if let Some((tree, reviewer)) = receipt {
-            fake_candidate_verdict(&f, tree, reviewer);
+    let verdict_path = f.store.join("evidence/candidate-verdict.json");
+    fake_candidate_verdict(&f, &tree, "claude-opus");
+    let forged = fs::read(&verdict_path).unwrap();
+    let mut policy = axiom::engine::policy::load(&f.store).unwrap();
+    let mut models = axiom::engine::policy::Models::default();
+    for (mode, diagnostic) in [
+        ("missing", "missing candidate verdict"),
+        ("same-family", "independent reviewer"),
+        ("stale", "differs from"),
+    ] {
+        if mode == "same-family" {
+            models.cross_judge_pool = vec!["gpt-6.2-astra".into()];
+            policy.models = Some(models.clone());
+            axiom::engine::policy::save(&f.store, &policy).unwrap();
+        } else {
+            policy.models = None;
+            axiom::engine::policy::save(&f.store, &policy).unwrap();
         }
+        fake_candidate_reviewer(&f, mode);
         let result = wt::merge_next(&f.store, &f.repo);
         assert!(matches!(&result, Err(error) if error.kind == "integration_gate"
-            && error.message.contains("candidate verdict")), "{result:?}");
+            && error.message.contains(diagnostic)), "{mode}: {result:?}");
         assert_eq!(git(&f.repo, &["rev-parse", INTEGRATION]), f.initial);
+        assert_eq!(fs::read(&verdict_path).unwrap(), forged, "a rejected decision must not publish a verdict");
     }
-    fake_candidate_verdict(&f, &tree, "claude-opus");
+    fake_candidate_reviewer(&f, "pass");
+    let land_policy = f.store.join("merge-policy.json");
+    fs::write(&land_policy, r#"{"land":false}"#).unwrap();
+    let first = wt::merge_next(&f.store, &f.repo);
+    assert!(matches!(&first, Ok(Some(row)) if row["state"] == "gated"),
+        "a candidate that builds and receives its exact verdict must pass the real gate: {first:?}");
+    assert_eq!(git(&f.repo, &["rev-parse", INTEGRATION]), f.initial);
+    let first_verdict: serde_json::Value = serde_json::from_slice(&fs::read(&verdict_path).unwrap()).unwrap();
+    assert_eq!(first_verdict["tree"], tree);
+    assert_eq!(first_verdict["worker"], "gpt-6.2-sol");
+    assert_eq!(first_verdict["reviewer"], "opus");
+    assert!(first_verdict["receipt_seq"].is_number());
+
+    let moved = Fixture::commit(&f.repo, "integration-base.txt", "integration changed");
+    git(&f.repo, &["update-ref", INTEGRATION, &moved]);
+    git(&f.repo, &["switch", "-c", "fixture-candidate"]);
+    git(&f.repo, &["merge", "--no-ff", "--no-edit", "good"]);
+    let changed_tree = git(&f.repo, &["rev-parse", "HEAD^{tree}"]);
+    assert_ne!(changed_tree, tree);
+    proof_fixture::full_passes(&f.store, &f.repo, axiom::base::now_iso);
+    git(&f.repo, &["switch", "main"]);
+    fs::write(&land_policy, r#"{"land":true}"#).unwrap();
+    fake_candidate_reviewer(&f, "missing");
+    let stale = wt::merge_next(&f.store, &f.repo);
+    assert!(matches!(&stale, Err(error) if error.kind == "integration_gate"
+        && error.message.contains("missing candidate verdict")),
+        "previous decision must not authorize a changed candidate: {stale:?}");
+    assert_eq!(git(&f.repo, &["rev-parse", INTEGRATION]), moved);
+    fake_candidate_reviewer(&f, "pass");
     let landed = wt::merge_next(&f.store, &f.repo);
     assert!(
         matches!(&landed, Ok(Some(row)) if row["state"] == "merged"),
         "a candidate that builds must land through the real lane: {landed:?}"
     );
-    assert_eq!(git(&f.repo, &["rev-parse", INTEGRATION]), good);
+    assert_eq!(git(&f.repo, &["rev-parse", &format!("{INTEGRATION}^{{tree}}")]), changed_tree);
+    let integrated = git(&f.repo, &["rev-parse", INTEGRATION]);
+    let final_verdict: serde_json::Value = serde_json::from_slice(&fs::read(&verdict_path).unwrap()).unwrap();
+    assert_eq!(final_verdict["tree"], changed_tree);
+    assert_ne!(final_verdict["receipt_seq"], first_verdict["receipt_seq"]);
     f.queue("bad", "src/lib.rs", "this is not rust");
     let rejected = wt::merge_next(&f.store, &f.repo);
     assert!(
@@ -851,7 +888,7 @@ fn real_merge_lands_a_building_candidate_and_rejects_a_broken_one() {
     );
     assert_eq!(
         git(&f.repo, &["rev-parse", INTEGRATION]),
-        good,
+        integrated,
         "a red candidate must not move integration"
     );
     assert!(
@@ -866,8 +903,7 @@ fn real_merge_refuses_a_busy_lane_and_stays_runnable() {
     let f = cargo_fixture();
     let tip = f.queue("good", "note.txt", "note");
     record_candidate_full_passes(&f, &tip);
-    let tree = git(&f.repo, &["rev-parse", &format!("{tip}^{{tree}}")]);
-    fake_candidate_verdict(&f, &tree, "claude-opus");
+    fake_candidate_reviewer(&f, "pass");
     fs::create_dir_all(&lane).unwrap();
     let held = fs::OpenOptions::new()
         .create(true)

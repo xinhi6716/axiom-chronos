@@ -36,6 +36,7 @@ fn unavailable_sandbox_blocks_selfcheck_and_resumed_review() {
     }));
     let brief = format!("GOAL implement\nRISK trivial\nSCOPE src/mod.py tests/seed.py\nVERIFY echo verified\nCONTRACT seed must be implemented\n  FAKE_MATRIX_STUB tests/seed.py src/mod.py\nTEST_MATRIX seed | failure | tests/seed.py::test_seed_result | requires the implementation | \"{}\" tests/seed.py\nCONTEXT\nFAKE_WRITE src/mod.py\nFAKE_SELFCHECK {{\"status\":\"pass\",\"changed\":false,\"fixed\":0,\"findings\":[]}}\n",common::python());
     let f = Fixture::new(&brief);
+    axiom::council::sandbox_guard::set_opt_out(&f.home, true).unwrap();
     let (store, repo) = (f.store.clone(), f.repo.clone());
     let progress = axiom::base::progress::Progress::new(json!("fixture"), move |event| {
         if event["params"]["message"] == "VERIFY start" {
@@ -59,7 +60,7 @@ fn unavailable_sandbox_blocks_selfcheck_and_resumed_review() {
     let rows=orch::evidence(&f.store,"one").unwrap();
     assert!(rows.iter().any(|e|e.kind=="red" && e.exit_code!=0));
     assert!(rows.iter().any(|e|e.kind=="matrix" && e.exit_code==0),"{result}");
-    assert_eq!(result["error"]["kind"],"sandbox_unavailable","self-check must record NOT_RUN before launching an unconfined process");
+    assert_eq!(result["error"]["kind"],"sandbox_unavailable","self-check must refuse an unavailable sandbox even with owner opt-out: {result}");
     assert_eq!(turns.len(),2,"only tests-first and implementation may start");
     assert!(orch::events::read_events(&f.store,0).unwrap().iter().any(|e|e.unit.as_deref()==Some("one") && e.data["step"]=="selfcheck" && e.data["status"]=="NOT_RUN"));
     let resumed=f.run("one",true);

@@ -1,5 +1,5 @@
 use super::wish_scope::{aggregate, WishUsage};
-use crate::desktop::ux::usage::UsageSession;
+use crate::desktop::model::facade::usage::UsageSession;
 
 pub fn compare(
     sessions: &[UsageSession],

@@ -8,7 +8,7 @@ use axiom::{
         Mode,
     },
 };
-use std::fs;
+use std::{fs, io::Read};
 fn commands(script: &std::path::Path) -> MemberCommands {
     let cmd = Ok(vec![
         common::python(),
@@ -210,8 +210,15 @@ fn astra_uses_codex_appserver_read_only() {
         .ask(&ask(Member::Astra))
         .unwrap();
     assert_eq!(r.text, "astra answer");
-    let events: Vec<serde_json::Value> = fs::read_to_string(log)
-        .unwrap()
+    let transcript = {
+        let mut file = fs::File::open(log).unwrap();
+        file.lock_shared().unwrap();
+        let mut transcript = String::new();
+        file.read_to_string(&mut transcript)
+            .expect("fixture transcript reads must wait for the writer");
+        transcript
+    };
+    let events: Vec<serde_json::Value> = transcript
         .lines()
         .map(|s| serde_json::from_str(s).unwrap())
         .collect();

@@ -147,6 +147,25 @@ fn palette_pages_and_escape(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn quick_task_receives_explicit_carry(cx: &mut TestAppContext) {
+    let fake = Arc::new(FakeModes::new());
+    let (window, state) = ux_support::open(cx, Lang::En, state_with(fake.clone()), Screen::Run);
+    state.update(cx, |state, cx| {
+        state.open_mode(ModeKind::QuickTask, Some("prior task context".into()), cx);
+    });
+    wait_for_mode(cx, "the Quick Task input", |cx| shown(cx, window, "quick-input"));
+    click_text_area(cx, window, "quick-input");
+    input(cx, window, "continue the prior task");
+    click(cx, window, "action:quick.start");
+    wait_for_mode(cx, "the submitted Quick Task", |_| fake.quick("quick-1").is_some());
+    assert_eq!(
+        fake.quick("quick-1").unwrap().request.context.as_deref(),
+        Some("prior task context"),
+        "the Quick Task request retains the carry passed to open_mode",
+    );
+}
+
+#[gpui_kit::test]
 fn chat_quick_and_handoff(cx: &mut TestAppContext) {
     for lang in [Lang::En, Lang::ZhTw] {
         let fake = Arc::new(FakeModes::new());
@@ -191,12 +210,10 @@ fn chat_quick_and_handoff(cx: &mut TestAppContext) {
         let task = fake
             .quick("quick-2")
             .expect("quick task started after chat");
-        assert!(task
-            .request
-            .context
-            .as_deref()
-            .unwrap()
-            .contains("investigate carry"));
+        assert!(
+            task.request.context.as_deref().is_some_and(|carry| carry.contains("investigate carry")),
+            "Chat handoff preserves the conversation in the Quick Task request"
+        );
         for _ in 0..4 {
             fake.step_quick(&task.id);
         }
@@ -379,7 +396,6 @@ impl Drop for Home {
 }
 
 #[gpui_kit::test]
-#[ignore = "3.0.0-beta.1: the shell migration that moves this test to the settings page's current ids is unfinished; the official 3.0.0 re-enables this test"]
 fn extreme_strip_settings_and_persistence(cx: &mut TestAppContext) {
     let home = Home::new();
     for lang in [Lang::En, Lang::ZhTw] {
@@ -396,10 +412,10 @@ fn extreme_strip_settings_and_persistence(cx: &mut TestAppContext) {
         assert!(cx.update(|cx| Store::current(cx).ux.extreme));
         assert!(shown(cx, window, "extreme-current"));
         assert!(state.read_with(cx, |s, _| s.ux.extreme_flash.is_none()));
-        click(cx, window, "extreme-switch");
+        click(cx, window, "action:settings.toggle-extreme");
         assert!(!cx.update(|cx| Store::current(cx).ux.extreme));
         assert!(!shown(cx, window, "extreme-current"));
-        click(cx, window, "extreme-switch");
+        click(cx, window, "action:settings.toggle-extreme");
         assert!(cx.update(|cx| Store::current(cx).ux.extreme));
         assert!(shown(cx, window, "extreme-current"));
         cx.executor().advance_clock(Duration::from_secs(1));
@@ -446,39 +462,8 @@ fn low_disk_and_toggle_in_main_and_mini(cx: &mut TestAppContext) {
         cx.update(|cx| state.update(cx, |_, cx| cx.notify()));
         press(cx, main, "tab");
 
-        // The test platform creates the mini window, then panics when minimizing main.
         let existing = cx.windows();
-        let site = Arc::new(std::sync::Mutex::new(None));
-        let captured = site.clone();
-        let previous = std::panic::take_hook();
-        std::panic::set_hook(Box::new(move |info| {
-            if let Some(p) = info.location() {
-                *captured.lock().unwrap() = Some((p.file().replace('\\', "/"), p.line()));
-            }
-        }));
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            cx.update_window(main, |_, window, cx| {
-                window.press(
-                    if cfg!(target_os = "macos") {
-                        "cmd-shift-m"
-                    } else {
-                        "ctrl-shift-m"
-                    },
-                    cx,
-                )
-            })
-            .unwrap();
-            cx.run_until_parked();
-        }));
-        std::panic::set_hook(previous);
-        if let Err(error) = result {
-            let allowed = site.lock().unwrap().as_ref().is_some_and(|(file, line)| {
-                file.ends_with("/gpui-pre-0.3.11/src/platform/test/window.rs") && *line == 473
-            }) && error.downcast_ref::<&str>() == Some(&"not implemented");
-            if !allowed {
-                std::panic::resume_unwind(error);
-            }
-        }
+        press(cx, main, if cfg!(target_os = "macos") { "cmd-shift-m" } else { "ctrl-shift-m" });
         let mini = cx
             .windows()
             .into_iter()
@@ -633,6 +618,14 @@ fn close_with_and_without_background(cx: &mut TestAppContext) {
             let (window, _) = ux_support::open(cx, lang, initial, Screen::Run);
             assert!(!gpui_kit::VisualTestContext::from_window(window, cx).simulate_close());
             cx.run_until_parked();
+            ux_support::capture(cx, window);
+            cx.update_window(window, |_, w, _| {
+                for id in ["action:dialog.close.cancel", "action:dialog.close.confirm"] {
+                    assert!(w.try_find(id).is_some_and(|item| {
+                        item.path().contains(&gpui_kit::ElementId::from("dialog.close.prompt"))
+                    }), "the close prompt contains its {id} action");
+                }
+            }).unwrap();
             if availability == Some(true) {
                 let lines = ux_support::capture(cx, window);
                 assert!(ux_support::shows(

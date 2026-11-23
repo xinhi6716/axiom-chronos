@@ -1,6 +1,6 @@
 use super::{i18n, PanelState, Scope};
 use super::theme;
-use crate::desktop::settings::{BoardTokens, ViewMemory};
+use crate::desktop::model::facade::settings::{BoardTokens, ViewMemory};
 use gpui_kit::px;
 
 pub(super) fn cost_columns(width: f32) -> usize { theme::columns_for(px(width)) }
@@ -60,4 +60,14 @@ impl Restore {
         } else { None }
     }
     pub(super) fn cancel(&mut self) { self.done = true; }
+}
+
+pub(super) fn model_label(model: &str) -> String {
+    let lower = model.to_ascii_lowercase();
+    for (key, label) in [("opus", "Opus"), ("sonnet", "Sonnet"), ("haiku", "Haiku"), ("fable", "Fable"),
+        ("hydrogen", "Hydrogen"), ("astra", "Astra"), ("argon", "Argon"), ("neon", "Neon"),
+        ("terra", "terra"), ("sol", "sol"), ("luna", "luna")] {
+        if lower.split('-').any(|part| part == key) { return label.to_owned(); }
+    }
+    model.to_owned()
 }

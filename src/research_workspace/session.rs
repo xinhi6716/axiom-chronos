@@ -46,10 +46,15 @@ pub struct SessionPrefs {
 }
 
 pub fn load(research_home: &Path) -> SessionPrefs {
-    std::fs::read(research_home.join("session.json"))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default()
+    load_for_update(research_home).unwrap_or_default()
+}
+
+pub(crate) fn load_for_update(research_home: &Path) -> Res<SessionPrefs> {
+    match std::fs::read(research_home.join("session.json")) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| Failure::new("json", e.to_string())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(SessionPrefs::default()),
+        Err(e) => Err(Failure::new("io", e.to_string())),
+    }
 }
 
 pub fn save(research_home: &Path, p: &SessionPrefs) -> Res<()> {

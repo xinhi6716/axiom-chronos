@@ -625,7 +625,9 @@ pub(super) fn open(
             .title(tr(cx, T, "Interjection"))
             .on_ok(|_, _, _| false)
             .child(
-                DialogFrame::new("dialog.interjection.prompt", &cx.tokens()).child(panel.clone()),
+                div().id("dialog.interjection.prompt").test_support().child(
+                    DialogFrame::new("interjection-dialog-frame", &cx.tokens()).child(panel.clone()),
+                ),
             )
     });
 }

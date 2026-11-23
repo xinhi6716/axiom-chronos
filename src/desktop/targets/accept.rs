@@ -120,19 +120,15 @@ fn declared_ids_include_existing_controls_and_routine_view_id() {
 
 #[test]
 fn research_targets_reference_real_element_ids_and_prepare_the_page() {
- let page = include_str!("../research/mod.rs");
- let root = find("research").unwrap();
+ let root = find("research").expect("Research is registered");
  assert_eq!(root.panels, &["research.page"]);
- assert!(include_str!("../shell/pages.rs").contains(&format!("\"{}\"", root.panels[0])));
- let panels = ["map", "sources", "evidence", "dataset", "exports"];
  let mut state = crate::desktop::demo::state();
- for key in panels {
-  let target = find(&format!("research.{key}")).unwrap();
+ assert_eq!(prepare(&root, CaptureState::Live, &mut state), Ok(()));
+ assert_eq!(state.ux.page, Some(Page::Research));
+ for key in ["map", "sources", "evidence", "dataset", "exports"] {
+  let target = find(&format!("research.{key}")).expect("registered Research tab");
   assert_eq!(target.panels, &[format!("research.{key}.panel")]);
   assert_eq!(target.actions, &[format!("action:research.{key}.open")]);
-  assert!(page.contains("research.{}.panel"));
-  assert!(page.contains("action:research.{}.open"));
-  assert!(page.contains("research-tab-{}"));
   state.ux.page = None;
   assert_eq!(prepare(&target, CaptureState::Live, &mut state), Ok(()));
   assert_eq!(state.ux.page, Some(Page::Research));

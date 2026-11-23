@@ -121,11 +121,15 @@ impl Fixture {
             levels,
         }
     }
-    fn dispatch(&self, module: String) -> thread::JoinHandle<()> {
+    fn dispatch<'scope>(
+        &self,
+        scope: &'scope thread::Scope<'scope, '_>,
+        module: String,
+    ) -> thread::ScopedJoinHandle<'scope, ()> {
         let bridge = Arc::clone(&self.bridge);
         let store = self.store.clone();
         let repo = self.repo.clone();
-        thread::spawn(move || {
+        scope.spawn(move || {
             let count = MODULES.iter().find(|m| m.0 == module).unwrap().1;
             let ids: Vec<_> = (1..=count).map(|n| unit(&module, n)).collect();
             for id in &ids {
@@ -135,30 +139,29 @@ impl Fixture {
                     json!(["unit", "add", id, "--track", module, "--brief", brief]),
                 );
             }
-            let workers: Vec<_> = ids.into_iter().map(|id| {
-                let bridge = Arc::clone(&bridge);
-                let store = store.clone();
-                let repo = repo.clone();
-                thread::spawn(move || {
-                    let body = call(&bridge, "codex_run", &json!({"project":"demo", "unit":id, "role":"terra", "cwd":repo, "cycle":true}))["structuredContent"].clone();
-                    assert_eq!(body["status"], "completed", "{id}: {body}");
-                    let deadline = Instant::now() + Duration::from_secs(60);
-                    let verify = loop {
-                        let evidence = orch::evidence(&store, &id).unwrap();
-                        if evidence.iter().any(|e| e.kind == "accept" && e.exit_code == 0) {
-                            break evidence.into_iter().rev().find(|e| e.kind == "verify").unwrap();
-                        }
-                        assert!(Instant::now() < deadline, "{id}: no acceptance: {body}");
-                        thread::sleep(Duration::from_millis(20));
-                    };
-                    let verdict = store.join(format!("{id}.verdict.json"));
-                    fs::write(&verdict, json!({"unit":id,"tree":verify.commit,"verdict":"pass","findings":[]}).to_string()).unwrap();
-                    orch_call(&bridge, json!(["review", id, "--repo", repo, "--reviewer", "chronos:reviewer", "--verdict-file", verdict]));
-                })
-            }).collect();
-            for worker in workers {
-                worker.join().unwrap();
-            }
+            thread::scope(|scope| {
+                for id in ids {
+                    let bridge = Arc::clone(&bridge);
+                    let store = store.clone();
+                    let repo = repo.clone();
+                    scope.spawn(move || {
+                        let body = call(&bridge, "codex_run", &json!({"project":"demo", "unit":id, "role":"terra", "cwd":repo, "cycle":true}))["structuredContent"].clone();
+                        assert_eq!(body["status"], "completed", "{id}: {body}");
+                        let deadline = Instant::now() + Duration::from_secs(60);
+                        let verify = loop {
+                            let evidence = orch::evidence(&store, &id).unwrap();
+                            if evidence.iter().any(|e| e.kind == "accept" && e.exit_code == 0) {
+                                break evidence.into_iter().rev().find(|e| e.kind == "verify").unwrap();
+                            }
+                            assert!(Instant::now() < deadline, "{id}: no acceptance: {body}");
+                            thread::sleep(Duration::from_millis(20));
+                        };
+                        let verdict = store.join(format!("{id}.verdict.json"));
+                        fs::write(&verdict, json!({"unit":id,"tree":verify.commit,"verdict":"pass","findings":[]}).to_string()).unwrap();
+                        orch_call(&bridge, json!(["review", id, "--repo", repo, "--reviewer", "chronos:reviewer", "--verdict-file", verdict]));
+                    });
+                }
+            });
             assert_eq!(fs::read_to_string(store.join(format!("{}.accept-count", file(&unit(&module, 1))))).unwrap().lines().collect::<Vec<_>>(), vec!["accept"], "{module}: ACCEPT must run exactly once");
             // record_accept fans one module run out to every unit: each must
             // have exactly one row, including the unit whose reply skipped it.
@@ -175,20 +178,21 @@ impl Fixture {
     }
     fn wave(&self) {
         for level in &self.levels {
-            let mut workers = Vec::new();
-            for module in level {
-                orch_call(&self.bridge, json!(["schedule", "claim", module]));
-                workers.push(self.dispatch(module.clone()));
-            }
-            for worker in workers {
-                worker.join().unwrap();
-            }
+            thread::scope(|scope| {
+                for module in level {
+                    orch_call(&self.bridge, json!(["schedule", "claim", module]));
+                    self.dispatch(scope, module.clone());
+                }
+            });
         }
     }
     fn schedule(&self) {
+        thread::scope(|scope| self.schedule_in(scope));
+    }
+    fn schedule_in<'scope>(&self, scope: &'scope thread::Scope<'scope, '_>) {
         let mut cursor = 0;
         let mut started = HashSet::new();
-        let mut workers: Vec<thread::JoinHandle<()>> = Vec::new();
+        let mut workers: Vec<thread::ScopedJoinHandle<'_, ()>> = Vec::new();
         let deadline = Instant::now() + Duration::from_secs(120);
         loop {
             let body = orch_call(
@@ -211,7 +215,7 @@ impl Fixture {
                     started.insert(module.clone()),
                     "duplicate dispatch: {module}"
                 );
-                workers.push(self.dispatch(module));
+                workers.push(self.dispatch(scope, module));
             }
             let mut i = 0;
             while i < workers.len() {
@@ -224,7 +228,11 @@ impl Fixture {
             if result["done"] == true {
                 break;
             }
-            assert!(Instant::now() < deadline, "scheduler stalled: {result}");
+            assert!(
+                Instant::now() < deadline,
+                "scheduler stalled: {result}; events: {}",
+                save_events(&self.store, "scheduler-stalled").display()
+            );
         }
         for worker in workers {
             worker.join().unwrap();
@@ -400,7 +408,7 @@ fn wave_barrier_when_wall_clock_is_behind_persisted_verification() {
     let mut f = Fixture::new(0, 0);
     f.levels = vec![vec!["B".into()], vec!["C".into()]];
     orch_call(&f.bridge, json!(["schedule", "claim", "B"]));
-    f.dispatch("B".into()).join().unwrap();
+    thread::scope(|scope| f.dispatch(scope, "B".into()).join().unwrap());
 
     let mut history = events::read_events(&f.store, 0).unwrap();
     let verified = history.last_mut().unwrap();
@@ -416,7 +424,7 @@ fn wave_barrier_when_wall_clock_is_behind_persisted_verification() {
     drop(log);
 
     orch_call(&f.bridge, json!(["schedule", "claim", "C"]));
-    f.dispatch("C".into()).join().unwrap();
+    thread::scope(|scope| f.dispatch(scope, "C".into()).join().unwrap());
     check_barrier(&f, &receipts::compute(&f.store, 8).unwrap());
     let run = receipts::read_runs(&f.store).unwrap().into_iter().find(|r| r.unit == "c1").unwrap();
     assert!(run.ended_ms >= run.started_ms && run.ended_ms >= 4_102_444_800_000,

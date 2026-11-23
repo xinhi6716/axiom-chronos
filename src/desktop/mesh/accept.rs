@@ -1,3 +1,34 @@
+use super::{FLASH_WINDOW, MeshView, TitleSource, context_menu_shortcut, extreme_flash_visible, menu_anchor_node, menu_target, mesh_view, node_center, panel_visible, should_auto_refit};
+use super::animation::{animates, glow_targets};
+use super::geometry::{MAX_ZOOM, MIN_ZOOM};
+use super::layout::{CARD_H, CHIP_GAP, CHIP_H, CHIP_MAX_W, CHIP_MIN_W, Node, STEP_DOUBLE, STEP_SINGLE};
+use super::nodes::{unit_chip_label, unit_tooltip_lines};
+use super::scenes::scene_runs_needed;
+use super::text::{plain_title, stage_role};
+use crate::desktop::demo::sample_run;
+use crate::desktop::i18n::Lang;
+use crate::desktop::model::{MenuTarget, PanelState, RunStatus, UnitState};
+use crate::desktop::{motion::{self, Driver, Pace}, theme};
+use gpui_kit::{Modifiers, SharedString};
+use std::{rc::Rc, time::{Duration, Instant}};
+
+fn production_sources() -> [&'static str; 12] {
+    [
+        include_str!("../mesh.rs"),
+        include_str!("animation.rs"),
+        include_str!("geometry.rs"),
+        include_str!("graph_view.rs"),
+        include_str!("labels.rs"),
+        include_str!("layout.rs"),
+        include_str!("menu.rs"),
+        include_str!("nodes.rs"),
+        include_str!("paint.rs"),
+        include_str!("scenes.rs"),
+        include_str!("summary.rs"),
+        include_str!("text.rs"),
+    ].map(|source| source.split("#[cfg(test)]").next().unwrap())
+}
+
 fn handled_keys(source: &str) -> Vec<String> {
     let Some((_, source)) = source.split_once("    fn key(") else { return vec![] };
     let handler = source.split("\n    fn ").next().unwrap_or(source);
@@ -15,11 +46,6 @@ fn missing_from_shortcuts(handled: &[String], listed: &[&str]) -> Vec<String> {
         !listed.contains(&key.as_str()) && !key.strip_prefix("ctrl-").is_some_and(|rest| listed.contains(&format!("cmd-{rest}").as_str()))
     }).cloned().collect()
 }
-
-
-use super::*;
-use super::super::demo::sample_run;
-use std::prelude::v1::test;
 
 #[test]
 fn auto_refit_only_when_untouched_and_viewport_changed() {
@@ -40,8 +66,8 @@ fn scenes_require_their_run_counts() {
 
 #[test]
 fn set_scene_checks_run_count_before_indexing() {
-    let source = include_str!("../mesh.rs");
-    let scene = source.split_once("fn set_scene(").unwrap().1.split("\n    fn ").next().unwrap();
+    let source = include_str!("scenes.rs");
+    let scene = source.split_once("fn set_scene(").unwrap().1.split("\n    }\n").next().unwrap();
     assert!(scene.find("scene_runs_needed(").unwrap() < scene.find("runs[").unwrap());
 }
 
@@ -92,7 +118,7 @@ fn has_context_menu(source: &str) -> bool {
 
 #[test]
 fn graph_wires_context_menu() {
-    assert!(has_context_menu(include_str!("../mesh.rs").split("#[cfg(test)]").next().unwrap()));
+    assert!(has_context_menu(include_str!("graph_view.rs")));
     assert!(!has_context_menu("fn unrelated() {}"));
 }
 
@@ -186,8 +212,9 @@ fn has_literal_chrome_sizes(source: &str) -> bool {
 fn production_uses_scaled_text_and_radii() {
     assert!(has_literal_chrome_sizes("div().text_size(px(12.))"));
     assert!(has_literal_chrome_sizes("div().rounded(px(4.))"));
-    let production = include_str!("../mesh.rs").split("#[cfg(test)]").next().unwrap();
-    assert!(!has_literal_chrome_sizes(production));
+    for source in production_sources() {
+        assert!(!has_literal_chrome_sizes(source));
+    }
 }
 
 const COMPONENTS_IMPORT: &str = "use crate::desktop::components::{Button, IconButton, PopupMenu};";
@@ -222,13 +249,14 @@ fn foreign_popup_menus(source: &str) -> Vec<String> {
 
 #[test]
 fn mesh_has_no_foreign_view_dependencies() {
-    let source = include_str!("../mesh.rs");
-    for forbidden in ["palette::", "plain_text::", "superswitch::", "gpui_kit::component::button", ".capped()"] {
-        assert!(!source.contains(forbidden), "{forbidden}");
+    let sources = production_sources();
+    for source in sources {
+        for forbidden in ["palette::", "plain_text::", "superswitch::", "gpui_kit::component::button", ".capped()"] {
+            assert!(!source.contains(forbidden), "{forbidden}");
+        }
+        assert_eq!(foreign_popup_menus(source), Vec::<String>::new(), "mesh uses only components::PopupMenu");
     }
-    assert!(source.contains(COMPONENTS_IMPORT), "PopupMenu comes from components, exactly");
-    let production = source.split("#[cfg(test)]").next().unwrap();
-    assert_eq!(foreign_popup_menus(production), Vec::<String>::new(), "mesh uses only components::PopupMenu");
+    assert!(sources.iter().any(|source| source.contains(COMPONENTS_IMPORT)), "PopupMenu comes from components, exactly");
 }
 
 #[test]
@@ -342,7 +370,7 @@ fn mesh_has_no_registered_capture_targets() {
 
 #[test]
 fn measuring_and_drawing_label_elements_share_one_driver_state() {
-    use crate::desktop::{motion::{Driver, FrameAsk}, ux::celestial::DualCore};
+    use crate::desktop::{motion::FrameAsk, ux::celestial::DualCore};
     let at = Instant::now();
     let t = theme::night();
     let dual = DualCore::Deciding { topic: "Pick a storage layout".into() };

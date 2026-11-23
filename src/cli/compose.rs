@@ -29,8 +29,10 @@ pub fn compose() {
         orch::packet::install_core_builder(crate::session::decision::build_core_packet);
         crate::orch::ext::install_steer(crate::service::steer::command);
         crate::orch::ext::install_lint(lint);
-        orch::brief_gate::install_candidate_lint(|repo, base, head, layers| {
-            Ok(crate::slop::lint_diff(repo, base, head, layers)?
+        crate::orch::ext::install_candidate_reviewer(crate::review::candidate::review);
+        orch::brief_gate::install_comment_review(crate::engine::lanes::review_candidate_comments);
+        orch::brief_gate::install_candidate_lint(|repo, base, head, layers, paths| {
+            Ok(crate::slop::lint_candidate(repo, base, head, layers, paths)?
                 .into_iter()
                 .map(|v| {
                     let worker_text = v.for_worker();

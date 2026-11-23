@@ -28,6 +28,7 @@ const T: Table = &[
     ("{} remaining", "剩餘 {} 項"),
     ("Cleanup complete", "清理完成"),
     ("{} total, {} reclaimable", "共 {}，可清理 {}"),
+    ("at least {}", "至少 {}"),
     ("{} B", "{} 位元組"),
     ("{} KiB", "{} KiB"),
     ("{} MiB", "{} MiB"),
@@ -69,26 +70,66 @@ pub enum GroupBy {
     Project,
     Wish,
 }
-pub fn group(items: &[StorageItem], by: GroupBy) -> Vec<(String, u64, u64)> {
-    let mut groups: BTreeMap<String, (u64, u64)> = BTreeMap::new();
-    for item in items {
-        let key = match by {
-            GroupBy::Category => Some(item.category.as_str()),
-            GroupBy::Project => item.project.as_deref(),
-            GroupBy::Wish => item.wish.as_deref(),
+impl GroupBy {
+    fn key(self, item: &StorageItem) -> &str {
+        match self {
+            Self::Category => item.category.as_str(),
+            Self::Project => item.project.as_deref().unwrap_or(""),
+            Self::Wish => item.wish.as_deref().unwrap_or(""),
         }
-        .unwrap_or("");
-        let entry = groups.entry(key.to_owned()).or_default();
+    }
+}
+
+struct GroupSize {
+    bytes: Option<u64>,
+    measured: bool,
+    missing: bool,
+}
+
+impl Default for GroupSize {
+    fn default() -> Self {
+        Self { bytes: Some(0), measured: false, missing: false }
+    }
+}
+
+impl GroupSize {
+    fn add(&mut self, item: &StorageItem) {
         if item.measured {
-            entry.0 = entry.0.saturating_add(item.bytes);
+            self.bytes = self.bytes.and_then(|sum| sum.checked_add(item.bytes));
+            self.measured = true;
+        } else {
+            self.missing = true;
         }
-        if item.measured && item.reclaimable {
-            entry.1 = entry.1.saturating_add(item.bytes);
+    }
+
+    fn text(&self, lang: Lang) -> String {
+        match self.bytes {
+            Some(bytes) if !self.missing => bytes_text(bytes, lang),
+            Some(bytes) if self.measured => fill(translate(lang, T, "at least {}"), &[&bytes_text(bytes, lang)]),
+            _ => translate(lang, T, "unknown").into(),
+        }
+    }
+}
+
+fn group_sizes(items: &[StorageItem], by: GroupBy) -> BTreeMap<String, (GroupSize, GroupSize)> {
+    let mut groups: BTreeMap<String, (GroupSize, GroupSize)> = BTreeMap::new();
+    for item in items {
+        let (total, reclaimable) = groups.entry(by.key(item).to_owned()).or_default();
+        total.add(item);
+        if item.reclaimable {
+            reclaimable.add(item);
         }
     }
     groups
+}
+
+#[cfg(test)]
+pub fn group(items: &[StorageItem], by: GroupBy) -> Vec<(String, u64, u64)> {
+    group_sizes(items, by)
         .into_iter()
-        .map(|(k, (total, reclaimable))| (k, total, reclaimable))
+        .map(|(key, (total, reclaimable))| {
+            (key, total.bytes.unwrap_or(u64::MAX), reclaimable.bytes.unwrap_or(u64::MAX))
+        })
         .collect()
 }
 #[derive(Clone, Debug, PartialEq)]
@@ -202,8 +243,14 @@ impl Render for StoragePage {
         };
         let can_select = matches!(self.flow, Flow::Idle | Flow::Selecting(_));
         let confirm = match &self.flow {
-            Flow::Previewed(plan) => fill(translate(lang, T, "Delete {} items ({})"),
-                &[&plan.items.len().to_string(), &bytes_text(plan.bytes, lang)]),
+            Flow::Previewed(plan) => {
+                let mut total = GroupSize::default();
+                for item in &plan.items {
+                    total.add(item);
+                }
+                fill(translate(lang, T, "Delete {} items ({})"),
+                    &[&plan.items.len().to_string(), &total.text(lang)])
+            }
             _ => translate(lang, T, "Confirm cleanup").to_owned(),
         };
         let mut body = v_flex()
@@ -257,18 +304,14 @@ impl Render for StoragePage {
                     })),
             );
             let mut rows = Vec::new();
-            for (name, total, reclaimable) in group(&items, self.by) {
+            for (name, (total, reclaimable)) in group_sizes(&items, self.by) {
                 let display = if name.is_empty() { translate(lang, T, "Unassigned") } else { &name };
                 rows.push(StorageRow::Group(format!("{} — {}", display, fill(
                     translate(lang, T, "{} total, {} reclaimable"),
-                    &[&bytes_text(total, lang), &bytes_text(reclaimable, lang)]))));
-                rows.extend(items.iter().enumerate().filter(|(_, item)| {
-                    (match self.by {
-                        GroupBy::Category => item.category.as_str(),
-                        GroupBy::Project => item.project.as_deref().unwrap_or(""),
-                        GroupBy::Wish => item.wish.as_deref().unwrap_or(""),
-                    }) == name
-                }).map(|(index, item)| StorageRow::Item(index, item.clone())));
+                    &[&total.text(lang), &reclaimable.text(lang)]))));
+                rows.extend(items.iter().enumerate()
+                    .filter(|(_, item)| self.by.key(item) == name)
+                    .map(|(index, item)| StorageRow::Item(index, item.clone())));
             }
             if self.rows != rows {
                 self.list = VirtualListHandle::uniform(rows.len(), f32::from(theme::row_height(d)));

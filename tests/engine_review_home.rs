@@ -12,6 +12,7 @@ struct Fixture {
     store: PathBuf,
     log: PathBuf,
     script: PathBuf,
+    astra: &'static str,
 }
 
 impl Fixture {
@@ -42,7 +43,7 @@ impl Fixture {
             "match":"AXIOM-ENGINE reviewer review",
             "reply":{"verdict":"pass","findings":[]}
         }]).to_string()).unwrap();
-        let f = Self { home, repo, store, log, script };
+        let f = Self { home, repo, store, log, script, astra: "gpt-6.2-astra" };
         // Build before installing settings, so even malformed settings are tested
         // at the new reviewer stage rather than during worker model routing.
         let built = f.run(false);
@@ -63,7 +64,7 @@ impl Fixture {
             .env("AXIOM_HOME", self.home.path())
             .env("AXIOM_CODEX_CMD", serde_json::to_string(&codex).unwrap())
             .env("AXIOM_CLAUDE_CMD", serde_json::to_string(&common::fake("fake_claude")).unwrap())
-            .env("FAKE_CODEX_MODELS", "gpt-6.2-sol,gpt-6.2-astra,gpt-6-terra")
+            .env("FAKE_CODEX_MODELS", format!("gpt-6.2-sol,gpt-6-terra,{}", self.astra))
             .env_remove("ORCH_STORE")
             .env_remove("AXIOM_TEST_CRASH_AT")
             .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
@@ -146,4 +147,47 @@ fn malformed_global_uses_effective_models_error() {
     assert_eq!(result["status"], "bridge_error", "{result}");
     assert_eq!(result["error"], expected.to_json());
     assert!(f.review_turns().is_empty(), "invalid settings must not start a review");
+}
+
+#[test]
+fn review_receipts_price_each_request_and_keep_known_counters() {
+    for (scenario, model, usd) in [
+        ("meter-split", "gpt-6.2-astra", Some(2.052)),
+        ("meter-single", "gpt-6.2-astra", Some(4.088)),
+        ("meter-aggregate", "gpt-6.2-astra", None),
+    ] {
+        let mut f = Fixture::new();
+        f.astra = model;
+        common::tiered_usage_script(&f.script);
+        let cases: Vec<Value> = serde_json::from_slice(&fs::read(&f.script).unwrap()).unwrap();
+        let mut review = cases.into_iter().find(|row| row["match"] == scenario).unwrap();
+        review["match"] = json!("AXIOM-ENGINE reviewer review");
+        review["reply"] = json!({"verdict":"pass","findings":[]});
+        fs::write(&f.script, json!([review]).to_string()).unwrap();
+        f.assert_review(model, "max");
+        let receipts = axiom::base::events::read_events(&f.store, 0).unwrap();
+        let receipt = receipts.iter().find(|event| event.kind == "role_spend"
+            && event.data["role"] == "reviewer" && event.data["call"] == "review")
+            .expect("engine review must persist a reviewer spend receipt");
+        let data = &receipt.data;
+        assert_eq!(data["input_tokens"], 300000, "{scenario}");
+        assert_eq!(data["cached_input_tokens"], 50000, "{scenario}");
+        assert_eq!(data["uncached_input_tokens"], 250000, "{scenario}");
+        assert_eq!(data["output_tokens"], 800, "{scenario}");
+        assert!(match usd {
+            Some(expected) => data["usd"].as_f64().is_some_and(|actual| (actual - expected).abs() < 1e-9),
+            None => data["usd"].is_null(),
+        }, "review spend prices each observed request: {scenario}, expected {usd:?}, got {}", data["usd"]);
+        assert_eq!(data["unpriced_tokens"], if usd.is_some() { 0 } else { 300800 });
+    }
+}
+
+#[test]
+fn retired_astra_alone_is_refused_not_silently_picked() {
+    let mut f = Fixture::new();
+    f.astra = "gpt-6-astra";
+    let result = f.run(true);
+    assert_eq!(result["status"], "bridge_error", "{result}");
+    assert_eq!(result["error"]["kind"], "model_not_found", "{result}");
+    assert!(f.review_turns().is_empty(), "no review may start on a model other than the default Astra");
 }

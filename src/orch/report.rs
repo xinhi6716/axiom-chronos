@@ -57,7 +57,7 @@ pub(crate) fn project_prefix(repo: &Path) -> Res<String> {
         .trim_end_matches(['\r', '\n'])
         .replace('\\', "/"))
 }
-fn changed_files(repo: &Path, base: &str, tree: &str) -> Res<Vec<(String, u64, u64)>> {
+pub(crate) fn changed_files(repo: &Path, base: &str, tree: &str) -> Res<Vec<(String, u64, u64)>> {
     let prefix = project_prefix(repo)?;
     let relative = format!("--relative={prefix}");
     let mut args = vec![
@@ -85,7 +85,7 @@ fn changed_files(repo: &Path, base: &str, tree: &str) -> Res<Vec<(String, u64, u
     }
     Ok(files)
 }
-fn file_diff(repo: &Path, base: &str, tree: &str, path: &str) -> Res<String> {
+pub(crate) fn file_diff(repo: &Path, base: &str, tree: &str, path: &str) -> Res<String> {
     let prefix = project_prefix(repo)?;
     let relative = format!("--relative={prefix}");
     let mut args = vec![

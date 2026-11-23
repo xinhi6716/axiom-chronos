@@ -21,7 +21,11 @@ impl PreparedTree {
         let text = std::str::from_utf8(&bytes).map_err(|e| Failure::new("io", e.to_string()))?;
         let brief = parse_brief(text).map_err(|e| Failure::new("invalid_argument", format!("brief {path} {e}")))?;
         let dirty = need_dirty.then(|| dirty(repo));
-        let tree = snapshot(repo, &brief.scope);
+        let tree = match &dirty {
+            Some(Ok(_)) => crate::orch::evidence::snapshots::snapshot_in_worktree(repo, &brief.scope)
+                .unwrap_or_default(),
+            _ => snapshot(repo, &brief.scope),
+        };
         Ok(Self { path, bytes, brief, tree, dirty })
     }
 
@@ -195,7 +199,9 @@ fn begin_inner<R: AsRef<Path>>(
                 ),
             ));
         }
-        if derive_state(&rows, needs_accept(store, unit)?) == "verified"
+        let needs_accept = needs_accept(store, unit)?;
+        let state = derive_state(&rows, needs_accept);
+        if state == "verified"
             && rows
                 .iter()
                 .rev()
@@ -212,7 +218,7 @@ fn begin_inner<R: AsRef<Path>>(
         }
         // A completed unit passed the check above only because it was reusable;
         // it is not checked again, so a later tree change cannot start a worker.
-        if completed || reusable(store, u, &rows, &prepared.tree, needs_accept(store, unit)?)? {
+        if completed || reusable(store, u, &rows, &prepared.tree, needs_accept)? {
             return Ok(None);
         }
         let count = rows.iter().filter(|r| r.kind == "run").count();
@@ -225,7 +231,6 @@ fn begin_inner<R: AsRef<Path>>(
                 format!("unit {unit} has reached its fix limit"),
             ));
         }
-        let state = derive_state(&rows, needs_accept(store, unit)?);
         if state != "built"
             && state != "verified"
             && brief.test_matrix.is_empty()

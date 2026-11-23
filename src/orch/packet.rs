@@ -343,6 +343,21 @@ fn build(
             append(&mut text, &format!("RULING:\n{}\n", ruling.trim_end()));
         }
     }
+    if let Some(plan) = optional(&store.join("astra/plan-final.md"))? {
+        let items = super::parse_plan(&plan);
+        if !items.is_empty() {
+            let heading = "PLAN ITEMS (astra/plan-final.md):\n";
+            let mut titles = heading.to_owned();
+            let mut ids = heading.to_owned();
+            for item in items {
+                titles.push_str(&format!("- {} {}\n", item.id, label(&item.title)));
+                ids.push_str(&format!("- {}\n", item.id));
+            }
+            if !append(&mut text, &titles) && !append(&mut text, &ids) {
+                return Err(Failure::new("packet_budget", "the saved plan item IDs do not fit"));
+            }
+        }
+    }
     if let Some(inline) = upgrade {
         if size(&inline).saturating_add(size(&text[wish_header..])) <= budget {
             text.replace_range(..wish_header, &inline);

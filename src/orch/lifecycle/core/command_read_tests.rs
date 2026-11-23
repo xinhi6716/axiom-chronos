@@ -18,6 +18,28 @@ fn ready_returns_both_lists_from_one_map_read() {
 }
 
 #[test]
+fn verify_reports_the_next_step_without_reading_all_unit_evidence() {
+    use crate::orch;
+    let temp = tempfile::tempdir().unwrap();
+    let fixture = fixture::generate(temp.path());
+    let args = ["verify", "u000", "--repo", fixture.repo.to_str().unwrap()].map(str::to_owned);
+
+    orch::evidence::read_count::take();
+    let out = orch::run(&fixture.store, &args, true, false);
+    let (reads, _) = orch::evidence::read_count::take();
+
+    assert_eq!(out.exit_code, 0, "{}", out.stderr);
+    let row: serde_json::Value = serde_json::from_str(&out.stdout).unwrap();
+    assert_eq!(row["state"], "built");
+    assert_eq!(row["next"], "accept");
+    assert!(
+        reads < fixture::UNITS,
+        "reporting the next step after VERIFY read {reads} evidence files for {} units",
+        fixture::UNITS
+    );
+}
+
+#[test]
 #[ignore = "engine-integration ACCEPT (AM-2026-11-21-05)"]
 fn commands_read_events_and_map_at_most_once_on_150_units() {
     use crate::orch;

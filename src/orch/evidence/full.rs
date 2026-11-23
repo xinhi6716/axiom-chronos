@@ -660,7 +660,7 @@ fn check_regression_blockers(store: &Path, candidate: &str) -> Res<()> {
     Ok(())
 }
 
-pub fn integration_gate(store: &Path, repo: &Path, tree: &str) -> Res<()> {
+fn integration_tree(repo: &Path, tree: &str) -> Res<String> {
     let candidate = tree_for(repo, &[".".into()])?;
     if !same_tree(&candidate, tree) {
         return Err(Failure::new(
@@ -668,7 +668,19 @@ pub fn integration_gate(store: &Path, repo: &Path, tree: &str) -> Res<()> {
             "candidate differs from the worktree",
         ));
     }
+    Ok(candidate)
+}
+
+pub fn integration_gate(store: &Path, repo: &Path, tree: &str) -> Res<()> {
+    let candidate = integration_tree(repo, tree)?;
     integration_passes(store, repo, &candidate, &records(store)?, true)?;
+    Ok(())
+}
+
+pub(crate) fn require_integration_suite(store: &Path, repo: &Path, tree: &str) -> Res<()> {
+    let candidate = integration_tree(repo, tree)?;
+    check_ci_observations(store, &candidate)?;
+    require_passes(&records(store)?, repo, &candidate)?;
     Ok(())
 }
 

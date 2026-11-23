@@ -1,4 +1,5 @@
 use super::*;
+use crate::desktop::components::controls::headless::with_headless_app;
 use std::any::TypeId;
 
 #[test]
@@ -22,29 +23,20 @@ fn facade_types_and_login_setter_are_reexported() {
 
 #[test]
 fn hook_installation_is_idempotent_and_preserves_existing_hook() {
-    std::thread::spawn(|| {
-        let result = std::sync::Arc::new(std::sync::Mutex::new(None));
-        let outcome = result.clone();
-        gpui_kit::platform::headless().run(move |cx| {
-            let check = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                assert!(!cx.has_global::<PlainWordsApply>());
-                install_hooks(cx);
-                let expected: fn(bool, &mut App) = facade::work::apply_plain_words;
-                assert!(std::ptr::fn_addr_eq(cx.global::<PlainWordsApply>().0, expected));
-                install_hooks(cx);
-                assert!(std::ptr::fn_addr_eq(cx.global::<PlainWordsApply>().0, expected));
-                fn custom(_: bool, _: &mut App) {}
-                cx.set_global(PlainWordsApply(custom));
-                install_hooks(cx);
-                assert!(std::ptr::fn_addr_eq(cx.global::<PlainWordsApply>().0, custom as fn(bool, &mut App)));
-            }));
-            *outcome.lock().unwrap() = Some(check);
-            cx.quit();
-        });
-        if let Err(error) = result.lock().unwrap().take().expect("app callback did not run") {
-            std::panic::resume_unwind(error);
-        };
-    }).join().unwrap();
+    if let Err(panic) = with_headless_app(|cx| {
+        assert!(!cx.has_global::<PlainWordsApply>());
+        install_hooks(cx);
+        let expected: fn(bool, &mut App) = facade::work::apply_plain_words;
+        assert!(std::ptr::fn_addr_eq(cx.global::<PlainWordsApply>().0, expected));
+        install_hooks(cx);
+        assert!(std::ptr::fn_addr_eq(cx.global::<PlainWordsApply>().0, expected));
+        fn custom(_: bool, _: &mut App) {}
+        cx.set_global(PlainWordsApply(custom));
+        install_hooks(cx);
+        assert!(std::ptr::fn_addr_eq(cx.global::<PlainWordsApply>().0, custom as fn(bool, &mut App)));
+    }) {
+        std::panic::resume_unwind(panic);
+    }
 }
 
 #[test]

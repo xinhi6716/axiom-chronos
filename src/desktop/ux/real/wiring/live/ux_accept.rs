@@ -47,6 +47,45 @@ fn poll(rig: &mut tests::Rig, state: &mut AppState) {
 
 #[test]
 fn feed_records_new_events_once_in_projection_order() {
+    tests::isolated_probe(
+        concat!(
+            module_path!(),
+            "::feed_records_new_events_once_in_projection_order"
+        ),
+        |home| {
+            let log = home.join("events-perf.jsonl");
+            let output = log.clone();
+            pools_refresh::with_app(move |cx| {
+                crate::desktop::perf::install(log, Instant::now(), cx);
+                feed_recording_probe();
+                crate::desktop::perf::event_received(u64::MAX);
+            });
+            let mut events = Vec::new();
+            assert!(
+                tests::wait_until(|| {
+                    events = fs::read_to_string(&output)
+                        .unwrap_or_default()
+                        .lines()
+                        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                        .filter(|row| row["t"] == "event")
+                        .filter_map(|row| row["seq"].as_u64())
+                        .collect();
+                    events.last() == Some(&u64::MAX)
+                }),
+                "the recorder must receive the end-of-probe event"
+            );
+            events.pop();
+            assert_eq!(
+                events,
+                [1, 2, 3, 5, 6],
+                "the live feed must record each newly applied sequence once in order"
+            );
+        },
+        |_| {},
+    );
+}
+
+fn feed_recording_probe() {
     feed::RECEIVED.with(|r| r.borrow_mut().clear());
     let (mut rig, mut state) = setup();
     let home = rig._dir.path().to_path_buf();
@@ -57,7 +96,10 @@ fn feed_records_new_events_once_in_projection_order() {
         .join(WISH)
         .join("events.jsonl");
     let event = |seq| {
-        format!("{}\n", json!({"seq":seq,"ts":"","ts_ms":seq,"kind":"heartbeat","wish":WISH,"module":null,"unit":null,"data":{}}))
+        format!(
+            "{}\n",
+            json!({"seq":seq,"ts":"","ts_ms":seq,"kind":"heartbeat","wish":WISH,"module":null,"unit":null,"data":{}})
+        )
     };
     write(&path, &(event(1) + &event(2)));
     poll(&mut rig, &mut state);
