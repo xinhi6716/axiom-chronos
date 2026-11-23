@@ -155,3 +155,23 @@ fn r4_final_protocol_dependencies_allow_only_base_and_own_protocol() {
         fs::write(path, clean_source).unwrap();
     }
 }
+
+#[test]
+fn am169_refresh_rebuilds_from_measured_commit_and_owner_rules() {
+    let repo = common::repo_root();
+    let recorded: Value = serde_json::from_str(&read(&repo.join("tools/arch/refresh_am169.json"), "AM-169 refresh"))
+        .expect("AM-169 refresh JSON");
+    let commit = recorded["measured_commit"].as_str().expect("AM-169 refresh names its measured commit");
+    let metrics = ratchet::measure_commit(&repo, commit).expect("measure AM-169 commit");
+    let measured = bypass::classify_bypasses(&repo, &metrics).expect("classify AM-169 measurement");
+    for (key, class) in [
+        ("presentation_bypass", &measured.presentation),
+        ("research_bypass", &measured.research),
+    ] {
+        let rebuilt = bypass::build_bypass_entries(class, r4_owner).expect("assign R4 owners");
+        assert_eq!(
+            &rebuilt, &recorded[key],
+            "AM-169 {key}: the integrator refresh must equal the measurement of {commit} under the R4 owner rules"
+        );
+    }
+}

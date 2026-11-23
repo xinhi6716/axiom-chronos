@@ -600,9 +600,14 @@ fn ruled_metadata_matches_recorded_evidence() {
             "R4 fan-out target for {module} may only lower R2-5 target"
         );
     }
+    let refresh: Value = serde_json::from_str(&read(
+        &repo.join("tools/arch/refresh_am169.json"),
+        "AM-169 integrator refresh",
+    ))
+    .expect("AM-169 refresh must be JSON");
     assert!(
-        bypass::bypass_reference_ok(&data, &rules_r4, None),
-        "R4 bypass allowances may only shrink from the measured and ruled evidence"
+        bypass::bypass_reference_ok(&data, &refresh, None),
+        "R4 bypass allowances may only shrink from the AM-169 integrator refresh"
     );
     let allowed = rules["upward"].as_array().expect("R2 upward list");
     for edge in data["upward"].as_array().expect("baseline upward list") {
