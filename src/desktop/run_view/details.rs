@@ -100,7 +100,7 @@ impl RunView {
                 .when(!live_cards.is_empty(), |this| this.child(div().id("run-live-cards").flex_none().w_full()
                     .child(v_flex().w_full().p(theme::space(d, Step::Sm)).gap(theme::space(d, Step::Sm))
                         .children(live_cards.into_iter().enumerate().map(|(i, card)| div().id(("run-live-card", i)).test_support().w_full().child(card).on_prepaint(snap.marker())))))))
-            .child(div().flex_1().min_h(px(columns::CONTENT_MIN_HEIGHT)).w_full().overflow_hidden().child(content))
+            .child(div().id("run-graph-area").test_support().flex_1().min_h(px(columns::CONTENT_MIN_HEIGHT)).w_full().overflow_hidden().child(content))
             .into_any_element()
     }
 

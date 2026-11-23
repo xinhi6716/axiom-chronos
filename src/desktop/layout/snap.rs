@@ -19,6 +19,11 @@ struct Record {
 pub struct Snap(Rc<Record>);
 
 impl Snap {
+    /// A region that shows an item whole or not at all, even when one item is taller than it.
+    pub fn whole_or_absent() -> Self {
+        Self::default()
+    }
+
     /// Starts a frame and returns the height the region shows: the last whole item of the
     /// previous frame, or `None` before anything has been measured.
     pub fn begin(&self) -> Option<f32> {
@@ -72,5 +77,19 @@ mod tests {
         snap.0.items.borrow_mut().extend([(100.0, 140.0), (140.0, 180.0), (180.0, 220.0)]);
         assert_eq!(snap.begin(), Some(80.0), "the third item would be cut");
         assert_eq!(snap.begin(), Some(100.0), "a frame with no items keeps the full height");
+    }
+
+    #[test]
+    fn a_whole_or_absent_region_hides_an_item_it_can_only_show_a_sliver_of() {
+        let snap = Snap::whole_or_absent();
+        snap.0.region.set((226.0, 14.0));
+        snap.0.items.borrow_mut().push((234.0, 390.0));
+        assert_eq!(snap.begin(), Some(0.0), "a 156 px card in a 14 px region is absent, not cut");
+        snap.0.items.borrow_mut().extend([(226.0, 236.0), (236.0, 392.0)]);
+        assert_eq!(snap.begin(), Some(10.0), "the strip above it stays whole");
+        let scrolling = Snap::default();
+        scrolling.0.region.set((226.0, 14.0));
+        scrolling.0.items.borrow_mut().push((234.0, 390.0));
+        assert_eq!(scrolling.begin(), Some(14.0), "a plain region still lets one tall item scroll");
     }
 }
