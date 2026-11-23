@@ -163,11 +163,27 @@ fn compare(
             return Err(format!("illegal transition {id}"));
         }
     }
+    let timestamp = Path::new("store/timestamp.ms");
+    let read_timestamp = |bytes: &[u8]| -> Result<i64, String> {
+        std::str::from_utf8(bytes)
+            .ok()
+            .and_then(|text| text.trim().parse().ok())
+            .filter(|value| *value >= 0)
+            .ok_or_else(|| "invalid store clock".into())
+    };
+    if let Some(new) = after.get(timestamp) {
+        let now = read_timestamp(new)?;
+        if let Some(old) = before.get(timestamp) {
+            if now < read_timestamp(old)? {
+                return Err("store clock went backwards".into());
+            }
+        }
+    }
     for (path, old) in before {
         let new = after.get(path).ok_or_else(|| format!("deleted {path:?}"))?;
         if path == Path::new("goal.json") {
             goal_change_ok(old, new)?;
-        } else if path == units_path {
+        } else if path == units_path || path == timestamp {
             continue;
         } else if path == Path::new("store/events.jsonl")
             || path.starts_with("store/receipts") && path.extension().is_some_and(|x| x == "jsonl")
@@ -195,7 +211,7 @@ fn compare(
                         .filter(|id| !old_units.contains_key(*id))
                         .any(|id| name.starts_with(&format!("{id}.")))
                 });
-            if !(append_log || lock || new_unit_artifact) {
+            if !(append_log || lock || new_unit_artifact || path == timestamp) {
                 return Err(format!("unexpected new file {path:?}"));
             }
         }

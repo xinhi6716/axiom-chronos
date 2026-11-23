@@ -231,9 +231,10 @@ fn budget_raise_and_usage() {
 
 #[test]
 fn advanced_wish_prints_estimate() {
-    let t = common::temp();
     for advanced in [false, true] {
+        let t = common::temp();
         let mut c = command(t.path());
+        c.current_dir(t.path());
         c.arg("wish");
         if advanced {
             c.arg("--advanced-research");

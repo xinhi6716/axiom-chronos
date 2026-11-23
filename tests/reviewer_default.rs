@@ -44,10 +44,8 @@ fn unrouted_defaults_claude() {
     );
     fs::create_dir(store.path().join("modules.md")).unwrap();
     assert!(axiom::orch::brief_gate::routed_store(store.path()).is_err());
-    assert_eq!(
-        policy::load(store.path()).unwrap().reviewer,
-        ReviewerMode::Claude
-    );
+    let error = policy::load(store.path()).unwrap_err();
+    assert_eq!(error.kind, "io", "an unreadable map must fail closed");
 }
 
 #[test]

@@ -3,7 +3,7 @@ mod common;
 use axiom::{
     codegraph,
     engine::FILES,
-    session::{command, Clock, Config, TOOLS},
+    session::{command, Clock, Config},
 };
 use serde_json::{json, Value};
 use std::{
@@ -113,20 +113,14 @@ fn today(f: &Fixture) -> Vec<String> {
 }
 
 #[test]
-fn claude_session_gets_the_server_and_tool_when_both_conditions_hold() {
+fn claude_session_uses_native_graph_with_legacy_installation() {
     let f = fixture(true, true);
-    let mut argv = claude_argv(&f);
-    let at = argv.iter().position(|a| a == "--mcp-config").unwrap();
-    let config: Value = serde_json::from_str(&argv[at + 1]).unwrap();
-    assert_eq!(
-        config,
-        json!({"mcpServers":{"codegraph":{"type":"stdio","command":"codegraph","args":["serve","--mcp"],"env":{"CODEGRAPH_TELEMETRY":"0"},"alwaysLoad":true}}})
-    );
-    argv.drain(at..=at + 1);
-    let mut expected = today(&f);
-    let tools = expected.iter().position(|a| a == "--allowedTools").unwrap() + 1;
-    expected[tools] = format!("{},mcp__codegraph__codegraph_explore", TOOLS.join(","));
-    assert_eq!(argv, expected);
+    let argv = claude_argv(&f);
+    let tools = argv.iter().position(|a| a == "--allowedTools").unwrap() + 1;
+    let tools = argv[tools].split(',').collect::<Vec<_>>();
+    assert!(tools.contains(&"mcp__plugin_chronos_bridge__graph_explore"));
+    assert!(!tools.contains(&codegraph::TOOL));
+    assert_eq!(argv, today(&f));
 }
 
 #[test]

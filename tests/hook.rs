@@ -91,11 +91,11 @@ fn amendments_reopen_and_preserve_text() {
             .as_str()
             .unwrap();
         for part in [
-            "amends",
+            "sent interjection",
             "precedence over the plan",
-            "amend, answer or stop",
+            "amend, answer, stop, replan, pause_batch or new_task",
         ] {
-            assert!(context.contains(part));
+            assert!(context.contains(part), "missing {part}: {context}");
         }
         let g = goal::load(h, "s").unwrap().unwrap();
         assert_eq!(g.status, "active");

@@ -119,22 +119,22 @@ fn model_defaults_and_rereads() {
         assert_eq!(stage::model_for(f.home(), SESSION, s).unwrap(), expected);
         assert_eq!(stage::model_for(f.home(), "unknown", s).unwrap(), expected);
     }
-    let mut models = Models::default(); models.core.build = "global-build".into();
+    let mut models = Models::default(); models.core.build = "haiku".into();
     policy::save_global_models(f.home(), &models).unwrap();
-    assert_eq!(stage::model_for(f.home(), SESSION, Stage::Build).unwrap(), "global-build");
-    assert_eq!(stage::model_for(f.home(), "unknown", Stage::Build).unwrap(), "global-build");
+    assert_eq!(stage::model_for(f.home(), SESSION, Stage::Build).unwrap(), "haiku");
+    assert_eq!(stage::model_for(f.home(), "unknown", Stage::Build).unwrap(), "haiku");
     f.goal("active", false);
-    assert_eq!(stage::model_for(f.home(), SESSION, Stage::Build).unwrap(), "global-build");
+    assert_eq!(stage::model_for(f.home(), SESSION, Stage::Build).unwrap(), "haiku");
     f.goal("active", true);
-    f.put("policy.json", r#"{"models":{"core":{"planning":"p","build":"b","escalation":"e","close":"c"}}}"#);
-    for (s, expected) in [(Stage::Planning,"p"),(Stage::Build,"b"),(Stage::Escalation,"e"),(Stage::Close,"c")] {
+    f.put("policy.json", r#"{"models":{"core":{"planning":"sonnet","build":"opus","escalation":"sonnet","close":"haiku"}}}"#);
+    for (s, expected) in [(Stage::Planning,"sonnet"),(Stage::Build,"opus"),(Stage::Escalation,"sonnet"),(Stage::Close,"haiku")] {
         assert_eq!(stage::model_for(f.home(), SESSION, s).unwrap(), expected);
     }
-    f.put("policy.json", r#"{"models":{"core":{"build":"changed"}}}"#);
-    assert_eq!(stage::model_for(f.home(), SESSION, Stage::Build).unwrap(), "changed");
-    f.put("policy.json", "{}"); models.core.build = "global-new".into();
+    f.put("policy.json", r#"{"models":{"core":{"build":"sonnet"}}}"#);
+    assert_eq!(stage::model_for(f.home(), SESSION, Stage::Build).unwrap(), "sonnet");
+    f.put("policy.json", "{}"); models.core.build = "opus".into();
     policy::save_global_models(f.home(), &models).unwrap();
-    assert_eq!(stage::model_for(f.home(), SESSION, Stage::Build).unwrap(), "global-new");
+    assert_eq!(stage::model_for(f.home(), SESSION, Stage::Build).unwrap(), "opus");
 }
 #[test]
 fn turn_log_roundtrip() {
