@@ -73,6 +73,8 @@ pub struct Options {
     pub offscreen: bool,
     pub place: Option<targets::place::Place>,
     pub quit_after: Option<u64>,
+    #[cfg(windows)]
+    ui_fuzz_probe: bool,
     /// Opening window size, to capture a screen at a chosen size.
     pub size: Option<Size<Pixels>>,
 }
@@ -121,6 +123,8 @@ pub fn parse_options(args: &[String]) -> Result<Options, String> {
             "--state" => { i += 1; let value = args.get(i).ok_or("--state takes a value")?; options.capture_state = targets::CaptureState::from_key(value).ok_or_else(|| format!("unknown state: {value}"))?; },
             "--perf-log" => { i += 1; options.perf_log = Some(args.get(i).ok_or("--perf-log takes a path")?.into()); },
             "--demo" => options.demo = true,
+            #[cfg(windows)]
+            "--ui-fuzz-probe" => options.ui_fuzz_probe = true,
             "--confirm-quit" => options.confirm_quit = true,
             "--light" => options.light = true,
             "--english" => options.english = true,
@@ -202,6 +206,19 @@ fn instrument_mini(handle: AnyWindowHandle, cx: &mut App) -> gpui_kit::Result<()
     })
 }
 
+#[cfg(windows)]
+fn install_ui_fuzz_probe(cx: &mut App) {
+    cx.intercept_keystrokes(|event, window, cx| {
+        if event.keystroke.key == "f12" && !event.keystroke.modifiers.modified() {
+            cx.stop_propagation();
+            window.on_next_frame(|window, _| {
+                window.refresh();
+                window.on_next_frame(|_, _| eprintln!("ui_fuzz: post-storm frame ready"));
+            });
+        }
+    }).detach();
+}
+
 pub fn run(options: Options) -> i32 {
     let started = std::time::Instant::now();
     let failed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -236,6 +253,10 @@ pub fn run(options: Options) -> i32 {
         if options.offscreen { targets::place::install(targets::place::Place::Offscreen, cx); }
         else if let Some(place) = options.place { targets::place::install(place, cx); }
         gpui_kit::init(cx);
+        #[cfg(windows)]
+        if options.demo && options.ui_fuzz_probe && targets::place::installed(cx).is_some() {
+            install_ui_fuzz_probe(cx);
+        }
         if let Some(path) = options.perf_log.clone() { perf::install(path, started, cx); }
         let mode: ThemeMode = if options.light { ThemeMode::Light } else { prefs.theme.resolve(cx.window_appearance()).into() };
         theme::apply(mode, None, cx);
