@@ -97,14 +97,15 @@ pub(super) fn wire_layers(t: &Tokens, state: UnitState, lit: Lit, dark: bool) ->
     }
 }
 
+/// A traversed edge's strokes as (width, opacity at full glow), widest first.
+const TRAIL_STROKES_DARK: [(f32, f32); 3] = [(7.0, 0.10), (3.5, 0.28), (1.8, 1.0)];
+const TRAIL_STROKES_LIGHT: [(f32, f32); 2] = [(3.5, 0.2), (1.8, 1.0)];
+
 /// The strokes of a traversed edge at `level` (0..1): the selection's gold, brighter while lit.
 pub(super) fn trail_layers(t: &Tokens, level: f32, dark: bool) -> Vec<(f32, Hsla)> {
     let level = if level.is_finite() { level.clamp(0.0, 1.0) } else { 0.0 };
-    if dark {
-        vec![(7.0, t.gold.opacity(0.10 * level)), (3.5, t.gold.opacity(0.28 * level)), (1.8, t.gold.opacity(level))]
-    } else {
-        vec![(3.5, t.gold.opacity(0.2 * level)), (1.8, t.gold.opacity(level))]
-    }
+    let strokes: &[(f32, f32)] = if dark { &TRAIL_STROKES_DARK } else { &TRAIL_STROKES_LIGHT };
+    strokes.iter().map(|(width, alpha)| (*width, t.gold.opacity(alpha * level))).collect()
 }
 
 fn dashed(state: UnitState, lit: Lit) -> bool {

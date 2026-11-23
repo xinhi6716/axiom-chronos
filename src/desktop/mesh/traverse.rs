@@ -8,6 +8,10 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::*;
 use std::time::Instant;
 
+/// The widest share of the graph the strip may take, and how opaque its backing is.
+const STRIP_SHARE: f32 = 0.6;
+const STRIP_BACKING: f32 = 0.92;
+
 /// How many edges lead from the core to a node: one to a module, two to a unit through its module.
 pub(super) fn depth(node: Node) -> usize {
     match node {
@@ -53,15 +57,15 @@ pub(super) fn path_names(graph: &Graph, run: &crate::desktop::model::Run, to: No
 /// The stage strip: the path's names in order, lit as the traversal reaches each.
 pub(super) fn strip(names: &[SharedString], reached: usize, t: &Tokens, d: Density) -> impl IntoElement {
     let mut row = div().id("mesh-trail").test_support().absolute().top(theme::space(d, Step::Sm)).left(theme::space(d, Step::Sm))
-        .flex().flex_row().items_center().gap(theme::space(d, Step::Xs)).max_w(relative(0.6)).overflow_hidden()
-        .px(theme::space(d, Step::Sm)).py(theme::space(d, Step::Xs)).bg(t.surface.opacity(0.92)).border_1().border_color(t.border)
+        .flex().flex_row().items_center().gap(theme::space(d, Step::Xs)).max_w(relative(STRIP_SHARE)).overflow_hidden()
+        .px(theme::space(d, Step::Sm)).py(theme::space(d, Step::Xs)).bg(t.surface.opacity(STRIP_BACKING)).border_1().border_color(t.border)
         .text_size(theme::font(d, TypeSize::Caption));
     for (i, name) in names.iter().enumerate() {
         if i > 0 { row = row.child(div().flex_none().text_color(t.muted).child("›")); }
         let on = i < reached;
         row = row.child(div().id(("mesh-trail-step", i)).test_support().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap()
             .text_color(if on { t.text } else { t.muted })
-            .border_b_2().border_color(if on { t.gold } else { t.surface.opacity(0.0) })
+            .border_b_2().border_color(if on { t.gold } else { gpui_kit::transparent_black() })
             .child(name.clone()));
     }
     row

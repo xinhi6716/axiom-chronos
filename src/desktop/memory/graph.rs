@@ -37,6 +37,16 @@ pub(super) const OPEN_MARK: Pixels = px(2.0);
 pub(super) struct Reading {
     key: Option<(i64, i64)>,
     trail: Trail,
+    /// The window's height at the last frame, which decides whether the graph has room.
+    room: f32,
+}
+
+/// The shortest window that shows the graph beside a memory's text and its actions; below it the
+/// graph steps aside so Correct and Delete stay on screen.
+pub(super) const GRAPH_ROOM: f32 = 680.0;
+
+pub(super) fn has_room(window_height: f32) -> bool {
+    window_height.is_finite() && window_height >= GRAPH_ROOM
 }
 
 fn links(entry: &MemoryEntry) -> Option<&GraphRef> {
@@ -56,6 +66,7 @@ impl Reading {
     }
 
     pub(super) fn tick(&mut self, entry: Option<&MemoryEntry>, reduce: bool, window: &mut Window, cx: &App) {
+        self.room = f32::from(window.viewport_size().height);
         self.follow(entry, motion::now(cx));
         let mut frames = Driver::new(reduce, cx);
         frames.track(&self.trail);
@@ -130,7 +141,7 @@ fn paint_field(window: &mut Window, bounds: Bounds<Pixels>, lit: &Lit, t: &Token
 
 /// The graph of the open memory, or nothing when it has no links.
 pub(super) fn panel(entry: &MemoryEntry, reading: &Reading, reduce: bool, cx: &App) -> Option<AnyElement> {
-    let graph = links(entry)?;
+    let graph = links(entry).filter(|_| has_room(reading.room))?;
     let (t, d) = (cx.tokens(), theme::density(cx));
     let n = graph.neighbours.len();
     let still = reduce || motion::lands_at_once(cx);
@@ -169,7 +180,7 @@ pub(super) fn panel(entry: &MemoryEntry, reading: &Reading, reduce: bool, cx: &A
 
 #[cfg(test)]
 mod tests {
-    use super::{links, name_offset, spot, stage, Reading, NAMED_MAX, NODE};
+    use super::{has_room, links, name_offset, spot, stage, Reading, GRAPH_ROOM, NAMED_MAX, NODE};
     use crate::desktop::model::MemoryEntry;
     use crate::desktop::motion::{TRAIL_MAX, TRAIL_REST};
     use crate::desktop::motion::Settling as _;
@@ -225,6 +236,14 @@ mod tests {
         assert!(reading.trail.settled(start, true));
         assert_eq!(stage(reading.trail.reached(start, true), 4), 2);
         for i in 0..4 { assert_eq!(reading.trail.level(i, start, true), TRAIL_REST); }
+    }
+
+    #[test]
+    fn a_short_window_keeps_the_memory_s_actions_and_drops_the_graph() {
+        assert!(!has_room(600.0), "800x600: Correct and Delete stay on screen");
+        assert!(has_room(700.0), "1100x700 shows the graph");
+        assert!(has_room(GRAPH_ROOM));
+        assert!(!has_room(f32::NAN));
     }
 
     #[test]

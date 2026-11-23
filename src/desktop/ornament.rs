@@ -207,7 +207,7 @@ fn paint_frame(window: &mut Window, bounds: Bounds<Pixels>, line: Hsla, inner: H
     let g = frame_geometry(Box2::of(bounds));
     window.paint_quad(outline(g.outer.bounds(), line, BorderStyle::Solid).corner_radii(RADIUS_CARD));
     if let Some(box2) = g.inner {
-        window.paint_quad(outline(box2.bounds(), inner, BorderStyle::Solid).corner_radii((RADIUS_CARD - px(FRAME_INSET)).max(px(0.))));
+        window.paint_quad(outline(box2.bounds(), inner, BorderStyle::Solid).corner_radii((RADIUS_CARD - px(FRAME_INSET)).max(Pixels::ZERO)));
     }
     for center in g.studs {
         diamond(window, center, STUD, stud);
