@@ -302,6 +302,7 @@ pub fn dispatch(b: &Bridge, n: &str, a: &Value) -> Res<Value> {
             }
         }
         "orch" => {
+            let _reads = crate::base::read_view::open();
             let path = store(b, s(a, "project"))?;
             std::fs::create_dir_all(path.parent().unwrap())
                 .map_err(|e| Failure::new("io", e.to_string()))?;
