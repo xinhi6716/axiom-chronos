@@ -12,6 +12,7 @@ use crate::{
 use serde_json::{json, Value};
 use std::path::Path;
 
+mod close;
 mod reply_size;
 pub use reply_size::bound_reply;
 
@@ -687,6 +688,9 @@ pub fn dispatch(b: &Bridge, n: &str, a: &Value) -> Res<Value> {
                                 Outcome::Person { reason } => person_requests.push(json!(reason)),
                             }
                         }
+                    }
+                    if status == "blocked" && !person_requests.is_empty() {
+                        note = Some(close::person_note(b, &path, note.as_deref().unwrap_or(v), &person_requests)?);
                     }
                 }
                 if keep_active {

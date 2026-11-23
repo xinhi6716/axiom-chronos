@@ -507,6 +507,12 @@ fn trail_digest(trail: &Value) -> String {
 }
 
 pub(crate) fn close_audit(home: &Path, store: &Path) -> Res<Value> {
+    close_audit_with_command(home, store, None)
+}
+
+pub(crate) fn close_audit_with_command(
+    home: &Path, store: &Path, codex: Option<&Res<Vec<String>>>,
+) -> Res<Value> {
     let path = store.join("attention.json");
     let history = events::read_events(store, 0)?;
     let cached = match fs::read_to_string(&path) {
@@ -535,7 +541,7 @@ pub(crate) fn close_audit(home: &Path, store: &Path) -> Res<Value> {
     let record = if let Some(event) = history.iter().rev().find(matches_audit) {
         event.data.clone()
     } else {
-        let mut record = run_close_audit(store, home, &models, &trail)?;
+        let mut record = run_close_audit(store, home, &models, &trail, codex)?;
         record["trail_digest"] = json!(digest);
         record
     };
@@ -563,7 +569,10 @@ pub(crate) fn close_audit(home: &Path, store: &Path) -> Res<Value> {
     })
 }
 
-fn run_close_audit(store: &Path, home: &Path, models: &policy::Models, pack: &Value) -> Res<Value> {
+fn run_close_audit(
+    store: &Path, home: &Path, models: &policy::Models, pack: &Value,
+    codex: Option<&Res<Vec<String>>>,
+) -> Res<Value> {
     if let Err(reason) = sandbox::available() {
         events::append_event(store, "review_lane", None, None,
             json!({"lane":"trail_audit","status":"not_run","reason":reason}))?;
@@ -594,8 +603,10 @@ fn run_close_audit(store: &Path, home: &Path, models: &policy::Models, pack: &Va
             },"additionalProperties":false
         }}},"additionalProperties":false}),
     };
-    let answer = match lanes::confined_seat(store, &ReadScope::new(home, store), model, &models.reviewer.effort, &call) {
-        Ok(answer) => answer,
+    let answer = match lanes::confined_seat_with_command(
+        store, &ReadScope::new(home, store), model, &models.reviewer.effort, &call, codex,
+    ) {
+        Ok((answer, _)) => answer,
         Err(error) => {
             events::append_event(store, "review_lane", None, None, json!({
                 "lane":"trail_audit", "model":model, "reason":error.message,

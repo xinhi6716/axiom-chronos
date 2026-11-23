@@ -482,6 +482,13 @@ pub(crate) fn confined_seat(store: &Path, scope: &proc::ReadScope, model: &str, 
 pub(crate) fn confined_seat_with_receipt(
     store: &Path, scope: &proc::ReadScope, model: &str, effort: &str, call: &EngineCall<'_>,
 ) -> Res<(Value, events::Event)> {
+    confined_seat_with_command(store, scope, model, effort, call, None)
+}
+
+pub(crate) fn confined_seat_with_command(
+    store: &Path, scope: &proc::ReadScope, model: &str, effort: &str, call: &EngineCall<'_>,
+    codex: Option<&Res<Vec<String>>>,
+) -> Res<(Value, events::Event)> {
     let family = base::family_of(model);
     if !matches!(family, Family::OpenAi | Family::Anthropic) {
         return Err(Failure::new("no_confined_launcher", format!("no confined launcher for {model}")));
@@ -492,7 +499,10 @@ pub(crate) fn confined_seat_with_receipt(
     if family == Family::Anthropic {
         return super::finding_verification::claude_seat(store, &packet, model, effort, call);
     }
-    let argv = base::resolve_command("AXIOM_CODEX_CMD", "codex")?;
+    let argv = match codex {
+        Some(command) => command.clone()?,
+        None => base::resolve_command("AXIOM_CODEX_CMD", "codex")?,
+    };
     let server = AppServer::in_home(argv, scope.home.clone()).confined(Box::new(move |argv, args| {
         sandbox::provider::launch(
             sandbox::provider::Provider::Codex, argv, args, &packet,
