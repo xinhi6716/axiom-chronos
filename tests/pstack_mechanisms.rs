@@ -1321,3 +1321,64 @@ fn whole_test_tree_is_checked_for_prompt_wording() {
         "must discover Rust wording pins outside the ACCEPT binaries, including nested paths"
     );
 }
+
+#[test]
+fn agent_push_to_integration_ref_denied() {
+    use axiom::engine::approvals::{self, Action, Origin};
+    const WISH: &str = "w-1234567890123-abcdef";
+    let git = |dir: &Path, args: &[&str]| {
+        let out = axiom::base::proc::cmd("git").current_dir(dir)
+            .args(["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false"])
+            .args(args).output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let store = home.join("orchestrate/project").join(WISH);
+    let repo = tmp.path().join("repo");
+    let remote = tmp.path().join("remote.git");
+    fs::create_dir_all(&store).unwrap();
+    fs::create_dir_all(&repo).unwrap();
+    git(tmp.path(), &["init", "--bare", "-b", "main", &remote.to_string_lossy()]);
+    git(&repo, &["init", "-b", "main"]);
+    fs::write(repo.join("base"), "initial").unwrap();
+    git(&repo, &["add", "base"]);
+    git(&repo, &["commit", "-m", "initial"]);
+    git(&repo, &["remote", "add", "origin", &remote.to_string_lossy()]);
+    fs::write(store.join("units.tsv"), "id\ttrack\tstate\tbranch\tpr\tsha\tbrief\na\tm\tpending\t\t\t\t\nb\tm\tpending\t\t\t\t\n").unwrap();
+    fs::write(store.join("modules.md"), "## m\nPURPOSE input\nPATHS new\nDEPENDS none\nCONTRACT fixture\nACCEPT new `true`\n").unwrap();
+    let writer = axiom::orch::worktrees::writer_for_with(&store, &repo, "a", &|_, _| Ok(())).unwrap();
+    let cwd = writer.path.to_string_lossy().into_owned();
+    let push = |refspec: &str| Action { command: "git".into(), args: vec!["push".into(), "origin".into(), refspec.into()], cwd: cwd.clone() };
+    let approved = |action: Action| {
+        let req = approvals::request(&store, action, "push", Origin::Person)?;
+        approvals::reply(&home, &store, &req.id, true, &req.digest, WISH, None, Origin::Person)?;
+        approvals::execute(&store, &req.id)
+    };
+    let remote_has = |reference: &str| {
+        axiom::base::proc::cmd("git").current_dir(&remote).args(["rev-parse", "--verify", "--quiet", reference])
+            .output().unwrap().status.success()
+    };
+    let own = format!("refs/heads/w/{WISH}/a");
+    let unapproved = approvals::request(&store, push(&format!("HEAD:{own}")), "push", Origin::Model).unwrap();
+    assert!(
+        matches!(approvals::execute(&store, &unapproved.id), Err(e) if e.kind == "not_approved"),
+        "a push still needs a person's approval"
+    );
+    let landed = approved(push(&format!("HEAD:{own}")));
+    assert!(
+        matches!(&landed, Ok(done) if done.exit_code == 0) && remote_has(&own),
+        "a managed writer may push its assigned branch: {landed:?}"
+    );
+    for target in [format!("HEAD:refs/heads/integration/{WISH}"), format!("HEAD:integration/{WISH}"), format!("HEAD:refs/heads/w/{WISH}/b")] {
+        let outcome = approved(push(&target));
+        assert!(
+            matches!(&outcome, Err(e) if e.kind == "push_target"),
+            "a managed writer must not push {target}: {outcome:?}"
+        );
+    }
+    assert!(!remote_has(&format!("refs/heads/integration/{WISH}")), "integration only advances through the merge queue");
+    assert!(!remote_has(&format!("refs/heads/w/{WISH}/b")), "a writer must not move another writer's branch");
+    axiom::orch::worktrees::release_writer(&store, &repo, "a").unwrap();
+}
