@@ -257,9 +257,10 @@ fn the_frame_insets_its_second_hairline_three_pixels_and_studs_its_corners() {
             h: 74.0
         })
     );
+    let k = f32::from(crate::desktop::theme::RADIUS_CARD) * (1.0 - std::f32::consts::FRAC_1_SQRT_2);
     assert_eq!(
         g.studs,
-        [(10.5, 20.5), (209.5, 20.5), (209.5, 99.5), (10.5, 99.5)]
+        [(10.5 + k, 20.5 + k), (209.5 - k, 20.5 + k), (209.5 - k, 99.5 - k), (10.5 + k, 99.5 - k)]
     );
     assert_eq!(
         frame_geometry(Box2 {

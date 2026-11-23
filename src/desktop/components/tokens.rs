@@ -180,6 +180,9 @@ pub struct ButtonColors {
     pub hover: Hsla,
     pub pressed: Hsla,
 }
+pub fn disabled_button_colors(t: &Tokens) -> (Hsla, Hsla, Hsla) {
+    (t.raised, t.text, t.raised)
+}
 pub fn button_colors(variant: ButtonVariant, t: &Tokens) -> ButtonColors {
     use crate::desktop::motion::mix;
     let (background, foreground) = match variant {
@@ -223,3 +226,5 @@ pub const TICK_STROKE: Pixels = px(1.2);
 /// The check glyph's size inside a drawing mark, as a share of the mark.
 pub const TICK_GLYPH: f32 = 0.62;
 pub const NOTICE_MARK_SIZE: Pixels = px(14.);
+pub const TRAILING_MAX_SHARE: f32 = 0.6;
+pub const ROW_LABEL_SHARE: f32 = 0.45;

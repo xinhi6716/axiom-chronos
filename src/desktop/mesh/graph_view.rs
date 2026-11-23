@@ -167,7 +167,7 @@ impl Mesh {
                     .into_any_element())
             } else { None };
             let caption = "C H R O N O S";
-            [Some(v_flex().id("mesh-caption").items_center()
+            [Some(v_flex().id("mesh-caption").test_support().items_center()
                 .child(div().text_size(theme::font(d, TypeSize::Caption)).text_color(t.gold).child(caption.test_text(caption)))
                 .child(div().text_size(theme::font(d, TypeSize::Caption)).text_color(t.status(status)).child(sub.clone().test_text(sub)))
                 .into_any_element()), research,
@@ -298,6 +298,7 @@ impl Mesh {
 
         h_flex()
             .id("mesh-view-controls")
+            .test_support()
             .absolute()
             .right(theme::space(d, SpaceStep::Md))
             .bottom(theme::space(d, SpaceStep::Md))

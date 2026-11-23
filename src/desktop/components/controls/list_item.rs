@@ -4,6 +4,7 @@ use crate::desktop::components::tokens::{button_colors, radius, ButtonVariant, R
 use crate::desktop::motion::{self, Driver};
 use gpui_kit::component::button::{Button as KitButton, ButtonCustomVariant, ButtonVariants as _};
 use gpui_kit::component::list::ListItem as KitListItem;
+use gpui_kit::base::TestTextExt as _;
 use gpui_kit::component::{Disableable as _, FocusableExt as _};
 use gpui_kit::{
     AnyElement, App, ClickEvent, ElementId, FocusHandle, InteractiveElement, IntoElement,
@@ -198,7 +199,7 @@ impl RenderOnce for ListItem {
         }
         button = match self.content {
             Some((height, content)) => button.h(height).child(content),
-            None => button.child(self.label),
+            None => button.child(self.label.clone().test_text(self.label)),
         };
         if let Some(v) = self.trailing {
             button = button.child(v);

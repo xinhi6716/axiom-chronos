@@ -68,6 +68,9 @@ impl Toggle {
             on_change: None,
         }
     }
+    pub fn switch_only(self) -> Self {
+        self
+    }
     pub fn checked(mut self, checked: bool) -> Self {
         self.checked = checked;
         self
@@ -140,6 +143,15 @@ mod tests {
                 assert_eq!(next_value(checked), !checked);
             }
         }
+    }
+    #[test]
+    fn a_switch_only_toggle_keeps_its_name_for_assistive_tech() {
+        let t = crate::desktop::theme::night();
+        let button = Toggle::new("extreme", "Extreme mode", &t).switch_only().checked(true).into_button();
+        assert_eq!(button.label.as_ref(), "", "the row's own label names it; the switch shows no second copy");
+        assert_eq!(button.accessibility_label.as_deref(), Some("Extreme mode"));
+        assert_eq!(button.variant, ButtonVariant::Ghost, "no filled bar behind the switch");
+        assert_eq!(button.toggled, Some(true));
     }
 }
 

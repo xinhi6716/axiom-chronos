@@ -213,7 +213,7 @@ impl Render for RunView {
                 .child(crate::desktop::components::SplitHandle::new("run-split-left", &t).on_resize(move |delta, _, cx| {
                     let _ = left.update(cx, |this, cx| { this.resize_columns(0, delta.as_f32(), available, cx); cx.notify(); });
                 }))
-                .child(div().flex_1().min_w_0().h_full().min_h_0().child(graph))
+                .child(div().id("run-graph-column").test_support().flex_1().min_w_0().h_full().min_h_0().child(graph))
                 .child(crate::desktop::components::SplitHandle::new("run-split-right", &t).on_resize(move |delta, _, cx| {
                     let _ = right.update(cx, |this, cx| { this.resize_columns(1, delta.as_f32(), available, cx); cx.notify(); });
                 }))
@@ -226,7 +226,7 @@ impl Render for RunView {
                     .on_click(cx.listener(move |this, _, _, cx| { this.active_column = index; cx.notify(); }))
             }));
             let pane = match self.active_column { 1 => graph, 2 => details, _ => checklist };
-            v_flex().size_full().child(tabs).child(div().flex_1().min_h_0().w_full().child(pane)).into_any_element()
+            v_flex().size_full().child(tabs).child(div().id("run-pane").test_support().flex_1().min_h_0().w_full().child(pane)).into_any_element()
         };
         let result = v_flex()
             .size_full()

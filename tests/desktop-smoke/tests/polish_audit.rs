@@ -28,9 +28,16 @@ fn capture_polish_audit_set() {
         std::env::var_os("DESK_POLISH_OUT").expect("DESK_POLISH_OUT names the output folder"),
     );
     std::fs::create_dir_all(&out).expect("output folder");
-    let exe = release_support::release_exe("chronos").expect("release executable");
+    let exe = match std::env::var_os("DESK_POLISH_EXE") {
+        Some(path) => std::path::PathBuf::from(path),
+        None => release_support::release_exe("chronos").expect("release executable"),
+    };
+    let only = std::env::var("DESK_POLISH_ONLY").unwrap_or_default();
     let mut failures = Vec::new();
     for (view, state, lang, theme) in CASES {
+        if !only.is_empty() && !only.split(',').any(|v| v == view) {
+            continue;
+        }
         let home = release_support::isolated_home();
         let app = png_support::launch(&exe, home.path(), view, state, lang, theme, (1100, 700));
         match png_support::capture(&app) {

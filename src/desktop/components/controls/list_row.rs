@@ -1,6 +1,6 @@
 //! A token-coloured, keyboard-operable list row.
 use super::button::Button;
-use crate::desktop::components::tokens::{ButtonVariant, Radius, Tokens};
+use crate::desktop::components::tokens::{ButtonVariant, Radius, Tokens, ROW_LABEL_SHARE};
 use gpui_kit::{
     App, ClickEvent, ElementId, FocusHandle, IntoElement, RenderOnce, SharedString, Window,
 };
@@ -55,6 +55,13 @@ mod tests {
     use super::*;
     use crate::desktop::components::tokens::button_colors;
     #[test]
+    fn a_row_reads_left_to_right_even_without_cells() {
+        let t = crate::desktop::theme::night();
+        let button = ListRow::new("bare", "Only a label", &t).into_button();
+        assert_eq!(button.children.len(), 1, "a filler takes the rest, so the label sits on the left, not centred");
+        assert!(ROW_LABEL_SHARE > 0.0 && ROW_LABEL_SHARE < 1.0);
+    }
+    #[test]
     fn render_forwards_button_configuration() {
         for t in crate::desktop::theme::both() {
             let control = ListRow::new("control", "Label", &t)
@@ -64,6 +71,7 @@ mod tests {
             assert_eq!(button.id, ElementId::from("control"));
             assert_eq!(button.rounded, Radius::Md);
             assert_eq!(button.children.len(), 1);
+            assert_eq!(button.label_share, Some(ROW_LABEL_SHARE), "the label keeps its share and the cells start at its end");
             assert_eq!(
                 button_colors(button.variant, &button.tokens).background,
                 t.fail

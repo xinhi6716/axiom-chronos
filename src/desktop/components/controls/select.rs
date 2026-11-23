@@ -196,9 +196,20 @@ impl RenderOnce for Select {
     }
 }
 
+fn field(id: impl Into<gpui_kit::ElementId>, label: gpui_kit::SharedString, tokens: &crate::desktop::components::tokens::Tokens) -> Button {
+    Button::new(id, label, tokens).variant(ButtonVariant::Secondary)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn the_closed_picker_reads_as_a_field_with_a_caret() {
+        let t = crate::desktop::theme::night();
+        let button = field("pick", "All wishes".into(), &t);
+        assert!(button.caret, "a picker shows a caret, so it does not read as a caption");
+        assert_eq!(button.variant, ButtonVariant::Secondary);
+    }
     #[test]
     fn selection_and_builder() {
         for t in crate::desktop::theme::both() {
