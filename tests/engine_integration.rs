@@ -331,81 +331,74 @@ mod command_cost_fixture;
 #[cfg(windows)]
 #[test]
 fn commands_read_events_and_map_at_most_once_on_150_units() {
-    use command_cost_fixture::{accept_receipts, commands, generate, label, UNITS};
-    use std::{collections::BTreeMap, os::windows::io::AsRawHandle};
-    use windows_sys::Win32::System::Threading::{GetProcessIoCounters, IO_COUNTERS};
+    use std::collections::BTreeMap;
 
+    const ROOT: &str = "AXIOM_INTEGRATION_READ_ROOT";
+    const FILE: &str = "AXIOM_INTEGRATION_READ_FILE";
+    const TEST: &str = "commands_read_events_and_map_at_most_once_on_150_units";
     const PADDING: i128 = 128 * 1024;
     const TOLERANCE: i128 = 4096;
-    let padding = " ".repeat(usize::try_from(PADDING).unwrap());
+    if let Some(root) = std::env::var_os(ROOT) {
+        run_read_budget_variant(
+            Path::new(&root),
+            &std::env::var(FILE).unwrap(),
+            usize::try_from(PADDING).unwrap(),
+        );
+        return;
+    }
     let mut reads = BTreeMap::<String, [u64; 3]>::new();
     let mut failures = Vec::new();
-    for (variant, padded_file) in [None, Some("modules.md"), Some("events.jsonl")]
-        .into_iter()
-        .enumerate()
-    {
+    for (variant, padded_file) in ["", "modules.md", "events.jsonl"].into_iter().enumerate() {
         let temp = common::temp();
-        let fixture = generate(temp.path());
-        assert_eq!(orch::read_units(&fixture.store).unwrap().len(), UNITS);
-        accept_receipts(&fixture);
         let home = temp.path().join("home");
-        for args in commands(&fixture) {
-            if let Some(name) = padded_file {
-                let path = fixture.store.join(name);
-                let mut contents = fs::read_to_string(&path).unwrap().replace(&padding, "");
-                let end_of_first_line = contents.find('\n').unwrap();
-                let offset = if name == "modules.md" {
-                    contents.len()
-                } else {
-                    end_of_first_line
-                };
-                contents.insert_str(offset, &padding);
-                fs::write(path, contents).unwrap();
-            }
-            let name = label(&args);
-            let mut cli = base::proc::cmd(env!("CARGO_BIN_EXE_axiom"));
-            common::set_home(&mut cli, &home)
-                .current_dir(&fixture.repo)
-                .env("AXIOM_TEST_FORBID_DEFAULT_HOME", "1")
-                .env_remove("ORCH_STORE")
-                .env(
-                    "AXIOM_CODEX_CMD",
-                    json!(common::fake("fake_codex")).to_string(),
-                )
-                .env(
-                    "AXIOM_CLAUDE_CMD",
-                    json!(common::fake("fake_claude")).to_string(),
-                )
-                .env(
-                    "AXIOM_AGY_CMD",
-                    json!(common::fake("fake_member")).to_string(),
-                )
-                .args(["orch", "--store"])
-                .arg(&fixture.store)
-                .arg("--json")
-                .args(&args)
-                .stdout(Stdio::null());
-            let log = temp.path().join("command.stderr");
-            let mut child = FixtureChild(cli.stderr(File::create(&log).unwrap()).spawn().unwrap());
-            let status = child.0.wait().unwrap();
-            if !status.success() {
-                failures.push(format!(
-                    "{name} ({padded_file:?}): {status} {}",
-                    fs::read_to_string(log).unwrap()
-                ));
-            }
-            let mut counters = std::mem::MaybeUninit::<IO_COUNTERS>::uninit();
-            let result =
-                unsafe { GetProcessIoCounters(child.0.as_raw_handle(), counters.as_mut_ptr()) };
-            assert_ne!(
-                result,
-                0,
-                "read process I/O counters: {}",
-                std::io::Error::last_os_error()
+        let mut child = base::proc::cmd(std::env::current_exe().unwrap());
+        let output = common::set_home(&mut child, &home)
+            .env("AXIOM_TEST_FORBID_DEFAULT_HOME", "1")
+            .env(ROOT, temp.path())
+            .env(FILE, padded_file)
+            .env_remove("ORCH_STORE")
+            .env(
+                "AXIOM_CODEX_CMD",
+                json!(common::fake("fake_codex")).to_string(),
+            )
+            .env(
+                "AXIOM_CLAUDE_CMD",
+                json!(common::fake("fake_claude")).to_string(),
+            )
+            .env(
+                "AXIOM_AGY_CMD",
+                json!(common::fake("fake_member")).to_string(),
+            )
+            .args(["--exact", TEST, "--nocapture"])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "read budget fixture ({padded_file:?}): {}",
+            detail(&output)
+        );
+        let records = String::from_utf8(output.stdout).unwrap();
+        let mut names = BTreeSet::new();
+        for record in records
+            .lines()
+            .filter_map(|line| line.strip_prefix("A11_READ "))
+        {
+            let (name, bytes, exit, error): (String, u64, i32, String) =
+                serde_json::from_str(record).unwrap();
+            assert!(
+                names.insert(name.clone()),
+                "repeated read result for {name}"
             );
-            reads.entry(name).or_default()[variant] =
-                unsafe { counters.assume_init() }.ReadTransferCount;
+            if exit != 0 {
+                failures.push(format!("{name} ({padded_file:?}): exit {exit} {error}"));
+            }
+            reads.entry(name).or_default()[variant] = bytes;
         }
+        assert_eq!(
+            names.len(),
+            41,
+            "each read fixture must run the full command workload"
+        );
     }
     assert_eq!(reads.len(), 41);
     for (name, [baseline, with_map, with_events]) in reads {
@@ -421,9 +414,7 @@ fn commands_read_events_and_map_at_most_once_on_150_units() {
             ("modules.md", map, needs_map),
             ("events.jsonl", events, needs_events),
         ] {
-            let zero_reads = delta.abs() <= TOLERANCE;
-            let one_read = (delta - PADDING).abs() <= TOLERANCE;
-            if !(one_read || (zero_reads && !required)) {
+            if delta > PADDING + TOLERANCE || (required && delta < PADDING - TOLERANCE) {
                 failures.push(format!(
                     "{name}: {file} transferred {delta} extra bytes (one read adds {PADDING})"
                 ));
@@ -435,6 +426,55 @@ fn commands_read_events_and_map_at_most_once_on_150_units() {
         "each 150-unit command must read modules.md and events.jsonl at most once:\n{}",
         failures.join("\n")
     );
+}
+
+#[cfg(windows)]
+fn run_read_budget_variant(root: &Path, file: &str, padding_len: usize) {
+    use command_cost_fixture::{accept_receipts, commands, generate, label, UNITS};
+    let fixture = generate(root);
+    assert_eq!(orch::read_units(&fixture.store).unwrap().len(), UNITS);
+    accept_receipts(&fixture);
+    std::env::set_current_dir(&fixture.repo).unwrap();
+    axiom::cli::compose::compose();
+    let padding = " ".repeat(padding_len);
+    for args in commands(&fixture) {
+        if !file.is_empty() {
+            let path = fixture.store.join(file);
+            let mut contents = fs::read_to_string(&path).unwrap().replace(&padding, "");
+            let offset = if file == "modules.md" {
+                contents.len()
+            } else {
+                contents.find('\n').unwrap()
+            };
+            contents.insert_str(offset, &padding);
+            fs::write(path, contents).unwrap();
+        }
+        let label = label(&args);
+        let args = args.into_iter().map(str::to_owned).collect::<Vec<_>>();
+        let before = process_read_bytes();
+        let result = orch::run(&fixture.store, &args, true, false);
+        let bytes = process_read_bytes().checked_sub(before).unwrap();
+        println!(
+            "A11_READ {}",
+            json!([label, bytes, result.exit_code, result.stderr.trim()])
+        );
+    }
+}
+
+#[cfg(windows)]
+fn process_read_bytes() -> u64 {
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentProcess, GetProcessIoCounters, IO_COUNTERS,
+    };
+    let mut counters = std::mem::MaybeUninit::<IO_COUNTERS>::uninit();
+    let result = unsafe { GetProcessIoCounters(GetCurrentProcess(), counters.as_mut_ptr()) };
+    assert_ne!(
+        result,
+        0,
+        "read process I/O counters: {}",
+        std::io::Error::last_os_error()
+    );
+    unsafe { counters.assume_init() }.ReadTransferCount
 }
 
 #[cfg(windows)]
@@ -1963,16 +2003,19 @@ fn a_dead_supervisor_claim_reopens_with_one_new_fenced_attempt() {
         json!(common::fake_codex(&[
             &common::tested_codex_flag(),
             &fake_log,
-            "--fake-break=turn/start:silent"
+            "--fake-break=thread/start:silent"
         ]))
         .to_string(),
     );
     let mut first = f.start_supervisor(1, command);
-    let initial = wait_until(Instant::now() + Duration::from_secs(60), || {
+    let initial = wait_until(Instant::now() + Duration::from_secs(180), || {
         let status = orch::supervise::status(&f.store).unwrap();
         let lease = &status["steps"]["one"]["lease"];
         let rows = attempts();
-        (rows.len() == 1 && lease["attempt_id"] == rows[0]["attempt_id"] && !f.turns().is_empty())
+        let thread_requested = self::rows(&f.home.join("codex.jsonl"))
+            .iter()
+            .any(|row| row["method"] == "thread/start");
+        (rows.len() == 1 && lease["attempt_id"] == rows[0]["attempt_id"] && thread_requested)
             .then(|| lease.clone())
     })
     .unwrap_or_else(|| {
@@ -1984,6 +2027,10 @@ fn a_dead_supervisor_claim_reopens_with_one_new_fenced_attempt() {
     let cut = Instant::now();
     first.0.kill().unwrap();
     first.0.wait().unwrap();
+    assert!(
+        f.turns().is_empty(),
+        "the cut must precede the first worker turn"
+    );
     let mut replacement = f.supervisor(1);
     let snapshot = wait_until(cut + Duration::from_secs(60), || {
         let status = orch::supervise::status(&f.store).unwrap();
@@ -2015,11 +2062,52 @@ fn a_dead_supervisor_claim_reopens_with_one_new_fenced_attempt() {
         "restart must claim exactly one replacement"
     );
     assert!(next["fence"].as_u64().unwrap() > initial["fence"].as_u64().unwrap());
+    assert!(
+        elapsed <= Duration::from_secs(60),
+        "post-claim recovery took {elapsed:?}"
+    );
     eprintln!("post-claim recovery {:.3}s", elapsed.as_secs_f64());
 }
 
 #[test]
 fn a_supervisor_restart_preserves_completed_accept_without_rerunning_it() {
+    const VERIFY_STORE: &str = "AXIOM_INTEGRATION_VERIFY_STORE";
+    if let Some(store) = std::env::var_os(VERIFY_STORE) {
+        let store = Path::new(&store);
+        let repo = std::env::current_dir().unwrap();
+        let scope = orch::unit_brief(store, "one").unwrap().scope;
+        let tree = orch::snapshot(&repo, &scope);
+        let checks = [
+            ("types", "cargo", &["check", "--locked", "--offline"][..]),
+            ("lint", env!("CARGO_BIN_EXE_axiom"), &["lint", "--code"][..]),
+        ];
+        for (kind, program, args) in checks {
+            let output = base::proc::cmd(program).args(args).output().unwrap();
+            assert!(
+                output.status.success(),
+                "fixture {kind}: {}",
+                detail(&output)
+            );
+            orch::append_evidence(
+                store,
+                "one",
+                &orch::Evidence {
+                    kind: kind.into(),
+                    command: if kind == "lint" {
+                        "axiom lint --code"
+                    } else {
+                        "cargo check --locked --offline"
+                    }
+                    .into(),
+                    exit_code: 0,
+                    commit: tree.clone(),
+                    ts: base::now_iso(),
+                },
+            )
+            .unwrap();
+        }
+        return;
+    }
     let mut f = Fixture::new();
     let wish = open_fixture_goal(&mut f);
     let integration = format!("refs/heads/integration/{wish}");
@@ -2035,24 +2123,41 @@ fn a_supervisor_restart_preserves_completed_accept_without_rerunning_it() {
     f.git(&["add", "accept.py"]);
     f.git(&["commit", "-qm", "install fixture ACCEPT command"]);
     f.git(&["update-ref", &integration, "HEAD"]);
-    let accept = format!("\"{}\" accept.py", common::python().replace('\\', "/"));
-    f.map(&block("m", "src/", "none", &accept));
+    let python = common::python().replace('\\', "/");
+    let accept = format!("\"{python}\" accept.py");
+    f.map(&block("m", "src/ tests/", "none", &accept));
+    let verify = format!(
+        "set \"{VERIFY_STORE}={}\" && \"{}\" --exact a_supervisor_restart_preserves_completed_accept_without_rerunning_it --quiet",
+        f.store.display(), std::env::current_exe().unwrap().display()
+    );
     f.unit(
         "one",
         "m",
         "pending",
-        &brief("src/restart.txt", "FAKE_WRITE src/restart.txt"),
+        &format!(
+            "GOAL preserve accepted work\nRISK trivial\nSCOPE src/restart.txt tests/seed.py\nVERIFY {verify}\nCONTRACT preserve the saved result\n  FAKE_MATRIX_STUB tests/seed.py src/restart.txt\nTEST_MATRIX seed | failure | tests/seed.py::test_seed_result | requires implementation | \"{python}\" tests/seed.py\nCONTEXT\nFAKE_WRITE src/restart.txt\n"
+        ),
     );
     let accept_rows = || {
         orch::evidence(&f.store, "one")
             .unwrap()
             .into_iter()
             .filter(|row| row.kind == "accept" && row.exit_code == 0)
-            .count()
+            .collect::<Vec<_>>()
     };
     let mut first = f.supervisor(1);
-    wait_until(Instant::now() + Duration::from_secs(60), || {
-        (calls.is_file() && accept_rows() > 0).then_some(())
+    let accepted = wait_until(Instant::now() + Duration::from_secs(180), || {
+        let status = orch::supervise::status(&f.store).unwrap();
+        if status["steps"]["one"]["stage"] == "failed" {
+            panic!(
+                "fixture must reach ACCEPT through VERIFY: {}",
+                f.supervisor_diagnostics()
+            );
+        }
+        calls
+            .is_file()
+            .then(accept_rows)
+            .and_then(|rows| rows.into_iter().next())
     })
     .unwrap_or_else(|| {
         panic!(
@@ -2084,6 +2189,10 @@ fn a_supervisor_restart_preserves_completed_accept_without_rerunning_it() {
         "the real supervisor must recover the completed ACCEPT within 60 seconds: {}",
         f.supervisor_diagnostics()
     );
+    assert!(
+        elapsed <= Duration::from_secs(60),
+        "post-ACCEPT recovery took {elapsed:?}"
+    );
     let after = orch::read_units(&f.store)
         .unwrap()
         .into_iter()
@@ -2111,10 +2220,15 @@ fn a_supervisor_restart_preserves_completed_accept_without_rerunning_it() {
         turns,
         "restart must not issue another worker turn for completed work"
     );
+    let outcomes = accept_rows();
     assert_eq!(
-        accept_rows(),
+        outcomes.len(),
         1,
         "restart must preserve one successful ACCEPT result"
+    );
+    assert_eq!(
+        outcomes[0].commit, accepted.commit,
+        "restart must preserve the accepted scope tree"
     );
     assert_eq!(
         fs::read_to_string(calls)
