@@ -171,12 +171,12 @@ impl ModesEngine {
             Err(e) => Err(Failure::new("io", e.to_string())),
         }
     }
-    fn lookup(&self, key: &str, id: &str) -> Option<String> {
+    fn lookup(&self, key: &str, id: &str) -> Res<Option<String>> {
         let _g = self.alias_lock.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(s) = self.read_aliases().ok()?.get(key) {
-            return Some(s.clone());
+        if let Some(s) = self.read_aliases()?.get(key) {
+            return Ok(Some(s.clone()));
         }
-        runs::load_session(&self.home, id).ok().map(|s| s.id)
+        Ok(runs::load_session(&self.home, id).ok().map(|s| s.id))
     }
     fn session_for(
         &self,
@@ -185,7 +185,7 @@ impl ModesEngine {
         create: impl FnOnce() -> Res<String>,
     ) -> Res<String> {
         let key = format!("{kind}:{id}");
-        if let Some(s) = self.lookup(&key, id) {
+        if let Some(s) = self.lookup(&key, id)? {
             return Ok(s);
         }
         let _g = self.alias_lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -337,7 +337,7 @@ impl ModesEngine {
         let (home, session, run) = match from {
             ModeRef::Chat(id) => {
                 let sid = self
-                    .lookup(&format!("chat:{id}"), id)
+                    .lookup(&format!("chat:{id}"), id)?
                     .ok_or_else(|| Failure::new("not_found", "Mode not found"))?;
                 let run = Chat::resume(&self.home, &sid, ChatOptions::default())?.run;
                 (self.home.clone(), sid, run)
@@ -472,7 +472,7 @@ impl ModeEngine for ModesEngine {
     }
     fn chat_page(&self, thread: &str, before: Option<u64>, limit: usize) -> Res<ChatThread> {
         let (messages, older, _) = self
-            .lookup(&format!("chat:{thread}"), thread)
+            .lookup(&format!("chat:{thread}"), thread)?
             .map(|sid| Self::recent_texts(&self.home, &sid, &["message", "reply"], before, limit))
             .transpose()?
             .unwrap_or_default();
@@ -684,7 +684,7 @@ impl ModeEngine for ModesEngine {
             ModeRef::Chat(id) => Self::snapshot_text(
                 &self.home,
                 &self
-                    .lookup(&format!("chat:{id}"), id)
+                    .lookup(&format!("chat:{id}"), id)?
                     .ok_or_else(not_found)?,
             ),
             ModeRef::Plaza(id) => {

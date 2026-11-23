@@ -11,7 +11,6 @@ use std::{
 
 pub(super) struct PlazaScratch {
     root: PathBuf,
-    rooms: HashMap<String, String>,
     ephemeral: bool,
 }
 impl Drop for PlazaScratch {
@@ -95,11 +94,14 @@ impl PlazaScratch {
     fn aliases_file(root: &Path) -> PathBuf {
         root.join("aliases.json")
     }
-    fn session(&self, id: &str, legacy: Option<&str>) -> Option<&str> {
-        self.rooms
+    fn find(rooms: &HashMap<String, String>, id: &str, legacy: Option<&str>) -> Option<String> {
+        rooms
             .get(id)
-            .or_else(|| self.rooms.values().find(|sid| Some(sid.as_str()) == legacy))
-            .map(String::as_str)
+            .or_else(|| rooms.values().find(|sid| Some(sid.as_str()) == legacy))
+            .cloned()
+    }
+    fn session(&self, id: &str, legacy: Option<&str>) -> Res<Option<String>> {
+        Ok(Self::find(&Self::read_rooms(&self.root)?, id, legacy))
     }
     fn read_rooms(root: &Path) -> Res<HashMap<String, String>> {
         match fs::read(Self::aliases_file(root)) {
@@ -110,13 +112,25 @@ impl PlazaScratch {
         }
     }
     fn existing(root: &Path) -> Res<Option<Self>> {
-        if !Self::aliases_file(root).exists() {
+        if !Self::aliases_file(root).try_exists().map_err(plaza_io)? {
             return Ok(None);
         }
-        Ok(Some(Self { root: root.to_path_buf(), rooms: Self::read_rooms(root)?, ephemeral: false }))
+        Self::read_rooms(root)?;
+        Ok(Some(Self { root: root.to_path_buf(), ephemeral: false }))
     }
-    fn persist(&self) -> Res<()> {
-        let bytes = serde_json::to_vec(&self.rooms).map_err(|e| Failure::new("io", e.to_string()))?;
+    fn lock(&self) -> Res<fs::File> {
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(self.root.join("aliases.lock"))
+            .map_err(plaza_io)?;
+        file.lock().map_err(plaza_io)?;
+        Ok(file)
+    }
+    fn persist(&self, rooms: &HashMap<String, String>) -> Res<()> {
+        let bytes = serde_json::to_vec(rooms).map_err(|e| Failure::new("io", e.to_string()))?;
         base::atomic_write(&Self::aliases_file(&self.root), &bytes).map_err(plaza_io)
     }
     fn new(root: &Path, project: Option<&Path>, ephemeral: bool) -> Res<Self> {
@@ -125,8 +139,8 @@ impl PlazaScratch {
         }
         fs::create_dir_all(root).map_err(plaza_io)?;
         let root = root.canonicalize().map_err(plaza_io)?;
-        let rooms = Self::read_rooms(&root)?;
-        Ok(Self { root, rooms, ephemeral })
+        Self::read_rooms(&root)?;
+        Ok(Self { root, ephemeral })
     }
     fn copy_room(&self, room: plaza::Room) -> Res<plaza::Room> {
         if room.session.project.as_ref().and_then(|p| p.canonicalize().ok()).is_some_and(|p| self.root.starts_with(p)) {
@@ -163,66 +177,56 @@ impl ModesEngine {
         }
         Ok((root, ephemeral))
     }
-    pub(super) fn plaza_record(&self, id: &str) -> Res<Option<(PathBuf, String)>> {
-        let legacy = self.lookup(&format!("plaza:{id}"), id);
-        let mut scratch = self
-            .plaza_scratch
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        if scratch.is_none() {
+    fn known_scratch<'a>(&self, slot: &'a mut Option<PlazaScratch>) -> Res<Option<&'a PlazaScratch>> {
+        if slot.is_none() {
             let (root, ephemeral) = self.plaza_root()?;
             if !ephemeral {
-                *scratch = PlazaScratch::existing(&root)?;
+                *slot = PlazaScratch::existing(&root)?;
             }
         }
-        if let Some(scratch) = scratch.as_ref() {
-            if let Some(sid) = scratch.session(id, legacy.as_deref()) {
-                return Ok(Some((scratch.root.clone(), sid.to_owned())));
+        Ok(slot.as_ref())
+    }
+    pub(super) fn plaza_record(&self, id: &str) -> Res<Option<(PathBuf, String)>> {
+        let legacy = self.lookup(&format!("plaza:{id}"), id)?;
+        let mut slot = self.plaza_scratch.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(scratch) = self.known_scratch(&mut slot)? {
+            if let Some(sid) = scratch.session(id, legacy.as_deref())? {
+                return Ok(Some((scratch.root.clone(), sid)));
             }
         }
         Ok(legacy.map(|sid| (self.home.clone(), sid)))
     }
     pub(super) fn plaza_room(&self, id: &str) -> Res<plaza::Room> {
-        let legacy = self.lookup(&format!("plaza:{id}"), id);
-        let mut scratch = self
-            .plaza_scratch
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let mut resolved = None;
-        if scratch.is_none() {
-            let (root, ephemeral) = self.plaza_root()?;
-            if !ephemeral {
-                *scratch = PlazaScratch::existing(&root)?;
-            }
-            resolved = Some((root, ephemeral));
-        }
-        if let Some(scratch) = scratch.as_ref() {
-            if let Some(sid) = scratch.session(id, legacy.as_deref()) {
-                return plaza::resume(&scratch.root, sid);
+        let legacy = self.lookup(&format!("plaza:{id}"), id)?;
+        let mut slot = self.plaza_scratch.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(scratch) = self.known_scratch(&mut slot)? {
+            if let Some(sid) = scratch.session(id, legacy.as_deref())? {
+                return plaza::resume(&scratch.root, &sid);
             }
         }
-        let legacy = legacy.map(|sid| plaza::resume(&self.home, &sid)).transpose()?;
-        let scratch = match &mut *scratch {
+        let legacy_room = legacy.as_deref().map(|sid| plaza::resume(&self.home, sid)).transpose()?;
+        let scratch = match &mut *slot {
             Some(scratch) => scratch,
             slot @ None => {
-                let (root, ephemeral) = match resolved {
-                    Some(pair) => pair,
-                    None => self.plaza_root()?,
-                };
+                let (root, ephemeral) = self.plaza_root()?;
                 slot.insert(PlazaScratch::new(
                     &root,
-                    legacy.as_ref().and_then(|room| room.session.project.as_deref()),
+                    legacy_room.as_ref().and_then(|room| room.session.project.as_deref()),
                     ephemeral,
                 )?)
             }
         };
-        let room = if let Some(legacy) = legacy {
-            scratch.copy_room(legacy)?
-        } else {
-            plaza::open(&scratch.root, None, &[], Default::default())?
+        let _lock = scratch.lock()?;
+        let mut rooms = PlazaScratch::read_rooms(&scratch.root)?;
+        if let Some(sid) = PlazaScratch::find(&rooms, id, legacy.as_deref()) {
+            return plaza::resume(&scratch.root, &sid);
+        }
+        let room = match legacy_room {
+            Some(legacy) => scratch.copy_room(legacy)?,
+            None => plaza::open(&scratch.root, None, &[], Default::default())?,
         };
-        scratch.rooms.insert(id.to_owned(), room.session.id.clone());
-        scratch.persist()?;
+        rooms.insert(id.to_owned(), room.session.id.clone());
+        scratch.persist(&rooms)?;
         Ok(room)
     }
 }
