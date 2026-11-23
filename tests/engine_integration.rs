@@ -2948,7 +2948,9 @@ if 'Candidate tree: ' in prompt:
     let python = common::compact_python(&f.home.join("fixture-python-landing"));
     let mut cli = f.orch();
     cli.env("AXIOM_CLAUDE_CMD", json!([python, "-I", f.home.join("dispatcher.py"), log_flag]).to_string());
-    let _supervisor = f.start_supervisor(1, cli);
+    let start = cli.args(["supervise", "start", "--repo"]).arg(&f.repo).output().unwrap();
+    assert!(start.status.success(), "the CLI wish supervisor must restart: {}", detail(&start));
+    let supervisor_log = || fs::read_to_string(f.store.join("supervise.log")).unwrap_or_default();
     let integration = format!("refs/heads/integration/{}", f.store.file_name().unwrap().to_string_lossy());
     let retries = wait_until(hosted_deadline(), || {
         let events = base::events::read_events(&f.store, 0).unwrap();
@@ -2956,7 +2958,7 @@ if 'Candidate tree: ' in prompt:
             && event.data["site"] == "merge_queue" && event.data["tip"] == tip).count();
         (attempts >= 2).then_some(events)
     }).unwrap_or_else(|| panic!("the supervisor must retry while FULL TEST evidence is missing: {}",
-        f.supervisor_diagnostics()));
+        supervisor_log()));
     assert_eq!(retries.iter().filter(|event| event.kind == "land_blocked"
         && event.data["tip"] == tip && event.data["kind"] == "integration_gate").count(), 1,
         "retrying the same failure must publish one land_blocked event");
@@ -2967,7 +2969,7 @@ if 'Candidate tree: ' in prompt:
             .find(|row| row["state"] == "merged" && row["tip"] == tip)
     });
     assert!(merged.is_some(), "the production supervisor must land the verified CLI wish through its queue: {}; {:?}",
-        f.supervisor_diagnostics(), rows(&f.store.join("merge-queue.jsonl")));
+        supervisor_log(), rows(&f.store.join("merge-queue.jsonl")));
     let landed = f.git(&["rev-parse", &integration]);
     assert_ne!(landed, baseline);
     assert_eq!(f.git(&["merge-base", &landed, &tip]), tip);
