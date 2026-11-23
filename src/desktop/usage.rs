@@ -27,6 +27,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use std::collections::BTreeMap;
 
+/// The cost-by-model table has more columns than the role table, so it spans five of the eight.
+const MODEL_SPAN: u8 = 5;
 const TEXT: i18n::Table = &[
     ("All wishes", "全部願望"),
     ("Search wishes", "搜尋願望"),
@@ -742,10 +744,17 @@ impl Render for UsageView {
                             .when(self.warnings_expanded, |group| group.child(warnings_panel(&summary, all_runs, cx))))
                     })
                     .child(
-                        div().flex().when(wide && has_roles, |v| v.flex_row()).when(!wide || !has_roles, |v| v.flex_col())
-                            .gap(theme::space(theme::density(cx), Step::Lg))
-                            .child(cost_panel("usage-models", "Cost by model", "Model", &summary.models, summary.unpriced, cx))
-                            .when(has_roles, |this| this.child(cost_panel("usage-roles", "Cost by role", "Role", &summary.roles, false, cx))),
+                        if wide && has_roles {
+                            crate::desktop::layout::grid::eight_row("usage-grid", theme::density(cx))
+                                .child(crate::desktop::layout::grid::span(0, MODEL_SPAN, cost_panel("usage-models", "Cost by model", "Model", &summary.models, summary.unpriced, cx)))
+                                .child(crate::desktop::layout::grid::span(1, crate::desktop::layout::grid::SECESSION_COLUMNS - MODEL_SPAN, cost_panel("usage-roles", "Cost by role", "Role", &summary.roles, false, cx)))
+                                .into_any_element()
+                        } else {
+                            v_flex().gap(theme::space(theme::density(cx), Step::Lg))
+                                .child(cost_panel("usage-models", "Cost by model", "Model", &summary.models, summary.unpriced, cx))
+                                .when(has_roles, |this| this.child(cost_panel("usage-roles", "Cost by role", "Role", &summary.roles, false, cx)))
+                                .into_any_element()
+                        },
                     )
                     .when(compact, |view| view.child(context_panel(&summary, all_runs, cx)))
                     .child(

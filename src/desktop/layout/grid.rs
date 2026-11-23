@@ -1,6 +1,7 @@
 use super::Breakpoint;
 use crate::desktop::theme::{space, Density, Step};
-use gpui_kit::Pixels;
+use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::{div, InteractiveElement as _, IntoElement, ParentElement, Pixels, Styled};
 
 pub fn columns(bp: Breakpoint) -> u8 {
     match bp {
@@ -54,6 +55,17 @@ impl Eight {
         let n = f32::from(n.clamp(1, SECESSION_COLUMNS));
         n * self.column + (n - 1.0) * self.gutter
     }
+}
+
+/// A row of a wide view laid on the eight Secession columns. Its children are `span`s, so the
+/// panels of Wishes, Usage, Settings and Memory start and end on the same column lines.
+pub fn eight_row(id: &'static str, d: Density) -> impl IntoElement + ParentElement + Styled {
+    div().id(id).test_support().w_full().grid().grid_cols(u16::from(SECESSION_COLUMNS)).gap_x(space(d, Step::Lg)).items_start()
+}
+
+/// Cell `index` of an `eight_row`, spanning `n` whole columns and the gutters between them.
+pub fn span(index: usize, n: u8, child: impl IntoElement) -> impl IntoElement {
+    div().id(("grid-span", index)).test_support().min_w_0().col_span(u16::from(n.clamp(1, SECESSION_COLUMNS))).child(child)
 }
 
 /// The largest height that ends on a whole item: no item is cut by the bottom of a region that

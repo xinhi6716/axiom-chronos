@@ -1,6 +1,9 @@
 use super::*;
 use crate::desktop::ux::ReadFilter;
 
+/// The filter bar spans five of the eight columns and the search the other three.
+const FILTER_SPAN: u8 = 5;
+
 impl WishesView {
     fn filter_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = cx.tokens();
@@ -138,6 +141,7 @@ impl Render for WishesView {
             self.last_scroll = offset;
             settings::remember_view("wishes", |v| v.scroll = logic::scroll(offset), cx);
         }
+        let on_grid = crate::desktop::layout::Breakpoint::of(f32::from(window.viewport_size().width)) >= crate::desktop::layout::Breakpoint::Compact;
         let body = v_flex().w_full().max_w(theme::READ_WIDTH * 2.0).flex_1().min_h_0().gap(theme::space(d, Step::Md))
             .when(view == logic::ScreenState::Loading, |this| this.child(empty_state(IconName::Inbox, "Loading wishes", "", None, T, cx)))
             .when(matches!(view, logic::ScreenState::Failed | logic::ScreenState::Stale), |this| {
@@ -147,11 +151,21 @@ impl Render for WishesView {
             .when(matches!(view, logic::ScreenState::Empty | logic::ScreenState::Ready | logic::ScreenState::Stale), |this| {
                 this.when(no_runs, |this| this.child(self.nothing_yet(cx)))
                     .when(!no_runs, |this| this
-                        .child(h_flex().flex_none().justify_between().gap(theme::space(d, Step::Md))
-                            .child(self.filter_bar(cx))
-                            .child(div().w(column_width(d, 9.0)).flex_shrink(1.)
-                                .capture_action(cx.listener(|view, _: &MoveDown, window, cx| { view.focus_list(window, cx); cx.stop_propagation(); }))
-                                .child(TextField::new("wishes-search", &self.search, &t))))
+                        .child({
+                            let search = div().capture_action(cx.listener(|view, _: &MoveDown, window, cx| { view.focus_list(window, cx); cx.stop_propagation(); }))
+                                .child(TextField::new("wishes-search", &self.search, &t));
+                            if on_grid {
+                                crate::desktop::layout::grid::eight_row("wishes-grid", d).flex_none()
+                                    .child(crate::desktop::layout::grid::span(0, FILTER_SPAN, self.filter_bar(cx)))
+                                    .child(crate::desktop::layout::grid::span(1, crate::desktop::layout::grid::SECESSION_COLUMNS - FILTER_SPAN, search.w_full()))
+                                    .into_any_element()
+                            } else {
+                                h_flex().flex_none().justify_between().gap(theme::space(d, Step::Md))
+                                    .child(self.filter_bar(cx))
+                                    .child(search.w(column_width(d, 9.0)).flex_shrink(1.))
+                                    .into_any_element()
+                            }
+                        })
                         .child(self.read_filter_bar(cx))
                         .when(no_rows, |this| this.child(self.nothing_matches(cx)))
                         .when(!no_rows, |this| this.child(div().key_context("WishList").track_focus(&self.focus)

@@ -632,8 +632,10 @@ impl Render for DoctorView {
                 logic::Card::Budgets => self.budgets(cx).into_any_element(),
                 logic::Card::Preferences => self.preferences(reduce_motion, cx).into_any_element(),
             }).collect::<Vec<_>>();
-            v_flex().flex_1().min_w_0().gap(theme::space(d, Step::Xl)).children(children)
+            v_flex().w_full().min_w_0().gap(theme::space(d, Step::Xl)).children(children)
         }).collect::<Vec<_>>();
+        let span = crate::desktop::layout::grid::SECESSION_COLUMNS / u8::try_from(cards.len().max(1)).unwrap_or(1);
+        let cards = cards.into_iter().enumerate().map(|(i, column)| crate::desktop::layout::grid::span(i, span, column));
         let content = div().id("settings.page").test_support().w_full().child(
             v_flex().w_full().max_w(theme::READ_WIDTH * if columns == 1 { 1.5 } else { 2.5 })
                 .p(theme::space(d, Step::Xl)).gap(theme::space(d, Step::Xl))
@@ -643,7 +645,7 @@ impl Render for DoctorView {
                 .child(extreme::settings_row(Store::current(cx).ux.extreme, self.page_feed.snapshot().value.as_ref().and_then(|s| s.fast_cost), *cx.global::<super::i18n::Lang>(), &t, d, {
                     let state = self.state.clone(); std::rc::Rc::new(move |on, _, cx| state.update(cx, |s, cx| s.set_extreme(on, cx)))
                 }))
-                .child(h_flex().items_start().gap(theme::space(d, Step::Xl)).children(cards)),
+                .child(crate::desktop::layout::grid::eight_row("settings-grid", d).children(cards)),
         )
         // ux: begin storage routing return
         .into_any_element();

@@ -641,3 +641,60 @@ fn group_lists_match_targets() {
         assert!(listed.contains(target.id), "unlisted target {}", target.id);
     }
 }
+
+/// Every panel of a wide view's grid row starts and ends on the eight Secession column lines.
+fn grid_misalignment(window: &gpui_kit::Window, row_id: &'static str) -> Vec<String> {
+    let gutter = f32::from(theme::space(theme::Density::Comfortable, theme::Step::Lg));
+    let elements = window.elements();
+    let Some(row) = elements.iter().find(|e| e.path().last() == Some(&ElementId::Name(row_id.into()))) else {
+        return vec![format!("{row_id} is not shown")];
+    };
+    let row_bounds = row.bounds();
+    let (x0, width) = (f32::from(row_bounds.origin.x), f32::from(row_bounds.size.width));
+    let column = (width - 7.0 * gutter) / 8.0;
+    let pitch = column + gutter;
+    let on_line = |offset: f32, shift: f32| (0..=8).any(|k| (offset - (k as f32 * pitch - shift)).abs() <= 1.0);
+    let cells: Vec<_> = elements.iter().filter(|e| e.path().starts_with(row.path()) && e.path().len() == row.path().len() + 1
+        && matches!(e.path().last(), Some(ElementId::NamedInteger(n, _)) if n.as_ref() == "grid-span")).collect();
+    let mut failures = Vec::new();
+    if cells.len() < 2 { failures.push(format!("{row_id}: {} panels on the grid", cells.len())); }
+    let mut spans = 0.0;
+    for cell in cells {
+        let b = cell.bounds();
+        let (left, right) = (f32::from(b.origin.x) - x0, f32::from(b.origin.x + b.size.width) - x0);
+        if !on_line(left, 0.0) || !on_line(right, gutter) {
+            failures.push(format!("{row_id}: panel at {left:.1}..{right:.1} is off the {column:.1}+{gutter} lines"));
+        }
+        spans += (right - left + gutter) / pitch;
+    }
+    if (spans - 8.0).abs() > 0.05 { failures.push(format!("{row_id}: panels span {spans:.2} of 8 columns")); }
+    failures
+}
+
+#[gpui_kit::test]
+fn wide_views_lay_their_panels_on_the_eight_column_grid(cx: &mut TestAppContext) {
+    let mut failures = Vec::new();
+    // Usage and Settings stack their panels in one column below the wide breakpoint (1400 px).
+    let wide: &[(u32, u32)] = &[(1440, 900), (1920, 1200), (3440, 1440)];
+    let compact: &[(u32, u32)] = &[(1100, 700), (1440, 900), (1920, 1200), (3440, 1440)];
+    for (id, row, sizes) in [("wishes", "wishes-grid", compact), ("usage", "usage-grid", wide), ("settings", "settings-grid", wide)] {
+        let target = targets::find(id).expect("target");
+        for &(width, height) in sizes {
+            for scale in [1.0, 1.5] {
+                let existing = cx.windows();
+                let viewport = Viewport { width: width as f32, height: height as f32, scale };
+                match open(cx, &target, viewport) {
+                    Ok(window) => {
+                        let found = cx.update_window(window, |_, window, _| grid_misalignment(window, row)).expect("inspect");
+                        failures.extend(found.into_iter().map(|f| format!("{id} {width}x{height} @{scale}: {f}")));
+                    }
+                    Err(e) => failures.push(format!("{id} {width}x{height}: {e}")),
+                }
+                for window in cx.windows().into_iter().filter(|w| !existing.contains(w)) {
+                    cx.update_window(window, |_, window, _| window.remove_window()).expect("close window");
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
