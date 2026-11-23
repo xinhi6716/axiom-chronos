@@ -2936,7 +2936,13 @@ if 'Candidate tree: ' in prompt:
         kind: "run".into(), command: "gpt-6.2-sol".into(), exit_code: 0,
         commit: String::new(), ts: base::now_iso(),
     }).unwrap();
-    let verify = f.orch().args(["verify", "one", "--repo"]).arg(&writer.path).output().unwrap();
+    let verify = || f.orch().args(["verify", "one", "--repo"]).arg(&writer.path).output().unwrap();
+    f.git(&["-C", writer_path, "switch", "-qc", "fixture-foreign"]);
+    refusal(&verify(), "ownership_conflict");
+    assert!(orch::evidence(&f.store, "one").unwrap().iter().all(|row| row.kind != "verify"),
+        "VERIFY must publish no evidence from a checkout on the wrong branch");
+    f.git(&["-C", writer_path, "switch", "-q", &writer.branch]);
+    let verify = verify();
     assert!(verify.status.success(), "the real CLI must verify the engine writer: {}", detail(&verify));
     let tip = f.git(&["-C", writer_path, "rev-parse", "HEAD"]);
     let unit = orch::read_units(&f.store).unwrap().into_iter().find(|u| u.id == "one").unwrap();
