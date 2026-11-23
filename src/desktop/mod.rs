@@ -260,6 +260,7 @@ pub fn run(options: Options) -> i32 {
         initial.scene = state_scene(&options);
         initial.reduce_motion = cx.reduce_motion();
         if options.demo {
+            demo::localize(&mut initial, *cx.global::<i18n::Lang>());
             if let Some(scene) = options.scene.as_deref() {
                 demo::apply_data_scene(&mut initial, scene);
             }

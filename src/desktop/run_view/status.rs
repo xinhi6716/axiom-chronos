@@ -5,8 +5,10 @@ use serde::Deserialize;
 use serde_json::Value;
 use std::collections::HashSet;
 
+/// What a wish without a usable status file is missing, said in the status mark's tooltip.
+pub(super) const MISSING: &str = "Live status is not available: the watch service has no current, readable status.json for this wish";
 const TEXT: Table = &[
-    ("status not available", "狀態暫不可用"),
+    (MISSING, "即時狀態無法取得：監看服務沒有這個願望可讀的最新 status.json"),
     ("Running: {}", "執行中：{}"),
     ("Stuck: {} — {} — {}", "卡住：{} — {} — {}"),
     ("Remaining: {} units, {} modules", "剩餘：{} 個單元、{} 個模組"),
@@ -82,7 +84,7 @@ pub(super) fn panel_text(snapshot: &Snapshot<Value>, lang: Lang) -> PanelText {
     }
 }
 pub(super) fn unavailable(lang: Lang) -> PanelText {
-    PanelText { unavailable: Some(translate(lang, TEXT, "status not available").into()), ..Default::default() }
+    PanelText { unavailable: Some(translate(lang, TEXT, MISSING).into()), ..Default::default() }
 }
 /// Watch publishes alerts in append-only history order. Two entries can have the same display fields.
 pub(super) fn new_alert_notices(snapshot: &Snapshot<Value>, seen: &mut HashSet<String>) -> Vec<String> {
@@ -99,11 +101,9 @@ pub(super) fn panel(text: PanelText, cx: &gpui_kit::App) -> gpui_kit::AnyElement
     let t = cx.tokens();
     let d = theme::density(cx);
     if let Some(message) = text.unavailable {
-        return gpui_kit::component::h_flex().id("run-status-feed").test_support().size_full().min_w_0()
-            .justify_end().px(theme::space(d, Step::Lg)).gap(theme::space(d, Step::Xs))
-            .text_size(theme::font(d, TypeSize::Caption)).text_color(t.muted)
-            .child(super::run_icon(gpui_kit::component::IconName::Info, Step::Md, t.muted, &t))
-            .child(div().min_w_0().truncate().child(message.clone().test_text(message)))
+        return gpui_kit::component::h_flex().size_full().items_center().px(theme::space(d, Step::Lg))
+            .child(crate::desktop::components::IconButton::new("run-status-feed", gpui_kit::component::IconName::Info, message.clone(), &t)
+                .variant(crate::desktop::components::ButtonVariant::Ghost).tooltip(message))
             .into_any_element();
     }
     let lines: Vec<_> = text.running.into_iter().chain(text.stuck).chain([text.remaining]).chain(text.eta).chain([text.summary]).collect();

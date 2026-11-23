@@ -11,7 +11,7 @@ use std::{
 };
 
 #[gpui_kit::test]
-fn phase_six_note_is_visible_in_both_languages(cx: &mut gpui_kit::TestAppContext) {
+fn the_note_on_what_the_user_can_do_is_visible_in_both_languages(cx: &mut gpui_kit::TestAppContext) {
     use axiom::desktop::{i18n, model::Screen, theme, Shell, Store};
     use gpui_kit::component::ThemeMode;
     use gpui_kit::test::TestWindowExt as _;
@@ -30,8 +30,8 @@ fn phase_six_note_is_visible_in_both_languages(cx: &mut gpui_kit::TestAppContext
         cx.new(|cx| Shell::new(state, false, window, cx))
     })).unwrap();
     for (lang, expected) in [
-        (i18n::Lang::En, "Phase 6 memory and Obsidian features are unavailable"),
-        (i18n::Lang::ZhTw, "第 6 階段的記憶與 Obsidian 功能尚未提供"),
+        (i18n::Lang::En, "Search, correct or delete what Chronos remembers"),
+        (i18n::Lang::ZhTw, "可搜尋、更正或刪除 Chronos 記得的事"),
     ] {
         cx.update(|cx| i18n::set(lang, cx));
         cx.run_until_parked();

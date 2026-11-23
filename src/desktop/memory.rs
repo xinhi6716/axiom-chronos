@@ -80,7 +80,7 @@ const T: Table = &[
     ("The text is longer than {} lines.", "內容不能超過 {} 行。"),
     ("The text has not changed.", "內容還沒有修改。"),
     ("Correct this memory", "更正這筆記憶"),
-    ("Phase 6 memory and Obsidian features are unavailable", "第 6 階段的記憶與 Obsidian 功能尚未提供"),
+    ("Search, correct or delete what Chronos remembers", "可搜尋、更正或刪除 Chronos 記得的事"),
 ];
 
 /// "Last confirmed Nov 3, 05:15", written in the interface language.
@@ -731,12 +731,12 @@ impl Render for MemoryView {
         let focus_pending = self.focus_pending.clone(); let focus = self.focus.clone();
         let editing = self.editing.is_some();
         let width = px(logic::list_width(f32::from(window.viewport_size().width), d));
-        let phase_six_note = tr(cx, T, "Phase 6 memory and Obsidian features are unavailable");
+        let can_do = tr(cx, T, "Search, correct or delete what Chronos remembers");
         v_flex().key_context("MemoryScreen").on_action(cx.listener(Self::focus_search))
             .size_full().min_h_0().pt(theme::space(d, Step::Lg)).px(theme::space(d, Step::Xl)).pb(theme::space(d, Step::Lg)).gap(theme::space(d, Step::Lg))
             .child(ornament::page_title(&t, tr(cx, T, "What Chronos has learned")).flex_none())
             .child(div().text_size(theme::font(d, TypeSize::Caption)).text_color(t.muted)
-                .child(phase_six_note.test_text(phase_six_note)))
+                .child(can_do.test_text(can_do)))
             .when(view == logic::ScreenState::Loading, |this| this.child(ornament::empty_state(&t, tr(cx, T, "Loading memories").into(), "".into()).size_full()))
             .when(matches!(view, logic::ScreenState::Failed | logic::ScreenState::Stale), |this| {
                 let message = match &panel { PanelState::Failed(message) | PanelState::Stale(message) => message.clone(), _ => unreachable!() };

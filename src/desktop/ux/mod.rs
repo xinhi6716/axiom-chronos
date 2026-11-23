@@ -77,9 +77,11 @@ pub struct Seams {
 }
 impl Seams {
     pub fn demo() -> Self {
-        Self::for_runs(&[super::demo::sample_run()])
+        Self::for_runs(&[super::demo::sample_run()], super::i18n::Lang::En)
     }
-    fn for_runs(runs: &[Run]) -> Self {
+    /// The demo's fakes for `runs`, their own sentences in `lang`.
+    pub(crate) fn for_runs(runs: &[Run], lang: super::i18n::Lang) -> Self {
+        let w = |text: &'static str| super::demo::word(lang, text);
         let dual = FakeDualCore::new();
         let interjections = FakeInterjections::new();
         let units = FakeUnitActions::new();
@@ -93,13 +95,13 @@ impl Seams {
             dual.set(
                 &run.session,
                 DualCore::Agreed {
-                    topic: "Review the reader pipeline".into(),
+                    topic: w("Review the reader pipeline").into(),
                 },
             );
             let _ = interjections.send(&Draft {
                 session: run.session.to_string(),
                 client_id: "demo-amendment".into(),
-                text: "Keep source PDFs local during analysis.".into(),
+                text: w("Keep source PDFs local during analysis.").into(),
                 pause_first: false,
                 replan: true,
             });
@@ -108,7 +110,7 @@ impl Seams {
                     id: "worker-terminal".into(),
                     run: run.session.to_string(),
                     unit: Some(unit.id.to_string()),
-                    title: "Reader worker terminal".into(),
+                    title: w("Reader worker terminal").into(),
                     kind: SessionKind::Terminal,
                 });
                 interjections.set_work(
@@ -124,9 +126,9 @@ impl Seams {
                 action_id: "publish-report".into(),
                 version: 1,
                 session: run.session.to_string(),
-                action: "Publish".into(),
-                target: "Research report".into(),
-                scope: "Report files only".into(),
+                action: w("Publish").into(),
+                target: w("Research report").into(),
+                scope: w("Report files only").into(),
                 cost_usd: None,
             });
         }
@@ -137,7 +139,7 @@ impl Seams {
                     &unit.id,
                     UnitEvidence {
                         failure: (unit.state == UnitState::Failed).then(|| {
-                            "Verification failed; inspect the causal model report.".into()
+                            w("Verification failed; inspect the causal model report.").into()
                         }),
                         ..Default::default()
                     },
@@ -187,10 +189,10 @@ impl Seams {
             sessions: Some(Arc::new(FakeSessions::new(sessions))),
             unit_actions: Some(units),
             optimizer: Some(Arc::new(FakeOptimizer::new(vec![Ok(Proposal {
-                goal: "Produce a verified research report".into(),
-                scope: "Reader and analysis pipeline".into(),
-                limits: "Keep source papers local".into(),
-                acceptance: "All verification checks pass".into(),
+                goal: w("Produce a verified research report").into(),
+                scope: w("Reader and analysis pipeline").into(),
+                limits: w("Keep source papers local").into(),
+                acceptance: w("All verification checks pass").into(),
                 ambiguities: vec![],
             })]))),
             github: Some(Arc::new(FakeGh::new(vec![GhOutcome::Exit {
@@ -234,7 +236,7 @@ impl UxState {
         self.clock_ms.unwrap_or_else(wall_ms)
     }
     pub fn demo(runs: &[Run], now_ms: i64) -> Self {
-        let seams = Seams::for_runs(runs);
+        let seams = Seams::for_runs(runs, super::i18n::Lang::En);
         let mut state = Self {
             disk: seams.storage.as_ref().and_then(|s| s.space()),
             seams,

@@ -143,9 +143,11 @@ fn strip_layout(state: &AppState, cx: &App, mini: Option<&gpui_kit::Window>, con
         prior=Some(group.provider);
         let tip=group.tooltip;
         let count=group.count.to_string();
+        let label: SharedString=group.label.into();
         model_row=model_row.child(h_flex().id(("running-model",index)).flex_none().gap(spacing/2.)
             .tooltip(move |window,cx|components::tooltip("model-tooltip", tip.clone(), None, window, cx))
             .child(ornament::celestial(&t,group.glyph,f32::from(theme::font(d,TypeSize::Caption))))
+            .when(!compact, |this| this.child(div().text_color(t.muted).child(label.clone().test_text(label))))
             .child(div().text_color(t.text).child(count.clone().test_text(count))).test_support());
     }
     let (toggle, current, notice) = if let Some((entity, flash)) = controls {

@@ -31,18 +31,20 @@ pub struct Group {
 pub fn groups<'a>(models: impl Iterator<Item = &'a RunningModel>, lang: Lang) -> Vec<Group> {
     let mut counts = BTreeMap::<(ModelProvider, Celestial), BTreeMap<&str, u64>>::new();
     for model in models.filter(|m| m.count > 0 && !m.model.is_empty()) {
-        *counts.entry((model.provider, family(model.provider, &model.model).0)).or_default()
-            .entry(&model.model).or_default() += model.count;
+        let count = counts.entry((model.provider, family(model.provider, &model.model).0)).or_default()
+            .entry(&model.model).or_default();
+        *count = count.saturating_add(model.count);
     }
     counts.into_iter().map(|((provider, glyph), models)| {
         let name = match provider { ModelProvider::Codex => "Codex", ModelProvider::Claude => "Claude", ModelProvider::Gemini => "Gemini" };
-        let count = models.values().sum();
+        let count = models.values().fold(0u64, |sum, n| sum.saturating_add(*n));
+        let label = models.keys().next().map(|m| i18n::translate(lang, T, family(provider, m).1).to_owned()).unwrap_or_default();
         let tooltip = models.into_iter().map(|(model, count)| {
             let family = i18n::translate(lang, T, family(provider, model).1);
             let full = format!("{model} ({family})");
             i18n::fill(i18n::translate(lang, T, "{} · {} · {} running"), &[&full, name, &count.to_string()])
         }).collect::<Vec<_>>().join("\n");
-        Group { provider, glyph, label: String::new(), count, tooltip }
+        Group { provider, glyph, label, count, tooltip }
     }).collect()
 }
 
