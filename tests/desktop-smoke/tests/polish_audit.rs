@@ -3,7 +3,7 @@ mod png_support;
 #[path = "release_support/mod.rs"]
 mod release_support;
 
-const CASES: [(&str, &str, &str, &str); 14] = [
+const CASES: [(&str, &str, &str, &str); 19] = [
     ("run", "live", "en", "dark"),
     ("run", "live", "zh-TW", "light"),
     ("run", "empty", "en", "dark"),
@@ -18,6 +18,11 @@ const CASES: [(&str, &str, &str, &str); 14] = [
     ("focus.checklist", "live", "en", "dark"),
     ("mini", "live", "en", "dark"),
     ("session", "live", "en", "dark"),
+    ("run", "live", "zh-TW", "dark"),
+    ("wishes", "live", "zh-TW", "dark"),
+    ("usage", "live", "zh-TW", "dark"),
+    ("memory", "live", "zh-TW", "dark"),
+    ("settings", "live", "zh-TW", "dark"),
 ];
 
 #[cfg(windows)]

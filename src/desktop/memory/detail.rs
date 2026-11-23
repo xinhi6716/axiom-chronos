@@ -96,6 +96,7 @@ impl MemoryView {
                     .tone(TagTone::Warning),
                 )
             })
+            .children(graph::panel(&entry, &self.reading, self.state.read(cx).reduce_motion, cx))
             .child(if self.editing == Some(entry.id) {
                 self.editor(&entry, cx)
             } else {

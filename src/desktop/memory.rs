@@ -7,6 +7,7 @@ use super::components::{notify, Alert as ViewAlert, Button as ViewButton, Button
 use super::theme::{Step, TypeSize};
 use logic::{correction_problem, Corrections, Problem, MAX_CORRECTION_LINES};
 mod detail;
+mod graph;
 mod logic;
 #[cfg(test)] mod accept;
 use super::theme::Tokened as _;
@@ -164,6 +165,7 @@ pub struct MemoryView {
     painted_scroll: Rc<Cell<f32>>,
     offer: logic::UndoOffer,
     undo_len: usize,
+    reading: graph::Reading,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -226,7 +228,7 @@ impl MemoryView {
             restore: logic::Restore::default(), saved_selected, saved_scroll,
             last_scroll: Rc::new(Cell::new(saved_scroll)), scroll_ready: Rc::new(Cell::new(false)),
             restore_pending: Rc::new(Cell::new(false)), bounds, viewport: Rc::new(Cell::new(Bounds::default())),
-            painted_scroll: Rc::new(Cell::new(0.0)), offer: logic::UndoOffer::default(), undo_len: 0,
+            painted_scroll: Rc::new(Cell::new(0.0)), offer: logic::UndoOffer::default(), undo_len: 0, reading: Default::default(),
             _subscriptions,
         };
         this.undo_len = this.state.read(cx).undo.len();
@@ -721,12 +723,13 @@ impl Render for MemoryView {
         let view = logic::screen_state(&panel);
         let no_rows = self.row_count(cx) == 0;
         self.sync_editing(window, cx);
+        let open = self.selected_entry(cx).cloned(); let reduce = self.state.read(cx).reduce_motion; self.reading.tick(open.as_ref(), reduce, window, cx);
         let handle = self.list.clone();
         let last = self.last_scroll.clone(); let ready = self.scroll_ready.clone();
         let viewport = self.viewport.clone(); let painted_scroll = self.painted_scroll.clone();
         let focus_pending = self.focus_pending.clone(); let focus = self.focus.clone();
         let editing = self.editing.is_some();
-        let width = px(logic::list_width(f32::from(window.viewport_size().width)));
+        let width = px(logic::list_width(f32::from(window.viewport_size().width), d));
         let phase_six_note = tr(cx, T, "Phase 6 memory and Obsidian features are unavailable");
         v_flex().key_context("MemoryScreen").on_action(cx.listener(Self::focus_search))
             .size_full().min_h_0().pt(theme::space(d, Step::Lg)).px(theme::space(d, Step::Xl)).pb(theme::space(d, Step::Lg)).gap(theme::space(d, Step::Lg))

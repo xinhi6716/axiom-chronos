@@ -158,11 +158,15 @@ impl Mesh {
         if fresh || reduce {
             self.blends.clear();
             self.arrivals.clear();
+            self.writes.clear();
         } else {
             for (node, state) in &states {
                 match self.node_states.get(node) {
                     Some(&before) if before != *state => {
                         self.blends.insert(*node, (before, now));
+                        if *state == UnitState::Running && matches!(node, Node::Unit(_)) {
+                            self.writes.insert(*node, now);
+                        }
                     }
                     None => {
                         self.arrivals.insert(*node, now);
@@ -172,6 +176,7 @@ impl Mesh {
             }
             self.blends.retain(|_, (_, at)| now.saturating_duration_since(*at) < Pace::Change.duration());
             self.arrivals.retain(|_, at| now.saturating_duration_since(*at) < Pace::Row.duration());
+            self.writes.retain(|node, at| states.contains_key(node) && now.saturating_duration_since(*at) < write_span());
         }
         self.blend_session = Some(session.clone());
         self.node_states = states;
@@ -195,4 +200,15 @@ impl Mesh {
         let k = change.value(motion::now(cx), reduce);
         (k < 1.0).then_some((from, k))
     }
+}
+
+/// How long a write's path stays lit: the traversal, then a glow's fade.
+pub(super) fn write_span() -> Duration {
+    motion::Trail::start(2, Instant::now()).duration() + Pace::Glow.duration()
+}
+
+/// How brightly a write's path still shows, fading out after its traversal.
+pub(super) fn write_fade(at: Instant, now: Instant) -> f32 {
+    let trail = motion::Trail::start(2, at).duration();
+    1.0 - motion::seg(now.saturating_duration_since(at).as_secs_f32(), trail.as_secs_f32(), write_span().as_secs_f32())
 }
