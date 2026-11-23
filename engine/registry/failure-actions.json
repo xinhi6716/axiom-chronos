@@ -577,6 +577,7 @@
     "source_location_required": "Cite the file and location for each verifiable claim.",
     "stale_base": "Reload the current attempt and candidate tree before recording validation.",
     "stale_cursor": "Restart pagination from the current artifact rather than reusing the cursor.",
+    "stale_interjection": "Reload the active wish and submit the new-task request against that wish.",
     "stale_review": "Review the current tree and replace the stale review receipt.",
     "stale_shortlist": "Regenerate the shortlist and reselect the journal.",
     "stale_thresholds": "Load the trusted current thresholds and recompute the evidence.",
