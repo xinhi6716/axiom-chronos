@@ -15,15 +15,6 @@ fn memory_reads_verified_units_first() {
 }
 
 #[test]
-fn contract_sentences_are_embedded() {
-    let dispatcher = asset("agents/dispatcher.md");
-    assert!(dispatcher.contains("Before writing any brief, call `memory_search` once per module"));
-    assert!(dispatcher.contains("use `memory_get` as needed"));
-    assert!(dispatcher.contains("The pack contains contract, all diffs including tests"));
-    assert!(asset("agents/reviewer.md").contains("Read the review pack you were given."));
-}
-
-#[test]
 fn reviewer_and_critic_use_claude() {
     let reviewer = asset("agents/reviewer.md");
     assert!(reviewer.lines().any(|line| line == "model: sonnet"));

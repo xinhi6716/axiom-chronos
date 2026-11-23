@@ -409,30 +409,3 @@ pub fn descriptor() -> Value {
 }
 
 // END research-program descriptor
-
-// BEGIN research-program bridge test
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::bridge::server::Config;
-
-    #[test]
-    fn program_is_offered_and_requires_brief() {
-        crate::cli::compose::compose();
-        assert!(descriptor()["inputSchema"]["properties"]["action"]["enum"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("program")));
-        let bridge = Bridge::new(Config {
-            data_home: Some(std::env::temp_dir().join(format!("council-test-{}", base::unique()))),
-            codex: Ok(vec![]),
-            wsl: None,
-            on_windows: false,
-        })
-        .with_council(council::Setup::new(Ok(vec![]), Ok(vec![])));
-        let error = council(&bridge, &json!({"action":"program", "project":"test"})).unwrap_err();
-        assert_eq!(error.kind, "invalid_argument");
-        assert_eq!(error.message, "brief is required");
-    }
-}
-// END research-program bridge test

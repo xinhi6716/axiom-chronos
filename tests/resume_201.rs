@@ -347,7 +347,26 @@ fn cycle(home: &Path, store: &Path, id: &str, project: &str, completed: Option<&
         .expect("must pause");
     for _ in 0..2 {
         let wrapper = home.join("fake-claude-wrapper.py");
-        fs::write(&wrapper, format!("import os,runpy,sys,json,pathlib\nos.environ['FAKE_CLAUDE_SCENARIO']='resume'\nos.environ['FAKE_CLAUDE_SESSION']={}\nos.environ['FAKE_CLAUDE_RECORD']={}\nwrite=pathlib.Path.write_text\ndef pause(path,data,*args,**kwargs):\n if path.parent.name=='goals' and path.name==os.environ['FAKE_CLAUDE_SESSION']+'.json':\n  goal=json.loads(data); goal['status']='blocked'; goal['reason']='interrupted'; data=json.dumps(goal)\n return write(path,data,*args,**kwargs)\npathlib.Path.write_text=pause\nsys.argv=sys.argv[1:]\nrunpy.run_path(sys.argv[0],run_name='__main__')\n", json!(id), json!(home.join("fake-claude.json").to_string_lossy()))).unwrap();
+        fs::write(&wrapper, format!(r#"
+import os, runpy, sys, json, pathlib
+os.environ['FAKE_CLAUDE_SCENARIO'] = 'resume'
+os.environ['FAKE_CLAUDE_SESSION'] = {}
+os.environ['FAKE_CLAUDE_RECORD'] = {}
+write = pathlib.Path.write_text
+def pause(path, data, *args, **kwargs):
+    if path.parent.name == 'goals' and path.name == os.environ['FAKE_CLAUDE_SESSION'] + '.json':
+        goal = json.loads(data)
+        goal['status'] = 'blocked'
+        goal['reason'] = 'interrupted'
+        staged = path.with_suffix('.fixture-tmp')
+        size = write(staged, json.dumps(goal), *args, **kwargs)
+        staged.replace(path)
+        return size
+    return write(path, data, *args, **kwargs)
+pathlib.Path.write_text = pause
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name='__main__')
+"#, json!(id), json!(home.join("fake-claude.json").to_string_lossy()))).unwrap();
         let mut cfg = session::Config::with_home(home.into());
         cfg.bin = home.join("axiom");
         let fake = common::fake("fake_claude");

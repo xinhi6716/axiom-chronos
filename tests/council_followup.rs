@@ -5,6 +5,42 @@ use std::{fs, path::Path, time::Duration};
 mod common;
 
 #[test]
+fn program_is_offered_and_requires_brief() {
+    if !common::in_isolated_member_home() {
+        return;
+    }
+    axiom::cli::compose::compose();
+    let home = common::temp();
+    let offline = axiom::base::Failure::new("fixture_offline", "no provider call expected");
+    let bridge = axiom::bridge::Bridge::new(axiom::bridge::Config {
+        data_home: Some(home.path().to_owned()),
+        codex: Err(offline.clone()),
+        wsl: None,
+        on_windows: cfg!(windows),
+    })
+    .with_council(axiom::council::Setup::new(Err(offline.clone()), Err(offline)));
+    let tools = bridge.tool_list();
+    let council = tools
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["name"] == "council")
+        .unwrap();
+    assert!(council["inputSchema"]["properties"]["action"]["enum"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("program")));
+    let reply = axiom::bridge::call(
+        &bridge,
+        "council",
+        &json!({"action":"program","project":"test"}),
+    );
+    let error = &reply["structuredContent"]["error"];
+    assert_eq!(error["kind"], "invalid_argument", "{reply}");
+    assert_eq!(error["message"], "brief is required", "{reply}");
+}
+
+#[test]
 fn council_requires_an_installed_domain() {
     if !common::in_isolated_member_home() {
         return;
