@@ -312,7 +312,7 @@ pub fn unit_brief(store: &Path, unit: &str) -> Res<Brief> {
         .ok_or_else(|| Failure::new("not_found", format!("unit {unit} not found")))?;
     brief_for_row(&row)
 }
-fn brief_for_row(row: &Unit) -> Res<Brief> {
+pub(super) fn brief_for_row(row: &Unit) -> Res<Brief> {
     if row.brief.is_empty() {
         return Err(Failure::new(
             "no_brief",

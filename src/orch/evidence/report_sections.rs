@@ -405,12 +405,17 @@ pub(crate) fn arenas(store: &Path, units: &[&Unit], module: Option<&str>, out: &
     use crate::base::arena::{ArmStatus, ArenaKind, JudgeOutcome, MAP_SUBJECT};
     use std::fmt::Write;
 
-    let subjects = module.is_none().then_some(MAP_SUBJECT).into_iter()
-        .chain(units.iter().map(|unit| unit.id.as_str()));
-    for subject in subjects {
-        let Some(arena) = crate::seams::arena_record::active(store, subject)? else {
-            continue;
-        };
+    let subjects = module.is_none().then_some((MAP_SUBJECT, None)).into_iter()
+        .chain(units.iter().map(|&unit| (unit.id.as_str(), Some(unit))));
+    for (subject, unit) in subjects {
+        let arena = crate::seams::arena_record::active(store, subject)?;
+        if arena.as_ref().is_none_or(|arena| arena.kind != ArenaKind::Prototype)
+            && unit.and_then(|unit| crate::orch::store::brief_for_row(unit).ok())
+                .is_some_and(|brief| crate::orch::unit_kind(&brief) == Some("prototype"))
+        {
+            let _ = writeln!(out, "- parked: prototype {subject} has no closed current decision");
+        }
+        let Some(arena) = arena else { continue };
         let lifecycle = if arena.closed { "closed" } else { "open" };
         let revision = match (arena.is_current(), &arena.current_revision, &arena.input_revision) {
             (true, _, _) => "current",
