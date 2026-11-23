@@ -96,7 +96,7 @@ fn prior_pool_exhaustion_does_not_override_provider_reply() {
     let p = fake(d.path(), r#"{'response':{'text':'available','tool_requests':[]},'usage':{'total_tokens':9}}"#);
     axiom::usage::pools::mark_exhausted(
         d.path(),
-        axiom::usage::pools::Pool::Argon,
+        axiom::usage::pools::Pool::Neon,
         i64::MAX,
         "test",
     )
@@ -108,7 +108,7 @@ fn prior_pool_exhaustion_does_not_override_provider_reply() {
     assert_eq!(reply.tokens, Some(9));
 }
 #[test]
-fn argon_charged() {
+fn argon_seat_charges_neon_pool() {
     if !common::in_isolated_member_home() { return; }
     let d = tempfile::tempdir().unwrap();
     let p = fake(
@@ -124,14 +124,14 @@ fn argon_charged() {
     assert_eq!(
         status
             .iter()
-            .find(|s| s.pool == axiom::usage::pools::Pool::Argon)
+            .find(|s| s.pool == axiom::usage::pools::Pool::Neon)
             .unwrap()
             .used_tokens,
         Some(42)
     );
 }
 #[test]
-fn provider_quota_marks_argon_pool() {
+fn provider_quota_marks_neon_pool() {
     if !common::in_isolated_member_home() { return; }
     let d = tempfile::tempdir().unwrap();
     let p = d.path().join("fake.py");
@@ -147,7 +147,7 @@ fn provider_quota_marks_argon_pool() {
     assert!(axiom::usage::pools::status(d.path(), 0)
         .unwrap()
         .iter()
-        .find(|s| s.pool == axiom::usage::pools::Pool::Argon)
+        .find(|s| s.pool == axiom::usage::pools::Pool::Neon)
         .unwrap()
         .exhausted_until_ms
         .is_some());
@@ -330,7 +330,7 @@ fn provider_reset_time_is_preserved() {
     let s = axiom::usage::pools::status(d.path(), 0).unwrap();
     assert_eq!(
         s.iter()
-            .find(|s| s.pool == axiom::usage::pools::Pool::Argon)
+            .find(|s| s.pool == axiom::usage::pools::Pool::Neon)
             .unwrap()
             .exhausted_until_ms,
         Some(4102444800000)

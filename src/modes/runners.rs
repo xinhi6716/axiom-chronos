@@ -175,7 +175,9 @@ impl ModelProvider {
                     if tokens.is_some() {
                         self.charge(store, role, model, None, 0, reply.tokens, tokens)?;
                     }
-                    if reply.status == council::Status::Quota {
+                    if let Some(pool) = pools::pool_for_model(model)
+                        .filter(|_| reply.status == council::Status::Quota)
+                    {
                         let now = SystemTime::now()
                             .duration_since(UNIX_EPOCH)
                             .unwrap_or_default()
@@ -188,7 +190,7 @@ impl ModelProvider {
                             .unwrap_or_else(|| now.saturating_add(3_600_000));
                         pools::mark_exhausted(
                             &self.context.meter_root,
-                            pools::Pool::Argon,
+                            pool,
                             until,
                             reply.detail.as_deref().unwrap_or("quota"),
                         )?;
