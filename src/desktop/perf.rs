@@ -31,6 +31,12 @@ fn mark_interactive() {
 pub fn event_received(seq: u64) {
  if let Some(r) = recorder().lock().unwrap().as_mut() { let now = Instant::now(); send(r, format!("{{\"t\":\"event\",\"seq\":{seq},\"at_us\":{}}}", us(now.saturating_duration_since(r.started)))); r.pending.push((seq, now)); }
 }
+/// Marks the moment an animation that a frame-time scenario measures begins to play.
+pub fn motion_started(name: &str) {
+ if let Some(r) = recorder().lock().unwrap().as_mut() {
+  send(r, serde_json::json!({ "t": "motion", "name": name, "at_us": us(r.started.elapsed()) as u64 }).to_string());
+ }
+}
 fn frame_end(start: Instant, window: Option<(&Window, &App)>) {
  if let Some(r) = recorder().lock().unwrap().as_mut() {
   let now = Instant::now();
@@ -187,6 +193,17 @@ mod tests {
    "the live threshold must be derived from launch::duration");
   assert!(ready_after() > Duration::from_millis((super::super::launch::duration() * 1000.0).round() as u64),
    "content_ready must come after the opening animation ends");
+ }
+
+ #[test]
+ fn a_motion_start_is_recorded_with_its_name_and_time() {
+  let log = PerfLog::new();
+  motion_started("launch");
+  let records = log.records();
+  let motion: Vec<_> = records.iter().filter(|r| r["t"] == "motion").collect();
+  assert_eq!(motion.len(), 1, "one record per start: {records:?}");
+  assert_eq!(motion[0]["name"], "launch");
+  assert!(motion[0]["at_us"].as_u64().is_some(), "the start carries its time since launch");
  }
 
  #[test]

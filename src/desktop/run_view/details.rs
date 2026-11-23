@@ -260,6 +260,7 @@ impl RunView {
                             let state = this.state.read(cx);
                             let Some(run) = state.run() else { return };
                             this.assembly = assembly::Plan::of(run, state.ux.launches.facts(&run.session), lang).map(|plan| assembly::Playing { session: run.session.clone(), plan, since: motion::now(cx) });
+                            if this.assembly.is_some() { crate::desktop::data::motion_started("launch"); }
                             cx.notify();
                         })))))
             .child(

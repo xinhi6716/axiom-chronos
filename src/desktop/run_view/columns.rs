@@ -170,6 +170,7 @@ impl Render for RunView {
         if state.ux.launches.is_due(&run.session) && self.played.insert(run.session.clone()) && assembly::may_play(cx) {
             self.assembly = assembly::Plan::of(run, state.ux.launches.facts(&run.session), *cx.global::<Lang>())
                 .map(|plan| assembly::Playing { session: run.session.clone(), plan, since: motion::now(cx) });
+            if self.assembly.is_some() { crate::desktop::data::motion_started("launch"); }
         }
         let launch = self.assembly.as_ref().filter(|p| p.session == run.session)
             .and_then(|p| p.frame(motion::now(cx), motion::lands_at_once(cx)).map(|f| (p.plan.clone(), f)));

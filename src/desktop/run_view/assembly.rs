@@ -189,20 +189,20 @@ fn paint_field(window: &mut Window, bounds: Bounds<Pixels>, plan: &Plan, f: &Fra
         let b = Bounds { origin: point(px(ox + x - side / 2.0), px(oy + y - side / 2.0)), size: size(px(side), px(side)) };
         window.paint_quad(fill(b, color));
     };
-    let stroke = |window: &mut Window, a: (f32, f32), b: (f32, f32), color: Hsla| {
+    let strokes = |window: &mut Window, segments: &mut dyn Iterator<Item = ((f32, f32), (f32, f32))>, color: Hsla| {
         let mut path = PathBuilder::stroke(px(1.0));
-        path.move_to(point(px(ox + a.0), px(oy + a.1)));
-        path.line_to(point(px(ox + b.0), px(oy + b.1)));
-        if let Ok(path) = path.build() { window.paint_path(path, color); }
+        let mut any = false;
+        for (a, b) in segments {
+            path.move_to(point(px(ox + a.0), px(oy + a.1)));
+            path.line_to(point(px(ox + b.0), px(oy + b.1)));
+            any = true;
+        }
+        if let (true, Ok(path)) = (any, path.build()) { window.paint_path(path, color); }
     };
     let stars_now: Vec<(f32, f32)> = (0..f.registered).map(|i| star_at(i, n, w, h, f.settle, lands[i])).collect();
-    for pair in stars_now.windows(2) {
-        stroke(window, pair[0], pair[1], line.opacity(LINE_ALPHA * (1.0 - f.settle)));
-    }
+    strokes(window, &mut stars_now.windows(2).map(|pair| (pair[0], pair[1])), line.opacity(LINE_ALPHA * (1.0 - f.settle)));
     if let Some(core) = core {
-        for s in &stars_now {
-            stroke(window, core, *s, line.opacity(LINE_ALPHA * f.settle));
-        }
+        strokes(window, &mut stars_now.iter().map(|s| (core, *s)), line.opacity(LINE_ALPHA * f.settle));
     }
     for (i, gather) in f.gather.iter().enumerate() {
         let color = warm[i % 2];
@@ -235,10 +235,10 @@ pub fn overlay(plan: &Plan, f: &Frame, stars: Option<Stars>, t: &Tokens, d: Dens
     let line = t.orbit;
     let field = f.clone();
     let field_plan = plan.clone();
-    let landings = stars.iter().flat_map(|s| plan.entries.iter().filter_map(move |e| s.module(e.index).map(|at| (e.index, at)))).map(|(i, (x, y))| {
-        anchored().position(point(px(x - STAR_SIDE / 2.0), px(y - STAR_SIDE / 2.0)))
-            .child(div().id(("run-assembly-landing", i)).test_support().size(px(STAR_SIDE)))
-    }).collect::<Vec<_>>();
+    let landings = anchored().position(point(px(0.0), px(0.0))).child(div().relative().size_0().children(
+        stars.iter().flat_map(|s| plan.entries.iter().filter_map(move |e| s.module(e.index).map(|at| (e.index, at)))).map(|(i, (x, y))| {
+            div().id(("run-assembly-landing", i)).test_support().absolute().left(px(x - STAR_SIDE / 2.0)).top(px(y - STAR_SIDE / 2.0)).size(px(STAR_SIDE))
+        })));
     let on_skip = std::rc::Rc::new(on_skip);
     let skip = on_skip.clone();
     let cells = (0..n).map(|i| div().flex_1().h(px(CELL_HEIGHT)).bg(if i < f.registered { STAMP_GOLD } else { t.border }));
@@ -252,7 +252,7 @@ pub fn overlay(plan: &Plan, f: &Frame, stars: Option<Stars>, t: &Tokens, d: Dens
     div().id("run-assembly").test_support().absolute().inset_0().flex().flex_col()
         .bg(t.canvas.opacity(VEIL)).opacity(1.0 - f.fade)
         .child(field_layer)
-        .children(landings)
+        .child(landings)
         .p(theme::space(d, Step::Xl)).gap(theme::space(d, Step::Lg))
         .on_mouse_down(MouseButton::Left, move |_, window, cx| { cx.stop_propagation(); on_skip(window, cx); })
         .child(div().flex().flex_row().items_end().gap(theme::space(d, Step::Xxl))

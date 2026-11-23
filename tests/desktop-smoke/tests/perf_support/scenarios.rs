@@ -20,6 +20,7 @@ pub struct Log {
     pub frames: Vec<Value>,
     pub events: Vec<Value>,
     pub pixels: Vec<Value>,
+    pub motions: Vec<Value>,
 }
 pub fn parse(text: &str, require_interactive: bool) -> Result<Log, String> {
     let mut log = Log::default();
@@ -49,6 +50,12 @@ pub fn parse(text: &str, require_interactive: bool) -> Result<Log, String> {
                     return Err("invalid event".into());
                 }
                 log.events.push(v);
+            }
+            Some("motion") => {
+                if v["name"].as_str().is_none() || v["at_us"].as_u64().is_none() {
+                    return Err("invalid motion".into());
+                }
+                log.motions.push(v);
             }
             Some("pixel") => {
                 if v["seq"].as_u64().is_none() || v["latency_us"].as_u64().is_none() {
@@ -377,6 +384,91 @@ fn frames(
     }
     (shown, app.launched.place, device)
 }
+/// The modules of the wish the motion scenario launches, as the architect's map records them.
+const MOTION_MAP: &str = "## core\nPURPOSE the core\nKIND library\nPATHS src/core/\nDEPENDS none\nCONTRACT c\nACCEPT test, `cargo test`\n\n## ui\nPURPOSE the ui\nKIND app\nPATHS src/ui/\nDEPENDS core\nSHARED_OWNER core\nCONTRACT c\nACCEPT test, `cargo test`\n\n## docs\nPURPOSE the docs\nKIND docs\nPATHS docs/\nDEPENDS core\nCONTRACT c\nACCEPT test, `cargo test`\n";
+const MOTION_UNITS: &str = "id\ttrack\tstate\tbranch\tpr\tsha\tbrief\nc1\tcore\tpending\t\t\t\t\nc2\tcore\tpending\t\t\t\t\nu1\tui\tpending\t\t\t\t\nd1\tdocs\tpending\t\t\t\t\n";
+const CLAIMS_HEADER: &str = "unit\tattempt\tscope\tstarted\tmodule\twish\tpid\tpeers\n";
+/// The launch plays for at most this long (motion token ASSEMBLY_MAX).
+const LAUNCH_SPAN: Duration = Duration::from_millis(5000);
+/// A write's traversal and its glow's fade (motion::writes::span) end inside this.
+const WRITE_SPAN: Duration = Duration::from_millis(2000);
+/// Fewer frames than this inside a window means the animation did not play there.
+const MIN_LAUNCH_FRAMES: usize = 60;
+const MIN_WRITE_FRAMES: usize = 20;
+
+fn claim(unit: &str, module: &str, pid: u32) -> String {
+    format!("{unit}\ta-{unit}\tsrc/{module}/\t2026-11-24T00:00:00.000Z\t{module}\t{WISH}\t{pid}\t\n")
+}
+fn wait_motion(app: &mut App, name: &str, after_us: u64, timeout: Duration) -> u64 {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let log = read(&app.log, false).unwrap();
+        if let Some(at) = log.motions.iter().filter(|m| m["name"] == name).filter_map(|m| m["at_us"].as_u64()).find(|at| *at > after_us) {
+            return at;
+        }
+        assert!(app.launched.child.try_wait().unwrap().is_none(), "app exited waiting for the {name} motion");
+        assert!(Instant::now() < deadline, "the {name} motion never started; motions seen: {:?}", log.motions);
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+fn frames_between(log: &Log, from_us: u64, span: Duration) -> Vec<Value> {
+    let to_us = from_us + span.as_micros() as u64;
+    log.frames.iter().filter(|f| f["start_us"].as_u64().is_some_and(|s| s >= from_us && s <= to_us)).cloned().collect()
+}
+
+/// Frame time while the wish launch and a write's graph traversal actually play in the real app,
+/// each measured over its own window and held to the frame budget of the release gates.
+pub fn motion() -> Vec<Value> {
+    let exe = std::env::var_os("DESK_POLISH_EXE").map(PathBuf::from).filter(|p| p.is_file())
+        .map(Ok).unwrap_or_else(|| release_support::release_exe("chronos"))
+        .unwrap_or_else(|e| panic!("{e}; build with cargo build --locked --offline --release --features app --bin chronos"));
+    let matrix = release_support::load_matrix();
+    let home = release_support::isolated_home();
+    let store = seed_run(home.path());
+    write(&store.join("modules.md"), MOTION_MAP);
+    write(&store.join("units.tsv"), MOTION_UNITS);
+    write(&store.join("claims.tsv"), CLAIMS_HEADER);
+    axiom::orch::events::append_event(&store, "activity_start", Some("astra"), None, json!({"activity":"plan","actor":"core","phase":"brief"}))
+        .expect("append planning event");
+    let mut app = App::start(&exe, home.path(), "run", "motion");
+    let _ = app.interactive();
+    thread::sleep(Duration::from_secs(3));
+    write(&store.join("claims.tsv"), &format!("{CLAIMS_HEADER}{}", claim("c1", "core", 101)));
+    axiom::orch::events::append_event(&store, "module_claimed", Some("core"), None, json!({})).expect("append module claim");
+    let launch = wait_motion(&mut app, "launch", 0, Duration::from_secs(20));
+    thread::sleep(LAUNCH_SPAN + Duration::from_secs(1));
+    write(&store.join("claims.tsv"), &format!("{CLAIMS_HEADER}{}{}", claim("c1", "core", 101), claim("u1", "ui", 102)));
+    let wrote = wait_motion(&mut app, "write", launch + LAUNCH_SPAN.as_micros() as u64, Duration::from_secs(20));
+    thread::sleep(WRITE_SPAN + Duration::from_secs(1));
+    let log = read(&app.log, true).unwrap();
+    let mut out = Vec::new();
+    let mut failures = Vec::new();
+    let control = frames_between(&log, launch.saturating_sub(2_500_000), Duration::from_millis(2000));
+    let mut costs: Vec<f64> = control.iter().map(|v| v["cost_us"].as_f64().unwrap() / 1000.0).collect();
+    costs.sort_by(f64::total_cmp);
+    println!("control: the Run view before the claim, nothing launched: {} frames, costs {:?}", costs.len(), costs.iter().rev().take(8).collect::<Vec<_>>());
+    for (scenario, from, span, least) in [("launch", launch, LAUNCH_SPAN, MIN_LAUNCH_FRAMES), ("traversal", wrote, WRITE_SPAN, MIN_WRITE_FRAMES)] {
+        let raw = frames_between(&log, from, span);
+        if raw.len() < least {
+            failures.push(format!("{scenario}: {} frames in {span:?}, fewer than {least}: it did not play", raw.len()));
+            continue;
+        }
+        let values: Vec<f64> = raw.iter().map(|v| v["cost_us"].as_f64().unwrap() / 1000.0).collect();
+        let rel = results::write_raw(home.path(), "final", &format!("{scenario}.jsonl"), &raw);
+        let m = results::measurement("frame", "run", scenario, &rel, &values, None, &matrix.budgets);
+        if m["result"] != "pass" {
+            let mut slow: Vec<(f64, f64)> = raw.iter().map(|v| ((v["start_us"].as_u64().unwrap() - from) as f64 / 1000.0, v["cost_us"].as_f64().unwrap() / 1000.0)).collect();
+            slow.sort_by(|a, b| b.1.total_cmp(&a.1));
+            slow.truncate(8);
+            failures.push(format!("{scenario}: over the frame budget: {m}; slowest (ms after start, cost ms): {slow:?}"));
+        }
+        out.push(m);
+    }
+    drop(app);
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    out
+}
+
 pub fn measure(phase: &str) {
     let exe = release_support::release_exe("chronos").expect("build release chronos first");
     let repo = release_support::repo();

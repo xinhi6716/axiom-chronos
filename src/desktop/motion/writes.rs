@@ -25,25 +25,31 @@ impl Global for Writes {}
 impl Writes {
     /// The moment the views of this frame draw: the first view to ask sets it, and the others
     /// read the same instant, so the mesh, the row and the strip never straddle a step.
-    pub fn moment(&mut self, now: Instant) -> Instant {
+    pub fn moment(&mut self, now: Instant) -> (Instant, bool) {
         match self.moment {
-            Some(at) if now >= at && now.saturating_duration_since(at) < ONE_FRAME => at,
-            _ => *self.moment.insert(now),
+            Some(at) if now >= at && now.saturating_duration_since(at) < ONE_FRAME => (at, false),
+            _ => (*self.moment.insert(now), true),
         }
     }
 
+    pub fn end_frame(&mut self) {}
+
     /// Notes which units of a session are at work; a unit that was not before is written at
-    /// `now`. The first look at a session is its baseline and writes nothing.
-    pub fn observe(&mut self, session: &SharedString, working: impl IntoIterator<Item = (SharedString, bool)>, now: Instant) {
+    /// `now`. The first look at a session is its baseline and writes nothing. Returns how many
+    /// writes began.
+    pub fn observe(&mut self, session: &SharedString, working: impl IntoIterator<Item = (SharedString, bool)>, now: Instant) -> usize {
         let fresh = !self.working.contains_key(session);
         let seen = self.working.entry(session.clone()).or_default();
+        let mut began = 0;
         for (unit, on) in working {
             let before = seen.insert(unit.clone(), on);
             if on && !fresh && before != Some(true) {
                 self.started.insert((session.clone(), unit), now);
+                began += 1;
             }
         }
         self.started.retain(|_, at| now.saturating_duration_since(*at) < span());
+        began
     }
 
     /// When the write of `unit` began, while it still shows.
@@ -103,10 +109,10 @@ mod tests {
         let s: SharedString = "s".into();
         let t0 = Instant::now();
         let mut w = Writes::default();
-        w.observe(&s, units(&[("a", true), ("b", false)]), t0);
+        assert_eq!(w.observe(&s, units(&[("a", true), ("b", false)]), t0), 0);
         assert!(w.showing(&s, t0).is_empty(), "the baseline");
-        w.observe(&s, units(&[("a", true), ("b", true)]), t0);
-        w.observe(&s, units(&[("a", true), ("b", true)]), t0 + Duration::from_millis(5));
+        assert_eq!(w.observe(&s, units(&[("a", true), ("b", true)]), t0), 1, "b began");
+        assert_eq!(w.observe(&s, units(&[("a", true), ("b", true)]), t0 + Duration::from_millis(5)), 0);
         assert_eq!(w.showing(&s, t0), vec![("b".into(), t0)], "one write, from the moment it began");
         assert_eq!(w.of(&s, &"b".into(), t0 + span()), None, "gone once it has shown");
     }
@@ -115,11 +121,13 @@ mod tests {
     fn views_drawing_in_one_frame_read_one_moment() {
         let t0 = Instant::now();
         let mut w = Writes::default();
-        assert_eq!(w.moment(t0), t0);
-        assert_eq!(w.moment(t0 + Duration::from_millis(3)), t0, "a later view of the same frame");
-        let next = t0 + Duration::from_millis(16);
-        assert_eq!(w.moment(next), next, "the next frame moves on");
-        assert_eq!(w.moment(t0), t0, "a frozen or earlier clock is taken as it is");
+        assert_eq!(w.moment(t0), (t0, true), "the first view of a frame sets the moment");
+        assert_eq!(w.moment(t0 + Duration::from_millis(40)), (t0, false), "a later view of a slow frame reads the same moment");
+        w.end_frame();
+        let next = t0 + Duration::from_millis(56);
+        assert_eq!(w.moment(next), (next, true), "the next frame moves on");
+        w.end_frame();
+        assert_eq!(w.moment(t0), (t0, true), "a frozen or earlier clock is taken as it is");
     }
 
     #[test]

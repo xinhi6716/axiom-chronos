@@ -3,6 +3,7 @@
 //! `cargo test --locked --offline --manifest-path tests/desktop-smoke/Cargo.toml --test perf_run -- pilot::running_app_emits_interactive_and_event_records --ignored --exact`
 //! `cargo test --locked --offline --manifest-path tests/desktop-smoke/Cargo.toml --test perf_run -- measure_before --ignored --exact`
 //! `cargo test --locked --offline --manifest-path tests/desktop-smoke/Cargo.toml --test perf_run -- measure_final --ignored --exact`
+//! `cargo test --locked --offline --manifest-path tests/desktop-smoke/Cargo.toml --test perf_run -- launch_and_traversal_stay_inside_the_frame_budget_while_they_play --ignored --exact --nocapture`
 #![cfg(windows)]
 #![allow(dead_code)]
 mod perf_support;
@@ -23,6 +24,15 @@ fn measure_final() {
     scenarios::measure("final");
 }
 
+/// Frame time while the launch and a write's traversal play, in an isolated real-app run.
+#[test]
+#[ignore]
+fn launch_and_traversal_stay_inside_the_frame_budget_while_they_play() {
+    for m in scenarios::motion() {
+        println!("{m}");
+    }
+}
+
 mod pilot {
     #[test]
     #[ignore]
@@ -35,6 +45,14 @@ mod harness {
     use super::{perf_support::results, scenarios, win};
     use serde_json::json;
     use std::time::{Duration, Instant};
+    #[test]
+    fn motion_records_are_parsed_and_malformed_ones_rejected() {
+        let log = scenarios::parse("{\"t\":\"motion\",\"name\":\"launch\",\"at_us\":5}
+", false).unwrap();
+        assert_eq!(log.motions.len(), 1);
+        assert!(scenarios::parse("{\"t\":\"motion\",\"name\":\"launch\"}
+", false).is_err());
+    }
     #[test]
     fn parses_perf_records_and_pairs_by_sequence() {
         let text = concat!(
