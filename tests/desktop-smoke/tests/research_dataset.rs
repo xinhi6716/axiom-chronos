@@ -12,6 +12,54 @@ use gpui_kit::{
 };
 use research_support::*;
 use std::time::{Duration, Instant};
+
+#[gpui_kit::test]
+fn failed_session_save_is_visible(cx: &mut TestAppContext) {
+    let root = fixture_copy("rram");
+    let home = temp_dir();
+    let (window, _) = open_research(
+        cx,
+        Lang::En,
+        ThemeMode::Dark,
+        (1440., 900.),
+        &root.join("project"),
+        ResearchSeams {
+            research_home: Some(home.clone()),
+            ..Default::default()
+        },
+    );
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !home.join("session.json").is_file() {
+        frame(cx, window);
+        assert!(
+            Instant::now() < deadline,
+            "initial session save must finish"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    std::fs::remove_file(home.join("session.json")).unwrap();
+    std::fs::create_dir(home.join("session.json")).unwrap();
+    click(cx, window, "research-tab-dataset");
+    let end = Instant::now() + Duration::from_secs(2);
+    let lines = loop {
+        cx.executor().advance_clock(Duration::from_millis(100));
+        let lines = capture(cx, window);
+        if lines
+            .iter()
+            .any(|(_, text)| text.contains("Could not save research preferences"))
+            || Instant::now() >= end
+        {
+            break lines;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    };
+    assert!(
+        lines
+            .iter()
+            .any(|(_, text)| text.contains("Could not save research preferences")),
+        "failed preference save must be visible: {lines:?}"
+    );
+}
 fn wait_for(
     cx: &mut TestAppContext,
     window: AnyWindowHandle,
@@ -132,10 +180,12 @@ fn run(cx: &mut TestAppContext, lang: Lang, theme: ThemeMode, dims: (f32, f32)) 
     }
     click(cx, window, "research-dataset-layer-raw");
     wait_for(cx, window, "research-dataset-error", "not_capable");
+    let persisted = wait_prefs(cx, window, &home, |prefs| {
+        prefs.views.get("rram_fixture").and_then(|view| view.tabs.get("dataset"))
+            .is_some_and(|tab| tab.node.as_deref() == Some("raw"))
+    });
     assert_eq!(
-        session::load(&home).views["rram_fixture"].tabs["dataset"]
-            .node
-            .as_deref(),
+        persisted.views["rram_fixture"].tabs["dataset"].node.as_deref(),
         Some("raw")
     );
     let (again, _) = open_shell(cx, lang, theme, dims, seams, true);

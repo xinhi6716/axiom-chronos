@@ -1,11 +1,10 @@
 use crate::{
-    base,
     desktop::{
         i18n::Lang,
         ux::seams::{GhOutcome, GhRunner},
     },
 };
-use std::{process::Stdio, time::Duration};
+use std::time::Duration;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::desktop) struct IssueRef {
@@ -149,39 +148,4 @@ pub(in crate::desktop) fn draft_text(d: &IssueDraft, lang: Lang) -> String {
         "Source: "
     };
     format!("{}\n\n{}\n\n{source}{}", d.title, d.body, d.url)
-}
-
-pub(in crate::desktop) struct RealGh;
-impl GhRunner for RealGh {
-    fn run(&self, args: &[String], timeout: Duration) -> GhOutcome {
-        let mut command = base::proc::cmd("gh");
-        #[cfg(unix)]
-        {
-            use std::os::unix::process::CommandExt;
-            command.process_group(0);
-        }
-        let child = match command
-            .args(args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-        {
-            Ok(child) => child,
-            Err(_) => return GhOutcome::Missing,
-        };
-        match base::proc::capture(child, timeout) {
-            Ok(result) if result.timed_out => GhOutcome::TimedOut,
-            Ok(result) => GhOutcome::Exit {
-                code: result.exit_code,
-                stdout: String::from_utf8_lossy(&result.stdout).into_owned(),
-                stderr: String::from_utf8_lossy(&result.stderr).into_owned(),
-            },
-            Err(e) => GhOutcome::Exit {
-                code: -1,
-                stdout: String::new(),
-                stderr: e.message,
-            },
-        }
-    }
 }

@@ -3,7 +3,7 @@ use crate::desktop::components::{Kbd, Tokens};
 use crate::desktop::i18n::{tr, Table};
 use crate::desktop::model::{AppState, MenuAction, MenuTarget, Screen};
 use crate::desktop::model::facade::settings::FocusPanel;
-use crate::desktop::ux::Page;
+use crate::desktop::ux::{seams::ModeKind, Page};
 use gpui_kit::base::actions::{SelectFirst, SelectLast, SelectPageDown, SelectPageUp};
 use gpui_kit::component::list::{ListDelegate, ListState};
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
@@ -199,11 +199,9 @@ pub fn overlay_rows() -> Vec<(Area, Vec<(&'static [&'static str], &'static str)>
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
-    // --- research workspace (phase 9) ---
-    Research,
-    // --- end research workspace (phase 9) ---
     NewWish,
     Open(Screen),
+    Page(PageEntry),
     ToggleTheme,
     ToggleLanguage,
     Stop,
@@ -215,9 +213,11 @@ pub enum Command {
     ToggleDensity,
     ToggleOnTop,
     Undo,
-    // ux: begin commands
-    Storage, Chat, QuickTask, Plaza, UsageForWish, CompareUsage, MarkAllRead, ExtremeOn, ExtremeOff,
-    // ux: end
+    UsageForWish,
+    CompareUsage,
+    MarkAllRead,
+    ExtremeOn,
+    ExtremeOff,
 }
 
 /// Home, End, Page Up and Page Down for a list inside `context`.
@@ -333,10 +333,84 @@ pub fn append_read_actions(mut menu: PopupMenu, session: gpui_kit::SharedString,
     menu
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PageEntry { pub kind: &'static str, pub needs_subject: bool }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PageRoute { Research, Storage, Mode(ModeKind), Session, Paper, Routine }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PageEntry {
+    pub kind: &'static str,
+    pub needs_subject: bool,
+    route: PageRoute,
+}
+
+impl PageEntry {
+    const fn new(kind: &'static str, route: PageRoute) -> Self {
+        Self { kind, needs_subject: matches!(route, PageRoute::Session | PageRoute::Paper), route }
+    }
+
+    pub fn construct(self, subject: Option<SharedString>) -> Option<Page> {
+        Some(match self.route {
+            PageRoute::Research => Page::Research,
+            PageRoute::Storage => Page::Storage,
+            PageRoute::Mode(ModeKind::Chat) => Page::Chat,
+            PageRoute::Mode(ModeKind::QuickTask) => Page::QuickTask,
+            PageRoute::Mode(ModeKind::Plaza) => Page::Plaza,
+            PageRoute::Mode(ModeKind::Wish) => return None,
+            PageRoute::Session => Page::Session(subject?),
+            PageRoute::Paper => Page::Paper(subject?),
+            PageRoute::Routine => Page::Routine,
+        })
+    }
+
+    pub(crate) fn palette_title(self, state: &AppState) -> Option<&'static str> {
+        match self.route {
+            PageRoute::Research if state.ux.research.research_home.is_some() => Some("Research workbench"),
+            PageRoute::Storage if state.ux.seams.storage.is_some() => Some("Storage"),
+            PageRoute::Mode(mode) if state.ux.seams.modes.is_some() => match mode {
+                ModeKind::Chat => Some("Chat"),
+                ModeKind::QuickTask => Some("Quick task"),
+                ModeKind::Plaza => Some("Plaza"),
+                ModeKind::Wish => None,
+            },
+            PageRoute::Routine if state.ux.seams.routines.is_some() => Some("Routine"),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn palette_icon(self) -> IconName {
+        match self.route {
+            PageRoute::Storage => IconName::Settings,
+            PageRoute::Mode(ModeKind::Chat) => IconName::LayoutDashboard,
+            PageRoute::Mode(ModeKind::QuickTask) => IconName::Star,
+            _ => IconName::Network,
+        }
+    }
+
+    pub(crate) fn open_from_palette(self, state: &mut AppState, cx: &mut Context<AppState>) {
+        if self.palette_title(state).is_none() {
+            return;
+        }
+        if let PageRoute::Mode(mode) = self.route {
+            state.ux.composer_prefill = None;
+            state.open_mode(mode, None, cx);
+        } else if let Some(page) = self.construct(None) {
+            state.open_page(page, cx);
+        }
+    }
+}
+
 pub fn registered_pages() -> Vec<PageEntry> {
-    Page::KINDS.iter().map(|&kind| PageEntry { kind, needs_subject: Page::needs_subject(kind) }).collect()
+    use PageRoute::*;
+    vec![
+        PageEntry::new("research", Research),
+        PageEntry::new("storage", Storage),
+        PageEntry::new("chat", Mode(ModeKind::Chat)),
+        PageEntry::new("quick", Mode(ModeKind::QuickTask)),
+        PageEntry::new("plaza", Mode(ModeKind::Plaza)),
+        PageEntry::new("session", Session),
+        PageEntry::new("paper", Paper),
+        PageEntry::new("routine", Routine),
+    ]
 }
 
 #[cfg(test)]

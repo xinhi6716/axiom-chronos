@@ -17,6 +17,7 @@ pub struct Toolbar {
     variant: ButtonVariant,
     focus: Option<FocusHandle>,
     children: Vec<AnyElement>,
+    fill_parent: bool,
     pub(super) glass: Option<Glass>,
 }
 impl Toolbar {
@@ -46,6 +47,7 @@ impl Toolbar {
             variant: ButtonVariant::Secondary,
             focus: None,
             children: Vec::new(),
+            fill_parent: false,
             glass: None,
         }
     }
@@ -55,6 +57,10 @@ impl Toolbar {
     }
     pub(super) fn glass(mut self, level: Glass) -> Self {
         self.glass = Some(level);
+        self
+    }
+    pub(super) fn fill_parent(mut self) -> Self {
+        self.fill_parent = true;
         self
     }
     pub fn track_focus(mut self, focus: &FocusHandle) -> Self {
@@ -117,6 +123,7 @@ impl RenderOnce for Toolbar {
             .id(self.id)
             .track_focus(&focus)
             .flex()
+            .when(self.fill_parent, |this| this.size_full())
             .items_center()
             .when(glass.is_some(), |this| this.flex_col().items_stretch())
             .gap(space(Density::Comfortable, Step::Sm))

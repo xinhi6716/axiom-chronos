@@ -1,17 +1,20 @@
 //! The command palette (Ctrl+K), the shortcuts overlay (?) and the one table every keyboard
 //! shortcut is read from. Matching is pure; a large index is searched off the main thread, so
 //! typing never waits on it.
-use super::control::offer;
 use super::i18n::{fill, tr, translate, Lang, Table};
+use super::components::{Cancel, Confirm, Icon, IconColor, MoveDown, MoveUp, PageDown, PageUp, TextField};
+use super::model::facade::{
+    settings::{FocusPanel, Store},
+    work::{can_resume, offer, one_line},
+};
+use super::model::{clean_wish, AppState, GoalItem, Run, RunStatus, Screen, UnitState};
+#[cfg(test)]
 use super::model::*;
 use super::motion::{self, Driver, Presence};
 use super::ornament;
-use super::settings::FocusPanel;
-use super::theme::{Tokened as _, Tokens};
-use super::wishes::{can_resume, one_line};
-use gpui_kit::component::input::{Enter, Escape, Input, InputEvent, InputState, MoveDown, MovePageDown, MovePageUp, MoveUp};
-use gpui_kit::component::kbd::Kbd;
-use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon, IconName, StyledExt as _};
+use super::theme::{self, Step, Tokened as _, Tokens};
+use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, IconName, StyledExt as _};
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -22,6 +25,8 @@ gpui_kit::actions!(chronos, [NewWish, OpenPalette, ShowShortcuts, Undo, ToggleFo
 
 #[cfg(test)]
 mod accept;
+#[cfg(test)]
+mod split_accept;
 pub(super) mod menu;
 
 pub(super) const T: Table = &[
@@ -30,6 +35,7 @@ pub(super) const T: Table = &[
     // --- end research workspace (phase 9) ---
     // ux: begin commands
     ("Storage", "儲存空間"), ("Chat", "對話"), ("Quick task", "快速任務"), ("Plaza", "廣場討論"),
+    ("Routine", "例行任務"),
     ("Usage for this wish", "這個願望的用量"), ("Compare usage", "比較用量"), ("Mark all read", "全部標為已讀"),
     ("Extreme mode on", "開啟極限模式"), ("Extreme mode off", "關閉極限模式"),
     // ux: end
@@ -132,7 +138,8 @@ pub(super) const T: Table = &[
 mod search;
 mod shortcuts;
 pub(super) use search::*;
-pub(super) use shortcuts::{global_bindings, in_area, key_cap, keys_of, overlay_rows, Area, Global, SHORTCUTS};
+#[allow(unused_imports)]
+pub(super) use shortcuts::{global_bindings, in_area, key_cap, keys_of, overlay_rows, Area, Global, Shortcut, SHORTCUTS};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Overlay {
@@ -146,6 +153,25 @@ pub(super) enum PaletteEvent {
 }
 
 const ROW_H: f32 = 40.;
+const VISIBLE_ROWS: f32 = 10.5;
+const SCRIM_ALPHA: f32 = 0.72;
+const PANEL_OFFSET: f32 = 14.;
+const PALETTE_TOP: f32 = 72.;
+const PALETTE_WIDTH: f32 = 780.;
+const PALETTE_WIDTH_RATIO: f32 = 0.92;
+const SHORTCUTS_WIDTH: f32 = 860.;
+const SHORTCUTS_WIDTH_RATIO: f32 = 0.94;
+const PANEL_PADDING: f32 = 10.;
+const ROW_RADIUS: f32 = 3.;
+const ROW_MARK_TOP: f32 = 9.;
+const ROW_MARK_WIDTH: f32 = 2.;
+const ROW_MARK_HEIGHT: f32 = 22.;
+const ROW_GLYPH_SLOT: f32 = 16.;
+const STATUS_DIAMETER: f32 = 7.;
+const DETAIL_MIN_WIDTH: f32 = 40.;
+const PLACE_MAX_WIDTH: f32 = 210.;
+const SHORTCUT_ROW_HEIGHT: f32 = 26.;
+const PALETTE_KEYS: &str = "ChronosPalette > Input";
 /// Room for the kind word: two Chinese characters, or "Command".
 const KIND_W: f32 = 58.;
 const SHORTCUTS_TOP: f32 = 48.;
@@ -179,6 +205,16 @@ impl EventEmitter<PaletteEvent> for Palette {}
 
 impl Palette {
     pub fn new(state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        cx.bind_keys([
+            KeyBinding::new("up", MoveUp, Some(PALETTE_KEYS)),
+            KeyBinding::new("down", MoveDown, Some(PALETTE_KEYS)),
+            KeyBinding::new("pageup", PageUp, Some(PALETTE_KEYS)),
+            KeyBinding::new("pagedown", PageDown, Some(PALETTE_KEYS)),
+            KeyBinding::new("enter", Confirm, Some(PALETTE_KEYS)),
+            KeyBinding::new("shift-enter", Confirm, Some(PALETTE_KEYS)),
+            KeyBinding::new("ctrl-enter", Confirm, Some(PALETTE_KEYS)),
+            KeyBinding::new("escape", Cancel, Some(PALETTE_KEYS)),
+        ]);
         let query = cx.new(|cx| InputState::new(window, cx));
         let subscriptions = vec![
             // The input reports Change only for committed text, so an IME word being composed never searches.
@@ -277,7 +313,7 @@ impl Palette {
         let lang = *cx.global::<Lang>();
         let dark = cx.theme().is_dark();
         self.keep = self.selected_target();
-        let items = Arc::new(index(self.state.read(cx), lang, dark, &super::settings::Store::current(cx).ux));
+        let items = Arc::new(index(self.state.read(cx), lang, dark, &Store::current(cx).ux));
         // The shown results index the old list until the search answers, so they move with it now.
         self.hits = remap_hits(&self.items, &self.hits, &items);
         self.selected = self.selected.min(self.hits.len().saturating_sub(1));
@@ -347,11 +383,12 @@ impl Palette {
     /// The dimmed window behind an overlay. While the overlay leaves it is only drawn: it takes no
     /// clicks and has its own id, so nothing mistakes it for an open overlay.
     fn scrim(&self, id: &'static str, level: f32, live: bool, t: &Tokens, cx: &mut Context<Self>) -> Stateful<Div> {
+        let alpha = SCRIM_ALPHA * level.clamp(0.0, 1.0);
         div()
             .id(if live { id } else { "overlay-leaving" })
             .absolute()
             .inset_0()
-            .bg(t.canvas.opacity(0.72 * level.clamp(0.0, 1.0)))
+            .bg(t.canvas.opacity(alpha))
             .flex()
             .flex_col()
             .items_center()
@@ -362,7 +399,9 @@ impl Palette {
 
     /// The overlay's panel as it opens or leaves: it fades and settles down into place.
     fn panel_motion(panel: Div, level: f32) -> Div {
-        panel.relative().top(px(-14.0 * (1.0 - level))).opacity(level.clamp(0.0, 1.0))
+        let remaining = 1.0 - level;
+        let opacity = level.clamp(0.0, 1.0);
+        panel.relative().top(px(-PANEL_OFFSET * remaining)).opacity(opacity)
     }
 
     fn finish(element: Stateful<Div>, live: bool) -> AnyElement {
@@ -381,26 +420,31 @@ impl Palette {
         let title_color = if selected { t.gold } else { t.text };
         let lead: AnyElement = match (item.unit_state, item.status, item.icon) {
             (Some(state), _, _) => ornament::glyph(state, 14., t.unit(state), 0.0).into_any_element(),
-            (_, Some((status, verified)), _) => div().size(px(7.)).rounded_full().bg(t.outcome(status, verified)).into_any_element(),
-            (_, _, Some(icon)) => Icon::new(icon.name()).size(px(14.)).text_color(t.muted).into_any_element(),
+            (_, Some((status, verified)), _) => div().size(px(STATUS_DIAMETER)).rounded_full().bg(t.outcome(status, verified)).into_any_element(),
+            (_, _, Some(icon)) => Icon::new("result-icon", icon.name(), t).size(Step::Lg).color(IconColor::Muted).into_any_element(),
             _ => div().into_any_element(),
         };
-        h_flex()
-            .id(("palette-row", ix))
+        let id = if selected {
+            ElementId::from("action:palette.choose")
+        } else {
+            ElementId::from(("palette-row", ix))
+        };
+        let row = h_flex()
+            .id(id)
             .relative()
             .flex_none()
             .h(px(ROW_H))
             .px_3()
             .gap_3()
-            .rounded(px(3.))
+            .rounded(px(ROW_RADIUS))
             .cursor_pointer()
             .when(selected, |this| this.bg(t.raised))
             .hover(|this| this.bg(t.raised))
             .on_click(cx.listener(move |this, _, window, cx| this.choose(ix, window, cx)))
             .when(selected, |this| {
-                this.child(div().absolute().left_0().top(px(9.)).w(px(2.)).h(px(22.)).bg(t.gold))
+                this.child(div().absolute().left_0().top(px(ROW_MARK_TOP)).w(px(ROW_MARK_WIDTH)).h(px(ROW_MARK_HEIGHT)).bg(t.gold))
             })
-            .child(div().w(px(16.)).flex_none().flex().justify_center().child(lead))
+            .child(div().w(px(ROW_GLYPH_SLOT)).flex_none().flex().justify_center().child(lead))
             .child(
                 div()
                     .w(px(KIND_W))
@@ -427,7 +471,7 @@ impl Palette {
                         this.child(
                             div()
                                 .flex_1()
-                                .min_w(px(40.))
+                                .min_w(px(DETAIL_MIN_WIDTH))
                                 .truncate()
                                 .text_xs()
                                 .text_color(t.muted)
@@ -438,7 +482,7 @@ impl Palette {
             .when(!item.place.is_empty(), |this| {
                 this.child(
                     div()
-                        .max_w(px(210.))
+                        .max_w(px(PLACE_MAX_WIDTH))
                         .flex_none()
                         .truncate()
                         .text_xs()
@@ -446,7 +490,8 @@ impl Palette {
                         .child(item.place.clone()),
                 )
             })
-            .when_some(item.keys, |this, keys| this.child(div().flex_none().child(key_cap(keys))))
+            .when_some(item.keys, |this, keys| this.child(div().flex_none().child(key_cap(keys))));
+        Self::finish(row, selected)
     }
 
     /// The palette's own keys, from the table. Paging is left to the overlay, to keep one line.
@@ -475,6 +520,8 @@ impl Palette {
         let count = fill(tr(cx, T, "{} results"), &[&self.hits.len().to_string()]);
         let body: AnyElement = if rows.is_empty() {
             v_flex()
+                .id("palette.results")
+                .test_support()
                 .py_6()
                 .gap_1()
                 .items_center()
@@ -483,8 +530,9 @@ impl Palette {
                 .into_any_element()
         } else {
             div()
-                .id("palette-results")
-                .max_h(px(ROW_H * 10.5))
+                .id("palette.results")
+                .test_support()
+                .max_h(px(ROW_H * VISIBLE_ROWS))
                 .overflow_y_scroll()
                 .track_scroll(&self.scroll)
                 .py_1()
@@ -495,17 +543,18 @@ impl Palette {
         let scrim = self.scrim("palette-scrim", level, live, &t, cx)
             .child(
                 Self::panel_motion(div(), level)
-                    .mt(px(72.))
-                    .w(px(780.))
-                    .max_w(relative(0.92))
+                    .mt(px(PALETTE_TOP))
+                    .w(px(PALETTE_WIDTH))
+                    .max_w(relative(PALETTE_WIDTH_RATIO))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(
                         ornament::frame(&t, t.border, t.surface)
-                            .p(px(10.))
+                            .p(px(PANEL_PADDING))
                             .child(
                                 v_flex()
-                                    .p(px(4.))
+                                    .p_1()
                                     .gap_1()
+                                    .key_context("ChronosPalette")
                                     .capture_action(cx.listener(|this, _: &MoveUp, _, cx| {
                                         cx.stop_propagation();
                                         this.step(-1, cx);
@@ -514,31 +563,30 @@ impl Palette {
                                         cx.stop_propagation();
                                         this.step(1, cx);
                                     }))
-                                    .capture_action(cx.listener(|this, _: &MovePageUp, _, cx| {
+                                    .capture_action(cx.listener(|this, _: &PageUp, _, cx| {
                                         cx.stop_propagation();
                                         this.step(-PAGE, cx);
                                     }))
-                                    .capture_action(cx.listener(|this, _: &MovePageDown, _, cx| {
+                                    .capture_action(cx.listener(|this, _: &PageDown, _, cx| {
                                         cx.stop_propagation();
                                         this.step(PAGE, cx);
                                     }))
-                                    .capture_action(cx.listener(|this, _: &Enter, window, cx| {
+                                    .capture_action(cx.listener(|this, _: &Confirm, window, cx| {
                                         cx.stop_propagation();
                                         this.choose(this.selected, window, cx);
                                     }))
-                                    .capture_action(cx.listener(|this, _: &Escape, window, cx| {
+                                    .capture_action(cx.listener(|this, _: &Cancel, window, cx| {
                                         cx.stop_propagation();
                                         this.close(window, cx);
                                     }))
                                     .child(
-                                        Input::new(&self.query)
-                                            .appearance(false)
-                                            .prefix(Icon::new(IconName::Search).size(px(16.)).text_color(t.muted))
-                                            .h(px(40.)),
+                                        h_flex().gap_2()
+                                            .child(Icon::new("search-icon", IconName::Search, &t).color(IconColor::Muted))
+                                            .child(div().flex_1().min_w_0().child(TextField::new("palette-query", &self.query, &t))),
                                     )
-                                    .child(div().h(px(1.)).bg(t.border))
+                                    .child(div().h(theme::ornament_tokens::DIVIDER_LINE_HEIGHT).bg(t.border))
                                     .child(body)
-                                    .child(div().h(px(1.)).bg(t.border))
+                                    .child(div().h(theme::ornament_tokens::DIVIDER_LINE_HEIGHT).bg(t.border))
                                     .child(
                                         h_flex()
                                             .pt_1()
@@ -572,7 +620,7 @@ impl Palette {
             .child(div().pb_1().text_xs().font_semibold().text_color(t.muted).child(tr(cx, T, area.title())))
             .children(rows.iter().map(|&(keys, does)| {
                 h_flex()
-                    .min_h(px(26.))
+                    .min_h(px(SHORTCUT_ROW_HEIGHT))
                     .gap_3()
                     .justify_between()
                     .child(div().text_sm().text_color(t.text).child(tr(cx, T, does)))
@@ -595,12 +643,12 @@ impl Palette {
             .child(
                 Self::panel_motion(div(), level)
                     .mt(px(SHORTCUTS_TOP))
-                    .w(px(860.))
-                    .max_w(relative(0.94))
+                    .w(px(SHORTCUTS_WIDTH))
+                    .max_w(relative(SHORTCUTS_WIDTH_RATIO))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(
                         ornament::frame(&t, t.border, t.surface)
-                            .p(px(10.))
+                            .p(px(PANEL_PADDING))
                             .child(
                                 v_flex()
                                     .id("shortcuts")

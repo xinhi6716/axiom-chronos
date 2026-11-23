@@ -11,7 +11,7 @@ fn declared_dialog_targets_are_used_by_their_views() {
         (control.as_str(), "Button::new(\"action:dialog.control.stop\""),
         (
             interjection,
-            "DialogFrame::new(\"dialog.interjection.prompt\"",
+            ".id(\"dialog.interjection.prompt\"",
         ),
         (
             interjection,

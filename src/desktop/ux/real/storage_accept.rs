@@ -3,7 +3,7 @@ use crate::{
     desktop::{
         doctor::storage::{group, item_size_text, GroupBy},
         i18n::Lang,
-        ux::seams::{CleanupProgress, StorageService},
+        ux::seams::{CleanupBytes, CleanupProgress, FakeStorage, StorageItem, StorageService},
     },
     storage::{Class, Ledger, Owner},
 };
@@ -55,6 +55,71 @@ fn wait(storage: &LedgerStorage, job: &str) -> CleanupProgress {
         assert!(Instant::now() < deadline, "cleanup did not finish");
         std::thread::sleep(Duration::from_millis(10));
     }
+}
+
+const PREVIEW_SIZES: [(&str, Option<u64>); 5] = [
+    ("reported-zero", Some(0)),
+    ("unmeasured", None),
+    ("large-A", Some(i64::MAX as u64)),
+    ("large-B", Some(i64::MAX as u64)),
+    ("two-bytes", Some(2)),
+];
+
+fn assert_preview_preserves_measurements(storage: &dyn StorageService) -> String {
+    let items = storage.report().unwrap().items;
+    let ids = |names: &[&str]| names.iter().map(|name| {
+        items.iter().find(|item| item.path.ends_with(*name)).unwrap().id.clone()
+    }).collect::<Vec<_>>();
+    let plan = storage.preview(&ids(&["reported-zero"])).unwrap();
+    assert_eq!(plan.bytes, CleanupBytes::Exact(0), "a measured zero is exact");
+    let unmeasured = storage.preview(&ids(&["unmeasured"])).unwrap();
+    assert_eq!(unmeasured.bytes, CleanupBytes::Incomplete { measured: None }, "preview must distinguish missing estimates from measured zero");
+    let mixed = storage.preview(&ids(&["reported-zero", "unmeasured"])).unwrap();
+    assert_eq!(mixed.bytes, CleanupBytes::Incomplete { measured: Some(0) }, "a partial estimate retains its measured zero");
+    let overflow = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        storage.preview(&ids(&["large-A", "large-B", "two-bytes"]))
+    }));
+    assert!(overflow.is_ok(), "cleanup preview must report byte overflow without panicking");
+    assert_eq!(overflow.unwrap().unwrap().bytes, CleanupBytes::Overflow, "preview must distinguish overflow from an exact total");
+    assert_eq!(storage.clean(&unmeasured.id, unmeasured.version, false).unwrap_err().kind, "unconfirmed");
+    assert!(storage.clean(&unmeasured.id, unmeasured.version.wrapping_add(1), true).is_err(), "an unknown estimate must still check the plan version");
+    storage.clean(&unmeasured.id, unmeasured.version, true).expect("an unknown estimate alone cannot block cleanup")
+}
+
+#[test]
+fn fake_preview_preserves_exact_incomplete_and_overflow_bytes() {
+    let items = PREVIEW_SIZES.into_iter().map(|(name, bytes)| StorageItem {
+        id: name.into(), path: name.into(), category: "scratch".into(), project: None,
+        wish: None, bytes: bytes.unwrap_or(0), measured: bytes.is_some(), reclaimable: true,
+    }).collect();
+    let storage = FakeStorage::new(items, None);
+    let job = assert_preview_preserves_measurements(&storage);
+    storage.step();
+    let progress = storage.progress(&job).unwrap();
+    assert_eq!(progress.done, vec!["unmeasured"]);
+}
+
+#[test]
+fn ledger_preview_preserves_exact_incomplete_and_overflow_bytes() {
+    let home = tempfile::tempdir().unwrap();
+    let ledger = Ledger::open(home.path()).unwrap();
+    let db = rusqlite::Connection::open(crate::storage::dir(home.path()).join("ledger.sqlite3")).unwrap();
+    let mut missing = None;
+    for (name, bytes) in PREVIEW_SIZES {
+        let path = scratch(home.path(), name);
+        let entry = ledger.entries().unwrap().into_iter().find(|entry| entry.path.ends_with(name)).unwrap();
+        if let Some(bytes) = bytes {
+            db.execute("UPDATE ledger_entries SET size_bytes=?1, measured_ms=5 WHERE id=?2", rusqlite::params![i64::try_from(bytes).unwrap(), entry.id]).unwrap();
+        } else {
+            missing = Some(path);
+        }
+    }
+    drop(db);
+    let storage = LedgerStorage::new(home.path());
+    let job = assert_preview_preserves_measurements(&storage);
+    let progress = wait(&storage, &job);
+    assert_eq!(progress.done.len(), 1);
+    assert!(!missing.unwrap().exists());
 }
 
 #[test]

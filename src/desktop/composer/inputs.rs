@@ -1,14 +1,13 @@
-use super::super::{model::{Run, WishRequest}, palette::fuzzy, superswitch::Activation};
+use super::super::{model::Run, palette::fuzzy};
+use super::adapter::{git, GIT_TIMEOUT, LIST_TIMEOUT};
 use gpui_kit::SharedString;
-use std::{collections::BTreeSet, ops::Range, path::{Path, PathBuf}, process::{Command, Output, Stdio}, sync::{mpsc, Arc}, time::Duration};
+use std::{collections::BTreeSet, ops::Range, path::{Path, PathBuf}, process::{Command, Output}, sync::{mpsc, Arc}, time::Duration};
 
-const GIT_TIMEOUT: Duration = Duration::from_secs(6);
 const RECENT_LIMIT: usize = 5;
 /// The most entries the `@` list reads from a git repository, and from a folder walked by hand.
 const FILE_CAP: usize = 200_000;
 const WALK_CAP: usize = 50_000;
 const WALK_DEPTH: usize = 16;
-const LIST_TIMEOUT: Duration = Duration::from_secs(15);
 /// Folders a hand walk never enters: hidden ones, and these.
 const SKIP_DIRS: [&str; 3] = ["node_modules", "__pycache__", "target"];
 pub(super) const MENTION_LIMIT: usize = 50;
@@ -39,7 +38,6 @@ pub(in crate::desktop) enum Blocked {
     Checking,
     NoWish,
     BadTurns,
-    BadBudgets,
     BadCodexLimit,
 }
 
@@ -50,7 +48,6 @@ impl Blocked {
             Self::FolderMissing => "Pick a folder that exists to start.",
             Self::Checking => "Checking the folder first…",
             Self::NoWish => "Write your wish to start.",
-            Self::BadBudgets => "Fix advanced research budgets in Settings.",
             Self::BadCodexLimit => "Fix the Codex parallel limit in Settings.",
             Self::BadTurns => "Maximum turns must be a whole number above 0.",
         }
@@ -98,11 +95,6 @@ pub(in crate::desktop) fn asks_before_discarding(wish: &str) -> bool {
     !wish.trim().is_empty()
 }
 
-/// The request Start sends. The council is on only when the switch was turned on in this dialog.
-pub(in crate::desktop) fn request(cwd: PathBuf, ready: Ready, creative: bool, research: &Activation, budgets: crate::council::Budgets) -> WishRequest {
-    WishRequest { cwd, wish: ready.wish, creative, max_turns: ready.max_turns, advanced_research: research.is_on(), council_budgets:research.is_on().then_some(budgets), codex_max_parallel:None }
-}
-
 /// Reads `git status --porcelain=v2 --branch`.
 pub(in crate::desktop) fn parse_status(out: &str) -> FolderCheck {
     let (mut oid, mut branch) = ("", "");
@@ -134,19 +126,6 @@ pub(super) fn classify_git(success: bool, stdout: &str, stderr: &str) -> FolderC
         return FolderCheck::NotRepo;
     }
     FolderCheck::Unknown(stderr.lines().next().unwrap_or("git failed").trim().to_owned())
-}
-
-/// A git command in `folder` that takes no locks and opens no console window.
-pub(super) fn git(folder: &Path, args: &[&str]) -> Command {
-    let mut git = crate::base::proc::cmd("git");
-    git.args(args).current_dir(folder).env("GIT_OPTIONAL_LOCKS", "0").stdin(Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        git.creation_flags(CREATE_NO_WINDOW);
-    }
-    git
 }
 
 /// Runs a command with a deadline, so a hung drive cannot hold the dialog. `Err` is the deadline.

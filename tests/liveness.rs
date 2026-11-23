@@ -31,6 +31,7 @@ impl EnvRestore {
                 "FAKE_CLAUDE_SESSION",
                 "FAKE_CLAUDE_TURNS",
                 "FAKE_CLAUDE_ALIVE_MS",
+                "FAKE_CLAUDE_ALIVE_GATE",
                 "AXIOM_HEARTBEAT_MS",
             ]
             .into_iter()
@@ -84,6 +85,10 @@ impl Fixture {
         std::env::set_var("FAKE_CLAUDE_SCENARIO", scenario);
         std::env::set_var("FAKE_CLAUDE_SESSION", SESSION);
         std::env::set_var("FAKE_CLAUDE_TURNS", "9");
+        let alive_gate = self.temp.path().join("alive.gate");
+        if scenario == "alive" {
+            std::env::set_var("FAKE_CLAUDE_ALIVE_GATE", &alive_gate);
+        }
         let config = Config {
             claude: Ok(common::fake("fake_claude")),
             home: self.home.clone(),
@@ -95,8 +100,13 @@ impl Fixture {
         let mut out = Vec::new();
         let code = session::drive(spawned, &config, &mut out, &stop, &mut |event| {
             observe(event);
-            if stop_on_init && event["type"] == "system" && event["subtype"] == "init" {
-                stop.store(true, Ordering::SeqCst);
+            if event["type"] == "system" && event["subtype"] == "init" {
+                if scenario == "alive" {
+                    fs::write(&alive_gate, "").unwrap();
+                }
+                if stop_on_init {
+                    stop.store(true, Ordering::SeqCst);
+                }
             }
         })
         .unwrap();

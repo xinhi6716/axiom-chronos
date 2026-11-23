@@ -56,14 +56,22 @@ struct Fixture {
     store: PathBuf,
 }
 impl Fixture {
-    fn observe_poll(&mut self) -> Arc<AtomicUsize> {
-        let observed = Arc::new(AtomicUsize::new(0));
-        let flag = Arc::clone(&observed);
+    fn on_poll(
+        &mut self,
+        at: usize,
+        respond: impl Fn() + Send + Sync + 'static,
+    ) -> Arc<AtomicUsize> {
+        let polls = Arc::new(AtomicUsize::new(0));
+        let observed = Arc::clone(&polls);
         self.config.clock.sleep = Box::new(move |duration| {
-            flag.fetch_add(1, Ordering::SeqCst);
+            let poll = observed.fetch_add(1, Ordering::SeqCst) + 1;
+            assert!(poll <= at, "disk wait continued after the fixture responded at poll {at}");
+            if poll == at {
+                respond();
+            }
             std::thread::sleep(duration);
         });
-        observed
+        polls
     }
     fn new() -> Self {
         let temp = common::temp();
@@ -209,21 +217,15 @@ impl Fixture {
         }
     }
 }
-fn wait_for_poll(flag: &AtomicUsize, count: usize) {
-    let deadline = std::time::Instant::now() + Duration::from_secs(15);
-    while flag.load(Ordering::SeqCst) < count && std::time::Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(10));
-    }
+fn assert_polled(flag: &AtomicUsize, count: usize) {
     assert!(
         flag.load(Ordering::SeqCst) >= count,
         "disk wait did not reach poll {count}"
     );
 }
-fn locked() -> (std::sync::MutexGuard<'static, ()>, Env) {
-    (
-        ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner()),
-        Env::new(),
-    )
+fn locked() -> (Env, std::sync::MutexGuard<'static, ()>) {
+    let guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    (Env::new(), guard)
 }
 fn error(f: &Fixture, resume: Option<&str>) -> axiom::base::Failure {
     match f.spawn(resume) {
@@ -268,11 +270,9 @@ fn start_waits_for_space_then_runs_once() {
     std::env::set_var("AXIOM_DISK_POLL_MS", "10");
     std::env::set_var("FAKE_CLAUDE_SCENARIO", "ok");
     std::env::set_var("FAKE_CLAUDE_SESSION", "different-session");
-    let poll = f.observe_poll();
     let disk = f.disk.clone();
     let record = f.temp.path().join("record");
-    let helper = std::thread::spawn(move || {
-        wait_for_poll(&poll, 2);
+    let poll = f.on_poll(2, move || {
         assert!(!record.exists(), "started while space was still short");
         base::atomic_write(&disk, b"{\"free_bytes\":10000}").unwrap();
     });
@@ -288,7 +288,7 @@ fn start_waits_for_space_then_runs_once() {
         &session::Launch::default(),
     )
     .unwrap();
-    helper.join().unwrap();
+    assert_polled(&poll, 2);
     assert_eq!(code, 0);
     assert!(f.temp.path().join("record").exists());
     let output = String::from_utf8(out).unwrap();
@@ -312,10 +312,8 @@ fn interrupted_wait_does_not_start_and_records_pause() {
     .unwrap();
     f.space(1);
     std::env::set_var("AXIOM_DISK_POLL_MS", "10");
-    let poll = f.observe_poll();
     let record = f.temp.path().join("record");
-    let helper = std::thread::spawn(move || {
-        wait_for_poll(&poll, 1);
+    let poll = f.on_poll(1, move || {
         assert!(!record.exists(), "started without space");
         session::trigger_interrupt();
     });
@@ -329,7 +327,7 @@ fn interrupted_wait_does_not_start_and_records_pause() {
         &mut out,
     )
     .unwrap();
-    helper.join().unwrap();
+    assert_polled(&poll, 1);
     assert_eq!(code, 75);
     assert!(!f.temp.path().join("record").exists());
     let line = String::from_utf8(out).unwrap().trim().to_owned();
@@ -354,10 +352,8 @@ fn interrupted_new_wish_never_starts() {
     .unwrap();
     f.space(1);
     std::env::set_var("AXIOM_DISK_POLL_MS", "10");
-    let poll = f.observe_poll();
     let record = f.temp.path().join("record");
-    let helper = std::thread::spawn(move || {
-        wait_for_poll(&poll, 1);
+    let poll = f.on_poll(1, move || {
         assert!(!record.exists());
         session::trigger_interrupt();
     });
@@ -373,7 +369,7 @@ fn interrupted_new_wish_never_starts() {
         &session::Launch::default(),
     )
     .unwrap();
-    helper.join().unwrap();
+    assert_polled(&poll, 1);
     assert_eq!(code, 75);
     assert!(!f.temp.path().join("record").exists());
     let output = String::from_utf8(out).unwrap();
@@ -428,11 +424,9 @@ fn resume_waits_using_recorded_need_then_unblocks() {
     goal::disk_pause(&f.config.home, ID, "previous pause").unwrap();
     f.space(50);
     std::env::set_var("AXIOM_DISK_POLL_MS", "10");
-    let poll = f.observe_poll();
     let disk = f.disk.clone();
     let record = f.temp.path().join("record");
-    let helper = std::thread::spawn(move || {
-        wait_for_poll(&poll, 2);
+    let poll = f.on_poll(2, move || {
         assert!(!record.exists());
         base::atomic_write(&disk, b"{\"free_bytes\":10000}").unwrap();
     });
@@ -446,7 +440,7 @@ fn resume_waits_using_recorded_need_then_unblocks() {
         &mut out,
     )
     .unwrap();
-    helper.join().unwrap();
+    assert_polled(&poll, 2);
     assert_eq!(code, 0);
     assert!(f.temp.path().join("record").exists());
     assert_eq!(f.goal().need_bytes, Some(100));

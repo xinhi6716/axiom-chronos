@@ -3,6 +3,11 @@
 //! ignite in gold, then hold still. It plays once per activation, never loops, is skipped under
 //! reduce motion, and asks for no frames once it has settled. Turning it off is instant.
 use super::theme::{module_color, Tokens};
+use super::theme::superswitch_art::{
+    ALPHA_0_0, ALPHA_0_08, ALPHA_0_10, ALPHA_0_12, ALPHA_0_18, ALPHA_0_22,
+    ALPHA_0_25, ALPHA_0_35, ALPHA_0_45, ALPHA_0_5, ALPHA_0_6, ALPHA_0_7,
+    ALPHA_0_75, ALPHA_0_8, ALPHA_0_92, ALPHA_1_0, GLASS_STROKE, ZERO,
+};
 use gpui_kit::*;
 use std::f32::consts::{PI, TAU};
 use std::time::Instant;
@@ -19,6 +24,8 @@ pub const EMBLEM_GUTTER: f32 = 94.0;
 const R: f32 = 14.0;
 const RX: f32 = 31.0;
 const RY: f32 = 10.0;
+const DIAMETER_FACTOR: f32 = 2.0;
+const WAVE_FADE_EXPONENT: i32 = 2;
 
 /// What the emblem shows at one moment.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -83,38 +90,11 @@ impl Activation {
     }
 }
 
-/// Which council members can run on this machine, besides Astra.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Members {
-    /// Fable 5.2 runs through `claude`.
-    pub fable: bool,
-    /// Argon runs through `agy`.
-    pub argon: bool,
-}
-
-impl Members {
-    /// Looks for the commands the way the council does, including the override variables.
-    pub fn detect() -> Self {
-        Self {
-            fable: crate::base::resolve_command("AXIOM_CLAUDE_CMD", "claude").is_ok(),
-            argon: crate::base::resolve_command("AXIOM_AGY_CMD", "agy").is_ok(),
-        }
-    }
-
-    /// What to tell the user when a member is missing, or `None` when the full council can run.
-    pub fn shortfall(self) -> Option<&'static str> {
-        match (self.fable, self.argon) {
-            (true, true) => None,
-            (true, false) => Some("agy is not installed, so the council will run with fewer members: without Argon."),
-            (false, true) => Some("claude is not installed, so the council will run with fewer members: without Fable."),
-            (false, false) => Some("agy and claude are not installed, so the council will run with fewer members: Astra alone."),
-        }
-    }
-}
+pub use super::model::facade::council::Members;
 
 /// The card's border: the usual line while off, old gold once lit.
 pub fn border(look: Look, t: &Tokens) -> Hsla {
-    let lit = t.gold.opacity(0.6);
+    let lit = t.gold.opacity(ALPHA_0_6);
     match look {
         Look::Off => t.border,
         Look::Lit => lit,
@@ -190,16 +170,16 @@ fn p(x: f32, y: f32) -> Point<Pixels> {
 }
 
 fn disc(window: &mut Window, c: Point<Pixels>, r: f32, color: Hsla) {
-    let bounds = Bounds { origin: point(c.x - px(r), c.y - px(r)), size: size(px(r * 2.0), px(r * 2.0)) };
+    let bounds = Bounds { origin: point(c.x - px(r), c.y - px(r)), size: size(px(r * DIAMETER_FACTOR), px(r * DIAMETER_FACTOR)) };
     window.paint_quad(fill(bounds, color).corner_radii(px(r)));
 }
 
 fn glow(window: &mut Window, c: Point<Pixels>, r: f32, blur: f32, color: Hsla) {
-    let bounds = Bounds { origin: point(c.x - px(r), c.y - px(r)), size: size(px(r * 2.0), px(r * 2.0)) };
+    let bounds = Bounds { origin: point(c.x - px(r), c.y - px(r)), size: size(px(r * DIAMETER_FACTOR), px(r * DIAMETER_FACTOR)) };
     window.paint_drop_shadows(
         bounds,
         Corners::all(px(r)),
-        &[BoxShadow { color, offset: Point::default(), blur_radius: px(blur), spread_radius: px(0.), inset: false }],
+        &[BoxShadow { color, offset: Point::default(), blur_radius: px(blur), spread_radius: px(ZERO), inset: false }],
     );
 }
 
@@ -258,14 +238,14 @@ fn hourglass(window: &mut Window, c: (f32, f32), t: &Tokens, lit: f32, turn: f32
             })
             .collect()
     };
-    let ring = mix(t.idle.opacity(0.7 * presence), t.gold, lit);
+    let ring = mix(t.idle.opacity(ALPHA_0_7 * presence), t.gold, lit);
     line(window, &arc(-150.0, -30.0), false, 1.6, ring);
     line(window, &arc(30.0, 150.0), false, 1.6, ring);
-    line(window, &arc(-30.0, 30.0), false, 1.0, t.idle.opacity(0.6 * presence));
-    line(window, &arc(150.0, 210.0), false, 1.0, t.idle.opacity(0.6 * presence));
-    let glass_color = mix(t.muted.opacity(0.75 * presence), t.text.opacity(0.92), lit);
+    line(window, &arc(-30.0, 30.0), false, 1.0, t.idle.opacity(ALPHA_0_6 * presence));
+    line(window, &arc(150.0, 210.0), false, 1.0, t.idle.opacity(ALPHA_0_6 * presence));
+    let glass_color = mix(t.muted.opacity(ALPHA_0_75 * presence), t.text.opacity(ALPHA_0_92), lit);
     for side in [-1.0f32, 1.0] {
-        let mut b = PathBuilder::stroke(px(1.15));
+        let mut b = PathBuilder::stroke(px(GLASS_STROKE));
         b.move_to(turned(side * 0.36, -0.60));
         b.cubic_bezier_to(turned(side * 0.07, -0.05), turned(side * 0.36, -0.30), turned(side * 0.22, -0.16));
         b.line_to(turned(side * 0.07, 0.05));
@@ -275,7 +255,7 @@ fn hourglass(window: &mut Window, c: (f32, f32), t: &Tokens, lit: f32, turn: f32
         }
     }
     for y in [-0.66f32, 0.66] {
-        line(window, &[turned(-0.42, y), turned(0.42, y)], false, 1.4, mix(t.idle.opacity(0.8 * presence), t.gold, lit));
+        line(window, &[turned(-0.42, y), turned(0.42, y)], false, 1.4, mix(t.idle.opacity(ALPHA_0_8 * presence), t.gold, lit));
     }
     if lit > 0.0 {
         let mut sand = PathBuilder::fill();
@@ -339,13 +319,13 @@ fn paint_on(window: &mut Window, bounds: Bounds<Pixels>, t: &Tokens, s: f32) {
     let warmth = smooth(seg(s, IGNITE, 1.3));
     let flash = (1.0 - seg(s, IGNITE, 1.45)).powf(1.6) * (s >= IGNITE) as u8 as f32;
     let gather = smooth(seg(s, 0.55, IGNITE)) * (s < IGNITE) as u8 as f32;
-    glow(window, center, RX + 6.0, 40.0 + 40.0 * flash, t.gold.opacity(0.10 * warmth + 0.35 * flash + 0.08 * gather));
-    glow(window, center, R + 2.0, 16.0 + 18.0 * flash, t.gold.opacity(0.22 * warmth + 0.6 * flash + 0.25 * gather));
+    glow(window, center, RX + 6.0, 40.0 + 40.0 * flash, t.gold.opacity(ALPHA_0_10 * warmth + ALPHA_0_35 * flash + ALPHA_0_08 * gather));
+    glow(window, center, R + 2.0, 16.0 + 18.0 * flash, t.gold.opacity(ALPHA_0_22 * warmth + ALPHA_0_6 * flash + ALPHA_0_25 * gather));
 
     if s >= IGNITE {
-        circle(window, c, wave_r, 2.4 * (1.0 - wave) + 0.6, t.gold.opacity(0.8 * (1.0 - wave).powi(2)));
+        circle(window, c, wave_r, 2.4 * (1.0 - wave) + 0.6, t.gold.opacity(ALPHA_0_8 * (ALPHA_1_0 - wave).powi(WAVE_FADE_EXPONENT)));
         let second = ease_out(seg(s, IGNITE + 0.09, 1.6));
-        circle(window, c, 8.0 + (w * 0.7) * second, 1.0, t.text.opacity(0.35 * (1.0 - second).powi(2) * (second > 0.0) as u8 as f32));
+        circle(window, c, 8.0 + (w * 0.7) * second, 1.0, t.text.opacity(ALPHA_0_35 * (ALPHA_1_0 - second).powi(WAVE_FADE_EXPONENT) * (second > ALPHA_0_0) as u8 as f32));
     }
 
     // The three orbits. Before ignition each is a comet trail that sweeps in, tightens and dives
@@ -386,7 +366,7 @@ fn paint_on(window: &mut Window, bounds: Bounds<Pixels>, t: &Tokens, s: f32) {
                 segments.push((p(p0.0, p0.1), p(p1.0, p1.1), alpha, Ring::front(angle((a0 + a1) / 2.0))));
             }
             for &(a, b, alpha, _) in &segments {
-                line(window, &[a, b], false, 5.0, tone.opacity(alpha * 0.18));
+                line(window, &[a, b], false, 5.0, tone.opacity(alpha * ALPHA_0_18));
                 line(window, &[a, b], false, 1.7, tone.opacity(alpha));
             }
             fronts.push((tone, segments.into_iter().filter(|seg| seg.3).collect::<Vec<_>>()));
@@ -398,7 +378,7 @@ fn paint_on(window: &mut Window, bounds: Bounds<Pixels>, t: &Tokens, s: f32) {
             let all: Vec<_> = whole.iter().map(|q| p(q.0, q.1)).collect();
             // Bright as they ignite, then calm.
             let calm = lerp(1.0, 0.72, smooth(seg(s, 1.1, DURATION)));
-            line(window, &all, true, 4.0, tone.opacity(0.12 * calm));
+            line(window, &all, true, 4.0, tone.opacity(ALPHA_0_12 * calm));
             line(window, &all, true, 1.4, tone.opacity(calm));
             let front: Vec<_> = (0..=48).map(|k| ring.at(k as f32 / 48.0 * PI)).map(|q| p(q.0, q.1)).collect();
             fronts.push((tone, front.windows(2).map(|pair| (pair[0], pair[1], calm, true)).collect()));
@@ -440,13 +420,13 @@ fn paint_on(window: &mut Window, bounds: Bounds<Pixels>, t: &Tokens, s: f32) {
         if alpha <= 0.0 {
             continue;
         }
-        glow(window, at, r, 7.0, color.opacity(0.45 * alpha));
+        glow(window, at, r, 7.0, color.opacity(ALPHA_0_45 * alpha));
         disc(window, at, r, color.opacity(alpha));
     }
 
     // The white-gold core of the ignition.
     if flash > 0.0 {
-        glow(window, center, 4.0 + 6.0 * flash, 14.0, t.text.opacity(0.7 * flash));
+        glow(window, center, 4.0 + 6.0 * flash, 14.0, t.text.opacity(ALPHA_0_7 * flash));
         disc(window, center, 2.0 + 4.0 * flash, mix(t.gold, t.text, 0.6).opacity(flash));
     }
 
@@ -457,7 +437,7 @@ fn paint_on(window: &mut Window, bounds: Bounds<Pixels>, t: &Tokens, s: f32) {
         let alpha = (run * PI).sin();
         for (y, len) in [(top + 0.75, 70.0), (top + h - 0.75, 46.0)] {
             for (width, a) in [(3.0, 0.18), (1.2, 0.9)] {
-                line(window, &[p((x - len).max(left), y), p(x, y)], false, width, t.gold.opacity(a * alpha * 0.5));
+                line(window, &[p((x - len).max(left), y), p(x, y)], false, width, t.gold.opacity(a * alpha * ALPHA_0_5));
                 line(window, &[p((x - len * 0.35).max(left), y), p(x, y)], false, width, t.gold.opacity(a * alpha));
             }
         }
@@ -470,6 +450,44 @@ mod tests {
     // Named, because the glob above also brings in gpui's own `test` macro.
     use std::prelude::v1::test;
     use std::time::Duration;
+
+    #[test]
+    fn member_detection_distinguishes_valid_and_invalid_overrides() {
+        const PROBE: &str = "AXIOM_TEST_MINI_ACTIVE_MEMBER";
+        const COMPLETED: &str = "Mini council override probe passed";
+        if let Ok(member) = std::env::var(PROBE) {
+            let members = Members::detect();
+            assert_eq!(
+                (members.fable, members.argon),
+                (member == "fable", member == "argon"),
+                "member detection must honor each valid override and reject the malformed one"
+            );
+            println!("{COMPLETED}");
+            return;
+        }
+
+        let module = module_path!().split_once("::").unwrap().1;
+        let test = format!("{module}::member_detection_distinguishes_valid_and_invalid_overrides");
+        let executable = std::env::current_exe().expect("current test executable");
+        for (member, claude, agy) in [
+            ("fable", r#"["fake-claude"]"#, "invalid-json"),
+            ("argon", "invalid-json", r#"["fake-agy"]"#),
+        ] {
+            let output = crate::base::proc::cmd(&executable)
+                .args(["--exact", &test, "--nocapture"])
+                .env(PROBE, member)
+                .env("AXIOM_CLAUDE_CMD", claude)
+                .env("AXIOM_AGY_CMD", agy)
+                .output()
+                .expect("run isolated member detection");
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains(COMPLETED),
+                "{member} override probe failed\n{stdout}\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+    }
 
     #[test]
     fn a_new_switch_is_off_and_draws_nothing_lit() {

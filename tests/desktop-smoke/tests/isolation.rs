@@ -1,10 +1,39 @@
 #[cfg(windows)]
 mod isolation_support;
 #[cfg(not(windows))]
-#[path = "isolation_support/geometry.rs"]
+#[path = "isolation_support/portable.rs"]
 mod isolation_support;
 #[cfg(windows)]
 mod release_support;
+
+#[test]
+fn mini_journey_selects_its_window_with_main_still_visible() {
+    use axiom::desktop::targets::place::WindowRole::{Main, Mini};
+    use isolation_support::{select_window, WinInfo};
+
+    let pid = 101;
+    let main = WinInfo { hwnd: 1, pid, rect: (-3000, -3000, -1720, -2200), visible: true };
+    let mini = WinInfo { hwnd: 2, pid, rect: (-3000, -3000, -2620, -2480), visible: true };
+    let role = |hwnd| match hwnd {
+        1 => Some(Main),
+        2 | 3 => Some(Mini),
+        _ => None,
+    };
+    let windows = [main.clone(), mini.clone()];
+    assert_eq!(select_window(&windows, pid, Mini, role), Ok(mini.hwnd),
+        "a Mini journey must select Mini with the larger main window still visible");
+    assert_eq!(select_window(&windows, pid, Main, role), Ok(main.hwnd),
+        "a main journey must select the main window when Mini is also visible");
+    let hidden_mini = WinInfo { visible: false, ..mini.clone() };
+    let foreign_mini = WinInfo { pid: 202, ..mini.clone() };
+    for ineligible in [hidden_mini, foreign_mini] {
+        assert!(select_window(&[main.clone(), ineligible], pid, Mini, role).is_err(),
+            "a missing visible Mini owned by the session must fail without falling back to main");
+    }
+    let second_mini = WinInfo { hwnd: 3, ..mini.clone() };
+    assert!(select_window(&[main, mini, second_mini], pid, Mini, role).is_err(),
+        "two visible windows marked Mini must fail as ambiguous");
+}
 
 #[test]
 fn late_window_on_primary_fails() {
@@ -85,6 +114,95 @@ fn late_window_on_primary_fails() {
     assert!(errors.is_empty(), "{}", errors.join("\n"));
 }
 
+#[test]
+fn harness_without_display_fails_fast_with_named_cause() {
+    let result = isolation_support::launch_place(&[]);
+    assert!(
+        matches!(result, Err(ref cause) if cause.starts_with("no_display")),
+        "an empty display inventory must refuse launch with no_display: {result:?}"
+    );
+    let displays = placement::layout();
+    assert_eq!(isolation_support::launch_place(&displays), Ok(isolation_support::Place::Secondary));
+    assert_eq!(isolation_support::launch_place(&displays[..1]), Ok(isolation_support::Place::Offscreen));
+    assert!(isolation_support::launch_place(&displays[1..]).is_err());
+}
+
+#[test]
+fn windows_only_tests_match_registry() {
+    use std::collections::BTreeSet;
+    let mut expected: BTreeSet<_> = [
+        ("isolation.rs", "sweep::own_creation_time_is_available"),
+        ("isolation.rs", "cleanup::normal_drop"),
+        ("isolation.rs", "cleanup::unwind_drop"),
+        ("isolation.rs", "live::demo_is_isolated_and_interactive"),
+        ("isolation.rs", "live::real_seams_and_service_are_isolated"),
+        ("isolation_support/mod.rs", "watch_tests::window_watch_native_wiring_and_poll_interval"),
+        ("png_capture.rs", "capture_before"),
+        ("png_capture.rs", "capture_after"),
+    ].into_iter().collect();
+    expected.extend(desk_drive_windows_test_declarations().map(|test| ("desk_drive.rs", test)));
+    let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../engine/registry/gates.json");
+    let registry: serde_json::Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+    assert_eq!(
+        windows_only_roster(&registry),
+        Ok(expected),
+        "the shipped registry must cover each native capture-harness test exactly once"
+    );
+}
+
+fn desk_drive_windows_test_declarations() -> impl Iterator<Item = &'static str> {
+    let mut windows = false;
+    let mut test = false;
+    include_str!("desk_drive.rs").lines().filter_map(move |line| match line {
+        "#[cfg(windows)]" => {
+            windows = true;
+            None
+        }
+        "#[test]" => {
+            test = true;
+            None
+        }
+        attribute if attribute.starts_with("#[") => None,
+        item => {
+            let native_test = windows && test;
+            windows = false;
+            test = false;
+            if native_test {
+                item.strip_prefix("fn ").and_then(|decl| decl.split_once('(')).map(|(name, _)| name)
+            } else {
+                None
+            }
+        }
+    })
+}
+
+fn windows_only_roster(
+    registry: &serde_json::Value,
+) -> Result<std::collections::BTreeSet<(&str, &str)>, String> {
+    let mut roster = std::collections::BTreeSet::new();
+    let rows = registry["windows_only"].as_array().ok_or("missing windows_only roster")?;
+    for row in rows {
+        let Some(path) = row["path"].as_str().and_then(|path| path.strip_prefix("tests/desktop-smoke/tests/")) else {
+            continue;
+        };
+        if !matches!(path, "isolation.rs" | "isolation_support/mod.rs" | "png_capture.rs" | "desk_drive.rs") {
+            continue;
+        }
+        let test = row["test"].as_str().filter(|test| !test.is_empty()).ok_or("missing Windows-only test name")?;
+        if !row["why"].as_str().is_some_and(|why| !why.trim().is_empty())
+            || !row["win32_api"].as_array().is_some_and(|apis| {
+                !apis.is_empty() && apis.iter().all(|api| api.as_str().is_some_and(|api| !api.is_empty()))
+            })
+        {
+            return Err(format!("{path}::{test} must name its Win32 API and reason"));
+        }
+        if !roster.insert((path, test)) {
+            return Err(format!("duplicate Windows-only test {path}::{test}"));
+        }
+    }
+    Ok(roster)
+}
+
 #[cfg(test)]
 mod placement {
     use super::isolation_support::*;
@@ -124,7 +242,7 @@ mod placement {
         assert_eq!(monitor_of(&m, (-2000, 180, -1920, 300)), None);
     }
 }
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod sweep {
     use super::isolation_support::*;
     use std::cell::RefCell;
@@ -151,6 +269,7 @@ mod sweep {
         assert_eq!(*stopped.borrow(), vec![101]);
         assert!(std::fs::read_to_string(&file).unwrap().is_empty());
     }
+    #[cfg(windows)]
     #[test]
     fn own_creation_time_is_available() {
         assert!(creation_time(std::process::id()).is_some());

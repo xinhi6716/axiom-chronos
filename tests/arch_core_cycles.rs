@@ -368,6 +368,11 @@ fn doctor_delegates_checks_to_service() {
         cli.contains("service::diagnostics"),
         "CLI doctor must use service::diagnostics"
     );
+    let desktop = source("src/desktop/ux/real/wiring/live.rs");
+    assert!(
+        desktop.contains("service::diagnostics"),
+        "desktop doctor must use service::diagnostics directly"
+    );
     let service = source("src/service/diagnostics.rs");
     assert!(
         service.contains("graph::code"),

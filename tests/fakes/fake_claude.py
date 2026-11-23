@@ -200,6 +200,14 @@ if scenario == 'tick':
         text = message.get('message', {}).get('content', [{}])[0].get('text', '')
         emit_text(f'heard: {text}')
 if scenario == 'alive':
+    gate = os.environ.get('FAKE_CLAUDE_ALIVE_GATE')
+    if gate:
+        gate = Path(gate)
+        deadline = time.monotonic() + 30
+        while not gate.exists():
+            if time.monotonic() >= deadline:
+                sys.exit('liveness fixture did not observe init')
+            time.sleep(.01)
     time.sleep(int(os.environ.get('FAKE_CLAUDE_ALIVE_MS', '800')) / 1000)
     path = data_home() / 'goals' / (session + '.json')
     goal = json.loads(path.read_text(encoding='utf-8'))

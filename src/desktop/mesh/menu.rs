@@ -1,4 +1,6 @@
-use super::*;
+use super::{layout::Node, menu_target};
+use crate::desktop::model::{MenuTarget, Run, Selection};
+use gpui_kit::{Pixels, Point};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum FocusOwner { Graph, Menu }
@@ -48,6 +50,7 @@ pub(super) fn resolve_menu_target(run: &Run, target: &MenuTarget) -> Option<(Nod
 mod tests {
     use super::*;
     use crate::desktop::demo::sample_run;
+    use gpui_kit::{point, px};
     use std::prelude::v1::test;
 
     #[test]

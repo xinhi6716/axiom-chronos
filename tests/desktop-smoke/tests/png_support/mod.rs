@@ -15,8 +15,12 @@ mod native;
 pub use native::{capture, capture_pid, dpi, launch};
 
 mod ready;
+pub mod prototype;
 #[allow(unused_imports)]
 pub use ready::{wait_ready, wait_ready_checked};
+#[cfg(test)]
+#[allow(unused_imports)]
+pub use ready::wait_ready_with_clock;
 pub use ready::capture_when_ready;
 
 pub struct Png {

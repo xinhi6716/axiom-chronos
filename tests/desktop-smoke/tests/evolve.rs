@@ -80,6 +80,27 @@ fn finish_check(cx: &mut TestAppContext, window: AnyWindowHandle, state: &Entity
     frame(cx, window);
 }
 
+fn open_live_fixture(cx: &mut TestAppContext, window: AnyWindowHandle, state: &Entity<AppState>) {
+    state.update(cx, |state, cx| {
+        state.scene = Some("evolve".into());
+        cx.notify();
+    });
+    frame(cx, window);
+}
+
+#[gpui_kit::test]
+fn usage_evolve_opens_the_planned_notice(cx: &mut TestAppContext) {
+    let recording = Rc::new(Recording::default());
+    let mut initial = demo::state();
+    initial.backend = Some(Box::new(Fake(recording.clone())));
+    let (window, state) = open(cx, initial);
+    view(cx, window, &state, Screen::Usage);
+    click(cx, window, "evolve-open");
+    assert!(shown(cx, window, "evolve-planned-notice"), "the Usage Auto-evolve action must open the registered 3.1 notice");
+    assert_eq!(recording.checks.get(), 0, "the planned notice must not check a live loop");
+    assert!(recording.starts.borrow().is_empty(), "the planned notice must not start a live loop");
+}
+
 #[gpui_kit::test]
 fn navigation_refresh_open_and_cancel_never_start(cx: &mut TestAppContext) {
     let recording = Rc::new(Recording::default());
@@ -96,7 +117,7 @@ fn navigation_refresh_open_and_cancel_never_start(cx: &mut TestAppContext) {
     frame(cx, window);
     assert_eq!(recording.refreshes.get(), 1);
     assert!(shown(cx, window, "evolve-open"));
-    click(cx, window, "evolve-open");
+    open_live_fixture(cx, window, &state);
     assert_eq!(recording.checks.get(), 1);
     assert!(shown(cx, window, "evolve-cancel"));
     assert!(!shown(cx, window, "evolve-pick"));
@@ -121,7 +142,7 @@ fn confirm_starts_once_with_the_preview_repo_even_on_double_click(cx: &mut TestA
     initial.backend = Some(Box::new(Fake(recording.clone())));
     let (window, state) = open(cx, initial);
     view(cx, window, &state, Screen::Usage);
-    click(cx, window, "evolve-open");
+    open_live_fixture(cx, window, &state);
     let repo = demo::evolve_preview().repo.unwrap();
     finish_check(cx, window, &state, Some(repo.clone()));
     assert!(shown(cx, window, "evolve-pick"));
@@ -138,7 +159,7 @@ fn dialog_displays_the_preview_repo(cx: &mut TestAppContext) {
     initial.backend = Some(Box::new(Fake(recording)));
     let (window, state) = open(cx, initial);
     view(cx, window, &state, Screen::Usage);
-    click(cx, window, "evolve-open");
+    open_live_fixture(cx, window, &state);
     let repo = demo::evolve_preview().repo.unwrap();
     finish_check(cx, window, &state, Some(repo.clone()));
     cx.update_window(window, |_, window, _| {
@@ -153,7 +174,7 @@ fn picked_folder_is_displayed_and_passed_to_start(cx: &mut TestAppContext) {
     initial.backend = Some(Box::new(Fake(recording.clone())));
     let (window, state) = open(cx, initial);
     view(cx, window, &state, Screen::Usage);
-    click(cx, window, "evolve-open");
+    open_live_fixture(cx, window, &state);
     let repo = demo::evolve_preview().repo.unwrap();
     finish_check(cx, window, &state, Some(repo.clone()));
     let picked = repo.with_file_name("picked-repository");
@@ -178,7 +199,7 @@ fn bad_repository_error_keeps_folder_picker_available(cx: &mut TestAppContext) {
     initial.backend = Some(Box::new(Fake(recording.clone())));
     let (window, state) = open(cx, initial);
     view(cx, window, &state, Screen::Usage);
-    click(cx, window, "evolve-open");
+    open_live_fixture(cx, window, &state);
     let repo = demo::evolve_preview().repo.unwrap();
     finish_check(cx, window, &state, Some(repo.clone()));
     click(cx, window, "evolve-confirm");
@@ -200,7 +221,7 @@ fn outcome_disables_confirmation_until_dialog_is_reopened(cx: &mut TestAppContex
     initial.backend = Some(Box::new(Fake(recording.clone())));
     let (window, state) = open(cx, initial);
     view(cx, window, &state, Screen::Usage);
-    click(cx, window, "evolve-open");
+    open_live_fixture(cx, window, &state);
     let repo = demo::evolve_preview().repo.unwrap();
     finish_check(cx, window, &state, Some(repo.clone()));
     click(cx, window, "evolve-confirm");
@@ -214,7 +235,7 @@ fn outcome_disables_confirmation_until_dialog_is_reopened(cx: &mut TestAppContex
     click(cx, window, "evolve-confirm");
     assert_eq!(&*recording.starts.borrow(), &[repo.clone()]);
     click(cx, window, "evolve-cancel");
-    click(cx, window, "evolve-open");
+    open_live_fixture(cx, window, &state);
     finish_check(cx, window, &state, Some(repo.clone()));
     click(cx, window, "evolve-confirm");
     assert_eq!(&*recording.starts.borrow(), &[repo.clone(), repo]);
@@ -226,7 +247,7 @@ fn dialog_paints_preview_and_verdict_text(cx: &mut TestAppContext) {
     initial.backend = Some(Box::new(Fake(Rc::new(Recording::default()))));
     let (window, state) = open(cx, initial);
     view(cx, window, &state, Screen::Usage);
-    click(cx, window, "evolve-open");
+    open_live_fixture(cx, window, &state);
     state.update(cx, |state, cx| {
         let mut preview = demo::evolve_preview();
         preview.more_issues = 2;
@@ -254,7 +275,7 @@ fn errors_copy_raw_details_and_outcomes_are_painted(cx: &mut TestAppContext) {
     initial.backend = Some(Box::new(Fake(Rc::new(Recording::default()))));
     let (window, state) = open(cx, initial);
     view(cx, window, &state, Screen::Usage);
-    click(cx, window, "evolve-open");
+    open_live_fixture(cx, window, &state);
     finish_check(cx, window, &state, demo::evolve_preview().repo);
     let raw = "raw details\nwith a second line";
     for (kind, wording) in [
@@ -287,7 +308,7 @@ fn confirmation_does_not_start_while_starting(cx: &mut TestAppContext) {
     initial.backend = Some(Box::new(Fake(recording.clone())));
     let (window, state) = open(cx, initial);
     view(cx, window, &state, Screen::Usage);
-    click(cx, window, "evolve-open");
+    open_live_fixture(cx, window, &state);
     finish_check(cx, window, &state, demo::evolve_preview().repo);
     state.update(cx, |state, cx| { state.evolve.starting = true; cx.notify(); });
     frame(cx, window);
@@ -300,8 +321,15 @@ fn dialog_paints_traditional_chinese_confirmation(cx: &mut TestAppContext) {
     let (window, state) = open(cx, demo::state());
     cx.update(|cx| i18n::set(i18n::Lang::ZhTw, cx));
     view(cx, window, &state, Screen::Usage);
-    click(cx, window, "evolve-open");
+    open_live_fixture(cx, window, &state);
     painted(cx, window, "evolve-confirm", "開始自動演進");
+    cx.update_window(window, |_, window, _| {
+        let frame = gpui_kit::ElementId::from("evolve-dialog-frame");
+        for id in ["action:dialog.evolve.confirm", "action:dialog.evolve.cancel"] {
+            assert!(window.find(id).path().contains(&frame),
+                "the rendered dialog actions must be inside the shared DialogFrame: {id}");
+        }
+    }).unwrap();
 }
 
 #[gpui_kit::test]
@@ -311,7 +339,7 @@ fn missing_repo_requires_a_pick_and_disables_confirmation(cx: &mut TestAppContex
     initial.backend = Some(Box::new(Fake(recording.clone())));
     let (window, state) = open(cx, initial);
     view(cx, window, &state, Screen::Usage);
-    click(cx, window, "evolve-open");
+    open_live_fixture(cx, window, &state);
     finish_check(cx, window, &state, None);
     cx.update_window(window, |_, window, _| {
         assert!(window.try_find("evolve-pick").is_some());
@@ -332,7 +360,7 @@ fn entry_is_present_on_empty_and_populated_usage(cx: &mut TestAppContext) {
     state.update(cx, |state, cx| { state.replace_runs(runs, &[], None); cx.notify(); });
     frame(cx, window);
     assert!(shown(cx, window, "evolve-open"));
-    click(cx, window, "evolve-open");
+    open_live_fixture(cx, window, &state);
     assert!(shown(cx, window, "evolve-confirm"));
 }
 

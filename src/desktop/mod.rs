@@ -47,6 +47,8 @@ use gpui_kit::*;
 use model::Screen;
 /// Exported so a headless test can install the same global `run` does, with `Store::open(true)`.
 pub use settings::Store;
+#[doc(hidden)]
+pub use mini::{observe_next_placement_for_test as observe_next_mini_placement_for_test, PlacementCompletion as MiniPlacementCompletion};
 pub use shell::Shell;
 pub use live::connect_service;
 use std::time::Duration;
@@ -316,19 +318,23 @@ pub fn run(options: Options) -> i32 {
             launch::Launch::none()
         };
         if shell::start_mini_only(ephemeral, prefs.mode, options.confirm_quit) {
-                #[cfg(windows)]
-                if options.place.is_some() {
-                    eprintln!("placement {placement_name} failed: mini startup cannot create a hidden window for monitor verification");
-                    run_failed.store(true, std::sync::atomic::Ordering::Relaxed);
+                let placement_failed = run_failed.clone();
+                let on_failure = move |_, error, cx: &mut gpui_kit::App| {
+                    eprintln!("{error}");
+                    placement_failed.store(true, std::sync::atomic::Ordering::Relaxed);
                     cx.quit();
-                    return;
-                }
-                match mini::open_mini_at(state.clone(), prefs.mini_on_top, options.offscreen, cx) {
+                };
+                match mini::open_mini_at(state.clone(), prefs.mini_on_top, options.offscreen, on_failure, cx) {
                     Ok(handle) => if let Err(error) = instrument_mini(handle, cx) {
                         eprintln!("{error}");
+                        run_failed.store(true, std::sync::atomic::Ordering::Relaxed);
                         cx.quit();
                     },
-                    Err(error) => { eprintln!("{error}"); cx.quit(); }
+                    Err(error) => {
+                        eprintln!("{error}");
+                        run_failed.store(true, std::sync::atomic::Ordering::Relaxed);
+                        cx.quit();
+                    }
                 }
         } else {
                 #[cfg(windows)]
@@ -361,7 +367,10 @@ pub fn run(options: Options) -> i32 {
                     cx.spawn(async move |cx| {
                         // SetWindowPos can synchronously invoke gpui callbacks, so
                         // do not hold an App borrow while using the native HWND.
-                        let result = targets::place::verify_and_show(&chosen, selected_display_id, default_size, &displays, scale, &previous_windows);
+                        let result = targets::place::verify_and_show(
+                            &chosen, selected_display_id, default_size, &displays, scale, &previous_windows,
+                            targets::place::WindowRole::Main,
+                        );
                         let _ = cx.update(|cx| {
                             if let Err(error) = result {
                                 eprintln!("placement {placement_name} failed: {error}");

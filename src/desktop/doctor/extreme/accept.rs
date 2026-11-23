@@ -2,6 +2,7 @@ use super::{install_policy, TurnPolicy};
 use crate::{
     codex::extreme,
     desktop::{
+        components::controls::headless::with_headless_app,
         demo,
         i18n::{self, Lang},
         settings::Store,
@@ -9,40 +10,20 @@ use crate::{
     },
 };
 use gpui_kit::{App, AppContext};
-use std::{
-    panic::{catch_unwind, AssertUnwindSafe},
-    sync::{Arc, Mutex},
-    time::Instant,
-};
+use std::{sync::{Arc, Mutex}, time::Instant};
 
 // Windows' message loop belongs to the thread that creates the platform. Always quit it,
 // including on an assertion failure, and propagate that failure after the thread joins.
 fn with_app(test: impl FnOnce(&mut App) + Send + 'static) {
     static APP_LOCK: Mutex<()> = Mutex::new(());
     let _lock = APP_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    std::thread::spawn(move || {
-        let result = Arc::new(Mutex::new(None));
-        let outcome = result.clone();
-        gpui_kit::platform::headless().run(move |cx| {
-            let result = catch_unwind(AssertUnwindSafe(|| {
-                cx.set_global(Store::open(true).unwrap());
-                i18n::set(Lang::En, cx);
-                test(cx);
-            }));
-            *outcome.lock().unwrap() = Some(result);
-            cx.quit();
-        });
-        if let Err(panic) = result
-            .lock()
-            .unwrap()
-            .take()
-            .expect("app callback did not run")
-        {
-            std::panic::resume_unwind(panic);
-        };
-    })
-    .join()
-    .unwrap();
+    if let Err(panic) = with_headless_app(move |cx| {
+        cx.set_global(Store::open(true).unwrap());
+        i18n::set(Lang::En, cx);
+        test(cx);
+    }) {
+        std::panic::resume_unwind(panic);
+    }
 }
 
 #[test]

@@ -65,6 +65,9 @@ impl MapPanel {
             .w_full()
             .gap(theme::space(Density::default(), Step::Xs));
         let load = &self.wb.read(cx).load;
+        if matches!(load, super::LoadState::NoResearch) {
+            return panel.child(super::empty_state(lang));
+        }
         if matches!(load, super::LoadState::Indexing { .. }) {
             return panel.child(super::marked(
                 "research-map-indexing",
@@ -199,13 +202,7 @@ impl MapPanel {
                     let left = (widths[0] + delta.as_f32()).clamp(0., available);
                     let next = vec![left, (available - left).max(0.)];
                     this.sizes = Some(next.clone());
-                    if cx.try_global::<persist::LayoutState>().is_some()
-                        && this.wb.read(cx).layout_persistence_safe()
-                    {
-                        if let Err(error) = persist::remember("research.map", next, cx) {
-                            eprintln!("axiom: {error}");
-                        }
-                    }
+                    this.wb.update(cx, |wb, cx| wb.remember_layout("research.map", next, cx));
                     cx.notify();
                 });
             });

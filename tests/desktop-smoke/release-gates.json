@@ -217,7 +217,9 @@
         "action:dialog.control.send",
         "action:dialog.control.stop"
       ],
-      "states": [],
+      "states": [
+        "live"
+      ],
       "animated": false,
       "live": false,
       "gates": [
@@ -239,7 +241,9 @@
       "actions": [
         "action:dialog.interjection.send"
       ],
-      "states": [],
+      "states": [
+        "live"
+      ],
       "animated": false,
       "live": false,
       "gates": [
@@ -287,7 +291,9 @@
         "action:dialog.evolve.confirm",
         "action:dialog.evolve.cancel"
       ],
-      "states": [],
+      "states": [
+        "live"
+      ],
       "animated": false,
       "live": false,
       "gates": [

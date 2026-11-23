@@ -112,6 +112,21 @@ fn scroll_to_a_small_positive_last_row() {
     );
 }
 
+#[test]
+fn scroll_to_keeps_a_fitting_row_visible_after_in_row_rounding() {
+    let case = Case {
+        heights: vec![22_694_334., 570.5, 325.75, 1.3194242e-18],
+        offset: 0.,
+        viewport: 548.5,
+        overscan: 0,
+        index: 3,
+    };
+    assert!(
+        case.check(Property::Scroll, End::Actual),
+        "rounding within the preceding row must not put the target below the viewport"
+    );
+}
+
 fn check_small_domain(property: Property, end: End) -> Result<(), String> {
     const HEIGHTS: [f32; 6] = [0., 1., 2., 7.5, f32::NAN, f32::INFINITY];
     const GRID: [f32; 5] = [0., 0.5, 1., 2., 7.5];
