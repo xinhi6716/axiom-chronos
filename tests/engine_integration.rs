@@ -2938,7 +2938,9 @@ if 'Candidate tree: ' in prompt:
     }).unwrap();
     let verify = || f.orch().args(["verify", "one", "--repo"]).arg(&writer.path).output().unwrap();
     f.git(&["-C", writer_path, "switch", "-qc", "fixture-foreign"]);
-    refusal(&verify(), "ownership_conflict");
+    let wrong_branch = orch::record_verify(&f.store, "one", &writer.path).err();
+    assert!(matches!(&wrong_branch, Some(error) if error.kind == "ownership_conflict"),
+        "VERIFY must report the registered ownership failure: {wrong_branch:?}");
     assert!(orch::evidence(&f.store, "one").unwrap().iter().all(|row| row.kind != "verify"),
         "VERIFY must publish no evidence from a checkout on the wrong branch");
     f.git(&["-C", writer_path, "switch", "-q", &writer.branch]);
