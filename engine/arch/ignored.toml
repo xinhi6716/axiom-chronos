@@ -1,0 +1,9 @@
+version = 1
+
+[[ignore]]
+file = "tests/desktop-smoke/tests/ui_fuzz.rs"
+test = "seeded_storm_keeps_app_alive"
+reason = "launches isolated real Chronos instances and posts a seeded input storm to every view"
+owner = "desk-gates"
+resolution = "manual_runner"
+runner = "captures-final, Windows, quiet machine, fake member CLIs (cargo test --locked --offline --manifest-path tests/desktop-smoke/Cargo.toml --test ui_fuzz -- --ignored --exact seeded_storm_keeps_app_alive; replay a failure with AXIOM_UI_FUZZ_SEED=<printed seed>); evidence: the printed seed and each view's stderr.log"
