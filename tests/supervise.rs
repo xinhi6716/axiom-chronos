@@ -2504,3 +2504,93 @@ print(json.dumps({'type': 'result', 'is_error': False}), flush=True)
         owned.stop();
     }
 }
+
+#[test]
+fn verified_branch_lands_only_via_queue_and_stalled_candidate_alerts() {
+    use axiom::{base, orch};
+    use std::process::Stdio;
+
+    let temp = common::temp();
+    let repo = temp.path().join("repo");
+    let home = temp.path().join("home");
+    let store = home.join("orchestrate/demo/landing");
+    fs::create_dir_all(repo.join("src")).unwrap();
+    fs::create_dir_all(&store).unwrap();
+    let git = |args: &[&str]| {
+        let out = base::proc::cmd("git").current_dir(&repo).args(args).output().unwrap();
+        assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    };
+    git(&["init", "-qb", "main"]);
+    git(&["config", "user.name", "Fixture"]);
+    git(&["config", "user.email", "fixture@example.invalid"]);
+    git(&["config", "commit.gpgsign", "false"]);
+    fs::write(repo.join("Cargo.toml"), "[package]\nname='fixture'\nversion='0.1.0'\nedition='2021'\n").unwrap();
+    fs::write(repo.join("Cargo.lock"), "version = 4\n[[package]]\nname = 'fixture'\nversion = '0.1.0'\n").unwrap();
+    fs::write(repo.join("src/lib.rs"), "pub fn fixture() {}\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-qm", "base"]);
+    let base_commit = git(&["rev-parse", "HEAD"]);
+    let integration = "refs/heads/integration/landing";
+    git(&["update-ref", integration, &base_commit]);
+    git(&["switch", "-qc", "w/landing/u"]);
+    let permit = temp.path().join("continue");
+    fs::write(repo.join("build.rs"), format!(
+        "fn main() {{ let start = std::time::Instant::now(); while !std::path::Path::new({permit:?}).exists() && start.elapsed().as_secs() < 45 {{ std::thread::sleep(std::time::Duration::from_millis(25)); }} panic!(\"fixture build rejected\"); }}"
+    )).unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-qm", "candidate"]);
+    let tip = git(&["rev-parse", "HEAD"]);
+    git(&["switch", "-q", "main"]);
+
+    fs::write(store.join("modules.md"), "## m\nPURPOSE fixture\nPATHS build.rs\nDEPENDS none\nCONTRACT fixture\nACCEPT check `echo ok`\n").unwrap();
+    let brief = store.join("u.brief");
+    fs::write(&brief, "GOAL check candidate\nSCOPE build.rs\nVERIFY echo ok\n").unwrap();
+    fs::write(store.join("units.tsv"), format!("id\ttrack\tstate\tbranch\tpr\tsha\tbrief\nu\tm\tverified\tw/landing/u\t\t{tip}\t{}\n", brief.display())).unwrap();
+    let mut child = base::proc::cmd(env!("CARGO_BIN_EXE_axiom"))
+        .args(["orch", "--store"]).arg(&store)
+        .args(["supervise", "run", "--repo"]).arg(&repo)
+        .env("AXIOM_HOME", &home).env_remove("AXIOM_DATA_HOME")
+        .env("CLAUDE_PLUGIN_DATA", home.join("data"))
+        .env("AXIOM_TEST_FORBID_DEFAULT_HOME", "1")
+        .stdin(Stdio::null()).spawn().unwrap();
+    let result = std::panic::catch_unwind(|| {
+        let poll = |predicate: &dyn Fn() -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while !predicate() {
+                if Instant::now() >= deadline { return false; }
+                thread::sleep(Duration::from_millis(25));
+            }
+            true
+        };
+        let started = || orch::events::read_events(&store, 0).unwrap().into_iter().find(|e| {
+            e.kind == "wait_started" && e.data["site"] == "merge_queue" && e.data["tip"] == tip
+        });
+        assert!(poll(&|| started().is_some()), "the supervisor must queue the verified branch and start its build");
+        assert_eq!(git(&["rev-parse", integration]), base_commit, "a building candidate must leave integration unchanged");
+        let at = u64::try_from(started().unwrap().ts_ms).unwrap() + 91_000;
+        assert!(poll(&|| orch::watch::tick_at(&store, at, |_| Some(true)).is_ok_and(|actions| {
+            actions.iter().any(|row| row["kind"] == "alert" && row["what"] == "merge_queue")
+        })), "the open merge_queue wait must alert while landing is stalled");
+        fs::write(&permit, "").unwrap();
+        let blocked = || orch::events::read_events(&store, 0).unwrap().into_iter()
+            .filter(|e| e.kind == "land_blocked" && e.data["tip"] == tip && e.data["kind"] == "build_red")
+            .count();
+        assert!(poll(&|| blocked() == 1), "the failed candidate must record its failure kind");
+        assert_eq!(git(&["rev-parse", integration]), base_commit, "a failed candidate must leave integration unchanged");
+        assert_eq!(supervise::status(&store).unwrap()["running"], true);
+        assert_eq!(blocked(), 1);
+    });
+    fs::write(&permit, "").unwrap();
+    let _ = supervise::stop(&store);
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while child.try_wait().unwrap().is_none() && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(25));
+    }
+    if child.try_wait().unwrap().is_none() {
+        child.kill().unwrap();
+        child.wait().unwrap();
+    }
+    if let Err(panic) = result { std::panic::resume_unwind(panic); }
+}
+

@@ -1,3 +1,6 @@
+#[allow(dead_code)]
+#[path = "../src/orch/lifecycle/core/completion_fixture.rs"]
+mod proof_fixture;
 mod common;
 
 use axiom::{
@@ -2653,6 +2656,10 @@ impl Drop for CliWish {
 }
 
 fn cli_wish(f: &mut Fixture, wish: &str) -> CliWish {
+    cli_wish_with(f, wish, PLANNING_DISPATCHER)
+}
+
+fn cli_wish_with(f: &mut Fixture, wish: &str, script: &str) -> CliWish {
     let dispatcher = f.home.join("dispatcher.py");
     fs::write(&dispatcher, PLANNING_DISPATCHER).unwrap();
     let flag = format!("--fake-log={}", f.home.join("dispatcher.jsonl").display());
@@ -2889,3 +2896,68 @@ fn an_architect_result_saved_before_registration_is_applied_once_after_restart()
     assert_eq!(calls, 0, "a saved architect result must be applied without calling the model again");
     assert_eq!(fs::read_to_string(f.store.join("inbox/fixture-single.brief")).unwrap(), SINGLE_BRIEF);
 }
+
+#[test]
+fn cli_wish_verified_writer_lands_without_unit_set() {
+    axiom::cli::compose::compose();
+    let mut f = Fixture::new();
+    let registry = f.repo.join(REGISTRY);
+    fs::create_dir_all(registry.parent().unwrap()).unwrap();
+    fs::write(registry, r#"{"version":1,"entries":[],"ci_suites":["git diff --check"]}"#).unwrap();
+    f.git(&["add", "."]);
+    f.git(&["commit", "-qm", "fixture gates"]);
+    let baseline = f.git(&["rev-parse", "HEAD"]);
+    let reviewer = r#"
+if 'Candidate tree: ' in prompt:
+    tree = re.search(r'^Candidate tree: ([a-f0-9]+)$', prompt, re.M)[1]
+    print(json.dumps({'type':'result','subtype':'success','is_error':False,
+        'structured_output':{'tree':tree,'verdict':'pass','findings':[]}}))
+    sys.exit()
+"#;
+    let dispatcher = PLANNING_DISPATCHER.replace("def reply(answer):", &format!("{reviewer}\ndef reply(answer):"));
+    let _wish = cli_wish_with(&mut f, "Use autopilot-stack to land this CLI fixture", &dispatcher);
+    orch::supervise::stop(&f.store).unwrap();
+    wait_until(hosted_deadline(), || {
+        (orch::supervise::status(&f.store).unwrap()["running"] == false).then_some(())
+    }).expect("initial supervisor must stop before the fixture registers its unit");
+
+    let module = "fixture-single";
+    f.map(&block(module, "src/lib.rs", "none", "echo accepted"));
+    f.unit("one", module, "pending", "GOAL change the fixture\nSCOPE src/lib.rs\nVERIFY echo verified\n");
+    let writer = orch::worktrees::writer_for_with(&f.store, &f.repo, "one", &|_, _| Ok(())).unwrap();
+    fs::write(writer.path.join("src/lib.rs"), "pub fn fixture() -> u32 { 42 }\n").unwrap();
+    let writer_path = writer.path.to_str().unwrap();
+    f.git(&["-C", writer_path, "add", "src/lib.rs"]);
+    f.git(&["-C", writer_path, "commit", "-qm", "writer candidate"]);
+    let tip = f.git(&["-C", writer_path, "rev-parse", "HEAD"]);
+    orch::append_evidence(&f.store, "one", &orch::Evidence {
+        kind: "run".into(), command: "gpt-6.2-sol".into(), exit_code: 0,
+        commit: String::new(), ts: base::now_iso(),
+    }).unwrap();
+    let verify = f.orch().args(["verify", "one", "--repo"]).arg(&writer.path).output().unwrap();
+    assert!(verify.status.success(), "the real CLI must verify the engine writer: {}", detail(&verify));
+    let unit = orch::read_units(&f.store).unwrap().into_iter().find(|u| u.id == "one").unwrap();
+    assert_eq!((unit.branch.as_str(), unit.sha.as_str()), (writer.branch.as_str(), tip.as_str()),
+        "the verification transaction must record the engine-owned branch and exact verified commit");
+    proof_fixture::proof_for_verify(&f.store, "one", &tip);
+    assert_eq!(orch::record_accept(&f.store, module, &writer.path).unwrap().exit_code, 0);
+    orch::record_review(&f.store, &["one".into()], "claude-review", true, &writer.path).unwrap();
+    proof_fixture::full_passes(&f.store, &writer.path, base::now_iso);
+    let log_flag = format!("--fake-log={}", f.home.join("dispatcher.jsonl").display());
+    let python = common::compact_python(&f.home.join("fixture-python"));
+    let mut cli = f.orch();
+    cli.env("AXIOM_CLAUDE_CMD", json!([python, "-I", f.home.join("dispatcher.py"), log_flag]).to_string());
+    let _supervisor = f.start_supervisor(1, cli);
+    let integration = format!("refs/heads/integration/{}", f.store.file_name().unwrap().to_string_lossy());
+    let merged = wait_until(hosted_deadline(), || {
+        rows(&f.store.join("merge-queue.jsonl")).into_iter()
+            .find(|row| row["state"] == "merged" && row["tip"] == tip)
+    });
+    assert!(merged.is_some(), "the production supervisor must land the verified CLI wish through its queue: {}; {:?}",
+        f.supervisor_diagnostics(), rows(&f.store.join("merge-queue.jsonl")));
+    let landed = f.git(&["rev-parse", &integration]);
+    assert_ne!(landed, baseline);
+    assert_eq!(f.git(&["merge-base", &landed, &tip]), tip);
+    assert_eq!(f.git(&["show", &format!("{landed}:src/lib.rs")]), "pub fn fixture() -> u32 { 42 }");
+}
+

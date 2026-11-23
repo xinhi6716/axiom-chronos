@@ -3719,6 +3719,8 @@ fn prototype_decision_reported_with_artifact_hash() {
     fs::write(store.path().join("units.tsv"), format!(
         "id\ttrack\tstate\tbranch\tpr\tsha\tbrief\ntrial\tm\tpending\t\t\t\t{}\n", brief.display()
     )).unwrap();
+    let parked = orch::digest(store.path(), repo.path(), Some("m")).unwrap();
+    assert!(parked.contains("parked: prototype trial has no closed current decision"), "{parked}");
     let captured = arena_fixture::closed_arena(store.path(), "trial", "trial", "prototype",
         &[("opus", "first"), ("claude-fable-5-2", "second")], &[]);
     assert!(captured.status.success(), "{}", String::from_utf8_lossy(&captured.stderr));
