@@ -71,7 +71,7 @@ Shape tokens in `motion/tokens.rs`: `KNOB_STRETCH` 0.45, `FLIGHT_RISE` 14 px, `F
 | Gooey Tab Bar               | every `Tabs` and `Segmented` (usage scope, unit tabs) | `Slide` indicator in `Tabs` |
 | Flow Progress, Download Ring | every `Progress` bar and ring (run summary)    | `Tween` on `Pace::Flow`      |
 | Odometer                    | usage and cost counters                         | `Count` + `wheels` in `Odometer` |
-| Checklist                   | checklist done marks                            | `Tick` in `CheckMark`        |
+| Checklist                   | checklist done marks (focus checklist, run list) | `Tick` + `wipe` in `CheckMark`: a ring whose check wipes in, then the done icon |
 | Paper Plane                 | send buttons (message to running work, Start)   | `Beat` + `FlightPose` in `Button::launches` |
 | Bell Toggle                 | every in-app notification                       | `Beat` + `swing` in `Notification` |
 | Depth Stack                 | rows arriving in lists                          | existing `Pace::Row` presence |
