@@ -1996,3 +1996,53 @@ fn surface_verify_writes_bound_harness_receipt() {
         fs::remove_dir_all(store.parent().unwrap()).unwrap();
     }
 }
+
+#[test]
+fn desktop_unit_journey_runs_the_shipped_verify_chronos_driver() {
+    let (store, repo) = setup();
+    let shipped = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/desktop-smoke/verify-chronos");
+    let target = repo.join("tests/desktop-smoke/verify-chronos");
+    fs::create_dir_all(target.join("features")).unwrap();
+    fs::copy(shipped.join("SKILL.md"), target.join("SKILL.md")).unwrap();
+    let absent = store.parent().unwrap().join("no-driver").join("desk-drive.exe");
+    let mut driver: serde_json::Value =
+        serde_json::from_slice(&fs::read(shipped.join("driver.json")).unwrap()).unwrap();
+    for group in ["commands", "adapter"] {
+        for argv in driver[group].as_object_mut().unwrap().values_mut() {
+            assert_eq!(argv[0], "desk-drive", "the shipped driver must call desk-drive: {argv}");
+            argv[0] = json!(absent.to_string_lossy());
+        }
+    }
+    fs::write(target.join("driver.json"), driver.to_string()).unwrap();
+    for entry in fs::read_dir(shipped.join("features")).unwrap() {
+        let entry = entry.unwrap();
+        fs::copy(entry.path(), target.join("features").join(entry.file_name())).unwrap();
+    }
+    fs::create_dir_all(repo.join("src/desktop")).unwrap();
+    fs::write(repo.join("src/desktop/a.txt"), "fixture").unwrap();
+    fs::write(store.join("a.brief"),
+        "GOAL test\nSCOPE src/desktop/a.txt\nVERIFY echo fallback\nSURFACE desktop\nVERIFY_FEATURE usage\n").unwrap();
+    for args in [&["add", "."][..], &["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+        "commit", "-qm", "fixture"]] {
+        let output = axiom::base::proc::cmd("git").current_dir(&repo).args(args).output().unwrap();
+        assert!(output.status.success(), "{args:?}: {}", String::from_utf8_lossy(&output.stderr));
+    }
+    assert!(matches!(begin(&store, &repo), Begin::Run { .. }));
+    let owned = attempt(&store, "a");
+    let finished = finish_unit(&store, "a", &owned, &repo, "worker", "gpt-6.2-sol",
+        &json!({"status":"completed","file_changes":[]})).unwrap();
+    let receipt: serde_json::Value = fs::read_to_string(store.join("evidence/proof.jsonl"))
+        .unwrap().lines().map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .find(|row| row["unit"] == "a" && row["attempt_id"] == owned)
+        .expect("retain the owned VERIFY receipt");
+    assert_eq!(receipt["e04_proof"]["kind"], "journey", "{receipt}");
+    assert_eq!(receipt["e04_proof"]["status"], "NOT_RUN", "{receipt}");
+    assert_eq!(receipt["e04_proof"]["feature"], "usage", "{receipt}");
+    assert!(receipt["e05_limits"]["not_run"].as_array().unwrap().iter().any(|row|
+        row["check"] == "journey" && row["missing_tool"] == absent.to_string_lossy().as_ref()),
+        "the shipped verify-chronos driver must be the harness a desktop unit runs: {receipt}");
+    assert_eq!(finished.state, "blocked_missing_check");
+    assert_ne!(finished.verify_exit, Some(0));
+    assert!(proof::gate(&store, "a").is_err(), "a journey that never ran cannot pass the UI gate");
+    fs::remove_dir_all(store.parent().unwrap()).unwrap();
+}
