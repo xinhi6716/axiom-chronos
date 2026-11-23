@@ -305,8 +305,10 @@ pub struct Models {
     pub dispatcher: RoleModel,
     pub engineer: RoleModel,
     pub docs_writer: RoleModel,
-    pub reflect_tooling: RoleModel,
-    pub reflect_judgment: RoleModel,
+    #[serde(skip_serializing)]
+    reflect_tooling: PlannedSetting,
+    #[serde(skip_serializing)]
+    reflect_judgment: PlannedSetting,
     pub judgment_and_prose: RoleModel,
     pub arena_runners: Vec<String>,
     pub architect_runners: Vec<String>,
@@ -314,6 +316,16 @@ pub struct Models {
     pub adversaries: Vec<String>,
 }
 fn legacy_defaults() -> u32 { 1 }
+
+/// A persisted key reserved for a planned (3.1) role: accepted on load, never shown or routed.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct PlannedSetting;
+
+impl<'de> Deserialize<'de> for PlannedSetting {
+    fn deserialize<D: serde::Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
+        serde::de::IgnoredAny::deserialize(input).map(|_| Self)
+    }
+}
 
 impl Default for Models {
     fn default() -> Self {
@@ -336,8 +348,8 @@ impl Default for Models {
             dispatcher: RoleModel::new("gpt-6.2-sol", "high"),
             engineer: RoleModel::new("auto", "high"),
             docs_writer: RoleModel::new("gemini-4-hydrogen", "high"),
-            reflect_tooling: RoleModel::new("gpt-6.2-sol", "high"),
-            reflect_judgment: RoleModel::new("opus", "high"),
+            reflect_tooling: PlannedSetting,
+            reflect_judgment: PlannedSetting,
             judgment_and_prose: RoleModel::new("opus", "high"),
             arena_runners: panel.clone(),
             architect_runners: panel.clone(),
@@ -407,7 +419,7 @@ fn validate_model(role: &str, model: &str, effort: Option<&str>, fast: bool) -> 
 }
 
 impl Models {
-    fn roles(&self) -> [(&str, &str, &str, bool); 12] {
+    fn roles(&self) -> [(&str, &str, &str, bool); 10] {
         fn entry<'a>(key: &'a str, role: &'a RoleModel) -> (&'a str, &'a str, &'a str, bool) {
             (key, &role.model, &role.effort, role.fast)
         }
@@ -421,8 +433,6 @@ impl Models {
             entry("dispatcher", &self.dispatcher),
             entry("engineer", &self.engineer),
             entry("docs_writer", &self.docs_writer),
-            entry("reflect_tooling", &self.reflect_tooling),
-            entry("reflect_judgment", &self.reflect_judgment),
             entry("judgment_and_prose", &self.judgment_and_prose),
         ]
     }
@@ -513,8 +523,6 @@ impl Models {
             (&mut self.dispatcher, baseline.dispatcher),
             (&mut self.engineer, baseline.engineer),
             (&mut self.docs_writer, baseline.docs_writer),
-            (&mut self.reflect_tooling, baseline.reflect_tooling),
-            (&mut self.reflect_judgment, baseline.reflect_judgment),
             (&mut self.judgment_and_prose, baseline.judgment_and_prose),
         ] {
             adjust(&mut role.effort, &default.effort, &role.model);
