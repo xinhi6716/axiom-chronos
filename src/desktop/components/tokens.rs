@@ -74,8 +74,8 @@ pub enum Radius {
 pub fn radius(value: Radius) -> Pixels {
     px(match value {
         Radius::Sm => 2.,
-        Radius::Md => 4.,
-        Radius::Lg => 8.,
+        Radius::Md => 6.,
+        Radius::Lg => 10.,
         Radius::Pill => 999.,
     })
 }
@@ -180,8 +180,10 @@ pub struct ButtonColors {
     pub hover: Hsla,
     pub pressed: Hsla,
 }
+/// A disabled button of any variant: no fill, a hairline border and muted text, so it reads as
+/// unavailable without the weight of a filled block.
 pub fn disabled_button_colors(t: &Tokens) -> (Hsla, Hsla, Hsla) {
-    (t.raised, t.text, t.raised)
+    (t.surface.opacity(0.), t.muted, t.border)
 }
 pub fn button_colors(variant: ButtonVariant, t: &Tokens) -> ButtonColors {
     use crate::desktop::motion::mix;

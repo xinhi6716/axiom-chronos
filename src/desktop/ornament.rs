@@ -2,7 +2,7 @@
 //! divider, the state glyphs, the fixed star field and the portrait itself.
 //! The geometry functions are pure, so the drawing can be tested without a window.
 use super::model::UnitState;
-use crate::desktop::theme::{font, lift_shadow, ornament_tokens as ot, selection_glow, space, Density, Step, Tokens, TypeSize, RADIUS};
+use crate::desktop::theme::{font, lift_shadow, ornament_tokens as ot, selection_glow, space, Density, Step, Tokens, TypeSize, RADIUS_CARD};
 use gpui_kit::base::TestTextExt as _;
 use gpui_kit::*;
 use std::borrow::Cow;
@@ -52,7 +52,7 @@ static ICON: &[u8] = include_bytes!("../../assets/chronos.ico");
 /// How far the frame's second hairline sits inside the first.
 pub const FRAME_INSET: f32 = 3.0;
 /// Half the diagonal of a corner stud.
-pub const STUD: f32 = 3.0;
+pub const STUD: f32 = 2.0;
 /// Half the diagonal of the divider's central diamond, and the gap the lines leave around it.
 const DIVIDER_DIAMOND: f32 = 4.5;
 const DIVIDER_GAP: f32 = 9.0;
@@ -172,7 +172,7 @@ pub struct FrameGeometry {
     pub outer: Box2,
     /// The second hairline, or `None` when the frame is too small to hold it.
     pub inner: Option<Box2>,
-    /// Centres of the corner studs, clockwise from the top left.
+    /// Centres of the corner studs on the rounded corners' midpoints, clockwise from the top left.
     pub studs: [(f32, f32); 4],
 }
 
@@ -186,7 +186,8 @@ pub fn frame_geometry(outer: Box2) -> FrameGeometry {
     });
     // On the outer hairline's centre line, half a pixel inside the box.
     let (l, t, r, b) = (outer.x + 0.5, outer.y + 0.5, outer.x + outer.w - 0.5, outer.y + outer.h - 0.5);
-    FrameGeometry { outer, inner, studs: [(l, t), (r, t), (r, b), (l, b)] }
+    let k = f32::from(RADIUS_CARD) * (1.0 - std::f32::consts::FRAC_1_SQRT_2);
+    FrameGeometry { outer, inner, studs: [(l + k, t + k), (r - k, t + k), (r - k, b - k), (l + k, b - k)] }
 }
 
 fn diamond(window: &mut Window, (x, y): (f32, f32), half: f32, color: Hsla) {
@@ -201,14 +202,13 @@ fn diamond(window: &mut Window, (x, y): (f32, f32), half: f32, color: Hsla) {
     }
 }
 
-fn paint_frame(window: &mut Window, bounds: Bounds<Pixels>, line: Hsla, inner: Hsla, stud: Hsla, fill: Hsla) {
+fn paint_frame(window: &mut Window, bounds: Bounds<Pixels>, line: Hsla, inner: Hsla, stud: Hsla) {
     let g = frame_geometry(Box2::of(bounds));
-    window.paint_quad(outline(g.outer.bounds(), line, BorderStyle::Solid));
+    window.paint_quad(outline(g.outer.bounds(), line, BorderStyle::Solid).corner_radii(RADIUS_CARD));
     if let Some(box2) = g.inner {
-        window.paint_quad(outline(box2.bounds(), inner, BorderStyle::Solid));
+        window.paint_quad(outline(box2.bounds(), inner, BorderStyle::Solid).corner_radii(RADIUS_CARD - px(FRAME_INSET)));
     }
     for center in g.studs {
-        diamond(window, center, STUD + 1.5, fill);
         diamond(window, center, STUD, stud);
     }
 }
@@ -218,8 +218,8 @@ fn paint_frame(window: &mut Window, bounds: Bounds<Pixels>, line: Hsla, inner: H
 /// Add padding and children to the returned element as to any `div`.
 pub fn frame(t: &Tokens, line: Hsla, fill: Hsla) -> Div {
     let (inner, stud) = (t.orbit, t.gold);
-    div().relative().bg(fill).child(
-        canvas(|_, _, _| (), move |bounds, _, window, _| paint_frame(window, bounds, line, inner, stud, fill))
+    div().relative().rounded(RADIUS_CARD).bg(fill).child(
+        canvas(|_, _, _| (), move |bounds, _, window, _| paint_frame(window, bounds, line, inner, stud))
             .absolute()
             .top_0()
             .left_0()
@@ -744,7 +744,7 @@ pub fn raised_card_shadows(t: &Tokens, lift: f32, selected: f32) -> Vec<BoxShado
 }
 
 pub fn raised_card(t: &Tokens, lift: f32, selected: f32) -> Div {
-    div().bg(t.raised).border_1().border_color(t.border).rounded(RADIUS).shadow(raised_card_shadows(t, lift, selected))
+    div().bg(t.raised).border_1().border_color(t.border).rounded(RADIUS_CARD).shadow(raised_card_shadows(t, lift, selected))
 }
 
 pub fn empty_state(t: &Tokens, title: SharedString, line: SharedString) -> Div {

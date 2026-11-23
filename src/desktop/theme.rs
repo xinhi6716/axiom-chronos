@@ -160,8 +160,8 @@ pub(crate) mod ornament_tokens {
     pub const HOURGLASS_BAR_RIGHT: f32 = 0.78;
 }
 
-pub const RADIUS: Pixels = px(4.);
-pub const RADIUS_CARD: Pixels = px(4.);
+pub const RADIUS: Pixels = px(6.);
+pub const RADIUS_CARD: Pixels = px(10.);
 pub const RADIUS_SMALL: Pixels = px(2.);
 pub const TARGET_MIN: Pixels = px(28.);
 pub const READ_WIDTH: Pixels = px(720.);

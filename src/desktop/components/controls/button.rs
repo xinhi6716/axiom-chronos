@@ -4,6 +4,7 @@ use crate::desktop::motion::{self, Beat, Driver, FlightPose, Pace, Settling, Spr
 use gpui_kit::base::TestTextExt as _;
 use gpui_kit::component::button::{Button as KitButton, ButtonCustomVariant, ButtonVariants as _};
 use gpui_kit::component::FocusableExt as _;
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::component::{Disableable as _, Selectable as _};
 use gpui_kit::{
     div, App, ClickEvent, ElementId, FocusHandle, InteractiveElement, IntoElement, MouseButton,
@@ -137,8 +138,18 @@ impl Button {
     pub(super) fn accepts_click(&self) -> bool {
         !self.disabled && !self.loading
     }
-    pub(super) fn fill(&self, _pressed: gpui_kit::Hsla, _background: gpui_kit::Hsla) -> Option<gpui_kit::Hsla> {
-        None
+    /// The background the button paints itself. The kit would draw a custom variant at a fifth of
+    /// its colour, which turns every token fill into a grey slab; gold leaf paints its own.
+    pub(super) fn fill(&self, pressed: gpui_kit::Hsla, background: gpui_kit::Hsla) -> Option<gpui_kit::Hsla> {
+        if self.disabled {
+            Some(crate::desktop::components::tokens::disabled_button_colors(&self.tokens).0)
+        } else if self.gold_leaf {
+            None
+        } else if self.selected {
+            Some(pressed)
+        } else {
+            Some(background)
+        }
     }
     pub(super) fn style(
         &self,
@@ -168,7 +179,7 @@ impl Button {
             loading: false,
             gold_leaf: false,
             min_size: None,
-            variant: ButtonVariant::Primary,
+            variant: ButtonVariant::Secondary,
             tokens: *tokens,
             focus: None,
             on_click: None,
@@ -277,6 +288,7 @@ impl RenderOnce for Button {
             colors.pressed,
             press,
         );
+        let fill = self.fill(colors.pressed, background);
         let variant = ButtonCustomVariant::new(cx)
             .color(background)
             .foreground(colors.foreground)
@@ -305,6 +317,7 @@ impl RenderOnce for Button {
             .focus_ring(false)
             .shadow(style.ring)
             .disabled(self.disabled)
+            .dropdown_caret(self.caret)
             .selected(self.selected)
             .loading(self.loading)
             .on_mouse_down(MouseButton::Left, move |_, _, cx| {
@@ -333,6 +346,13 @@ impl RenderOnce for Button {
             });
         if self.gold_leaf {
             button = crate::desktop::theme::gold_leaf(button, &self.tokens);
+        }
+        if let Some(fill) = fill {
+            button = button.bg(fill);
+        }
+        if self.disabled {
+            let (_, ink, edge) = crate::desktop::components::tokens::disabled_button_colors(&self.tokens);
+            button = button.text_color(ink).border_1().border_color(edge);
         }
         if let Some(size) = self.min_size {
             button = button.min_w(size).min_h(size);
@@ -365,6 +385,7 @@ impl RenderOnce for Button {
                     .min_w_0()
                     .whitespace_nowrap()
                     .text_ellipsis()
+                    .when_some(self.label_share, |label, share| label.flex_shrink_0().max_w(gpui_kit::relative(share)).overflow_hidden())
                     .child(self.label.clone().test_text(self.label)),
             );
         }
