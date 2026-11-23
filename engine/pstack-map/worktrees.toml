@@ -180,14 +180,6 @@ code = ["src/orch/worktrees/push_target.rs::check_git_write", "src/engine/approv
 tests = [{ fn = "tests/pstack_mechanisms.rs::agent_push_to_integration_ref_denied", first = "beta1-red" }, { fn = "tests/pstack_mechanisms.rs::dispatcher_force_push_denied_without_approval", first = "pre-existing" }]
 
 [[entry]]
-id = "PL-037"
-module = "worktrees"
-today = "partial"
-state = "planned"
-adds_change = true
-code = ["src/orch/worktrees/queue.rs::enqueue"]
-
-[[entry]]
 id = "PL-042"
 module = "worktrees"
 today = "partial"
