@@ -4,11 +4,18 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     fs::{self, File},
-    io::{BufReader, Read},
+    io::{BufReader, ErrorKind, Read},
     path::{Component, Path},
 };
 
 const NAME: &str = "axiom-laya.json";
+pub(in crate::laya) const MODEL: &str = "model.onnx";
+pub(in crate::laya) const ENCODER: &str = "encoder.onnx";
+pub(in crate::laya) const HEAD: &str = "head.onnx";
+pub(in crate::laya) const CONFIG: &str = "rl_agent_config.json";
+pub(in crate::laya) const TOKENIZER: &str = "tokenizer.json";
+pub(in crate::laya) const NESTED_TOKENIZER: &str = "tokenizer/tokenizer.json";
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Manifest {
     pub format: u32,
@@ -35,7 +42,7 @@ pub fn sha256_file(path: &Path) -> Res<String> {
     }
     Ok(format!("{:x}", hash.finalize()))
 }
-pub fn read_manifest(dir: &Path) -> Res<Manifest> {
+fn manifest_bytes(dir: &Path) -> Res<(Manifest, Vec<u8>)> {
     let path = dir.join(NAME);
     let bytes = fs::read(&path).map_err(|e| io_failure(&path, e))?;
     let manifest: Manifest = serde_json::from_slice(&bytes)
@@ -46,10 +53,38 @@ pub fn read_manifest(dir: &Path) -> Res<Manifest> {
             format!("unsupported manifest format {}", manifest.format),
         ));
     }
-    Ok(manifest)
+    Ok((manifest, bytes))
 }
+
+pub fn read_manifest(dir: &Path) -> Res<Manifest> {
+    manifest_bytes(dir).map(|(manifest, _)| manifest)
+}
+
+pub(in crate::laya) fn manifest_with_hash(dir: &Path) -> Res<(Manifest, String)> {
+    let (manifest, bytes) = manifest_bytes(dir)?;
+    Ok((manifest, super::super::digest(&bytes)))
+}
+
 pub fn verify_dir(dir: &Path) -> Res<Manifest> {
-    let manifest = read_manifest(dir)?;
+    verify_dir_with_hash(dir).map(|(manifest, _)| manifest)
+}
+
+pub(in crate::laya) fn verify_dir_with_hash(dir: &Path) -> Res<(Manifest, String)> {
+    let (manifest, hash) = manifest_with_hash(dir)?;
+    for name in [MODEL, ENCODER, HEAD, CONFIG, TOKENIZER, NESTED_TOKENIZER] {
+        let path = dir.join(name);
+        match fs::symlink_metadata(&path) {
+            Ok(_) if !manifest.files.contains_key(name) => {
+                return Err(Failure::new(
+                    "laya_manifest_invalid",
+                    format!("unlisted model input {name}"),
+                ));
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            Err(e) => return Err(io_failure(&path, e)),
+        }
+    }
     for (name, expected) in &manifest.files {
         let path = Path::new(name);
         if name.is_empty()
@@ -77,7 +112,20 @@ pub fn verify_dir(dir: &Path) -> Res<Manifest> {
             ));
         }
     }
-    Ok(manifest)
+    Ok((manifest, hash))
+}
+
+impl Manifest {
+    pub(in crate::laya) fn input(&self, dir: &Path, name: &str) -> Res<std::path::PathBuf> {
+        if self.files.contains_key(name) {
+            Ok(dir.join(name))
+        } else {
+            Err(Failure::new(
+                "laya_artifact_missing",
+                format!("model manifest does not list {name}"),
+            ))
+        }
+    }
 }
 fn collect(dir: &Path, here: &Path, files: &mut BTreeMap<String, String>) -> Res<()> {
     for entry in fs::read_dir(here).map_err(|e| io_failure(here, e))? {

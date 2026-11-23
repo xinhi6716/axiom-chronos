@@ -12,7 +12,6 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::atomic::AtomicBool,
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 pub struct PipelineSpec {
@@ -279,13 +278,14 @@ fn required<'a>(m: &'a BTreeMap<String, String>, key: &str) -> Result<&'a str, C
 fn io(e: impl std::fmt::Display) -> CliError {
     CliError::Failure(Failure::new("io", e.to_string()))
 }
-fn model_hash(home: &Path) -> Result<String, CliError> {
-    let cfg = router::load_config(home)?;
+fn evaluation_model(home: &Path) -> Result<String, CliError> {
+    let cfg = router::read_config(home)?;
     let dir = cfg.model_dir.ok_or_else(|| {
         CliError::Failure(Failure::new("model_required", "router model_dir required"))
     })?;
-    Ok(ort::sha256_file(&dir.join("axiom-laya.json"))?)
+    Ok(ort::manifest_with_hash(&dir)?.1)
 }
+
 pub fn status_text(home: &Path) -> Res<String> {
     let cfg = router::load_config(home)?;
     let runtime = cfg
@@ -307,7 +307,8 @@ pub fn status_text(home: &Path) -> Res<String> {
         text.push_str("promotion: none\n");
     } else {
         for (kind, state) in state.types {
-            text.push_str(&format!("promotion {}: {}\n", kind.as_str(), state.decider));
+            let label = if state.decider == "laya" { "shadow candidate" } else { &state.decider };
+            text.push_str(&format!("promotion {}: {label}\n", kind.as_str()));
         }
     }
     text.push_str(&crate::usage::laya::cli_text(home)?);
@@ -371,11 +372,14 @@ fn cli_inner(home: &Path, sub: &str, args: &[String]) -> Result<(), CliError> {
         "shadow" => {
             let mode = match args.first().map(String::as_str) { Some("on") => Mode::Shadow, Some("off") => Mode::Off, _ => return Err(usage("shadow requires on or off")) };
             let m = flags(&args[1..], &["--model", "--calibration", "--runtime"])?;
-            let mut cfg = router::load_config(home)?; cfg.mode = mode;
-            if let Some(v) = m.get("--model") { cfg.model_dir = Some(v.into()); }
-            if let Some(v) = m.get("--calibration") { cfg.calibration = Some(v.into()); }
-            if let Some(v) = m.get("--runtime") { cfg.runtime_lib = Some(v.into()); }
-            router::save_config(home, &cfg)?;
+            router::with_config_lock(home, || {
+                let mut cfg = router::read_config(home)?;
+                cfg.mode = mode;
+                if let Some(v) = m.get("--model") { cfg.model_dir = Some(v.into()); }
+                if let Some(v) = m.get("--calibration") { cfg.calibration = Some(v.into()); }
+                if let Some(v) = m.get("--runtime") { cfg.runtime_lib = Some(v.into()); }
+                router::write_config(home, &cfg)
+            })?;
         }
         "kill" | "unkill" => { flags(args, &[])?; if sub == "kill" { router::kill(home)? } else { router::unkill(home)? } }
         "curate" => {
@@ -395,14 +399,28 @@ fn cli_inner(home: &Path, sub: &str, args: &[String]) -> Result<(), CliError> {
             let m = flags(args, &["--split"])?;
             let split_name = required(&m, "--split")?;
             let split = match split_name { "dev" => Split::Dev, "acceptance" => Split::Acceptance, _ => return Err(usage("split must be dev or acceptance")) };
-            let hash = model_hash(home)?; let (thresholds, digest) = shadow::load_thresholds(None)?;
-            let data = curated(home, &CurateSpec::new(0))?;
-            let ids: HashSet<_> = data.splits.get(&split).into_iter().flatten().map(|r| r.meta.record.as_str()).collect();
-            let (records, _) = router::read_records(home)?;
-            let records: Vec<_> = records.into_iter().filter(|r| ids.contains(r.id.as_str())).collect();
-            let outcomes = VerifiedOutcomeSource { home: home.into() }.outcomes()?;
-            let report = EvalReport { model_hash: hash, split: split_name.into(), thresholds_sha256: digest, metrics: shadow::metrics(&records, &outcomes, thresholds.ece_bins), ts_ms: SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis().min(i64::MAX as u128) as i64 };
-            shadow::save_report(home, &report)?;
+            let (thresholds, digest) = shadow::load_thresholds(None)?;
+            let report = if split == Split::Acceptance {
+                let (report, comparison, candidate) = super::evaluation::acceptance(home, &thresholds, digest)?;
+                shadow::save_report_with_comparison(home, &report, comparison, candidate.as_ref())?;
+                report
+            } else {
+                let hash = evaluation_model(home)?;
+                let (records, _) = router::read_records(home)?;
+                let source = VerifiedOutcomeSource { home: home.into() };
+                let data = curate::curate(&records, &[&source], &CurateSpec::new(0))?;
+                let rows = &data.splits[&Split::Dev];
+                let ids: HashSet<_> = rows.iter().map(|r| r.meta.record.as_str()).collect();
+                let records: Vec<_> = records.into_iter().filter(|r| ids.contains(r.id.as_str())).collect();
+                let outcomes = source.outcomes()?;
+                let report = EvalReport {
+                    model_hash: hash, split: split_name.into(), thresholds_sha256: digest,
+                    metrics: shadow::metrics(&records, &outcomes, thresholds.ece_bins),
+                    ts_ms: crate::base::clock::wall_ms(),
+                };
+                shadow::save_report(home, &report)?;
+                report
+            };
             println!("type\tsamples\tagreement");
             for (kind, m) in &report.metrics { println!("{}\t{}\t{}", kind.as_str(), m.samples, m.agreement.map_or_else(|| "n/a".into(), |v| v.to_string())); }
         }
@@ -411,12 +429,9 @@ fn cli_inner(home: &Path, sub: &str, args: &[String]) -> Result<(), CliError> {
             let m = flags(&args[1..], &["--repo", "--confirm", "--date"])?;
             if required(&m, "--confirm")? != kind.as_str() { return Err(usage("confirmation type must match")); }
             let repo = PathBuf::from(required(&m, "--repo")?); let date = m.get("--date").cloned().unwrap_or_else(crate::base::today);
-            let hash = model_hash(home)?;
-            let path = crate::laya::laya_dir(home).join("eval").join(format!("{hash}-acceptance.json"));
-            let report: EvalReport = serde_json::from_slice(&fs::read(path).map_err(io)?).map_err(io)?;
-            if report.model_hash != hash { return Err(CliError::Failure(Failure::new("model_mismatch", "acceptance report model hash differs"))); }
+            let report = super::require_promotion_evidence(home, &router::read_config(home)?)?.report;
             let (t, _) = shadow::load_thresholds(None)?;
-            let confirmation = Confirmation { kind, model_hash: hash };
+            let confirmation = Confirmation { kind, model_hash: report.model_hash.clone() };
             let state = shadow::promote(home, &repo, &[kind], &report, &t, Some(&confirmation), &date)?;
             println!("branch: laya/{}-{date}\n{}", kind.as_str(), serde_json::to_string_pretty(&state).map_err(io)?);
         }

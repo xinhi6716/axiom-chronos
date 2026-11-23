@@ -1,4 +1,5 @@
 use super::record::*;
+use crate::laya::Candidate;
 use crate::laya::infer::{Classifier, Laya, LoadSpec};
 use std::{
     path::{Path, PathBuf},
@@ -32,6 +33,7 @@ pub struct ShadowObserver {
     home: PathBuf,
     classifier: Option<Arc<dyn Classifier>>,
     load_error: Option<String>,
+    candidate: Option<Candidate>,
 }
 impl ShadowObserver {
     pub fn new(
@@ -43,6 +45,7 @@ impl ShadowObserver {
             home,
             classifier,
             load_error,
+            candidate: None,
         }
     }
 }
@@ -121,16 +124,28 @@ impl DecisionObserver for ShadowObserver {
             } else if record.laya_error.is_none() {
                 record.laya_error = Some("classifier unavailable".into());
             }
-            let _ = append_record(&self.home, &record);
+            let _ = append_observed(&self.home, &record, self.candidate.as_ref());
         }));
     }
 }
-type Cached = (
-    PathBuf,
-    RouterConfig,
-    Option<Arc<dyn Classifier>>,
-    Option<String>,
-);
+struct Cached {
+    home: PathBuf,
+    config: RouterConfig,
+    fingerprint: (Option<String>, Option<String>),
+    classifier: Option<Arc<dyn Classifier>>,
+    error: Option<String>,
+    candidate: Option<Candidate>,
+}
+impl Cached {
+    fn observer(&self) -> Arc<dyn DecisionObserver> {
+        Arc::new(ShadowObserver {
+            home: self.home.clone(),
+            classifier: self.classifier.clone(),
+            load_error: self.error.clone(),
+            candidate: self.candidate.clone(),
+        })
+    }
+}
 static CACHE: OnceLock<Mutex<Vec<Cached>>> = OnceLock::new();
 static OVERRIDE: OnceLock<Mutex<Option<Arc<dyn DecisionObserver>>>> = OnceLock::new();
 pub fn install_override(o: Option<Arc<dyn DecisionObserver>>) {
@@ -154,20 +169,17 @@ pub fn observer(home: &Path) -> Arc<dyn DecisionObserver> {
         .get_or_init(|| Mutex::new(Vec::new()))
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    if let Some((_, _, classifier, error)) =
-        cache.iter().find(|(h, c, _, _)| h == home && c == &config)
-    {
-        return Arc::new(ShadowObserver::new(
-            home.to_owned(),
-            classifier.clone(),
-            error.clone(),
-        ));
+    let model_dir = super::super::model_dir(home, &config);
+    let fingerprint = (
+        crate::laya::ort::sha256_file(&model_dir.join("axiom-laya.json")).ok(),
+        crate::laya::ort::sha256_file(&super::super::calibration_path(&model_dir, &config)).ok(),
+    );
+    if let Some(hit) = cache.iter().find(|row| {
+        row.home == home && row.config == config && row.fingerprint == fingerprint
+    }) {
+        return hit.observer();
     }
     let loaded = (|| {
-        let model_dir = config
-            .model_dir
-            .clone()
-            .unwrap_or_else(|| crate::laya::laya_dir(home).join("model"));
         let runtime = match &config.runtime_lib {
             Some(p) => p.clone(),
             None => crate::laya::ort::find_runtime(Some(home), None)?,
@@ -179,12 +191,18 @@ pub fn observer(home: &Path) -> Arc<dyn DecisionObserver> {
             intra_threads: 1,
         })
     })();
-    let (classifier, error): (Option<Arc<dyn Classifier>>, Option<String>) = match loaded {
-        Ok(c) => (Some(Arc::new(c)), None),
-        Err(e) => (None, Some(e.to_string())),
+    let (classifier, error, candidate): (Option<Arc<dyn Classifier>>, _, _) = match loaded {
+        Ok(c) => {
+            let candidate = c.candidate().cloned();
+            (Some(Arc::new(c)), None, candidate)
+        }
+        Err(e) => (None, Some(e.to_string()), None),
     };
-    cache.push((home.to_owned(), config, classifier.clone(), error.clone()));
-    Arc::new(ShadowObserver::new(home.to_owned(), classifier, error))
+    let row = Cached { home: home.to_owned(), config, fingerprint, classifier, error, candidate };
+    let observer = row.observer();
+    cache.retain(|entry| entry.home != home);
+    cache.push(row);
+    observer
 }
 fn target(home: &Path) -> Arc<dyn DecisionObserver> {
     let current = OVERRIDE
