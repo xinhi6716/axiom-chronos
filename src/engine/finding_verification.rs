@@ -507,12 +507,20 @@ fn trail_digest(trail: &Value) -> String {
 }
 
 pub(crate) fn close_audit(home: &Path, store: &Path) -> Res<Value> {
-    close_audit_with_command(home, store, None)
+    match close_audit_with_command(home, store, None, None)? {
+        CloseAudit::Completed(record) => Ok(record),
+        CloseAudit::Unavailable { error, .. } => Err(error),
+    }
+}
+
+pub(crate) enum CloseAudit {
+    Completed(Value),
+    Unavailable { seq: u64, error: Failure },
 }
 
 pub(crate) fn close_audit_with_command(
-    home: &Path, store: &Path, codex: Option<&Res<Vec<String>>>,
-) -> Res<Value> {
+    home: &Path, store: &Path, codex: Option<&Res<Vec<String>>>, request: Option<u64>,
+) -> Res<CloseAudit> {
     let path = store.join("attention.json");
     let history = events::read_events(store, 0)?;
     let cached = match fs::read_to_string(&path) {
@@ -541,7 +549,10 @@ pub(crate) fn close_audit_with_command(
     let record = if let Some(event) = history.iter().rev().find(matches_audit) {
         event.data.clone()
     } else {
-        let mut record = run_close_audit(store, home, &models, &trail, codex)?;
+        let mut record = match run_close_audit(store, home, &models, &trail, codex, request)? {
+            CloseAudit::Completed(record) => record,
+            unavailable => return Ok(unavailable),
+        };
         record["trail_digest"] = json!(digest);
         record
     };
@@ -552,7 +563,7 @@ pub(crate) fn close_audit_with_command(
         }
         Ok(())
     };
-    orch::with_lock(store, false, || {
+    let published = orch::with_lock(store, false, || {
         let current = events::read_events(store, 0)?;
         confirm(&current)?;
         let matching = current.iter().rev().find(matches_audit);
@@ -566,30 +577,50 @@ pub(crate) fn close_audit_with_command(
             base::atomic_write(&path, &text).map_err(audit_io)?;
         }
         Ok(record)
-    })
+    });
+    match published {
+        Ok(record) => Ok(CloseAudit::Completed(record)),
+        Err(error) if error.kind == "audit_inconclusive" => audit_failure(store, request, None, error),
+        Err(error) => Err(error),
+    }
+}
+
+fn audit_failure(
+    store: &Path, request: Option<u64>, model: Option<&str>, error: Failure,
+) -> Res<CloseAudit> {
+    let status = if error.kind == "audit_inconclusive" {
+        "not_run"
+    } else {
+        lanes::seat_error_status(&error)
+    };
+    let event = events::append_event(store, "review_lane", None, None, json!({
+        "lane":"trail_audit", "status":status, "reason":error.message,
+        "error_kind":error.kind, "model":model, "person_request_seq":request,
+    }))?;
+    Ok(CloseAudit::Unavailable { seq: event.seq, error })
 }
 
 fn run_close_audit(
     store: &Path, home: &Path, models: &policy::Models, pack: &Value,
-    codex: Option<&Res<Vec<String>>>,
-) -> Res<Value> {
+    codex: Option<&Res<Vec<String>>>, request: Option<u64>,
+) -> Res<CloseAudit> {
+    let unavailable = |error| audit_failure(store, request, None, error);
     if let Err(reason) = sandbox::available() {
-        events::append_event(store, "review_lane", None, None,
-            json!({"lane":"trail_audit","status":"not_run","reason":reason}))?;
-        return Err(Failure::new("sandbox_unavailable", reason));
+        return unavailable(Failure::new("sandbox_unavailable", reason));
     }
     let core = &models.core.planning;
     let core_family = base::family_of(core);
     if core_family == Family::Unknown {
-        return Err(Failure::new("audit_inconclusive", "close audit requires a resolved core family"));
+        return unavailable(Failure::new("audit_inconclusive", "close audit requires a resolved core family"));
     }
-    let model = models.cross_judge_pool.iter()
+    let Some(model) = models.cross_judge_pool.iter()
         .filter_map(|model| policy::model_switch(model))
         .find(|model| {
             let family = base::family_of(model);
             family != core_family && matches!(family, Family::Anthropic | Family::OpenAi)
-        })
-        .ok_or_else(|| Failure::new("audit_inconclusive", "no independent reviewer configured"))?;
+        }) else {
+        return unavailable(Failure::new("audit_inconclusive", "no independent reviewer configured"));
+    };
     let instructions = super::pstack::skill("show-me-your-work")?;
     let call = EngineCall {
         role: Role::Reviewer,
@@ -607,15 +638,9 @@ fn run_close_audit(
         store, &ReadScope::new(home, store), model, &models.reviewer.effort, &call, codex,
     ) {
         Ok((answer, _)) => answer,
-        Err(error) => {
-            events::append_event(store, "review_lane", None, None, json!({
-                "lane":"trail_audit", "model":model, "reason":error.message,
-                "status":lanes::seat_error_status(&error), "error_kind":error.kind,
-            }))?;
-            return Err(error);
-        }
+        Err(error) => return audit_failure(store, request, Some(model), error),
     };
-    Ok(json!({"reviewed_by":model,"core_model":core,"flags":answer["flags"]}))
+    Ok(CloseAudit::Completed(json!({"reviewed_by":model,"core_model":core,"flags":answer["flags"]})))
 }
 
 pub(super) fn claude_seat(store: &Path, scope: &ReadScope, model: &str, effort: &str, call: &EngineCall<'_>) -> Res<(Value, base::events::Event)> {

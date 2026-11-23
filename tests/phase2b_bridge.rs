@@ -590,18 +590,22 @@ fn tool_blocked_audit_failure_still_closes_with_one_person_request() {
         assert!(trail.iter().any(|event| {
             event.kind == "adjudication_failed" && event.data["case"] == "close_ask"
         }));
-        let requests: Vec<_> = trail.iter().filter(|event| {
-            event.kind == kinds::PERSON_REQUEST && event.data["case"] == "goal_close"
-        }).collect();
+        let requests: Vec<_> = trail
+            .iter()
+            .filter(|event| event.kind == kinds::PERSON_REQUEST && event.data["case"] == "goal_close")
+            .collect();
         assert_eq!(requests.len(), 1, "a close retry must reuse the goal_close request");
         let request = requests[0];
         let note = stored.note.unwrap();
         assert!(note.starts_with(&format!("Reason: person_request:{}\nTried: {tried}\n", request.seq)));
-        assert!(trail.iter().any(|event| {
-            event.seq > request.seq && event.kind == "review_lane"
-                && event.data["lane"] == "trail_audit" && event.data["status"] == "failed"
-                && note.contains(&format!("\nEvidence: events.jsonl#{}", event.seq))
-        }), "the note must cite the recorded close-audit failure: {note}");
+        assert!(
+            trail.iter().any(|event| {
+                event.seq > request.seq && event.kind == "review_lane"
+                    && event.data["lane"] == "trail_audit" && event.data["status"] == "failed"
+                    && note.lines().any(|line| line == format!("Evidence: events.jsonl#{}", event.seq))
+            }),
+            "the note must cite the recorded close-audit failure: {note}"
+        );
         assert!(!f.store.join("attention.json").exists());
     }
 }
