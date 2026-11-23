@@ -1,9 +1,9 @@
-use crate::base::{self, Failure, Res};
+use crate::base::{self, read_view, Failure, Res};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
-    fs::{self, OpenOptions},
-    io::{Seek, SeekFrom, Write},
+    fs::{self, File, OpenOptions},
+    io::{Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
@@ -80,11 +80,52 @@ pub(crate) fn take_test_reads() -> usize { READS.replace(0) }
 fn load(store: &Path) -> Res<(Vec<Event>, usize)> {
     #[cfg(test)]
     READS.set(READS.get() + 1);
-    match fs::read(store.join("events.jsonl")) {
-        Ok(bytes) => parse(&bytes),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok((vec![], 0)),
-        Err(e) => Err(io(e)),
-    }
+    let path = store.join("events.jsonl");
+    let Some(cached) = read_view::take::<Log>(&path) else {
+        return match fs::read(&path) {
+            Ok(bytes) => parse(&bytes),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok((vec![], 0)),
+            Err(e) => Err(io(e)),
+        };
+    };
+    let log = refresh(&path, cached)?;
+    let loaded = (log.events.clone(), log.valid_len);
+    read_view::put(&path, log);
+    Ok(loaded)
+}
+
+struct Log {
+    events: Vec<Event>,
+    valid_len: usize,
+    stamp: Option<read_view::Stamp>,
+}
+
+// The log only grows past its valid prefix, so a changed file is read from where the view stopped.
+fn refresh(path: &Path, cached: Option<Log>) -> Res<Log> {
+    let mut file = match File::open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(Log { events: vec![], valid_len: 0, stamp: None });
+        }
+        Err(e) => return Err(io(e)),
+    };
+    let stamp = read_view::Stamp::of(&file.metadata().map_err(io)?);
+    let mut log = match cached {
+        Some(log) if log.stamp.as_ref() == Some(&stamp) => return Ok(log),
+        Some(log) if stamp.len >= log.valid_len as u64 => log,
+        _ => Log { events: vec![], valid_len: 0, stamp: None },
+    };
+    file.seek(SeekFrom::Start(log.valid_len as u64)).map_err(io)?;
+    let mut tail = Vec::new();
+    file.read_to_end(&mut tail).map_err(io)?;
+    let (more, used) = parse(&tail)?;
+    log.events.extend(more);
+    log.valid_len = log
+        .valid_len
+        .checked_add(used)
+        .ok_or_else(|| invalid("event log length overflow"))?;
+    log.stamp = Some(stamp);
+    Ok(log)
 }
 fn append_locked(
     store: &Path,

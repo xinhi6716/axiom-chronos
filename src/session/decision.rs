@@ -88,7 +88,7 @@ fn decision_attrs(store: &Path, goal: &base::goal::Goal) -> Res<UnitAttrs> {
         }
         Some(("stuck", module)) => {
             attrs.area = Some(module.trim().into());
-            match std::fs::read_to_string(store.join("modules.md")) {
+            match crate::base::read_view::read_to_string(store.join("modules.md")) {
                 Ok(text) => {
                     let map = crate::orch::parse_map(&text)
                         .map_err(|e| Failure::new("invalid_map", e))?;

@@ -142,7 +142,7 @@ pub fn anchor_text(store: &Path, anchor: &Anchor<'_>) -> String {
         ));
     }
     if let Some(module) = anchor.module {
-        let block = std::fs::read_to_string(&map)
+        let block = crate::base::read_view::read_to_string(&map)
             .ok()
             .and_then(|text| contract_block(&text, module).map(|block| (text, block)));
         if let Some((text, block)) = block {
@@ -421,7 +421,7 @@ pub fn module_context(store: &Path, module: &str, repo: &Path) -> crate::base::R
     let map_path = store.join("modules.md");
     #[cfg(test)]
     super::evidence::read_count::map();
-    let text = std::fs::read_to_string(&map_path)
+    let text = crate::base::read_view::read_to_string(&map_path)
         .map_err(|e| Failure::new("io", format!("cannot read {}: {e}", map_path.display())))?;
     let map = crate::orch::parse_map(&text).map_err(|e| Failure::new("invalid_argument", e))?;
     let m = map.modules.iter().find(|m| m.id == module).ok_or_else(|| {

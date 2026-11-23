@@ -71,7 +71,7 @@ fn record(store: &Path, row: &Row) -> Res<Value> {
 }
 
 fn modules(store: &Path) -> Res<Map> {
-    match fs::read_to_string(store.join("modules.md")) {
+    match crate::base::read_view::read_to_string(store.join("modules.md")) {
         Ok(text) => parse_map(&text).map_err(|e| Failure::new("invalid_map", e)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(Failure::new(
             "map_missing",

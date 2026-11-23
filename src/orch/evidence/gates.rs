@@ -465,7 +465,7 @@ fn declared_breaks(store: &Path, repo: &Path) -> Res<Vec<(String, String)>> {
     let mut breaks = Vec::new();
     let map_path = store.join("modules.md");
     if map_path.is_file() {
-        let map = super::super::parse_map(&fs::read_to_string(&map_path).map_err(io)?)
+        let map = super::super::parse_map(&crate::base::read_view::read_to_string(&map_path).map_err(io)?)
             .map_err(invalid)?;
         for m in map.modules {
             let words: Vec<&str> = m.contract.split_whitespace().collect();

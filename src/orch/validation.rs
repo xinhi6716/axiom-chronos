@@ -334,7 +334,7 @@ pub fn key_for(store: &Path, module: &str, repo: &Path) -> Res<ValidationKey> {
 }
 
 pub(crate) fn module_spec(store: &Path, module: &str) -> Res<super::Module> {
-    let map = fs::read_to_string(store.join("modules.md")).map_err(io)?;
+    let map = crate::base::read_view::read_to_string(store.join("modules.md")).map_err(io)?;
     super::parse_map(&map)
         .map_err(invalid)?
         .modules

@@ -482,6 +482,7 @@
     "path_escape": "Choose a path that resolves inside the allowed root.",
     "pause_failed": "Check the session state and read the failed pause event before retrying.",
     "permission_denied": "Use an authorized path or request the required permission.",
+    "planned_feature": "Use a supported operation until the owning module ships.",
     "person_only": "Have the operator submit the approval or reply directly.",
     "pin_broken": "Restore pinned behavior or create a unit for the behavior change.",
     "pin_required": "Record a passing baseline behavior pin before refactoring.",

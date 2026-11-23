@@ -212,7 +212,7 @@ pub(super) fn plan_fix(
     }
     let parent = rows.iter().find(|u| u.id == old).unwrap();
     let snapshot = routing::read_snapshot(store, old)?;
-    let map_text = match std::fs::read_to_string(store.join("modules.md")) {
+    let map_text = match crate::base::read_view::read_to_string(store.join("modules.md")) {
         Ok(s) => s,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(e) => return Err(io(e)),

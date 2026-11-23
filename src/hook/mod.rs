@@ -296,7 +296,7 @@ fn brief_ownership(store: &Path, event: &Value, input: &Value, tool: &str) -> Op
     {
         return None;
     }
-    let map_text = match std::fs::read_to_string(store.join("modules.md")) {
+    let map_text = match crate::base::read_view::read_to_string(store.join("modules.md")) {
         Ok(text) => text,
         Err(e) if e.kind() == ErrorKind::NotFound => return None,
         Err(e) => return Some(format!("Could not read the dispatcher module map: {e}")),

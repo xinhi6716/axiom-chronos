@@ -73,7 +73,7 @@ pub(super) fn handle(store: &Path, event: &orch::events::Event) -> Res<()> {
     let map = store.join("modules.md");
     if map.try_exists().map_err(super::io)? {
         let map =
-            orch::parse_map(&fs::read_to_string(map).map_err(super::io)?).map_err(super::io)?;
+            orch::parse_map(&crate::base::read_view::read_to_string(map).map_err(super::io)?).map_err(super::io)?;
         if !map
             .modules
             .iter()

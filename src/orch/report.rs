@@ -205,7 +205,7 @@ fn module_of(store: &Path, track: &str) -> Res<Option<Module>> {
     if !path.exists() {
         return Ok(None);
     }
-    let map = parse_map(&std::fs::read_to_string(path).map_err(io)?)
+    let map = parse_map(&crate::base::read_view::read_to_string(path).map_err(io)?)
         .map_err(|e| Failure::new("invalid_argument", e))?;
     Ok(map.modules.into_iter().find(|m| m.id == track))
 }
@@ -492,7 +492,7 @@ pub fn digest(store: &Path, repo: &Path, module: Option<&str>) -> Res<String> {
         ));
     }
     if store.join("modules.md").exists() {
-        let map = parse_map(&std::fs::read_to_string(store.join("modules.md")).map_err(io)?)
+        let map = parse_map(&crate::base::read_view::read_to_string(store.join("modules.md")).map_err(io)?)
             .map_err(|e| Failure::new("invalid_argument", e))?;
         out.push_str("acceptance:\n");
         for m in map

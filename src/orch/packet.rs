@@ -383,7 +383,8 @@ fn build(
     for line in &extras.digest {
         append(&mut text, &format!("MEMORY: {}\n", label(line)));
     }
-    let map = optional(&store.join("modules.md"))?
+    let map = crate::base::read_view::read_optional(store.join("modules.md"))
+        .map_err(io)?
         .map(|s| super::parse_map(&s))
         .transpose()
         .map_err(|e| Failure::new("invalid_map", e))?;

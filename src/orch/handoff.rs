@@ -221,7 +221,7 @@ pub(crate) fn map_modules(store: &Path) -> Res<Option<Vec<String>>> {
     if !file.exists() {
         return Ok(None);
     }
-    let map = parse_map(&std::fs::read_to_string(file).map_err(io)?).map_err(invalid)?;
+    let map = parse_map(&crate::base::read_view::read_to_string(file).map_err(io)?).map_err(invalid)?;
     Ok(Some(map.modules.into_iter().map(|m| m.id).collect()))
 }
 fn check_module(store: &Path, module: Option<&str>) -> Res<()> {

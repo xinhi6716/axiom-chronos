@@ -125,19 +125,6 @@ fn combined(output: &Output) -> String {
     )
 }
 
-fn assert_stub(command: &str, output: Output) {
-    assert!(!output.status.success(), "{command} exited 0");
-    let combined = combined(&output);
-    assert!(
-        combined.contains("not_implemented"),
-        "{command} did not reach its stub: {combined}"
-    );
-    assert!(
-        !String::from_utf8_lossy(&output.stderr).contains("panicked"),
-        "{command} panicked"
-    );
-}
-
 #[test]
 fn orch_mod_declares_stubs() {
     require(
@@ -547,22 +534,23 @@ fn orch_premise_records_unrun_check() {
 }
 
 #[test]
-fn orch_defect_add_reaches_stub() {
+fn orch_defect_add_reports_planned_feature() {
     let cli = Cli::new();
     let store = cli.init_store();
-    assert_stub(
-        "axiom orch --store <store> defect add D01 --evidence e",
-        cli.run(&[
-            "orch",
-            "--store",
-            &store,
-            "defect",
-            "add",
-            "D01",
-            "--evidence",
-            "e",
-        ]),
-    );
+    let output = cli.run(&[
+        "orch",
+        "--store",
+        &store,
+        "defect",
+        "add",
+        "D01",
+        "--evidence",
+        "e",
+    ]);
+    assert!(!output.status.success());
+    let text = combined(&output);
+    assert!(text.contains("planned (3.1)") && text.contains("evolve-loop"), "{text}");
+    assert!(!text.contains("panicked"), "{text}");
 }
 
 #[test]
@@ -1251,11 +1239,6 @@ fn stubs_behave() {
             assert_eq!(orch::ext::axiom(cmd, &args), None);
         }
     }
-    fn stub<T>(result: axiom::base::Res<T>) {
-        let err = result.err().expect("not_implemented error");
-        assert_eq!(err.kind, "not_implemented");
-        assert!(err.message.starts_with("not_implemented: "));
-    }
     assert!(fulltest(path, &repo, Some("invalid")).is_err());
     assert!(fulltest(path, &repo, None).is_err());
     let status_path = orch::watch::write_status(&status_store).expect("watch must write status");
@@ -1281,7 +1264,7 @@ fn stubs_behave() {
     assert_eq!(orch::decide::decide(path, &Value::Null).unwrap_err().kind, "invalid_argument");
     let premise = orch::premise::record(path, "u", "The fixture is reproducible.", "echo check").unwrap();
     assert_eq!(premise["engine_run"], false);
-    stub(orch::defect::add(path, "d", "e"));
+    assert_eq!(orch::defect::add(path, "d", "e").unwrap_err().kind, "planned_feature");
     let capture = orch::forensics::capture(path).expect("forensics must capture the store");
     assert!(
         capture.starts_with(path.join("forensics")) && capture.join("capture.json").is_file(),
