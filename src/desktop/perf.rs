@@ -37,13 +37,14 @@ pub fn motion_started(name: &str) {
   send(r, serde_json::json!({ "t": "motion", "name": name, "at_us": us(r.started.elapsed()) as u64 }).to_string());
  }
 }
-fn frame_end(start: Instant, window: Option<(&Window, &App)>, _motions: &[&'static str]) {
+fn frame_end(start: Instant, window: Option<(&Window, &App)>, motions: &[&'static str]) {
  if let Some(r) = recorder().lock().unwrap().as_mut() {
   let now = Instant::now();
   #[cfg(test)]
   let now = tests::FRAME_CLOCK.with(|clock| clock.get()).unwrap_or(now);
   let interval = r.last.map(|last| us(start.saturating_duration_since(last))).unwrap_or(0); r.last = Some(start);
-  send(r, format!("{{\"t\":\"frame\",\"start_us\":{},\"cost_us\":{},\"interval_us\":{interval}}}", us(start.saturating_duration_since(r.started)), us(now.saturating_duration_since(start))));
+  let tags = if motions.is_empty() { String::new() } else { format!(",\"motions\":{}", serde_json::json!(motions)) };
+  send(r, format!("{{\"t\":\"frame\",\"start_us\":{},\"cost_us\":{},\"interval_us\":{interval}{tags}}}", us(start.saturating_duration_since(r.started)), us(now.saturating_duration_since(start))));
   if !r.first {
    r.first = true;
    r.first_at = Some(now);
@@ -71,7 +72,8 @@ impl Render for Root {
    .capture_key_down(|_, _, cx| interactive(cx))
    .capture_any_mouse_down(|_, _, cx| interactive(cx))
    .child(self.view.clone()).child(canvas(|_,_,_| (), move |_,_,window,cx| {
-    frame_end(start, Some((window, cx)), &[]);
+    let drawn = cx.default_global::<super::motion::Drawn>().take();
+    frame_end(start, Some((window, cx)), &drawn);
     if recorder().lock().unwrap().as_ref().is_some_and(|r| !r.content_ready) { window.request_animation_frame(); }
    }).absolute().size_full())
  }

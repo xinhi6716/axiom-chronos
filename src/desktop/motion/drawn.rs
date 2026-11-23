@@ -17,4 +17,6 @@ impl Drawn {
 }
 
 /// Notes that the frame being drawn plays the measured animation `name`.
-pub fn drew(_name: &'static str, _cx: &mut App) {}
+pub fn drew(name: &'static str, cx: &mut App) {
+    cx.default_global::<Drawn>().0.insert(name);
+}

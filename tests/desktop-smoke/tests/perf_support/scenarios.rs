@@ -43,6 +43,11 @@ pub fn parse(text: &str, require_interactive: bool) -> Result<Log, String> {
                         return Err(format!("invalid frame {k}"));
                     }
                 }
+                if let Some(m) = v.get("motions") {
+                    if !m.as_array().is_some_and(|m| !m.is_empty() && m.iter().all(Value::is_string)) {
+                        return Err("invalid frame motions".into());
+                    }
+                }
                 log.frames.push(v);
             }
             Some("event") => {
@@ -413,8 +418,13 @@ fn wait_motion(app: &mut App, name: &str, after_us: u64, timeout: Duration) -> u
 }
 /// The frames that drew the measured motion `name` after `after_us`: from the first frame that
 /// drew it to the last, with every frame between them.
-pub fn played(_log: &Log, _name: &str, _after_us: u64) -> Vec<Value> {
-    Vec::new()
+pub fn played(log: &Log, name: &str, after_us: u64) -> Vec<Value> {
+    let drew = |f: &Value| f["motions"].as_array().is_some_and(|m| m.iter().any(|n| n == name));
+    let frames: Vec<&Value> = log.frames.iter().filter(|f| f["start_us"].as_u64().is_some_and(|s| s >= after_us)).collect();
+    match (frames.iter().position(|f| drew(f)), frames.iter().rposition(|f| drew(f))) {
+        (Some(first), Some(last)) => frames[first..=last].iter().map(|f| (*f).clone()).collect(),
+        _ => Vec::new(),
+    }
 }
 fn frames_between(log: &Log, from_us: u64, span: Duration) -> Vec<Value> {
     let to_us = from_us + span.as_micros() as u64;
@@ -422,7 +432,8 @@ fn frames_between(log: &Log, from_us: u64, span: Duration) -> Vec<Value> {
 }
 
 /// Frame time while the wish launch and a write's graph traversal actually play in the real app,
-/// each measured over its own window and held to the frame budget of the release gates.
+/// each sampled from the first frame that drew it to the last (the app tags those frames) and
+/// held to the frame budget of the release gates.
 pub fn motion() -> Vec<Value> {
     let exe = std::env::var_os("DESK_POLISH_EXE").map(PathBuf::from).filter(|p| p.is_file())
         .map(Ok).unwrap_or_else(|| release_support::release_exe("chronos"))
@@ -454,17 +465,24 @@ pub fn motion() -> Vec<Value> {
         let rel = results::write_raw(home.path(), "final", "control.jsonl", &control);
         println!("control (the same Run view before the claim, nothing launched; not gated): {}", results::measurement("frame", "run", "control", &rel, &costs, None, &matrix.budgets));
     }
-    for (scenario, from, span, least) in [("launch", launch, LAUNCH_SPAN, MIN_LAUNCH_FRAMES), ("traversal", wrote, WRITE_SPAN, MIN_WRITE_FRAMES)] {
-        let raw = frames_between(&log, from, span);
+    let launched = played(&log, "launch", launch.saturating_sub(1_000_000));
+    let after_launch = launched.last().and_then(|f| f["start_us"].as_u64()).map_or(wrote, |s| s + 1);
+    let windows = [("launch", launch, launched, LAUNCH_SPAN, MIN_LAUNCH_FRAMES), ("traversal", wrote, played(&log, "write", after_launch), WRITE_SPAN, MIN_WRITE_FRAMES)];
+    for (scenario, from, raw, span, least) in windows {
         if raw.len() < least {
-            failures.push(format!("{scenario}: {} frames in {span:?}, fewer than {least}: it did not play", raw.len()));
+            failures.push(format!("{scenario}: {} frames drew it, fewer than {least}: it did not play", raw.len()));
             continue;
+        }
+        let first = raw[0]["start_us"].as_u64().unwrap();
+        let last = raw[raw.len() - 1]["start_us"].as_u64().unwrap();
+        if last.saturating_sub(first) > span.as_micros() as u64 {
+            failures.push(format!("{scenario}: drawn for {} ms, longer than its {span:?}", (last - first) / 1000));
         }
         let values: Vec<f64> = raw.iter().map(|v| v["cost_us"].as_f64().unwrap() / 1000.0).collect();
         let rel = results::write_raw(home.path(), "final", &format!("{scenario}.jsonl"), &raw);
         let m = results::measurement("frame", "run", scenario, &rel, &values, None, &matrix.budgets);
         if m["result"] != "pass" {
-            let mut slow: Vec<(f64, f64)> = raw.iter().map(|v| ((v["start_us"].as_u64().unwrap() - from) as f64 / 1000.0, v["cost_us"].as_f64().unwrap() / 1000.0)).collect();
+            let mut slow: Vec<(f64, f64)> = raw.iter().map(|v| ((v["start_us"].as_u64().unwrap() as f64 - from as f64) / 1000.0, v["cost_us"].as_f64().unwrap() / 1000.0)).collect();
             slow.sort_by(|a, b| b.1.total_cmp(&a.1));
             slow.truncate(8);
             failures.push(format!("{scenario}: over the frame budget: {m}; slowest (ms after start, cost ms): {slow:?}"));
