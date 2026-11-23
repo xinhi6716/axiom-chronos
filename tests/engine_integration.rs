@@ -2927,18 +2927,18 @@ if 'Candidate tree: ' in prompt:
     let writer = orch::worktrees::writer_for_with(&f.store, &f.repo, "one", &|_, _| Ok(())).unwrap();
     fs::write(writer.path.join("src/lib.rs"), "pub fn fixture() -> u32 { 42 }\n").unwrap();
     let writer_path = writer.path.to_str().unwrap();
-    f.git(&["-C", writer_path, "add", "src/lib.rs"]);
-    f.git(&["-C", writer_path, "commit", "-qm", "writer candidate"]);
-    let tip = f.git(&["-C", writer_path, "rev-parse", "HEAD"]);
+    let before_verify = f.git(&["-C", writer_path, "rev-parse", "HEAD"]);
     orch::append_evidence(&f.store, "one", &orch::Evidence {
         kind: "run".into(), command: "gpt-6.2-sol".into(), exit_code: 0,
         commit: String::new(), ts: base::now_iso(),
     }).unwrap();
     let verify = f.orch().args(["verify", "one", "--repo"]).arg(&writer.path).output().unwrap();
     assert!(verify.status.success(), "the real CLI must verify the engine writer: {}", detail(&verify));
+    let tip = f.git(&["-C", writer_path, "rev-parse", "HEAD"]);
     let unit = orch::read_units(&f.store).unwrap().into_iter().find(|u| u.id == "one").unwrap();
     assert_eq!((unit.branch.as_str(), unit.sha.as_str()), (writer.branch.as_str(), tip.as_str()),
         "the verification transaction must record the engine-owned branch and exact verified commit");
+    assert_ne!(tip, before_verify, "VERIFY must commit the checked writer changes");
     proof_fixture::proof_for_verify(&f.store, "one", &tip);
     assert_eq!(orch::record_accept(&f.store, module, &writer.path).unwrap().exit_code, 0);
     orch::record_review(&f.store, &["one".into()], "claude-review", true, &writer.path).unwrap();
