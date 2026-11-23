@@ -62,13 +62,14 @@ fn persisted_planned_reflect_keys_load_but_are_never_shown_or_saved() {
         "reflect_tooling": {"model": "gpt-unpriced-test", "effort": "high", "fast": false},
         "reflect_judgment": {"model": "opus", "effort": "high", "fast": false}
     }));
-    let models = effective_models(Some(home), &home.join("store"))
+    let mut models = effective_models(Some(home), &home.join("store"))
         .expect("a beta models.json carrying planned reflect keys must still load")
         .models;
     let shown = serde_json::to_value(&models).unwrap();
     for key in ["reflect_tooling", "reflect_judgment"] {
         assert!(shown.get(key).is_none(), "planned key {key} must not be shown");
     }
+    models.arena_runners.reverse();
     save_global_models(home, &models).unwrap();
     let saved: Value = serde_json::from_slice(&fs::read(home.join("settings/models.json")).unwrap()).unwrap();
     for key in ["reflect_tooling", "reflect_judgment"] {
