@@ -158,7 +158,7 @@ pub fn observer(home: &Path) -> Arc<dyn DecisionObserver> {
     if killed(home) {
         return Arc::new(NoopObserver);
     }
-    let config = match load_config(home) {
+    let config = match read_config(home) {
         Ok(c) => c,
         Err(_) => return Arc::new(NoopObserver),
     };
