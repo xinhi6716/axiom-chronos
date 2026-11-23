@@ -1310,3 +1310,27 @@ fn weight_training_handoff_opens_once_at_one_hundred_heldout_pairs() {
     assert_eq!(gaps.len(), 1, "exactly one owner handoff must be recorded at 100 held-out pairs");
     assert_eq!(gaps[0].data["heldout_pairs"], 100);
 }
+
+#[test]
+fn active_observer_records_without_reproving_pd3_evidence() {
+    let (_temp, home, store, _) = dirs();
+    let (mut config, _, evidence) = installed_candidate(&home, &store);
+    seed_candidate_comparison(&home, &config, &evidence, 2);
+    config.mode = router::Mode::Active;
+    router::save_config(&home, &config).unwrap();
+    let dataset = dataset_path(&home.join("laya/distill"));
+    let mut rows = fs::read(&dataset).unwrap();
+    rows.extend_from_slice(b"\n");
+    fs::write(&dataset, rows).unwrap();
+    assert_eq!(router::save_config(&home, &config).unwrap_err().kind, "laya_pd3_refused",
+        "the fixture must change evidence that only the PD3 proof reads");
+    router::observer(&home).observe(&router::Decision {
+        kind: router::DecisionKind::Routing,
+        wish_id: None,
+        subject: "unit".into(),
+        context: "route this".into(),
+        claude: "sol".into(),
+    });
+    assert_eq!(router::read_records(&home).unwrap().0.len(), 1,
+        "an active observer must record the decision without re-proving PD3 on the decision path");
+}
