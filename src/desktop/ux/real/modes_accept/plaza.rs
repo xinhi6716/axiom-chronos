@@ -239,3 +239,48 @@ fn plaza_turns_and_pins_survive_an_engine_restart() {
     assert_eq!(restored.pins.len(), 1, "Plaza pins must survive an engine restart");
     assert_eq!(before, tree(r._home.path()), "restart must leave home untouched");
 }
+
+fn engine_on(r: &super::Rig, root: &str) -> ModesEngine {
+    ModesEngine::new(&r.engine.home, r.provider.clone(), Arc::new(FakeRouter), r.engine.wish.clone(), r.quick.clone())
+        .with_plaza_root(r.plaza.path().join(root))
+}
+
+#[test]
+fn engines_sharing_a_plaza_root_keep_each_others_rooms() {
+    let r = rig();
+    let first = engine_on(&r, "plaza");
+    let second = engine_on(&r, "plaza");
+    second.plaza_send("warm", &say("load the index", vec![])).unwrap();
+    first.plaza_send("from-first", &say("hello", vec![])).unwrap();
+    second.plaza_send("from-second", &say("hello", vec![])).unwrap();
+    second.plaza_send("from-first", &say("again", vec![])).unwrap();
+    let fresh = engine_on(&r, "plaza");
+    assert_eq!(fresh.plaza("from-first").messages.len(), 4, "a second engine must not overwrite or fork another engine's Plaza room");
+    assert_eq!(fresh.plaza("from-second").messages.len(), 2, "a second engine's Plaza room must be indexed");
+}
+
+#[test]
+fn a_failed_plaza_index_write_leaves_no_alias_in_memory() {
+    let r = rig();
+    r.engine.plaza_send("kept", &say("hello", vec![])).unwrap();
+    let index = r.plaza.path().join("plaza").join("aliases.json");
+    let saved = std::fs::read(&index).unwrap();
+    std::fs::remove_file(&index).unwrap();
+    std::fs::create_dir(&index).unwrap();
+    assert!(r.engine.plaza_send("lost", &say("hello", vec![])).is_err());
+    std::fs::remove_dir(&index).unwrap();
+    std::fs::write(&index, saved).unwrap();
+    r.engine.plaza_send("lost", &say("retry", vec![])).unwrap();
+    assert_eq!(engine_on(&r, "plaza").plaza("lost").messages.len(), 2, "the retried Plaza room must be indexed on disk");
+}
+
+#[test]
+fn a_damaged_legacy_index_fails_instead_of_reading_as_absent() {
+    let r = rig();
+    let aliases = r.engine.home.join("desktop/modes/aliases.json");
+    std::fs::create_dir_all(aliases.parent().unwrap()).unwrap();
+    std::fs::write(&aliases, b"invalid json").unwrap();
+    assert!(r.engine.plaza_send("room", &say("hello", vec![])).is_err(), "a damaged legacy Plaza index must fail the send");
+    assert!(!r.plaza.path().join("plaza").join("aliases.json").exists(), "a damaged legacy index must not open a fresh Plaza room");
+    assert!(r.engine.handoff(&ModeRef::Chat("room".into())).is_err_and(|e| e.kind != "not_found"), "a damaged legacy index must not read as a missing chat");
+}
