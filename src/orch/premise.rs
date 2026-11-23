@@ -106,12 +106,9 @@ pub(crate) fn require_standing_receipt(
     repo: Option<&Path>,
 ) -> Res<StandingPremise> {
     let receipt = standing_receipt(store, unit)?;
-    let candidate: Candidate =
-        serde_json::from_slice(&fs::read(path(store, &receipt.unit, "candidate")).map_err(io)?)
-            .map_err(io)?;
+    let candidate = standing_candidate(store, &receipt)?;
     let scope = super::unit_brief(store, &receipt.unit)?.scope;
-    if candidate.tree != receipt.tree
-        || repo.map(Path::canonicalize).transpose().map_err(io)?.is_some_and(|path| path != candidate.repo)
+    if repo.map(Path::canonicalize).transpose().map_err(io)?.is_some_and(|path| path != candidate.repo)
         || super::snapshot(&candidate.repo, &scope) != receipt.tree
     {
         return Err(Failure::new(
@@ -120,6 +117,61 @@ pub(crate) fn require_standing_receipt(
         ));
     }
     Ok(receipt)
+}
+
+fn standing_candidate(store: &Path, receipt: &StandingPremise) -> Res<Candidate> {
+    let candidate: Candidate =
+        serde_json::from_slice(&fs::read(path(store, &receipt.unit, "candidate")).map_err(io)?)
+            .map_err(io)?;
+    if candidate.tree != receipt.tree {
+        return Err(Failure::new("premise_check", "the candidate differs from the standing premise"));
+    }
+    Ok(candidate)
+}
+
+pub(super) fn standing_fence(
+    store: &Path,
+    unit: &str,
+) -> Res<(StandingPremise, super::evidence::snapshots::PublicationFence)> {
+    let receipt = standing_receipt(store, unit)?;
+    let candidate = standing_candidate(store, &receipt)?;
+    let scope = super::unit_brief(store, &receipt.unit)?.scope;
+    let (fence, trees) = super::evidence::snapshots::PublicationFence::capture(
+        &candidate.repo, std::iter::once(&scope),
+    )?;
+    if trees.first() != Some(&receipt.tree) {
+        return Err(Failure::new("premise_check", "the prerequisite must match the current standing tree"));
+    }
+    Ok((receipt, fence))
+}
+
+pub(crate) fn with_blocked_close<T>(
+    store: &Path,
+    mut publish: impl FnMut(&dyn Fn() -> Res<()>) -> Res<T>,
+) -> Res<T> {
+    use super::evidence::snapshots::PublicationFence;
+
+    let fix_rounds = || -> Res<Vec<String>> {
+        Ok(super::store::adjudication_entries(store)?.into_iter()
+            .filter_map(|row| row.strip_prefix("fix_rounds ").map(str::to_owned))
+            .collect())
+    };
+    let units = fix_rounds()?;
+    let checked = units.iter().map(|unit| standing_fence(store, unit)).collect::<Res<Vec<_>>>()?;
+    let fences = checked.iter().map(|(_, fence)| fence).collect::<Vec<_>>();
+    let check = || {
+        if fix_rounds()? != units {
+            return Err(Failure::new("premise_check", "FixRounds changed during blocked close validation"));
+        }
+        for (unit, (before, fence)) in units.iter().zip(&checked) {
+            if standing_receipt(store, unit)? != *before {
+                return Err(Failure::new("premise_check", "the verified premise changed during blocked close validation"));
+            }
+            fence.check()?;
+        }
+        Ok(())
+    };
+    PublicationFence::with_fences(store, &fences, || publish(&check))
 }
 
 pub(super) fn capture_candidate(

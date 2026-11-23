@@ -123,7 +123,7 @@ fn reviewer_may_write_only_its_bound_verdict() {
         !denied(h, &sub(write(&h.join("project/file")))),
         "change-mode non-reviewer retains write access"
     );
-    goal::set_status(h, "s", "blocked", Some("note")).unwrap();
+    goal::interrupt(h, "s", "review fixture stopped").unwrap();
     assert!(denied(h, &reviewer(write(&h.join("project/file")), "a")));
 
     let review = tempfile::tempdir().unwrap();
@@ -442,10 +442,17 @@ fn only_chronos_agents_run_during_an_active_goal() {
     change_goal(h);
     assert!(denied(h, &plain));
     assert!(denied(h, &bare));
-    assert!(!denied(
+    assert!(denied(
         h,
         &tool("Agent", json!({"subagent_type":"chronos:memory-keeper"}))
-    ));
+    ), "a memory keeper without a prompt cannot receive its contract");
+    let memory = tool("Agent", json!({"subagent_type":"chronos:memory-keeper","prompt":"Distill verified units."}));
+    let reply = hook::handle(&memory, Some(h), false).unwrap();
+    let output = &reply["hookSpecificOutput"];
+    assert_eq!(output["permissionDecision"], "allow");
+    let updated = output["updatedInput"]["prompt"].as_str().unwrap();
+    assert!(updated.contains(axiom::engine::pstack::role("gardener").unwrap().as_str()));
+    assert!(updated.ends_with("Distill verified units."));
     goal::set_status(h, "s", "blocked", Some("note")).unwrap();
     assert!(!denied(h, &plain), "a closed goal drives no work");
 }

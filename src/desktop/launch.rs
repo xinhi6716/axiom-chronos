@@ -113,6 +113,12 @@ impl Launch {
     }
 }
 
+impl From<Instant> for Launch {
+    fn from(started: Instant) -> Self {
+        Self::start(started)
+    }
+}
+
 impl Settling for Launch {
     fn settled(&self, now: Instant, reduce: bool) -> bool {
         reduce || !self.playing(now)

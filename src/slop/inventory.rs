@@ -11,7 +11,7 @@ use std::{
     path::Path,
 };
 
-const INVENTORY: &str = "engine/slop/s05-inventory.json";
+pub(super) const INVENTORY: &str = "engine/slop/s05-inventory.json";
 
 #[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(deny_unknown_fields)]

@@ -34,10 +34,40 @@ pub fn fake(name: &str) -> Vec<String> {
             .into_owned(),
     ]
 }
+
+pub fn compact_python(root: &Path) -> String {
+    if !cfg!(windows) {
+        return python();
+    }
+    let output = Command::new(python())
+        .args(["-I", "-B"])
+        .arg(repo_root().join("tests/fakes/stage_python.py"))
+        .arg(root)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "fixture Python staging: {}",
+        String::from_utf8_lossy(&output.stderr));
+    root.join("python.exe").to_string_lossy().into_owned()
+}
 pub fn fake_codex(flags: &[&str]) -> Vec<String> {
     let mut command = fake("fake_codex");
     command.extend(flags.iter().map(|flag| flag.to_string()));
     command
+}
+
+pub fn tiered_usage_script(path: &Path) {
+    use serde_json::json;
+    let half = json!({"inputTokens":150000,"cachedInputTokens":25000,"outputTokens":400});
+    let total = json!({"inputTokens":300000,"cachedInputTokens":50000,"outputTokens":800});
+    let cases = [
+        ("meter-split", vec![json!({"total":half,"last":half}), json!({"total":total,"last":half})]),
+        ("meter-single", vec![json!({"total":total,"last":total})]),
+        ("meter-aggregate", vec![json!({"total":total})]),
+    ];
+    let rows = cases.iter().map(|(name, updates)| {
+        json!({"match":name,"reply":{"answer":"done"},"usage_updates":updates})
+    }).collect::<Vec<_>>();
+    std::fs::write(path, serde_json::to_vec(&rows).unwrap()).unwrap();
 }
 pub fn tested_codex_flag() -> String {
     format!(

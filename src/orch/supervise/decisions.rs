@@ -1,7 +1,7 @@
 use super::{cycle, state};
 use crate::{
     base::{self, Failure, Res},
-    codex::slots,
+    codex::{slots, AppServer},
     orch::{
         self,
         events::{self, Event},
@@ -22,6 +22,7 @@ pub(super) struct Ticket {
     expected: &'static str,
     unit: Option<String>,
     detail: Value,
+    result: Option<Value>,
 }
 
 impl Ticket {
@@ -73,6 +74,17 @@ impl Queue {
             }
             return;
         }
+        if let Some(ticket) = self.pending.get_mut(id).filter(|ticket| ticket.expected == "core") {
+            match (e.kind.as_str(), e.data["status"].as_str()) {
+                ("supervisor_decision", Some("STARTED")) => return,
+                ("supervisor_decision", Some("RESULT")) => {
+                    ticket.result = Some(e.data["detail"]["row"].clone());
+                    return;
+                }
+                ("decision_resolved", _) if ticket.result.is_some() => return,
+                _ => (),
+            }
+        }
         let role = match e.kind.as_str() {
             "adjudication_pending" => "adjudicator",
             "module_brief_pending" => "architect",
@@ -97,6 +109,7 @@ impl Queue {
                     expected: role,
                     unit: e.unit.clone(),
                     detail: e.data.clone(),
+                    result: None,
                 },
             );
         }
@@ -131,6 +144,7 @@ impl Queue {
                     expected: "adjudicator",
                     unit: (kind == "fix_rounds").then(|| target.into()),
                     detail: json!({"kind":kind,"target":target}),
+                    result: None,
                 });
             }
         }
@@ -213,15 +227,58 @@ pub(super) fn dispatch(
         let Some(unit) = t.unit.as_deref() else {
             return record("NOT_RUN", "missing_unit", Value::Null);
         };
-        let result = cycle::review_pack(store, unit, repo).and_then(|_| {
+        let result = (|| {
             let attempt = orch::current_attempt(store, unit)?.ok_or_else(|| {
                 Failure::new("missing_attempt", format!("no review attempt for {unit}"))
             })?;
-            cycle::protected_unavailable(store, unit, &attempt, "review", cycle::NO_CONFINED_LAUNCHER)
-        });
-        return blocked(result.unwrap_or_else(|error| error));
+            let expected = t.detail["review_attempt"].as_str()
+                .or_else(|| t.detail["attempt"].as_str());
+            if expected != Some(attempt.as_str()) {
+                return Err(Failure::new("stale_review", format!("review ticket no longer matches attempt {attempt} for {unit}")));
+            }
+            let journal = state::load(store)?;
+            let brief = orch::unit_brief(store, unit)?;
+            let rows = orch::evidence(store, unit)?;
+            let verify = rows.iter().rfind(|row| row.kind == "verify");
+            let candidate = if verify.is_some_and(|row| row.commit == orch::snapshot(repo, &brief.scope)) {
+                repo
+            } else {
+                journal.entries.get(unit).and_then(|entry| entry.writer.as_ref())
+                    .map_or(repo, |writer| writer.path.as_path())
+            };
+            let pack = cycle::review_pack(store, unit, candidate)?;
+            let server = AppServer::in_home(cycle::worker_command(home)?, home.to_owned());
+            match (cycle::services()?.run_review)(&server, home, store, unit, candidate, (&attempt, &pack.tree)) {
+                Ok(Some(verdict)) => record("DONE", "review_recorded", verdict),
+                Ok(None) => record("DONE", "already_recorded", Value::Null),
+                Err(error) if error.kind == "sandbox_unavailable" => {
+                    Err(cycle::protected_unavailable(store, unit, &attempt, "review", &error.message)?)
+                }
+                Err(error) => Err(error),
+            }
+        })();
+        return match result {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind == "security_403" || (error.kind == "codex_rpc"
+                && (error.message.split(": ").nth(1) == Some("403") || error.message.contains("403 Forbidden"))) => {
+                let error = Failure::new("security_403", error.message);
+                state::set_stopped(store, true)?;
+                events::append_event(store, "supervisor_alert", None, Some(unit), error.to_json())?;
+                t.record(store, "INTERRUPTED", &error.kind, json!(error.message))
+            }
+            Err(error) => blocked(error),
+        };
     }
-    let packet = match orch::packet::packet(store) {
+    if let Some(row) = &t.result {
+        return apply_result(store, home, t, row);
+    }
+    let session = (t.role == "core").then(base::unique);
+    let rendered = if let Some(session) = &session {
+        orch::packet::core_packet(store, Some(repo), Some(session))
+    } else {
+        orch::packet::packet(store)
+    };
+    let packet = match rendered {
         Ok(p) if !p.trim().is_empty() => p,
         Ok(_) => return record("NOT_RUN", "empty_packet", Value::Null),
         Err(e) => return blocked(e),
@@ -232,6 +289,15 @@ pub(super) fn dispatch(
         Ok(model) => model,
         Err(error) => return blocked(error),
     };
+    let mut actions = vec!["plan", "map"];
+    if t.detail["interjection"].is_string() && t.detail["session"].is_string() {
+        actions.push("new_task");
+    }
+    let schema = json!({"type":"object","properties":{
+        "decision":{"type":"string"}, "reason":{"type":"string"},
+        "action":{"type":"string","enum":actions,"description":"Use plan for a ruled plan, map for a module map (SERVES uses saved plan item IDs), or new_task for an owner request that starts a separate wish"},
+        "content":{"type":"string","description":"Complete ruled plan Markdown for plan or modules.md Markdown for map"}
+    },"required":["decision","reason"],"additionalProperties":false});
     let request = seams::ClaudeRequest {
         command: match base::resolve_command("AXIOM_CLAUDE_CMD", "claude") {
             Ok(cmd) => cmd,
@@ -245,10 +311,10 @@ pub(super) fn dispatch(
         },
         data_home: home.to_owned(),
         prompt: format!(
-            "Role: {}\nDecision: {}\nRequest: {}\n\n{}",
-            t.role, t.id, t.detail, packet
+            "Role: {}\nDecision: {}\nRequest: {}\nRespond with a JSON object matching: {}\n\n{}",
+            t.role, t.id, t.detail, schema, packet
         ),
-        schema: json!({"type":"object","properties":{"decision":{"type":"string"},"reason":{"type":"string"}},"required":["decision","reason"],"additionalProperties":false}),
+        schema,
         timeout: Duration::from_secs(1800),
     };
     let call = match seams::claude_call() {
@@ -267,17 +333,23 @@ pub(super) fn dispatch(
         Ok(s) => s,
         Err(e) => return blocked(e),
     };
+    let mut claim = json!({"id":t.id,"role":t.role,"status":"STARTED","model":request.model});
+    if let Some(session) = session {
+        claim["session"] = json!(session);
+    }
     let claimed = events::append_if(
         store,
         "supervisor_decision",
         None,
         t.unit.as_deref(),
-        json!({"id":t.id,"role":t.role,"status":"STARTED","model":request.model}),
+        claim,
         |rows| {
             if rows.iter().any(|e| {
                 e.data["id"] == t.id
                     && match e.kind.as_str() {
-                        "supervisor_decision" | "decision_resolved" => true,
+                        "supervisor_decision" => !(t.expected == "core"
+                            && e.data["role"] == "core" && e.data["status"] == "STARTED"),
+                        "decision_resolved" => true,
                         "adjudication_resolved" => {
                             !t.id.starts_with("interrupted/") || t.matches_resolution(e)
                         }
@@ -303,14 +375,41 @@ pub(super) fn dispatch(
         Ok(r) => r,
         Err(e) => return record("INTERRUPTED", &e.kind, json!(e.message)),
     };
-    let row = json!({"id":t.id,"role":t.role,"unit":t.unit,"answer":answer});
+    let mut row = json!({"id":t.id,"role":t.role,"unit":t.unit,"answer":answer});
+    if row["answer"].get("action").is_some() {
+        row["repo"] = json!(repo);
+    }
     record(
         "RESULT",
         "model_returned",
         json!({"row":row,"model":usage.model,"usd":usage.usd,"input_tokens":usage.input_tokens,"output_tokens":usage.output_tokens}),
     )?;
-    match orch::decide::decide(store, &row) {
-        Ok(()) => record("DONE", "applied", Value::Null),
-        Err(e) => record("NOT_APPLIED", &e.kind, json!(e.message)),
+    apply_result(store, home, t, &row)
+}
+
+fn apply_result(store: &Path, home: &Path, ticket: &Ticket, row: &Value) -> Res<()> {
+    if row["answer"]["action"] == "new_task" {
+        let (session, interjection) = (ticket.detail["session"].as_str(), ticket.detail["interjection"].as_str());
+        let answer = &row["answer"];
+        if ticket.role != "core" || ticket.unit.is_some() || answer.get("content").is_some()
+            || ["decision", "reason"].iter().any(|&field| answer[field].as_str().is_none_or(|text| text.trim().is_empty()))
+        {
+            return ticket.record(store, "NOT_APPLIED", "invalid_decision", json!("invalid new_task answer"));
+        }
+        let (Some(session), Some(interjection)) = (session, interjection) else {
+            return ticket.record(store, "NOT_APPLIED", "invalid_decision", json!("new_task requires a hosted interjection"));
+        };
+        if let Err(error) = (cycle::services()?.classify_new_task)(home, store, session, interjection) {
+            return match error.kind.as_str() {
+                "stale_interjection" | "held" | "invalid_argument" => {
+                    ticket.record(store, "NOT_APPLIED", &error.kind, json!(error.message))
+                }
+                _ => Err(error),
+            };
+        }
+    }
+    match orch::decide::decide(store, row) {
+        Ok(()) => ticket.record(store, "DONE", "applied", Value::Null),
+        Err(e) => ticket.record(store, "NOT_APPLIED", &e.kind, json!(e.message)),
     }
 }

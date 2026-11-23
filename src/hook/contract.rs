@@ -8,7 +8,8 @@ pub(super) fn load(
 ) -> Result<Option<String>, String> {
     let role = match agent {
         "chronos:dispatcher" | "chronos:architect" | "chronos:astra" => "coordinator",
-        "chronos:reviewer" | "chronos:pm-qa" => "verifier",
+        "chronos:reviewer" | "chronos:pm-qa" | "chronos:critic" => "verifier",
+        "chronos:memory-keeper" | "chronos:narrator" => "gardener",
         _ => return Ok(None),
     };
     let dispatch = engine::FILES

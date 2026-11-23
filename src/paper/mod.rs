@@ -22,6 +22,7 @@ pub mod budget;
 pub mod style;
 pub mod disclosure;
 pub mod members;
+pub mod paper_member;
 pub mod runner;
 pub mod review;
 pub mod readiness;

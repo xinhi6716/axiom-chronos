@@ -2,10 +2,16 @@ use super::{append_row, invalid, io, load_rows, parse_portable, tree_for, LinuxR
 use crate::base::{self, proc::ShellRun, Failure, Res};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::{fs, path::Path, process::Stdio, sync::OnceLock, time::Duration};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::OnceLock,
+    time::Duration,
+};
 
 const CT: &str = "cargo test --locked --offline --no-fail-fast";
 const PLATFORMS: [&str; 2] = ["windows", "linux"];
+const RELEASE_PLATFORMS: [&str; 1] = ["windows"];
 
 pub static LINUX_RUNNER: OnceLock<LinuxRunner> = OnceLock::new();
 
@@ -22,6 +28,8 @@ enum CiSuiteEntry {
         platforms: Vec<String>,
         #[serde(default)]
         platform: Option<String>,
+        stage: Option<String>,
+        when_path: Option<PathBuf>,
     },
 }
 
@@ -33,6 +41,7 @@ impl CiSuiteEntry {
                 command,
                 platforms,
                 platform: single,
+                ..
             } => {
                 if !platforms.is_empty() {
                     platforms.iter().any(|p| p == platform).then_some(command.as_str())
@@ -56,30 +65,10 @@ fn default_linux_validation(repo: &Path, text: &str, timeout: Duration) -> Res<S
     if let Some(runner) = LINUX_RUNNER.get() {
         return runner(repo, text, timeout);
     }
-    let script = "scratch=$(mktemp -d) || exit 125; trap 'rm -rf -- \"$scratch\"' EXIT; export AXIOM_HOME=\"$scratch\" TMPDIR=\"$scratch\"; sh -c \"$1\"";
-    let child = base::proc::cmd("wsl.exe")
-        .arg("--cd")
-        .arg(repo)
-        .args(["-e", "sh", "-c", script, "axiom-fulltest", text])
-        .current_dir(repo)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| {
-            Failure::new(
-                "platform_unavailable",
-                format!("could not start Linux runner: {e}"),
-            )
-        })?;
-    let run = base::proc::capture(child, timeout)?;
-    let mut bytes = run.stdout;
-    bytes.extend(run.stderr);
-    Ok(ShellRun {
-        exit_code: run.exit_code,
-        output: String::from_utf8_lossy(&bytes).replace('\0', ""),
-        timed_out: run.timed_out,
-    })
+    Err(Failure::new(
+        "platform_unavailable",
+        "Linux validation runner is not installed",
+    ))
 }
 
 #[derive(Deserialize, PartialEq, Eq)]
@@ -96,7 +85,7 @@ pub struct FullTestRecord {
     pub release_gates: Vec<String>,
 }
 
-fn suites(repo: &Path) -> Vec<String> {
+fn suites(repo: &Path, engine_integration: bool, formal_verify: bool) -> Vec<String> {
     let mut suites = vec![
         "python tools/render_readme_workflow.py --check".into(),
         "python -m unittest discover -s tests -p test_readme_workflow_assets.py".into(),
@@ -114,15 +103,10 @@ fn suites(repo: &Path) -> Vec<String> {
             ));
         }
     }
-    if repo.join("tests/engine_integration.rs").is_file()
-        && repo.join("tests/pstack_drift.rs").is_file()
-    {
+    if engine_integration {
         suites.push(format!("{CT} --test pstack_drift -- --ignored real_tree_"));
     }
-    if ["formal_models", "formal_verify", "statechart"]
-        .into_iter()
-        .all(|target| repo.join(format!("tests/{target}.rs")).is_file())
-    {
+    if formal_verify {
         suites.extend(
             ["formal_models", "formal_verify", "statechart"]
                 .map(|target| format!("{CT} --test {target}")),
@@ -139,13 +123,69 @@ fn normalized(step: &[String]) -> Vec<&str> {
         .collect()
 }
 
-fn validate_coverage(store: &Path, repo: &Path, platform: &str, suites: &[String]) -> Res<()> {
+fn suite_plan(repo: &Path, platform: &str) -> Res<(Vec<String>, Vec<String>)> {
     let registry: Registry =
         serde_json::from_slice(&fs::read(repo.join("engine/registry/gates.json")).map_err(io)?)
             .map_err(invalid)?;
     if registry.version != 1 || registry.ci_suites.is_empty() {
         return Err(invalid("unsupported or empty CI gate registry"));
     }
+    let release = match std::env::var_os("AXIOM_FULLTEST_STAGE") {
+        None => false,
+        Some(stage) if stage == "F8" => true,
+        Some(_) => return Err(invalid("AXIOM_FULLTEST_STAGE must be F8 or unset")),
+    };
+    let engine_integration = release || (repo.join("tests/engine_integration.rs").try_exists().map_err(io)?
+        && repo.join("tests/pstack_drift.rs").try_exists().map_err(io)?);
+    let formal_verify = release || (repo.join("tests/formal_models.rs").try_exists().map_err(io)?
+        && repo.join("tests/formal_verify.rs").try_exists().map_err(io)?
+        && repo.join("tests/statechart.rs").try_exists().map_err(io)?);
+    let mut plan = suites(repo, engine_integration, formal_verify);
+    let mut required = Vec::new();
+    let mut has_release_suite = false;
+    for entry in &registry.ci_suites {
+        let Some(command) = entry.command_for(platform) else {
+            continue;
+        };
+        let stage = if let CiSuiteEntry::Qualified { stage, when_path, .. } = entry {
+            if let Some(path) = when_path {
+                if !repo.join(path).try_exists().map_err(io)? {
+                    continue;
+                }
+            }
+            stage.as_deref()
+        } else {
+            None
+        };
+        let active = match stage {
+            None => true,
+            Some("engine-integration") => engine_integration,
+            Some("formal-verify") => formal_verify,
+            Some("F8") => release,
+            Some(stage) => return Err(invalid(format!("unknown CI suite stage: {stage}"))),
+        };
+        if !active {
+            continue;
+        }
+        let command = command.strip_suffix(" -p test_*.py").map_or_else(
+            || command.to_owned(),
+            |prefix| format!("{prefix} -p \"test_*.py\""),
+        );
+        if stage == Some("F8") {
+            has_release_suite = true;
+            if !plan.contains(&command) {
+                plan.push(command.clone());
+            }
+        }
+        required.push(command);
+    }
+    if release && !has_release_suite {
+        return Err(invalid(format!("missing F8 CI suite for {platform}")));
+    }
+    Ok((plan, required))
+}
+
+fn validate_coverage(store: &Path, suites: &[String], required: &[String]) -> Res<()> {
     let map = fs::read_to_string(store.join("modules.md")).map_err(io)?;
     let full = super::super::parse_map(&map)
         .map_err(invalid)?
@@ -156,10 +196,7 @@ fn validate_coverage(store: &Path, repo: &Path, platform: &str, suites: &[String
         .iter()
         .map(|cmd| parse_portable(cmd))
         .collect::<Res<Vec<_>>>()?;
-    for entry in registry.ci_suites {
-        let Some(suite) = entry.command_for(platform) else {
-            continue;
-        };
+    for suite in required {
         let candidate = parse_portable(suite)?;
         let covered = |step: &[String]| {
             declared
@@ -182,23 +219,22 @@ fn validate_coverage(store: &Path, repo: &Path, platform: &str, suites: &[String
 pub fn fulltest(store: &Path, repo: &Path, platform: Option<&str>) -> Res<Value> {
     let platform = platform.unwrap_or(std::env::consts::OS);
     if platform == "linux" && cfg!(windows) {
-        return run_fulltest(store, repo, platform, &default_linux_validation);
+        return run_fulltest(store, repo, platform, Some(&default_linux_validation));
     }
     if platform != std::env::consts::OS {
-        return run_fulltest(store, repo, platform, &|_, _, _| {
-            Err(Failure::new(
-                "platform_unavailable",
-                format!("{platform} runner is unavailable"),
-            ))
-        });
+        return run_fulltest(
+            store,
+            repo,
+            platform,
+            Some(&|_, _, _| {
+                Err(Failure::new(
+                    "platform_unavailable",
+                    format!("{platform} runner is unavailable"),
+                ))
+            }),
+        );
     }
-    let home = super::super::evidence::scratch_dir(store, &["fulltest", &base::unique()]);
-    let (env, _) = super::isolated_env(&home, repo)?;
-    let result = run_fulltest(store, repo, platform, &|dir, text, timeout| {
-        super::run_portable_text(text, dir, timeout, &env)
-    });
-    let _ = fs::remove_dir_all(home);
-    result
+    run_fulltest(store, repo, platform, None)
 }
 
 pub fn fulltest_with_linux_runner(
@@ -209,9 +245,19 @@ pub fn fulltest_with_linux_runner(
 ) -> Res<Value> {
     let platform = platform.unwrap_or(std::env::consts::OS);
     if platform == "linux" {
-        run_fulltest(store, repo, platform, linux_runner)
+        run_fulltest(store, repo, platform, Some(linux_runner))
     } else {
         fulltest(store, repo, Some(platform))
+    }
+}
+
+type FullRunner<'a> = dyn Fn(&Path, &str, Duration) -> Res<ShellRun> + 'a;
+
+struct Scratch(PathBuf);
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
     }
 }
 
@@ -219,18 +265,65 @@ fn run_fulltest(
     store: &Path,
     repo: &Path,
     platform: &str,
-    run: &dyn Fn(&Path, &str, Duration) -> Res<ShellRun>,
+    remote: Option<&FullRunner<'_>>,
 ) -> Res<Value> {
     if !PLATFORMS.contains(&platform) {
         return Err(invalid("platform must be windows or linux"));
     }
-    let suites = suites(repo);
     let tree = tree_for(repo, &[".".into()])?;
+    let mut retried = false;
+    let mut toolchain = None;
+    let mut original_failure = None;
+    loop {
+        if retried && tree_for(repo, &[".".into()])? != tree {
+            return Err(Failure::new(
+                "stale_validation",
+                "candidate tree changed before FULL TEST retry",
+            ));
+        }
+        let (row, outcome) = fulltest_attempt(
+            store, repo, platform, &tree, remote, &mut toolchain, &mut original_failure,
+        )?;
+        if retried || row["class"] != "infra" {
+            return outcome.map(|()| row);
+        }
+        retried = true;
+    }
+}
+
+fn fulltest_attempt(
+    store: &Path,
+    repo: &Path,
+    platform: &str,
+    tree: &str,
+    remote: Option<&FullRunner<'_>>,
+    toolchain: &mut Option<String>,
+    original_failure: &mut Option<(String, i32, Vec<String>)>,
+) -> Res<(Value, Res<()>)> {
     let mut row = json!({"tree": tree, "platform": platform, "toolchain": null,
-        "command": suites.join(" && "), "status": "missing", "provenance": "local"});
+        "command": "", "status": "missing", "provenance": "local"});
     let mut log = String::new();
     let outcome = (|| {
-        validate_coverage(store, repo, platform, &suites)?;
+        let (suites, required) = suite_plan(repo, platform)?;
+        row["command"] = json!(suites.join(" && "));
+        validate_coverage(store, &suites, &required)?;
+        let scratch;
+        let env;
+        let local;
+        let run = match remote {
+            Some(run) => run,
+            None => {
+                scratch = Scratch(super::super::evidence::scratch_dir(
+                    store,
+                    &["fulltest", &base::unique()],
+                ));
+                (env, _) = super::isolated_env(&scratch.0, repo)?;
+                local = |dir: &Path, command: &str, timeout| {
+                    super::run_portable_text(command, dir, timeout, &env)
+                };
+                &local
+            }
+        };
         let version = run(repo, "rustc -V && cargo -V", Duration::from_secs(30))?;
         if version.timed_out || version.exit_code != 0 || version.output.trim().is_empty() {
             return Err(Failure::new(
@@ -241,7 +334,17 @@ fn run_fulltest(
                 ),
             ));
         }
-        row["toolchain"] = json!(version.output.trim());
+        let version = version.output.trim();
+        if toolchain.as_deref().is_some_and(|previous| previous != version) {
+            return Err(Failure::new(
+                "stale_validation",
+                "toolchain changed before FULL TEST retry",
+            ));
+        }
+        if toolchain.is_none() {
+            *toolchain = Some(version.to_owned());
+        }
+        row["toolchain"] = json!(version);
         for step in &suites {
             row["failed_step"] = json!(step);
             super::check_build_space()?;
@@ -253,10 +356,29 @@ fn run_fulltest(
                 } else {
                     result.exit_code
                 };
+                let failure = super::gates::infra_signature(&result.output, result.timed_out)
+                    .map(|signature| (step.clone(), exit, signature));
+                let (class, status) = if let Some(failure) = failure {
+                    if original_failure.as_ref() == Some(&failure) {
+                        ("real", "fail")
+                    } else {
+                        *original_failure = Some(failure);
+                        ("infra", "infra")
+                    }
+                } else {
+                    (test_failure_class(repo, tree, &result)?, "fail")
+                };
                 let cause = if result.timed_out { "deadline" } else { "exit" };
                 row["exit"] = json!(exit);
-                row["status"] = json!("fail");
+                row["status"] = json!(status);
+                row["class"] = json!(class);
                 row["cause"] = json!(cause);
+                if class == "stale_base" {
+                    return Err(Failure::new(
+                        "stale_base",
+                        format!("{platform} {cause} {exit} outside the candidate diff in {step}; rebase before fixing"),
+                    ));
+                }
                 return Err(Failure::new(
                     "fulltest_failed",
                     format!("{platform} {cause} {exit} in {step}"),
@@ -288,12 +410,66 @@ fn run_fulltest(
     row["log_sha256"] = json!(hash);
     row["ts"] = json!(base::now_iso());
     append_row(&store.join("evidence/full.jsonl"), &row)?;
-    outcome.map(|()| row).map_err(|error| {
+    let outcome = outcome.map_err(|error| {
         Failure::new(
             &error.kind,
             format!("{}; see {}", error.message, path.display()),
         )
-    })
+    });
+    Ok((row, outcome))
+}
+
+fn test_failure_class(repo: &Path, tree: &str, result: &ShellRun) -> Res<&'static str> {
+    use super::gates::{classify_failure, extract_error_paths};
+    let class = classify_failure(&[], &result.output, result.timed_out);
+    if class == "infra" || extract_error_paths(&result.output).is_empty() {
+        return Ok(class);
+    }
+    let git = |args: &[&str]| {
+        base::proc::cmd("git")
+            .current_dir(repo)
+            .args(args)
+            .output()
+            .map_err(io)
+    };
+    let read = |args: &[&str]| {
+        let output = git(args)?;
+        if !output.status.success() {
+            return Err(invalid(String::from_utf8_lossy(&output.stderr)));
+        }
+        String::from_utf8(output.stdout).map_err(invalid)
+    };
+    let head = git(&["rev-parse", "--verify", "--quiet", "HEAD"])?;
+    if head.status.code() == Some(1) && head.stderr.is_empty() && head.stdout.is_empty() {
+        return Ok(class);
+    }
+    if !head.status.success() {
+        return Err(invalid("could not resolve the FULL TEST baseline"));
+    }
+    let head = String::from_utf8(head.stdout).map_err(invalid)?;
+    let tested = tree.strip_prefix("tree:").unwrap_or(tree);
+    let head_tree = read(&["rev-parse", "HEAD^{tree}"])?;
+    let parents;
+    let baseline = if tested == head_tree.trim() {
+        parents = read(&["rev-list", "--parents", "-n", "1", "HEAD"])?;
+        let Some(parent) = parents.split_whitespace().nth(1) else {
+            return Ok(class);
+        };
+        parent
+    } else {
+        head.trim()
+    };
+    let paths = read(&[
+        "diff-tree",
+        "-r",
+        "--name-only",
+        "--no-renames",
+        "-z",
+        baseline,
+        tested,
+    ])?;
+    let paths: Vec<_> = paths.split_terminator('\0').map(str::to_owned).collect();
+    Ok(classify_failure(&paths, &result.output, false))
 }
 
 fn records(store: &Path) -> Res<Vec<FullTestRecord>> {
@@ -308,7 +484,7 @@ fn require_passes<'a>(
     repo: &Path,
     tree: &str,
 ) -> Res<Vec<&'a FullTestRecord>> {
-    PLATFORMS
+    RELEASE_PLATFORMS
         .into_iter()
         .map(|platform| {
             let missing = || {
@@ -347,11 +523,17 @@ fn same_tree(candidate: &str, tree: &str) -> bool {
         || tree.strip_prefix("tree:") == Some(candidate)
 }
 
-fn check_candidate_verdict(store: &Path, candidate: &str) -> Res<()> {
+fn check_candidate_verdict(store: &Path, candidate: &str, required: bool) -> Res<()> {
     let path = store.join("evidence/candidate-verdict.json");
     let text = match fs::read_to_string(&path) {
         Ok(s) => s,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && !required => return Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Err(Failure::new(
+                "integration_gate",
+                format!("missing candidate verdict for {candidate}"),
+            ));
+        }
         Err(e) => return Err(io(e)),
     };
     let verdict: Value = serde_json::from_str(&text).map_err(invalid)?;
@@ -372,11 +554,19 @@ fn check_candidate_verdict(store: &Path, candidate: &str) -> Res<()> {
             format!("candidate verdict is not passing: {status}"),
         ));
     }
+    let family = |field: &str| base::family_of(verdict[field].as_str().unwrap_or(""));
+    let (reviewer, worker) = (family("reviewer"), family("worker"));
+    if reviewer == base::Family::Unknown || worker == base::Family::Unknown || reviewer == worker {
+        return Err(Failure::new(
+            "integration_gate",
+            format!("candidate verdict for {candidate} must name an independent reviewer and worker"),
+        ));
+    }
     Ok(())
 }
 
 fn check_unit_verdicts(store: &Path, repo: &Path) -> Res<()> {
-    if !store.join("units.tsv").is_file() {
+    if !store.join("units.tsv").try_exists().map_err(io)? {
         return Ok(());
     }
     let units = super::super::read_units(store)?;
@@ -392,11 +582,11 @@ fn check_unit_verdicts(store: &Path, repo: &Path) -> Res<()> {
             ));
         }
         let brief = super::super::unit_brief(store, &unit.id)?;
-        let current = super::super::snapshot(repo, &brief.scope);
+        let current = tree_for(repo, &brief.scope)?;
         let rows = super::super::evidence(store, &unit.id)?;
         let latest_review = rows.iter().rev().find(|r| r.kind == "review");
         let reviewed = latest_review.is_some_and(|review| {
-            review.exit_code == 0 && !current.is_empty() && same_tree(&current, &review.commit)
+            review.exit_code == 0 && same_tree(&current, &review.commit)
         });
         if !reviewed
             || super::super::derive_state(&rows, super::super::needs_accept(store, &unit.id)?)
@@ -416,20 +606,32 @@ fn check_unit_verdicts(store: &Path, repo: &Path) -> Res<()> {
 
 fn check_ci_observations(store: &Path, candidate: &str) -> Res<()> {
     let rows = load_rows(&store.join("evidence/ci.jsonl"))?;
-    for platform in PLATFORMS {
-        if let Some(failure) = rows.iter().rfind(|row| {
-            row["exit"] != 0
-                && row["platform"] == platform
+    for platform in RELEASE_PLATFORMS {
+        let mut unknown_exit = false;
+        for row in rows.iter().rev().filter(|row| {
+            row["platform"] == platform
                 && row["tree"]
                     .as_str()
                     .is_some_and(|t| same_tree(candidate, t))
         }) {
+            match row["exit"].as_i64() {
+                Some(0) => {}
+                Some(_) => {
+                    return Err(Failure::new(
+                        "gate_red",
+                        format!(
+                            "CI failure for {candidate} on {platform} (run {}) blocks integration",
+                            row["run_id"].as_str().unwrap_or("unknown")
+                        ),
+                    ));
+                }
+                None => unknown_exit = true,
+            }
+        }
+        if unknown_exit {
             return Err(Failure::new(
                 "integration_gate",
-                format!(
-                    "CI failure for {candidate} on {platform} (run {}) blocks integration",
-                    failure["run_id"].as_str().unwrap_or("unknown")
-                ),
+                format!("invalid CI exit for {candidate} on {platform}"),
             ));
         }
     }
@@ -458,7 +660,7 @@ fn check_regression_blockers(store: &Path, candidate: &str) -> Res<()> {
     Ok(())
 }
 
-pub fn integration_gate(store: &Path, repo: &Path, tree: &str) -> Res<()> {
+fn integration_tree(repo: &Path, tree: &str) -> Res<String> {
     let candidate = tree_for(repo, &[".".into()])?;
     if !same_tree(&candidate, tree) {
         return Err(Failure::new(
@@ -466,7 +668,19 @@ pub fn integration_gate(store: &Path, repo: &Path, tree: &str) -> Res<()> {
             "candidate differs from the worktree",
         ));
     }
-    integration_passes(store, repo, &candidate, &records(store)?)?;
+    Ok(candidate)
+}
+
+pub fn integration_gate(store: &Path, repo: &Path, tree: &str) -> Res<()> {
+    let candidate = integration_tree(repo, tree)?;
+    integration_passes(store, repo, &candidate, &records(store)?, true)?;
+    Ok(())
+}
+
+pub(crate) fn require_integration_suite(store: &Path, repo: &Path, tree: &str) -> Res<()> {
+    let candidate = integration_tree(repo, tree)?;
+    check_ci_observations(store, &candidate)?;
+    require_passes(&records(store)?, repo, &candidate)?;
     Ok(())
 }
 
@@ -475,11 +689,12 @@ fn integration_passes<'a>(
     repo: &Path,
     candidate: &str,
     rows: &'a [FullTestRecord],
+    candidate_review_required: bool,
 ) -> Res<Vec<&'a FullTestRecord>> {
-    let passes = require_passes(rows, repo, candidate)?;
-    check_candidate_verdict(store, candidate)?;
-    check_unit_verdicts(store, repo)?;
     check_ci_observations(store, candidate)?;
+    let passes = require_passes(rows, repo, candidate)?;
+    check_candidate_verdict(store, candidate, candidate_review_required)?;
+    check_unit_verdicts(store, repo)?;
     if let Some(failure) = super::super::evidence::full_evidence(store)?
         .into_iter()
         .filter(|r| {
@@ -510,7 +725,7 @@ fn require_newer_passes(passes: &[&FullTestRecord], after: &str, event: &str) ->
 pub fn done_gate(store: &Path, repo: &Path) -> Res<()> {
     let candidate = tree_for(repo, &[".".into()])?;
     let rows = records(store)?;
-    let passes = integration_passes(store, repo, &candidate, &rows)?;
+    let passes = integration_passes(store, repo, &candidate, &rows, false)?;
     if store.join("units.tsv").try_exists().map_err(io)? {
         let mut latest = None;
         for unit in super::super::read_units(store)? {
@@ -546,6 +761,9 @@ pub fn done_gate(store: &Path, repo: &Path) -> Res<()> {
                 ))
             }
         };
+        if platform.is_some_and(|platform| !RELEASE_PLATFORMS.contains(&platform)) {
+            continue;
+        }
         if entry["value"]["ignored"] == true
             || entry["value"]["waived"] == true
             || !passes

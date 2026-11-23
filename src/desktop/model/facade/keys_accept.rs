@@ -25,34 +25,102 @@ fn context_menu_action_is_not_palettes() {
 
 #[test]
 fn shortcut_table_matches_owner() {
-    assert_eq!(SHORTCUTS.len(), palette::SHORTCUTS.len());
-    for (a, b) in SHORTCUTS.iter().zip(palette::SHORTCUTS) {
-        assert_eq!(format!("{:?}", a.area), format!("{:?}", b.area));
-        assert_eq!(a.keys, b.keys); assert_eq!(a.does, b.does);
-        assert_eq!(format!("{:?}", a.global), format!("{:?}", b.global));
+    const fn primary(win: &'static str, mac: &'static str) -> &'static str {
+        if cfg!(target_os = "macos") { mac } else { win }
     }
+
+    let expected: &[(Area, &[&str], &str, Option<Global>)] = &[
+        (Area::Anywhere, &[primary("ctrl-k", "cmd-k")], "Search and run commands", Some(Global::Palette)),
+        (Area::Anywhere, &[primary("ctrl-n", "cmd-n")], "Make a new wish", Some(Global::NewWish)),
+        (Area::Anywhere, &["?"], "Show keyboard shortcuts", Some(Global::Shortcuts)),
+        (Area::Anywhere, &[primary("ctrl-z", "cmd-z")], "Undo the last change", Some(Global::Undo)),
+        (Area::Anywhere, &[primary("ctrl-shift-f", "cmd-shift-f")], "Toggle focus mode", Some(Global::ToggleFocus)),
+        (Area::Anywhere, &[primary("ctrl-shift-m", "cmd-shift-m")], "Toggle mini window", Some(Global::ToggleMini)),
+        (Area::Anywhere, &[primary("ctrl-shift-d", "cmd-shift-d")], "Switch between comfortable and dense spacing", Some(Global::ToggleDensity)),
+        (Area::Anywhere, &["shift-f10", "menu"], "Open the context menu", Some(Global::ContextMenu)),
+        (Area::Anywhere, &["tab", "shift-tab"], "Move between controls", None),
+        (Area::Palette, &["up", "down"], "Move through the results", None),
+        (Area::Palette, &["pageup", "pagedown"], "Move a page at a time", None),
+        (Area::Palette, &["enter"], "Go to the selected result", None),
+        (Area::Palette, &["escape"], "Close", None),
+        (Area::NewWish, &[primary("ctrl-enter", "cmd-enter")], "Start the wish", None),
+        (Area::NewWish, &["enter"], "New line", None),
+        (Area::NewWish, &["@"], "Point at a file or folder in the project", None),
+        (Area::NewWish, &["escape"], "Close the dialog (asks before losing text)", None),
+        (Area::Files, &["up", "down"], "Choose in the file list", None),
+        (Area::Files, &["enter", "tab"], "Insert the chosen path", None),
+        (Area::Files, &["escape"], "Close the file list", None),
+        (Area::Message, &["enter"], "Send", None),
+        (Area::Message, &["shift-enter"], "New line", None),
+        (Area::Lists, &[primary("ctrl-f", "cmd-f")], "Search the list", None),
+        (Area::Lists, &["down"], "From the search box, move into the list", None),
+        (Area::Lists, &["home", "end"], "First or last row", None),
+        (Area::Lists, &["pageup", "pagedown"], "Move a page at a time", None),
+        (Area::Lists, &["delete"], "Delete the selected memory (asks first)", None),
+        (Area::Checklist, &["up", "down"], "Move through the checklist", None),
+        (Area::Checklist, &["left", "right"], "Fold or unfold", None),
+        (Area::Checklist, &["enter", "space"], "Select it everywhere", None),
+        (Area::Checklist, &["home", "end"], "First or last item", None),
+        (Area::Checklist, &["pageup", "pagedown"], "Move a page at a time", None),
+        (Area::Checklist, &["escape"], "Clear the selection", None),
+        (Area::Graph, &["up", "down", "left", "right"], "Move between nodes", None),
+        (Area::Graph, &["enter"], "Select the node", None),
+        (Area::Graph, &["escape"], "Clear the selection", None),
+        (Area::Graph, &["f"], "Fit the graph", None),
+        (Area::Graph, &[primary("ctrl-=", "cmd-="), primary("ctrl-+", "cmd-+")], "Zoom in", None),
+        (Area::Graph, &[primary("ctrl--", "cmd--")], "Zoom out", None),
+        (Area::Graph, &[primary("ctrl-0", "cmd-0")], "Reset zoom", None),
+        (Area::Columns, &["alt-left", "alt-right"], "Resize the checklist column", None),
+        (Area::Columns, &["alt-shift-left", "alt-shift-right"], "Resize the details column", None),
+        (Area::Columns, &["alt-0"], "Default column widths", None),
+        (Area::Menu, &["up", "down"], "Move through the menu", None),
+        (Area::Menu, &["enter"], "Choose the entry", None),
+        (Area::Menu, &["escape"], "Close the menu", None),
+        (Area::Mini, &[primary("ctrl-shift-m", "cmd-shift-m")], "Back to the full app", None),
+        (Area::Log, &["up", "down"], "Scroll a line", None),
+        (Area::Log, &["pageup", "pagedown"], "Scroll a page", None),
+        (Area::Log, &["home"], "Go to the oldest line", None),
+        (Area::Log, &["end"], "Follow new lines", None),
+        (Area::Log, &["escape"], "Close the log", None),
+    ];
+    let actual: Vec<_> = SHORTCUTS.iter().map(|s| (s.area, s.keys, s.does, s.global)).collect();
+    assert_eq!(actual, expected, "shortcut rows match the pre-migration table");
+
+    let areas = [
+        (Area::Anywhere, "Anywhere"),
+        (Area::Palette, "Command palette"),
+        (Area::NewWish, "New wish dialog"),
+        (Area::Files, "File list after @"),
+        (Area::Message, "Message to the run"),
+        (Area::Lists, "Wishes and Memory lists"),
+        (Area::Checklist, "Checklist"),
+        (Area::Graph, "Graph"),
+        (Area::Columns, "Column splitter"),
+        (Area::Log, "Event log"),
+        (Area::Menu, "Menu"),
+        (Area::Mini, "Mini window shortcuts"),
+    ];
+    assert_eq!(Area::ALL, areas.map(|(area, _)| area));
     let overlays = overlay_rows();
-    let old = palette::overlay_rows();
-    assert_eq!(overlays.len(), old.len());
-    for (i, (a, b)) in Area::ALL.iter().zip(palette::Area::ALL).enumerate() {
-        assert_eq!(format!("{a:?}"), format!("{b:?}"));
-        assert_eq!(a.title(), b.title());
-        assert_eq!(in_area(*a).count(), palette::in_area(b).count());
-        assert_eq!(overlays[i].1, old[i].1);
+    assert_eq!(overlays.len(), areas.len());
+    for (index, (area, title)) in areas.into_iter().enumerate() {
+        let rows: Vec<_> = expected.iter().filter(|r| r.0 == area).map(|r| (r.1, r.2)).collect();
+        assert_eq!(area.title(), title);
+        assert_eq!(in_area(area).count(), rows.len());
+        assert_eq!(overlays[index], (area, rows));
     }
-    let globals = [Global::Palette, Global::NewWish, Global::Shortcuts, Global::Undo, Global::ToggleFocus, Global::ToggleMini, Global::ToggleDensity, Global::ContextMenu];
-    let old_globals = [palette::Global::Palette, palette::Global::NewWish, palette::Global::Shortcuts, palette::Global::Undo, palette::Global::ToggleFocus, palette::Global::ToggleMini, palette::Global::ToggleDensity, palette::Global::ContextMenu];
-    for (a,b) in globals.into_iter().zip(old_globals) { assert_eq!(keys_of(a), palette::keys_of(b)); }
-    let bindings = global_bindings();
-    let old_bindings = palette::global_bindings();
-    assert_eq!(bindings.len(), old_bindings.len());
-    use gpui_kit::AsKeystroke;
-    for (binding, old) in bindings.iter().zip(&old_bindings) { assert_eq!(gpui_kit::Keystroke::parse(binding.keys).unwrap(), *old.keystrokes()[0].as_keystroke()); }
-    let expected: Vec<_> = SHORTCUTS.iter().filter_map(|s| s.global.map(|g| (g,s.keys))).flat_map(|(g, keys)| keys.iter().map(move |&k| (g,k))).collect();
-    for (b,(g,k)) in bindings.iter().zip(expected) {
-        assert_eq!((b.global,b.keys), (g,k));
-        assert_eq!(b.context, if matches!(g, Global::Shortcuts | Global::Undo | Global::ContextMenu) { Some("!Input") } else { None });
+
+    let globals = expected.iter().filter_map(|r| Some((r.3?, r.1)));
+    for (global, keys) in globals.clone() {
+        assert_eq!(keys_of(global), keys[0], "global display chord for {global:?}");
     }
+    let expected_bindings: Vec<_> = globals.flat_map(|(global, keys)| {
+        let context = matches!(global, Global::Shortcuts | Global::Undo | Global::ContextMenu)
+            .then_some("!Input");
+        keys.iter().map(move |key| (global, *key, context))
+    }).collect();
+    let bindings: Vec<_> = global_bindings().iter().map(|b| (b.global, b.keys, b.context)).collect();
+    assert_eq!(bindings, expected_bindings, "global chords and key contexts");
 }
 
 #[test]
@@ -64,11 +132,52 @@ fn labels() {
 
 #[test]
 fn menus_match_model_and_labels() {
-    let state = demo::state(); let session = state.runs[0].session.clone();
-    let targets = [MenuTarget::Run(session.clone()), MenuTarget::Module { session: session.clone(), module: state.runs[0].modules[0].id.clone() }, MenuTarget::Unit { session: session.clone(), unit: state.runs[0].units[0].id.clone() }, MenuTarget::Memory(41), MenuTarget::Module { session, module: "missing".into() }];
-    for target in targets { let expected = state.menu_entries(&target); let items = menu_items(&state, &target); assert_eq!(items.len(), expected.len()); for (item,(action,enabled)) in items.iter().zip(expected) { assert_eq!((item.action,item.enabled), (action,enabled)); assert_eq!(item.label, palette::menu::action_label(action)); } }
     use MenuAction::*;
-    for action in [OpenRun,Resume,OpenFolder,CopySessionId,OpenDetail,CopyText,CopyMemory,CommentOn,CorrectMemory,DeleteMemory] { assert_eq!(action_label(action), palette::menu::action_label(action)); }
+    let labels = [
+        (OpenRun, "Open"),
+        (Resume, "Resume"),
+        (OpenFolder, "Open folder"),
+        (CopySessionId, "Copy session id"),
+        (OpenDetail, "Open details"),
+        (CopyText, "Copy"),
+        (CopyMemory, "Copy"),
+        (CommentOn, "Comment on this item"),
+        (CorrectMemory, "Correct…"),
+        (DeleteMemory, "Delete…"),
+    ];
+    for (action, expected) in labels {
+        assert_eq!(action_label(action), expected, "action label for {action:?}");
+    }
+    assert_eq!(MENU_LABELS, &[
+        ("Open", "開啟"),
+        ("Resume", "接續"),
+        ("Open folder", "開啟資料夾"),
+        ("Copy session id", "複製工作階段 ID"),
+        ("Open details", "開啟詳細資料"),
+        ("Copy", "複製"),
+        ("Comment on this item", "評論此項目"),
+        ("Correct…", "修正…"),
+        ("Delete…", "刪除…"),
+    ], "localized menu labels match the pre-migration table");
+
+    let state = demo::state();
+    let session = state.runs[0].session.clone();
+    let targets = [
+        MenuTarget::Run(session.clone()),
+        MenuTarget::Module { session: session.clone(), module: state.runs[0].modules[0].id.clone() },
+        MenuTarget::Unit { session: session.clone(), unit: state.runs[0].units[0].id.clone() },
+        MenuTarget::Memory(41),
+        MenuTarget::Module { session, module: "missing".into() },
+    ];
+    for target in targets {
+        let expected = state.menu_entries(&target);
+        let items = menu_items(&state, &target);
+        assert_eq!(items.len(), expected.len());
+        for (item, (action, enabled)) in items.iter().zip(expected) {
+            assert_eq!((item.action, item.enabled), (action, enabled));
+            assert_eq!(item.label, labels.iter().find(|(candidate, _)| *candidate == action).unwrap().1);
+        }
+    }
 }
 
 fn missing_pages(entries: &[PageEntry], kinds: &[&str]) -> Vec<String> { kinds.iter().filter(|k| !entries.iter().any(|e| e.kind == **k)).map(|k| (*k).to_owned()).collect() }
@@ -76,22 +185,19 @@ fn missing_pages(entries: &[PageEntry], kinds: &[&str]) -> Vec<String> { kinds.i
 fn pages_and_negative_control() {
     let entries = registered_pages();
     assert_eq!(entries.iter().map(|e| e.kind).collect::<Vec<_>>(), Page::KINDS);
-    for e in &entries { assert_eq!(e.needs_subject, matches!(e.kind, "session" | "paper")); }
+    for entry in &entries {
+        assert_eq!(entry.needs_subject, matches!(entry.kind, "session" | "paper"));
+        if entry.needs_subject {
+            assert_eq!(entry.construct(None), None, "{} requires a subject", entry.kind);
+        }
+        let page = entry.construct(Some("selected-id".into())).unwrap();
+        assert_eq!(page.kind(), entry.kind);
+        if let Page::Session(id) | Page::Paper(id) = page {
+            assert_eq!(id.as_ref(), "selected-id");
+        }
+    }
     assert!(missing_pages(&entries, Page::KINDS).is_empty());
     assert_eq!(missing_pages(&entries[..entries.len()-1], Page::KINDS), vec![entries.last().unwrap().kind]);
-}
-
-#[test]
-fn command_variants_match() {
-    let ours = [Command::Research,Command::NewWish,Command::Open(crate::desktop::model::Screen::Wishes),Command::ToggleTheme,Command::ToggleLanguage,Command::Stop,Command::Resume,Command::Shortcuts,Command::Focus(crate::desktop::model::facade::settings::FocusPanel::Graph),Command::FullWindow,Command::Mini,Command::ToggleDensity,Command::ToggleOnTop,Command::Undo,Command::Storage,Command::Chat,Command::QuickTask,Command::Plaza,Command::UsageForWish,Command::CompareUsage,Command::MarkAllRead,Command::ExtremeOn,Command::ExtremeOff];
-    let old = [palette::Command::Research,palette::Command::NewWish,palette::Command::Open(crate::desktop::model::Screen::Wishes),palette::Command::ToggleTheme,palette::Command::ToggleLanguage,palette::Command::Stop,palette::Command::Resume,palette::Command::Shortcuts,palette::Command::Focus(crate::desktop::settings::FocusPanel::Graph),palette::Command::FullWindow,palette::Command::Mini,palette::Command::ToggleDensity,palette::Command::ToggleOnTop,palette::Command::Undo,palette::Command::Storage,palette::Command::Chat,palette::Command::QuickTask,palette::Command::Plaza,palette::Command::UsageForWish,palette::Command::CompareUsage,palette::Command::MarkAllRead,palette::Command::ExtremeOn,palette::Command::ExtremeOff];
-    fn count(source: &str) -> usize {
-        let tree = syn::parse_file(source).unwrap();
-        tree.items.iter().find_map(|item| match item { syn::Item::Enum(e) if e.ident == "Command" => Some(e.variants.len()), _ => None }).unwrap()
-    }
-    assert_eq!(ours.len(), count(include_str!("keys.rs")));
-    assert_eq!(old.len(), count(include_str!("../../palette/search.rs")));
-    assert_eq!(ours.len(), old.len()); for (a,b) in ours.iter().zip(old) { assert_eq!(format!("{a:?}"),format!("{b:?}")); }
 }
 
 fn no_view_imports(source: &str) -> bool {

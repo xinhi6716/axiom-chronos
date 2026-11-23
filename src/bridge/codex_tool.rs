@@ -6,7 +6,7 @@ use crate::{
     codex::{self, RunRequest},
     engine::{budgets, policy},
     goal, graph, orch,
-    usage::price::{self, CodexUsage},
+    usage::price,
 };
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -582,17 +582,8 @@ fn run(b: &Bridge, a: &Value) -> Res<Value> {
         let input = usage["inputTokens"].as_u64();
         let cached = usage["cachedInputTokens"].as_u64();
         let output = usage["outputTokens"].as_u64();
-        let usd = match (input, cached, output) {
-            (Some(input), Some(cached_input), Some(output)) => price::codex_usd(
-                &model,
-                &CodexUsage {
-                    input,
-                    cached_input,
-                    output,
-                },
-            ),
-            _ => None,
-        };
+        let uncached = input.zip(cached).and_then(|(input, cached)| input.checked_sub(cached));
+        let usd = price::codex_report_usd(&model, &report);
         orch::store::with_lock(root, false, || {
             let recorded = unit.is_some()
                 && orch::events::read_events(root, 0)?.iter().any(|e| {
@@ -607,7 +598,9 @@ fn run(b: &Bridge, a: &Value) -> Res<Value> {
                     crate::engine::kinds::ROLE_SPEND,
                     None,
                     unit,
-                    json!({"role":budget_role.name(),"model":model,"usd":usd,"input_tokens":input,"output_tokens":output,"call":"codex_run","attempt_id":attempt_id}),
+                    json!({"role":budget_role.name(),"model":model,"usd":usd,"input_tokens":input,
+                        "cached_input_tokens":cached,"uncached_input_tokens":uncached,
+                        "output_tokens":output,"call":"codex_run","attempt_id":attempt_id}),
                 )?;
             }
             Ok(())

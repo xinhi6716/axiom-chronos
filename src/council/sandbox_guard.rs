@@ -20,6 +20,7 @@ pub type HookFn = dyn Fn(&Command, &sandbox::Policy) -> Res<()> + Send + Sync;
 thread_local! {
     static HOOK: RefCell<Option<Arc<HookFn>>> = const { RefCell::new(None) };
     static OBSERVATION: RefCell<Option<Observation>> = const { RefCell::new(None) };
+    static CLAUDE_REVIEW_SCOPE: RefCell<Option<base::proc::ReadScope>> = const { RefCell::new(None) };
 }
 
 #[derive(Default)]
@@ -118,9 +119,56 @@ pub(crate) fn launch(
     args: &[String],
     scope: &base::proc::ReadScope,
 ) -> Res<sandbox::provider::Child> {
+    if matches!(provider, sandbox::provider::Provider::Claude) {
+        if let Some(scope) = CLAUDE_REVIEW_SCOPE.with_borrow(Clone::clone) {
+            return launch_with(provider, argv, args, &scope, sandbox::Confinement::Required);
+        }
+    }
+    launch_with(provider, argv, args, scope, sandbox::Confinement::OwnerOptOut)
+}
+
+pub(super) fn claude_review_required() -> bool {
+    CLAUDE_REVIEW_SCOPE.with_borrow(Option::is_some)
+}
+
+pub(crate) fn with_required_claude_review<T>(
+    scope: &base::proc::ReadScope,
+    call: impl FnOnce() -> Res<T>,
+) -> Res<T> {
+    struct Restore(Option<base::proc::ReadScope>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            CLAUDE_REVIEW_SCOPE.set(self.0.take());
+        }
+    }
+    let _restore = Restore(CLAUDE_REVIEW_SCOPE.replace(Some(scope.clone())));
+    let (result, observed) = observe(call);
+    result.map_err(|error| {
+        if let Some(reason) = observed.unavailable {
+            Failure::new(SANDBOX_UNAVAILABLE, reason)
+        } else if error.kind == "claude_call"
+            && ["403 Forbidden", "HTTP 403", "API Error: 403"]
+                .iter()
+                .any(|text| error.message.contains(text))
+        {
+            Failure::new("security_403", error.message)
+        } else {
+            error
+        }
+    })
+}
+
+fn launch_with(
+    provider: sandbox::provider::Provider,
+    argv: &[String],
+    args: &[String],
+    scope: &base::proc::ReadScope,
+    confinement: sandbox::Confinement,
+) -> Res<sandbox::provider::Child> {
     let hook = HOOK.with_borrow(Clone::clone);
     let result = sandbox::provider::launch(
-        provider, argv, args, scope, hook.as_deref().map(|hook| hook as &sandbox::provider::Inspect),
+        provider, argv, args, scope, confinement,
+        hook.as_deref().map(|hook| hook as &sandbox::provider::Inspect),
     );
     OBSERVATION.with_borrow_mut(|slot| {
         if let Some(observed) = slot {
@@ -139,7 +187,14 @@ pub(crate) fn launch_codex(argv: &[String], args: &[String], scope: &base::proc:
 }
 
 pub(crate) fn install_codex_launcher() {
-    crate::seams::install_codex_launcher(launch_codex);
+    crate::seams::install_codex_launcher(launch_codex_required);
+}
+
+pub(crate) fn launch_codex_required(
+    argv: &[String], args: &[String], scope: &base::proc::ReadScope,
+) -> Res<base::proc::ManagedLaunch> {
+    launch_with(sandbox::provider::Provider::Codex, argv, args, scope, sandbox::Confinement::Required)
+        .map(sandbox::provider::Child::app)
 }
 
 pub(super) fn record(work: &Path) -> Res<Option<super::Council>> {

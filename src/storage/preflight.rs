@@ -205,10 +205,7 @@ pub fn need(
         source,
     })
 }
-pub trait Probe: Send + Sync {
-    fn volume(&self, path: &Path) -> Res<String>;
-    fn free_bytes(&self, path: &Path) -> Res<u64>;
-}
+pub use crate::base::goal::DiskProbe as Probe;
 struct OsProbe;
 pub fn os_probe() -> Box<dyn Probe> {
     Box::new(OsProbe)

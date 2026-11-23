@@ -744,7 +744,8 @@ fn bridge_members_and_tool_surface() {
         on_windows: false,
     });
     let setup = council::Setup::new(Ok(vec![]), Ok(vec![]));
-    let members = ProductionMembers::new(&bridge, &setup, dir.path(), dir.path());
+    let host = bridge.domain_host(&setup, dir.path());
+    let members = ProductionMembers::new(&host, dir.path());
     let m = members.members();
     assert_eq!(
         [

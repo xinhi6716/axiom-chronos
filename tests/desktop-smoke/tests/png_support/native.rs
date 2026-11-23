@@ -1,6 +1,7 @@
 #[path = "../isolation_support/mod.rs"]
-mod isolation;
+pub(super) mod isolation;
 use super::{capture_when_ready, Png};
+use axiom::desktop::targets::place::WindowRole;
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -46,6 +47,7 @@ pub struct App {
     _temp: tempfile::TempDir,
     log: PathBuf,
     stderr: PathBuf,
+    window_role: WindowRole,
 }
 pub fn launch(
     exe: &Path,
@@ -78,6 +80,7 @@ pub fn launch(
         _temp: temp,
         log,
         stderr,
+        window_role: WindowRole::for_target(Some(target)),
     }
 }
 impl App {
@@ -124,10 +127,7 @@ fn check(app: &App) -> Result<(), String> {
     Ok(())
 }
 fn window(app: &App) -> Result<HWND, String> {
-    window_of(app.child.lock().unwrap().child.id())
-}
-fn window_of(pid: u32) -> Result<HWND, String> {
-    isolation::main_window(pid)
+    isolation::target_window(app.child.lock().unwrap().child.id(), app.window_role)
 }
 fn grab(hwnd: HWND) -> Result<Png, String> {
     unsafe {
@@ -192,9 +192,9 @@ fn grab(hwnd: HWND) -> Result<Png, String> {
         }
     }
 }
-pub fn capture_pid(pid: u32) -> Result<Png, String> {
+pub fn capture_pid(pid: u32, role: WindowRole) -> Result<Png, String> {
     let _dpi_context = DpiContext::enter()?;
-    let image = grab(window_of(pid)?)?;
+    let image = grab(isolation::target_window(pid, role)?)?;
     if !image.nonblank() {
         return Err("blank or near-uniform capture".into());
     }

@@ -420,24 +420,10 @@ fn already_approved_action_is_settled_even_if_replay_says_reject() {
         Origin::Person,
     )
     .unwrap();
-    let (tx, rx) = std::sync::mpsc::channel();
-    let handle = std::thread::spawn(move || {
-        tx.send(svc.decide(&decision(
-            &card,
-            "replay",
-            Verdict::Reject {
-                reason: "no".into(),
-            },
-        )))
-        .unwrap();
-    });
-    let result = rx.recv_timeout(std::time::Duration::from_secs(2));
-    if result.is_err() {
-        approvals::execute(&f.store, "ap-1").unwrap();
-    }
-    handle.join().unwrap();
+    let result = svc.decide(&decision(&card, "replay", Verdict::Reject { reason: "no".into() }))
+        .expect("the same decider must settle the earlier approval");
     assert!(matches!(
-        result.unwrap().unwrap().outcome,
+        result.outcome,
         ApprovalOutcome::Executed { .. }
     ));
     assert_eq!(f.count(APPROVAL_EXECUTING), 1);

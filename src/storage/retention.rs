@@ -540,6 +540,7 @@ fn perform(
     item: &Planned,
     now_ms: i64,
     cancelled: &dyn Fn() -> bool,
+    lease: Option<&mut Option<i64>>,
     before_io: impl FnOnce(),
 ) -> (AuditRecord, u64) {
     let run = || -> Res<(String, u64)> {
@@ -550,19 +551,37 @@ fn perform(
         if cancelled() {
             return Ok(("cancelled".into(), 0));
         }
-        if let Some(why) = check(home, ledger, item)? {
-            return Ok((format!("skipped: {why}"), 0));
-        }
-        check_claim(ledger, &item.path)?;
-        if item.action == Action::Compress {
-            check_claim(ledger, &archive::archived_path(&item.path))?;
-        }
-        let claim = Claim { token: base::unique(), item: item.clone() };
-        let description = serde_json::to_string(item).map_err(error)?;
-        ledger.conn().execute(
-            "INSERT INTO ledger_retention(token,item) VALUES(?1,?2)",
-            rusqlite::params![claim.token, description],
-        ).map_err(error)?;
+        let reserve = || -> Res<Result<Claim, String>> {
+            if let Some(why) = check(home, ledger, item)? {
+                return Ok(Err(why));
+            }
+            check_claim(ledger, &item.path)?;
+            if item.action == Action::Compress {
+                check_claim(ledger, &archive::archived_path(&item.path))?;
+            }
+            let claim = Claim { token: base::unique(), item: item.clone() };
+            let description = serde_json::to_string(item).map_err(error)?;
+            ledger.conn().execute(
+                "INSERT INTO ledger_retention(token,item) VALUES(?1,?2)",
+                rusqlite::params![claim.token, description],
+            ).map_err(error)?;
+            Ok(Ok(claim))
+        };
+        let reserved = if let Some(lease) = lease {
+            let id = lease.ok_or_else(|| error("missing scratch lease for reclamation"))?;
+            let result = ledger.transaction(|| {
+                ledger.release_scratch_lease(&item.path, id)?;
+                reserve()
+            })?;
+            *lease = None;
+            result
+        } else {
+            reserve()?
+        };
+        let claim = match reserved {
+            Ok(claim) => claim,
+            Err(why) => return Ok((format!("skipped: {why}"), 0)),
+        };
         let lock = claim.try_lock(ledger)?.ok_or_else(|| error("new retention claim is locked"))?;
         if item.action == Action::Delete {
             let tombstone = claim.tombstone();
@@ -640,90 +659,17 @@ pub fn execute(home: &Path, plan: &Plan, now_ms: i64, cancel: &AtomicBool) -> Re
         if resumed.contains(&(item.path.clone(), item.action)) {
             continue;
         }
-        let (rec, bytes) = perform(home, &ledger, item, now_ms, &|| cancel.load(Ordering::SeqCst), || {});
+        let (rec, bytes) = perform(home, &ledger, item, now_ms, &|| cancel.load(Ordering::SeqCst), None, || {});
         audit(home, &rec)?;
         out.freed_bytes = out.freed_bytes.saturating_add(bytes);
         out.records.push(rec);
     }
     Ok(out)
 }
-pub fn remove_entry(home: &Path, path: &Path, reason: &str, now_ms: i64) -> AuditRecord {
-    remove_one(home, path, None, reason, now_ms, false)
-}
-pub fn remove_scratch(
-    home: &Path,
-    path: &Path,
-    owner: &Owner,
-    reason: &str,
-    cancelled: bool,
-) -> AuditRecord {
-    remove_one(home, path, Some(owner), reason, now(), cancelled)
-}
-fn remove_one(
-    home: &Path,
-    path: &Path,
-    owner: Option<&Owner>,
-    reason: &str,
-    now_ms: i64,
-    cancelled: bool,
-) -> AuditRecord {
-    let result = (|| -> Res<AuditRecord> {
-        let ledger = Ledger::open(home)?;
-        if !cancelled && no_links(path) {
-            let normalized = ledger::normalize(path);
-            if let Some(claim) = claims(&ledger)?.into_iter().find(|claim| {
-                claim.item.action == Action::Delete
-                    && same(&claim.item.path, &normalized)
-                    && owner.is_none_or(|o| claim.item.class == Class::Scratch && claim.item.owner == *o)
-            }) {
-                if let Some((rec, _)) = recover(&ledger, &claim, now_ms) {
-                    return Ok(rec);
-                }
-            }
-        }
-        let entry = ledger.entries()?.into_iter().find(|e| {
-            same(&e.path, path) || (no_links(path) && same(&e.path, &ledger::normalize(path)))
-        });
-        let Some(e) = entry else {
-            return Ok(AuditRecord {
-                ts: base::now_iso(),
-                path: path.to_string_lossy().into_owned(),
-                class: Class::Scratch,
-                size_bytes: None,
-                action: Action::Delete,
-                reason: reason.into(),
-                outcome: if cancelled {
-                    "cancelled".into()
-                } else {
-                    "skipped: entry is not present".into()
-                },
-                project: owner.map(|o| o.project.clone()).unwrap_or_default(),
-                wish: owner.and_then(|o| o.wish.clone()),
-            });
-        };
-        let mut item = planned(&e, e.path.clone(), Action::Delete, reason, e.size_bytes);
-        if let Some(o) = owner {
-            item.owner = o.clone();
-            item.class = Class::Scratch;
-        }
-        Ok(perform(home, &ledger, &item, now_ms, &|| cancelled, || {}).0)
-    })();
-    let mut rec = result.unwrap_or_else(|e| AuditRecord {
-        ts: base::now_iso(),
-        path: path.to_string_lossy().into_owned(),
-        class: Class::Scratch,
-        size_bytes: None,
-        action: Action::Delete,
-        reason: reason.into(),
-        outcome: format!("failed: {e}"),
-        project: owner.map(|o| o.project.clone()).unwrap_or_default(),
-        wish: owner.and_then(|o| o.wish.clone()),
-    });
-    if let Err(e) = audit(home, &rec) {
-        rec.outcome = format!("failed: audit: {e}");
-    }
-    rec
-}
+mod remove;
+pub use remove::{remove_entry, remove_scratch};
+pub(super) use remove::remove_leased_scratch;
+
 pub fn pressure_cleanup(home: &Path, policy: &Policy, now_ms: i64, build_id: &str) -> Res<Outcome> {
     let mut plan = plan(home, policy, Mode::Pressure, now_ms, build_id)?;
     plan.items.retain(|i| i.action == Action::Delete);
@@ -745,6 +691,23 @@ mod tests {
         check_lease_during_io(Class::Logs, Action::Compress);
     }
 
+    #[test]
+    fn recycling_scratch_preserves_an_overlapping_lease() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("scratch");
+        fs::create_dir(&path).unwrap();
+        let owner = Owner { project: "test".into(), wish: None };
+        let lease = Ledger::open(home.path()).unwrap().register_scratch_and_lease(&path, &owner).unwrap();
+        let ledger = Ledger::open(home.path()).unwrap();
+        let other = ledger.lease(&path).unwrap();
+        assert_eq!(lease.recycle_scratch(home.path(), &path, &owner).outcome, "skipped: in use");
+        assert!(path.is_dir() && ledger.leased(&path).unwrap());
+        drop(other);
+        assert!(!ledger.leased(&path).unwrap());
+        assert_eq!(remove_scratch(home.path(), &path, &owner, "test", false).outcome, "done");
+        assert!(!path.exists());
+    }
+
     fn check_lease_during_io(class: Class, action: Action) {
         let home = tempfile::tempdir().unwrap();
         let root = home.path();
@@ -763,7 +726,7 @@ mod tests {
         thread::scope(|scope| {
             let cleanup = scope.spawn(move || {
                 let ledger = Ledger::open(root).unwrap();
-                perform(root, &ledger, &item, 42, &|| false, || {
+                perform(root, &ledger, &item, 42, &|| false, None, || {
                     paused.send(()).unwrap();
                     let _ = resume.recv();
                 }).0

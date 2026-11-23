@@ -1,6 +1,6 @@
 //! Observe the demo graph in the real Shell at the minimum window size.
 use axiom::desktop::model::{AppState, Screen};
-use axiom::desktop::{demo, i18n, theme, Shell, Store};
+use axiom::desktop::{demo, i18n, settings, theme, Shell, Store};
 use gpui_kit::component::{ActiveTheme as _, ThemeMode};
 use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{div, font, px, size, AnyWindowHandle, AppContext as _, Bounds, Context, ElementId, Entity, ParentElement as _, Pixels, Point, Render, Styled as _, TestAppContext, TextRun, Window, WindowBounds, WindowOptions};
@@ -214,6 +214,9 @@ fn controls_do_not_overlap_nodes(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn module_labels_are_painted_whole(cx: &mut TestAppContext) {
     let (window, _) = open(cx);
+    // The compact Run overview fits the nodes even below readable label size.
+    cx.update(|cx| settings::set_mode(settings::WindowMode::Focus(settings::FocusPanel::Graph), cx));
+    frame(cx, window);
     cx.update_window(window, |_, window, cx| {
         let texts = gpui_kit::base::test_support::texts(window);
         for (index, module) in demo::sample_run().modules.iter().enumerate() {

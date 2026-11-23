@@ -6,9 +6,11 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
+    sync::OnceLock,
 };
 
-const PACKET_BYTES: usize = 4000;
+const FALLBACK_BYTES: usize = 4000;
+const REGISTRY: &str = include_str!("../../engine/registry/gates.json");
 
 #[derive(Debug, Default)]
 pub struct PacketExtras {
@@ -20,12 +22,26 @@ pub struct PacketExtras {
     pub design: Option<String>,
 }
 
+type CoreBuilder = fn(&Path, Option<&Path>, Option<&str>) -> Res<String>;
+static CORE_BUILDER: OnceLock<CoreBuilder> = OnceLock::new();
+
+pub(crate) fn install_core_builder(build: CoreBuilder) {
+    let _ = CORE_BUILDER.set(build);
+}
+
+pub(super) fn core_packet(store: &Path, repo: Option<&Path>, session: Option<&str>) -> Res<String> {
+    match CORE_BUILDER.get() {
+        Some(build) => build(store, repo, session),
+        None => packet(store),
+    }
+}
+
 pub fn packet(store: &Path) -> Res<String> {
     packet_with(store, &PacketExtras::default())
 }
 
 pub fn packet_with(store: &Path, extras: &PacketExtras) -> Res<String> {
-    Ok(build(store, extras, &[])?.0)
+    Ok(build(store, None, extras, &[])?.0)
 }
 
 pub fn packet_for_session(store: &Path, session: &str, leaves: &[(&str, &str)]) -> Res<String> {
@@ -38,8 +54,18 @@ pub fn packet_for_session_with(
     extras: &PacketExtras,
     leaves: &[(&str, &str)],
 ) -> Res<String> {
+    packet_for_session_at(store, session, None, extras, leaves)
+}
+
+pub(crate) fn packet_for_session_at(
+    store: &Path,
+    session: &str,
+    repo: Option<&Path>,
+    extras: &PacketExtras,
+    leaves: &[(&str, &str)],
+) -> Res<String> {
     base::require_slug("session", session)?;
-    let (text, leaves) = build(store, extras, leaves)?;
+    let (text, leaves) = build(store, repo, extras, leaves)?;
     let _lock = super::lock_store(store)?;
     let dir = store.join("packets");
     fs::create_dir_all(&dir).map_err(io)?;
@@ -61,6 +87,12 @@ pub fn packet_for_session_with(
         None => base::atomic_write(&path, manifest.as_bytes()).map_err(io)?,
     }
     Ok(text)
+}
+
+pub(crate) fn packet_preview(
+    store: &Path, repo: &Path, extras: &PacketExtras, leaves: &[(&str, &str)],
+) -> Res<String> {
+    Ok(build(store, Some(repo), extras, leaves)?.0)
 }
 
 fn io(e: std::io::Error) -> Failure {
@@ -120,16 +152,57 @@ pub(crate) fn wish_record(store: &Path) -> Res<(PathBuf, Goal)> {
         .ok_or_else(missing)
 }
 
-fn append(text: &mut String, section: &str) -> bool {
-    if text
-        .len()
-        .checked_add(section.len())
-        .is_none_or(|len| len > PACKET_BYTES)
+fn packet_budget(registry_json: &str) -> Res<(usize, bool, String)> {
+    let invalid = |message| Failure::new("registry_invalid", message);
+    let registry: Value =
+        serde_json::from_str(registry_json).map_err(|_| invalid("invalid gate registry JSON"))?;
+    let entries = registry["entries"]
+        .as_array()
+        .ok_or_else(|| invalid("gate registry has no entries"))?;
+    let mut matches = entries.iter().filter(|row| row["id"] == "budget.core-packet");
+    let Some(row) = matches.next() else {
+        return Ok((FALLBACK_BYTES, true, format!("fallback ({FALLBACK_BYTES} UTF-8 bytes)")));
+    };
+    if matches.next().is_some()
+        || row["kind"] != "gate"
+        || row["asserts"]["quantity"] != "estimated_context_tokens"
+        || row["asserts"]["bound"] != "max"
     {
-        return false;
+        return Err(invalid("invalid budget.core-packet gate"));
     }
-    text.push_str(section);
-    true
+    let limit = row["value"]
+        .as_u64()
+        .and_then(|limit| usize::try_from(limit).ok())
+        .filter(|limit| *limit > 0)
+        .ok_or_else(|| invalid("budget.core-packet requires a positive integer"))?;
+    Ok((limit, false, format!("budget.core-packet ({limit} estimated tokens)")))
+}
+
+fn pending_ticket(store: &Path) -> Res<Option<String>> {
+    let mut pending = BTreeMap::new();
+    let mut resolved = BTreeSet::new();
+    for event in super::events::read_events(store, 0)? {
+        let Some(id) = event.data["id"].as_str() else { continue };
+        match event.kind.as_str() {
+            "core_decision_pending" | "module_brief_pending" | "adjudication_pending"
+                if !resolved.contains(id) =>
+            {
+                let role = match event.kind.as_str() {
+                    "core_decision_pending" => "core",
+                    "module_brief_pending" => "architect",
+                    _ => "adjudicator",
+                };
+                pending.insert(id.to_owned(), (event.seq, role));
+            }
+            "decision_resolved" | "adjudication_resolved" => {
+                resolved.insert(id.to_owned());
+                pending.remove(id);
+            }
+            _ => {}
+        }
+    }
+    Ok(pending.into_iter().min_by_key(|(_, (seq, _))| *seq)
+        .map(|(id, (_, role))| format!("{id} ({role})")))
 }
 
 fn label(value: &str) -> String {
@@ -175,27 +248,53 @@ fn module_tag(units: &[&super::Unit], running: &BTreeSet<String>) -> String {
     }
 }
 
+fn matches_checkout(repo: &Path, unit: &super::Unit, rows: &[super::Evidence]) -> bool {
+    let Some(verify) = rows.iter().rfind(|row| row.kind == "verify") else {
+        return false;
+    };
+    let Some(brief) = fs::read_to_string(&unit.brief)
+        .ok()
+        .and_then(|text| super::parse_brief(&text).ok())
+    else {
+        return false;
+    };
+    let tree = super::snapshot(repo, &brief.scope);
+    !tree.is_empty() && verify.commit == tree
+}
+
 fn build(
     store: &Path,
+    repo: Option<&Path>,
     extras: &PacketExtras,
     candidates: &[(&str, &str)],
 ) -> Res<(String, Vec<PacketLeaf>)> {
+    let (budget, use_bytes, budget_source) = packet_budget(REGISTRY)?;
+    let size = |text: &str| if use_bytes { text.len() } else { base::estimate_context_tokens(text) };
+    let append = |text: &mut String, section: &str| {
+        if size(section) > budget.saturating_sub(size(text)) {
+            return false;
+        }
+        text.push_str(section);
+        true
+    };
     let (goal_path, goal) = wish_record(store)?;
+    let repo = repo.or_else(|| goal.cwd.as_deref().map(Path::new));
     let state = status(store, &goal)?;
     let pending = optional(&store.join("adjudication.pending"))?.unwrap_or_default();
+    let ticket = pending_ticket(store)?;
     let gates = open_gates(store)?;
-    let next = pending
-        .lines()
-        .find(|line| !line.trim().is_empty())
+    let next = ticket
+        .as_deref()
+        .or_else(|| pending.lines().find(|line| !line.trim().is_empty()))
         .or_else(|| gates.first().and_then(|gate| gate["question"].as_str()))
         .unwrap_or("none recorded");
     let next = label(next);
     let next = if next.len() > 512 {
-        "see adjudication.pending or gates.md"
+        "see events.jsonl, adjudication.pending or gates.md"
     } else {
         &next
     };
-    let mut core = format!("PENDING DECISION: {next}\n");
+    let mut core = format!("PENDING DECISION: {next}\nPACKET BUDGET: {budget_source}\n");
     let summary = state["summary"].as_str().map(label);
     if let Some(summary) = summary.filter(|summary| summary.len() <= 512) {
         core.push_str(&format!("STATUS: {summary}\n"));
@@ -211,20 +310,22 @@ fn build(
     let verdict = match goal.status.as_str() {
         "blocked" | "inconclusive" => "postmortem",
         "done" => "ship",
-        _ if !gates.is_empty() || !pending.trim().is_empty() => "ratify",
+        _ if ticket.is_some() || !gates.is_empty() || !pending.trim().is_empty() => "ratify",
         _ => "continue",
     };
-    core.push_str(&format!("VERDICT: {verdict}\nSTORE REFERENCES: status.json; modules.md; units.tsv; claims.tsv; gates.md; adjudication.pending; astra/ruling.md; reports/; launch.json\n"));
+    core.push_str(&format!("VERDICT: {verdict}\nSTORE REFERENCES: status.json; modules.md; units.tsv; claims.tsv; gates.md; events.jsonl; adjudication.pending; astra/ruling.md; reports/; launch.json\n"));
     let inline = format!("WISH, verbatim:\n{}\n\n", goal.wish);
-    let mut text = if inline.len() <= PACKET_BYTES.saturating_sub(core.len()) {
-        inline
+    let reference = format!(
+        "WISH, file reference: {} (field: wish)\n\n",
+        goal_path.display()
+    );
+    let (mut text, upgrade) = if size(&inline) <= size(&reference) {
+        (inline, None)
     } else {
-        format!(
-            "WISH, file reference: {} (field: wish)\n\n",
-            goal_path.display()
-        )
+        (reference, Some(inline))
     };
-    if text.len() > PACKET_BYTES || !append(&mut text, &core) {
+    let wish_header = text.len();
+    if !append(&mut text, &core) {
         return Err(Failure::new(
             "packet_budget",
             "wish reference and decision do not fit",
@@ -240,6 +341,26 @@ fn build(
     if let Some(ruling) = optional(&store.join("astra/ruling.md"))? {
         if !ruling.trim().is_empty() {
             append(&mut text, &format!("RULING:\n{}\n", ruling.trim_end()));
+        }
+    }
+    if let Some(plan) = optional(&store.join("astra/plan-final.md"))? {
+        let items = super::parse_plan(&plan);
+        if !items.is_empty() {
+            let heading = "PLAN ITEMS (astra/plan-final.md):\n";
+            let mut titles = heading.to_owned();
+            let mut ids = heading.to_owned();
+            for item in items {
+                titles.push_str(&format!("- {} {}\n", item.id, label(&item.title)));
+                ids.push_str(&format!("- {}\n", item.id));
+            }
+            if !append(&mut text, &titles) && !append(&mut text, &ids) {
+                return Err(Failure::new("packet_budget", "the saved plan item IDs do not fit"));
+            }
+        }
+    }
+    if let Some(inline) = upgrade {
+        if size(&inline).saturating_add(size(&text[wish_header..])) <= budget {
+            text.replace_range(..wish_header, &inline);
         }
     }
     if let Some(design) = &extras.design {
@@ -262,6 +383,15 @@ fn build(
     for line in &extras.digest {
         append(&mut text, &format!("MEMORY: {}\n", label(line)));
     }
+    let map = optional(&store.join("modules.md"))?
+        .map(|s| super::parse_map(&s))
+        .transpose()
+        .map_err(|e| Failure::new("invalid_map", e))?;
+    let mapped_tracks: BTreeSet<_> = map
+        .iter()
+        .flat_map(|m| &m.modules)
+        .map(|module| module.id.as_str())
+        .collect();
     let mut units = if store.join("units.tsv").try_exists().map_err(io)? {
         super::read_units(store)?
     } else {
@@ -271,9 +401,17 @@ fn build(
         if unit.superseded_by().is_none() && unit.state != "reverted" {
             let rows = super::evidence(store, &unit.id)?;
             if !rows.is_empty() || unit.state == "verified" {
-                unit.state = super::derive_state(&rows, rows.iter().any(|r| r.kind == "accept"));
+                let needs_accept = if map.is_some() {
+                    mapped_tracks.contains(unit.track.as_str())
+                } else {
+                    rows.iter().any(|r| r.kind == "accept")
+                };
+                unit.state = super::derive_state(&rows, needs_accept);
             }
-            if unit.state == "verified" && extras.stale_units.contains(&unit.id) {
+            if unit.state == "verified"
+                && (extras.stale_units.contains(&unit.id)
+                    || repo.is_none_or(|repo| !matches_checkout(repo, unit, &rows)))
+            {
                 unit.state = "reverted".into();
             }
         }
@@ -306,27 +444,6 @@ fn build(
             &format!("- problem {}: {}\n", label(&unit.id), label(&unit.state)),
         );
     }
-    let mut leaves = Vec::new();
-    let mut seen = BTreeSet::new();
-    for &(id, skill) in candidates {
-        base::require_slug("skill", id)?;
-        if !seen.insert(id) {
-            continue;
-        }
-        let path = format!("skills/{id}/SKILL.md");
-        if !skill.trim().is_empty() && append(&mut text, &format!("\nSKILL {id}:\n{skill}\n")) {
-            leaves.push(PacketLeaf {
-                path,
-                sha256: format!("{:x}", Sha256::digest(skill)),
-            });
-        } else {
-            append(&mut text, &format!("SKILL reference: {path}\n"));
-        }
-    }
-    let map = optional(&store.join("modules.md"))?
-        .map(|s| super::parse_map(&s))
-        .transpose()
-        .map_err(|e| Failure::new("invalid_map", e))?;
     let running = if store.join("claims.tsv").try_exists().map_err(io)? {
         super::read_claims(store)?
             .into_iter()
@@ -368,6 +485,23 @@ fn build(
             break;
         }
     }
+    let mut leaves = Vec::new();
+    let mut seen = BTreeSet::new();
+    for &(id, skill) in candidates {
+        base::require_slug("skill", id)?;
+        if !seen.insert(id) {
+            continue;
+        }
+        let path = format!("skills/{id}/SKILL.md");
+        if !skill.trim().is_empty() && append(&mut text, &format!("\nSKILL {id}:\n{skill}\n")) {
+            leaves.push(PacketLeaf {
+                path,
+                sha256: format!("{:x}", Sha256::digest(skill)),
+            });
+        } else {
+            append(&mut text, &format!("SKILL reference: {path}\n"));
+        }
+    }
     Ok((text, leaves))
 }
 
@@ -380,4 +514,22 @@ fn open_gates(store: &Path) -> Res<Vec<Value>> {
         return Err(Failure::new("invalid_gates", output.stderr));
     }
     serde_json::from_str(&output.stdout).map_err(|e| Failure::new("invalid_gates", e.to_string()))
+}
+
+#[cfg(test)]
+mod budget_tests {
+    use super::*;
+
+    #[test]
+    fn core_packet_budget_falls_back_only_when_the_row_is_missing() {
+        assert_eq!(
+            packet_budget(r#"{"entries":[]}"#).unwrap(),
+            (4000, true, "fallback (4000 UTF-8 bytes)".into())
+        );
+        assert_eq!(
+            packet_budget(r#"{"entries":[{"id":"budget.core-packet"}]}"#)
+                .unwrap_err().kind,
+            "registry_invalid",
+        );
+    }
 }

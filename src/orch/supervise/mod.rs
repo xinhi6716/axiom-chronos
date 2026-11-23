@@ -13,7 +13,10 @@ mod state;
 const LEASE_MS: u64 = 30_000;
 
 pub fn start(store: &Path, repo: &Path) -> Res<u32> {
-    process::start(store, repo)
+    start_with_bin(store, repo, &std::env::current_exe().map_err(io)?)
+}
+pub(crate) fn start_with_bin(store: &Path, repo: &Path, bin: &Path) -> Res<u32> {
+    process::start(store, repo, bin)
 }
 pub fn run(store: &Path, repo: &Path) -> Res<()> {
     let result = run_with(store, repo, &super::hooks::RealNeighbours);

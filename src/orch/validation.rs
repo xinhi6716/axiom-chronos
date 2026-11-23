@@ -19,6 +19,7 @@ mod full;
 #[path = "evidence/gates.rs"]
 pub(crate) mod gates;
 pub use blast::caller_verify_targets;
+pub(crate) use full::require_integration_suite;
 pub use full::{
     done_gate, fulltest, fulltest_with_linux_runner, integration_gate, FullTestRecord,
     CI_FULL_PROVENANCE, LINUX_RUNNER,
@@ -253,7 +254,8 @@ pub fn run_once_checked(
             return Ok(result);
         }
     }
-    let mut previous = None;
+    let mut retried = false;
+    let mut original_failure = None;
     loop {
         validate()?;
         let started = now_ms();
@@ -269,8 +271,20 @@ pub fn run_once_checked(
             .as_bool()
             .ok_or_else(|| invalid("ACCEPT result is missing timeout status"))?;
         let hash = digest(log.as_bytes());
-        let infra = timeout || value["class"] == "infra";
-        let result = if infra && previous.is_none() {
+        let failed = exit != 0 || timeout;
+        let cause = gates::infra_signature(log, timeout)
+            .filter(|_| failed)
+            .map(|signature| (exit, signature));
+        let infra = value["class"] == "infra" || cause.is_some();
+        let repeated = cause.is_some() && cause == original_failure;
+        let class = if infra && !repeated {
+            Some("infra")
+        } else if infra || failed {
+            Some("real")
+        } else {
+            None
+        };
+        let result = if class == Some("infra") {
             "infra"
         } else if exit == 0 && !infra {
             "pass"
@@ -289,13 +303,15 @@ pub fn run_once_checked(
             &store.join("evidence/accept.jsonl"),
             &json!({
                 "v": 1, "key": k, "result": result, "exit": exit, "started_ms": started,
-                "ended_ms": now_ms(), "lane": value["lane"], "log_sha256": hash
+                "ended_ms": now_ms(), "lane": value["lane"], "log_sha256": hash,
+                "class": class
             }),
         )?;
-        if !infra || previous.is_some() {
+        if !infra || retried {
             return Ok(value);
         }
-        previous = Some((exit, hash));
+        original_failure = cause;
+        retried = true;
     }
 }
 pub fn key_for(store: &Path, module: &str, repo: &Path) -> Res<ValidationKey> {

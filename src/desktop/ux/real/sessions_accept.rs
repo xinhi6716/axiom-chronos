@@ -38,11 +38,29 @@ impl Fixture {
         });
         let calls = || Arc::new(Mutex::new(Vec::new()));
         Server::start(ServerOptions { home: home.to_path_buf(), config: Arc::new(move || Config {
-   claude: Ok(vec![python.clone(), "-I".into(), "-c".into(), "import os,runpy,sys,uuid; os.environ['FAKE_CLAUDE_SCENARIO']='tick'; os.environ['FAKE_CLAUDE_SESSION']=str(uuid.uuid4()); os.environ['FAKE_CLAUDE_RECORD']=os.path.join(sys.argv[2],str(os.getpid())+'.json'); sys.argv=[sys.argv[1]]+sys.argv[3:]; runpy.run_path(sys.argv[0],run_name='__main__')".into(), fake.to_string_lossy().into_owned(), config_home.to_string_lossy().into_owned()]),
+   claude: Ok(vec![python.clone(), "-I".into(), "-c".into(), "import os,runpy,sys,uuid; os.environ['FAKE_CLAUDE_SCENARIO']='tick'; os.environ['FAKE_CLAUDE_SESSION']=sys.argv[sys.argv.index('--resume')+1] if '--resume' in sys.argv[3:] else str(uuid.uuid4()); os.environ['FAKE_CLAUDE_RECORD']=os.path.join(sys.argv[2],str(os.getpid())+'.json'); sys.argv=[sys.argv[1]]+sys.argv[3:]; runpy.run_path(sys.argv[0],run_name='__main__')".into(), fake.to_string_lossy().into_owned(), config_home.to_string_lossy().into_owned()]),
    home: config_home.clone(), bin: config_home.join("bin"), clock: session::Clock::system() }), tray: Box::new(tray::Recording::new(calls())), desktop: Box::new(tray::Recording::new(calls())), login: Box::new(login::Recording::new(calls())), login_launch:false }).unwrap()
     }
     fn home(&self) -> &Path {
         self.home.path()
+    }
+    fn start_running_session(&self, text: &str) -> String {
+        let home = self.home();
+        let client = Client::connect(home).unwrap();
+        let handle = client.start(StartRequest {
+            wish: text.into(),
+            cwd: home.to_string_lossy().into_owned(),
+            ..Default::default()
+        }).unwrap();
+        let mut session = None;
+        wait(|| {
+            session = client.snapshot().unwrap().wishes.iter()
+                .find(|wish| wish.handle == handle)
+                .filter(|wish| wish.state == "running" && !wish.log.is_empty())
+                .and_then(|wish| wish.session.clone());
+            session.is_some()
+        });
+        session.unwrap()
     }
     fn stop(&mut self) {
         if let Some(server) = self.server.take() {
@@ -223,20 +241,18 @@ fn real_service_sessions_frames_disconnect_reconnect_and_end() {
     fixture.stop();
 }
 #[test]
-fn unsupported_controls_and_lazy_construction() {
+fn unknown_session_controls_fail_closed_and_construction_is_lazy() {
     let home = tempfile::tempdir().unwrap();
     let stream = ServiceSessions::new(home.path().to_path_buf());
     assert!(!home.path().join("service").exists());
-    assert!(matches!(stream.controller("s"), Controller::Refused { reason } if !reason.is_empty()));
     assert_eq!(
-        stream.request_takeover("s").unwrap_err().kind,
-        "unsupported"
+        stream.controller("s"),
+        Controller::Worker,
+        "an idle stream has no local steering ownership"
     );
-    assert_eq!(
-        stream.send_input("s", "t", "x").unwrap_err().kind,
-        "unsupported"
-    );
-    assert_eq!(stream.hand_back("s", "t").unwrap_err().kind, "unsupported");
+    assert_eq!(stream.request_takeover("s").unwrap_err().kind, "not_found");
+    assert_eq!(stream.send_input("s", "t", "x").unwrap_err().kind, "not_found");
+    assert_eq!(stream.hand_back("s", "t").unwrap_err().kind, "not_found");
 }
 
 #[test]
@@ -430,4 +446,156 @@ fn unavailable_service_reports_lost_and_reconnect_is_bounded() {
     let start = Instant::now();
     drop(stream);
     assert!(start.elapsed() < Duration::from_secs(5));
+}
+
+
+#[test]
+fn takeover_input_handback_use_steer_protocol() {
+    let fixture = Fixture::new();
+    let home = fixture.home();
+    let session = fixture.start_running_session("test desktop steering");
+    if crate::goal::load(home, &session).unwrap().is_none() {
+        crate::goal::open(home, &session, "test desktop steering", home.to_str()).unwrap();
+    }
+
+    let open = || {
+        let seam = super::wiring::production(home, home).sessions.unwrap();
+        seam.sessions();
+        wait(|| seam.connection(&session) == Connection::Live);
+        seam
+    };
+    let first = open();
+    let second = open();
+    let result = first.request_takeover(&session);
+    assert!(result.is_ok(), "the production desktop seam attaches through the daemon: {result:?}");
+    let ticket = result.unwrap();
+    assert_eq!(first.controller(&session), Controller::You { ticket: ticket.clone() });
+    let refusal = second.request_takeover(&session).unwrap_err();
+    assert_eq!(refusal.kind, "attached_elsewhere");
+    assert_eq!(refusal.message, "another client is steering this wish");
+    assert_eq!(first.send_input(&session, "wrong-ticket", "unexpected").unwrap_err().kind, "not_controller");
+    assert!(crate::goal::load(home, &session).unwrap().unwrap().interjection.is_none());
+
+    first.send_input(&session, &ticket, "Read the latest report.").unwrap();
+    let pending = crate::goal::load(home, &session).unwrap().unwrap().interjection.unwrap();
+    assert_eq!(pending.prompt, "Read the latest report.");
+    first.hand_back(&session, &ticket).unwrap();
+    assert_eq!(first.controller(&session), Controller::Worker);
+    assert_eq!(first.send_input(&session, &ticket, "stale").unwrap_err().kind, "not_controller");
+
+    let next = second.request_takeover(&session).expect("hand back releases daemon ownership");
+    second.hand_back(&session, &next).unwrap();
+}
+
+#[test]
+fn dropping_production_sessions_releases_all_steering_tickets() {
+    let fixture = Fixture::new();
+    let home = fixture.home();
+    let sessions = [
+        fixture.start_running_session("first desktop steering session"),
+        fixture.start_running_session("second desktop steering session"),
+    ];
+    let first = super::wiring::production(home, home).sessions.unwrap();
+    let second = super::wiring::production(home, home).sessions.unwrap();
+
+    for session in &sessions {
+        wait(|| first.connection(session) == Connection::Live);
+        wait(|| second.connection(session) == Connection::Live);
+        first.request_takeover(session).unwrap();
+        assert_eq!(second.request_takeover(session).unwrap_err().kind, "attached_elsewhere");
+    }
+    drop(first);
+
+    for session in &sessions {
+        let result = second.request_takeover(session);
+        assert!(result.is_ok(), "dropping the production seam releases steering for {session}: {result:?}");
+        second.hand_back(session, &result.unwrap()).unwrap();
+    }
+}
+
+#[test]
+fn resumed_wish_with_historical_end_can_be_taken_over() {
+    let fixture = Fixture::new();
+    let home = fixture.home();
+    let session = fixture.start_running_session("resume desktop steering");
+    if crate::goal::load(home, &session).unwrap().is_none() {
+        crate::goal::open(home, &session, "resume desktop steering", home.to_str()).unwrap();
+    }
+    let desktop = super::wiring::production(home, home).sessions.unwrap();
+    wait(|| desktop.connection(&session) == Connection::Live);
+    let first_ticket = desktop.request_takeover(&session).unwrap();
+    desktop.hand_back(&session, &first_ticket).unwrap();
+
+    let client = Client::connect(home).unwrap();
+    client.stop(&session).unwrap();
+    wait(|| desktop.connection(&session) == Connection::Closed);
+    let old_frames = desktop.frames(&session, 0).unwrap();
+    client.resume(&session, Some("continue")).unwrap();
+    wait(|| {
+        client.snapshot().unwrap().wishes.iter().any(|wish| {
+            wish.session.as_deref() == Some(&session)
+                && wish.state == "running"
+                && wish.ended_at.is_some()
+        })
+    });
+    desktop.reconnect(&session).unwrap();
+    wait(|| {
+        desktop.frames(&session, 0).unwrap().len() > old_frames.len()
+            && matches!(desktop.connection(&session), Connection::Live | Connection::Closed)
+    });
+    let takeover = desktop.request_takeover(&session);
+    assert!(takeover.is_ok(), "the production seam can take over a resumed wish: {takeover:?}");
+    desktop.hand_back(&session, &takeover.unwrap()).unwrap();
+}
+
+#[test]
+fn acknowledged_takeover_is_released_if_the_snapshot_changes() {
+    use crate::{
+        base::ipc::{self, Listener},
+        service::{protocol::SteerMessage, steer},
+    };
+    use serde_json::json;
+    use std::io::BufReader;
+
+    let fixture = Fixture::new();
+    let home = fixture.home();
+    let session = fixture.start_running_session("takeover concurrent with view refresh");
+    let mut snapshot = Client::connect(home).unwrap().snapshot().unwrap();
+    let relay_home = tempfile::tempdir().unwrap();
+    let stream = ServiceSessions::new(relay_home.path().into());
+    stream.state.lock().unwrap().seed_live(&snapshot);
+    let listener = Listener::bind(&ipc::endpoint_for(relay_home.path()).unwrap()).unwrap();
+    let state = stream.state.clone();
+
+    let result = std::thread::scope(|scope| {
+        let relay = scope.spawn(move || {
+            for attaching in [true, false] {
+                let Some(mut conn) = listener.accept_timeout(Duration::from_secs(3)).unwrap() else {
+                    break;
+                };
+                let request = ipc::read_json(&mut BufReader::new(conn.try_clone().unwrap()), 4096)
+                    .unwrap()
+                    .unwrap();
+                let request: SteerMessage = serde_json::from_value(request).unwrap();
+                let reply = steer::request(home, &request).unwrap();
+                if attaching {
+                    snapshot.instance.push_str("-changed");
+                    state.lock().unwrap().snapshot(&snapshot);
+                }
+                ipc::write_json(&mut conn, &json!({"ok": true, "interjection": reply.interjection}))
+                    .unwrap();
+            }
+        });
+        let result = stream.request_takeover(&session);
+        relay.join().unwrap();
+        result
+    });
+    assert_eq!(result.unwrap_err().kind, "session_changed");
+    assert_eq!(stream.controller(&session), Controller::Worker);
+
+    let other = super::wiring::production(home, home).sessions.unwrap();
+    wait(|| other.connection(&session) == Connection::Live);
+    let result = other.request_takeover(&session);
+    assert!(result.is_ok(), "a refused local ticket cannot retain daemon ownership: {result:?}");
+    other.hand_back(&session, &result.unwrap()).unwrap();
 }

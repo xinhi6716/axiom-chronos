@@ -24,9 +24,10 @@ contributions = [
   { id = "PO-56", module = "slop-lint", owner = "slop-lint", code = ["src/slop/rules.rs::Rule::exempts"], tests = [
     { fn = "tests/slop_lint.rs::rule_path_exemption_respected", first = "beta1-red" },
   ] },
-  { id = "PO-62", module = "slop-lint", owner = "slop-lint", code = ["src/slop/rules.rs::comment_finding"], tests = [
+  { id = "PO-62", module = "slop-lint", owner = "slop-lint", code = ["src/slop/rules.rs::comment_finding", "src/engine/lanes/comments.rs::review_candidate_comments"], tests = [
     { fn = "tests/slop_lint.rs::keep_list_maps_vendored_five_classes", first = "beta1-red" },
     { fn = "tests/slop_lint.rs::external_constraint_without_link_routed_to_lane", first = "beta1-red" },
+    { fn = "tests/engine_integration.rs::external_constraint_runs_comment_lane_and_returns_to_same_worker", first = "9176daee", platforms = ["windows"] },
   ] },
   { id = "PO-118", module = "slop-lint", owner = "slop-lint", code = ["src/slop/rules.rs::comments"], tests = [
     { fn = "tests/slop_lint.rs::unchanged_existing_comments_are_not_flagged", first = "beta1-red" },

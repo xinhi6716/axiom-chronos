@@ -26,6 +26,7 @@ impl Fixture {
         let temp = common::temp();
         let store = temp.path().join("store");
         fs::create_dir_all(store.join("reports")).unwrap();
+        fs::write(store.join("units.tsv"), "id\ttrack\tstate\tbranch\tpr\tsha\tbrief\n").unwrap();
         let script = temp.path().join("script.json");
         let log = temp.path().join("codex.jsonl");
         fs::write(
@@ -125,14 +126,123 @@ fn confirmed_and_non_failing_findings() {
     let _lock = CLAUDE_ENV.lock().unwrap_or_else(|e| e.into_inner());
     let f = Fixture::new(reply("confirmed"));
     f.review("a", "chronos:reviewer", findings("blocker"));
-    assert!(f.gate().is_ok());
-    assert_eq!(f.check()[0].status, Status::Confirmed);
+    assert_eq!(f.gate().unwrap_err().kind, "findings_rejected");
+    assert_eq!(f.check()[0].status, Status::Rejected);
     assert_eq!(f.turns().len(), 1);
     let f = Fixture::new(reply("rejected"));
     f.review("a", "chronos:reviewer", json!([{"severity":"minor","check":"contract"},{"severity":"major","check":"untested","needs":"manual"}]));
     assert!(f.gate().is_ok());
     assert!(f.check().is_empty());
     assert!(f.turns().is_empty());
+}
+
+#[test]
+fn confirmed_finding_without_failing_rerun_is_dropped() {
+    let _lock = CLAUDE_ENV.lock().unwrap_or_else(|e| e.into_inner());
+    let f = Fixture::new(reply("confirmed"));
+    f.review("tree:a", "chronos:reviewer", findings("blocker"));
+    let checks = f.check();
+    assert_eq!(
+        checks[0].status, Status::Rejected,
+        "a model confirmation cannot replace a failing rerun",
+    );
+    assert_eq!(checks[0].reason, "no_command");
+}
+
+#[test]
+fn blocker_without_evidence_rejected() {
+    let _lock = CLAUDE_ENV.lock().unwrap_or_else(|e| e.into_inner());
+    let f = Fixture::new(reply("inconclusive"));
+    f.review("tree:a", "chronos:reviewer", findings("blocker"));
+    let checks = f.check();
+    assert_eq!((checks[0].status, checks[0].reason.as_str()), (Status::Rejected, "no_command"),
+        "a blocker with no reproducer must not survive an inconclusive review");
+}
+
+#[test]
+fn verifier_same_family_as_reviewer_refused() {
+    let _lock = CLAUDE_ENV.lock().unwrap_or_else(|e| e.into_inner());
+    let f = Fixture::new(reply("rejected"));
+    f.review("tree:a", "chronos:reviewer", findings("major"));
+    base::events::append_event(&f.store, "finding_verified", None, Some("u1"), json!({
+        "review_id":"u1#1", "unit":"u1", "tree":"tree:a", "finding":1,
+        "location":"src/a:1", "severity":"major", "status":"rejected", "reason":"same family",
+        "failed":false, "reviewer":"chronos:reviewer", "verifier_model":"opus", "proof_checked":true,
+    })).unwrap();
+    let checks = f.check();
+    assert_eq!(base::family_of(&checks[0].verifier_model), base::Family::OpenAi,
+        "a persisted same-family check must be replaced by an independent verifier");
+    assert_eq!(f.turns().len(), 1);
+}
+
+#[test]
+fn verifier_rejects_unresolved_direct_claim() {
+    let _lock = CLAUDE_ENV.lock().unwrap_or_else(|e| e.into_inner());
+    let f = Fixture::new(json!({"findings":[{"finding":1,"status":"rejected","reason":"assertion",
+        "confidence":"direct","quote":"> \"unsupported\" - evidence.txt"}]}));
+    fs::write(f.store.join("evidence.txt"), "reviewed observation").unwrap();
+    f.review("tree:a", "chronos:reviewer", findings("major"));
+    let checks = f.check();
+    assert!(checks[0].failed && checks[0].status == Status::Inconclusive
+        && checks[0].reason.contains("resolving quote"),
+        "an unresolved direct claim cannot reject a finding: {checks:?}");
+}
+
+#[test]
+fn concurrent_verification_publishes_one_current_check() {
+    let _lock = CLAUDE_ENV.lock().unwrap_or_else(|e| e.into_inner());
+    let f = Fixture::new(reply("rejected"));
+    f.review("tree:a", "chronos:reviewer", findings("major"));
+    let other = AppServer::new(common::fake_codex(&[
+        &format!("--fake-script={}", f.script.display()),
+    ])).with_slots_home(f.store.join("other-slots"));
+    let barrier = std::sync::Barrier::new(2);
+    std::thread::scope(|scope| {
+        let worker = scope.spawn(|| {
+            barrier.wait();
+            fv::verify_review(&other, &f.store, "u1", &f.store).unwrap();
+        });
+        barrier.wait();
+        f.check();
+        worker.join().unwrap();
+    });
+    let history = base::events::read_events(&f.store, 0).unwrap();
+    assert_eq!(history.iter().filter(|event| event.kind == "finding_verified").count(), 1,
+        "concurrent verifiers must publish one durable check for the same current review and tree");
+    assert_eq!(orch::evidence(&f.store, "u1").unwrap().iter().filter(|row| row.kind == "checked").count(), 1);
+}
+
+#[test]
+fn security_finding_is_never_auto_rejected() {
+    let _lock = CLAUDE_ENV.lock().unwrap_or_else(|e| e.into_inner());
+    let f = Fixture::new(reply("rejected"));
+    f.add("verify", "tests", 0, "tree:a");
+    f.review("tree:a", "chronos:reviewer", json!([{
+        "severity":"major", "location":"src/a:1", "check":"access boundary",
+        "check_class":"security", "evidence":"evidence", "fix":"fix"
+    }]));
+    let checks = f.check();
+    assert_ne!(checks[0].status, Status::Rejected, "security findings must stay open for adjudication");
+    assert!(orch::events::read_events(&f.store, 0).unwrap().iter().any(|e| {
+        e.kind == "person_request" || e.kind == "adjudication"
+    }));
+    assert_ne!(orch::derive_state(&orch::evidence(&f.store, "u1").unwrap(), false), "verified");
+}
+
+#[test]
+fn finding_on_planned_deletion_downgraded() {
+    let _lock = CLAUDE_ENV.lock().unwrap_or_else(|e| e.into_inner());
+    let f = Fixture::new(reply("inconclusive"));
+    fs::create_dir(f.store.join("astra")).unwrap();
+    fs::write(f.store.join("astra/plan.json"), r#"{"planned_deletions":["src/a"]}"#).unwrap();
+    f.review("tree:a", "chronos:reviewer", findings("major"));
+    let checks = f.check();
+    assert_eq!(checks[0].reason, "deprecated_target",
+        "a finding scoped entirely to a planned deletion must be downgraded");
+    assert_eq!((checks[0].severity.as_str(), checks[0].status), ("minor", Status::Inconclusive),
+        "a deprecated target must be minor and preserve the verification status");
+    assert_eq!(fv::rejection_rate(&f.store).unwrap(), (0, 0),
+        "a deprecated target must be excluded from rejection statistics");
 }
 
 #[test]
@@ -189,7 +299,7 @@ fn claude_calls_by_severity() {
         Some(ref v) => std::env::set_var("AXIOM_CLAUDE_CMD", v),
         None => std::env::remove_var("AXIOM_CLAUDE_CMD"),
     }
-    assert_eq!(check[0].status, Status::Confirmed);
+    assert_eq!(check[0].status, Status::Rejected);
     assert_eq!(check[0].verifier_model, "sonnet");
     assert_eq!(lines(&log).len(), 1);
     assert!(lines(&log)[0]["prompt"]
@@ -255,9 +365,8 @@ fn minor_findings_get_no_check() {
         assert_eq!(checks[0].finding, 2);
         assert_eq!(checks[0].severity, "major");
         assert_eq!(fv::checks(&f.store, "u1").unwrap(), checks);
-        assert_eq!(fv::rejection_rate(&f.store).unwrap(), (u64::from(status == "rejected"), 1));
-        if status == "rejected" { assert_eq!(f.gate().unwrap_err().kind, "findings_rejected"); }
-        else { assert!(f.gate().is_ok()); }
+        assert_eq!(fv::rejection_rate(&f.store).unwrap(), (1, 1));
+        assert_eq!(f.gate().unwrap_err().kind, "findings_rejected");
         assert_eq!(f.turns().len(), 1);
     }
     let f = Fixture::new(reply("confirmed"));

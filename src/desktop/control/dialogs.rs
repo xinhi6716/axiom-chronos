@@ -11,6 +11,10 @@ pub(crate) fn open_control_dialog(state: &Entity<AppState>, window: &mut Window,
     window.open_dialog(cx, move |dialog, _, cx| {
         dialog.w(theme::READ_WIDTH).title(tr(cx, T, "Control"))
             .on_ok(|_, _, _| false)
-            .child(div().id("control-dialog-body").test_support().h(crate::desktop::components::LOG_HEIGHT).child(control.clone()))
+            .child(div().id("control-dialog-body").test_support().child(
+                div().id("dialog.control.panel").test_support()
+                    .h(crate::desktop::components::LOG_HEIGHT)
+                    .child(control.clone()),
+            ))
     });
 }

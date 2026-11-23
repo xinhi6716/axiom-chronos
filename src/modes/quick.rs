@@ -271,10 +271,10 @@ pub fn run_quick(
             &cfg.model,
             &report,
         )?;
-        let mut parts = vec![receipts::codex_part(
+        let mut parts = vec![receipts::codex_part_from_report(
             "unit",
             &cfg.model,
-            &report["usage"],
+            &report,
             unit_end.saturating_sub(unit_start),
         )];
         let review =

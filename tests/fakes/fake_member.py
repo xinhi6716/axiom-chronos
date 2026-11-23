@@ -214,6 +214,10 @@ if not is_fable:
         agy_out(answer)
     elif 'shape-object' in scenario:
         agy_out({'output': answer, 'usageMetadata': {'promptTokenCount': 1000, 'candidatesTokenCount': 234}})
+    elif 'usage-breakdown' in scenario:
+        agy_out({'status': 'SUCCESS', 'response': json.dumps(answer, ensure_ascii=False),
+                 'usage': {'total_tokens': tokens, 'input_tokens': tokens - 234,
+                           'cached_input_tokens': 0, 'output_tokens': 234}})
     elif agy_stream:
         agy_out({'status': 'SUCCESS', 'response': json.dumps(answer, ensure_ascii=False), 'usage': {'total_tokens': tokens}})
     else:

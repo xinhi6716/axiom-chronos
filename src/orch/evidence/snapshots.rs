@@ -1,0 +1,405 @@
+use super::{invalid, io};
+use crate::base::{self, Failure, Res};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{btree_map::Entry, BTreeMap, BTreeSet},
+    fs,
+    io::{ErrorKind, Read, Seek, Write},
+    path::{Component, Path, PathBuf},
+    process::Command,
+    time::Instant,
+};
+
+#[derive(Eq, Ord, PartialEq, PartialOrd)]
+struct Paths<'a> {
+    dirs: Vec<&'a str>,
+    files: Vec<&'a str>,
+}
+
+impl<'a> Paths<'a> {
+    fn existing(repo: &Path, scope: &'a [String]) -> Res<Self> {
+        let mut paths = Self {
+            dirs: Vec::new(),
+            files: Vec::new(),
+        };
+        for path in scope {
+            match repo.join(path).metadata() {
+                Ok(meta) if meta.is_file() && !path.ends_with('/') => paths.files.push(path),
+                Ok(_) => paths.dirs.push(path),
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                    ) => {}
+                Err(error) => return Err(io(error)),
+            }
+        }
+        Ok(paths)
+    }
+}
+
+fn git_output(repo: &Path, index: Option<&Path>, args: &[&str]) -> Res<String> {
+    let mut command = base::proc::cmd("git");
+    command.current_dir(repo).args(args);
+    if let Some(index) = index {
+        command.env("GIT_INDEX_FILE", index);
+    }
+    read_git(command)
+}
+
+fn read_git(mut command: Command) -> Res<String> {
+    let output = command.output().map_err(io)?;
+    if !output.status.success() {
+        return Err(invalid(format!(
+            "could not snapshot candidate tree: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        )));
+    }
+    String::from_utf8(output.stdout).map_err(|error| invalid(error.to_string()))
+}
+
+struct Index(PathBuf);
+
+impl Drop for Index {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+fn tree(repo: &Path, paths: &Paths<'_>) -> Res<String> {
+    let index = Index(std::env::temp_dir().join(format!(
+        "orch-index-{}-{}",
+        std::process::id(),
+        base::unique()
+    )));
+    let run = |args: &[&str]| git_output(repo, Some(&index.0), args);
+    if !paths.dirs.is_empty() {
+        let mut args = vec!["add", "-A", "--"];
+        args.extend(&paths.dirs);
+        run(&args)?;
+    }
+    if !paths.files.is_empty() {
+        let mut args = vec!["--literal-pathspecs", "add", "-A", "--force", "--"];
+        args.extend(&paths.files);
+        run(&args)?;
+    }
+    let hash = run(&["write-tree"])?;
+    if hash.trim().is_empty() {
+        return Err(invalid("could not snapshot candidate tree: git returned no tree"));
+    }
+    Ok(format!("tree:{}", hash.trim()))
+}
+
+fn require_worktree(repo: &Path) -> Res<()> {
+    if git_output(repo, None, &["rev-parse", "--is-inside-work-tree"])?.trim() != "true" {
+        return Err(invalid("could not snapshot candidate tree outside a Git worktree"));
+    }
+    Ok(())
+}
+
+pub(super) fn required_snapshot(repo: &Path, scope: &[String]) -> Res<String> {
+    require_worktree(repo)?;
+    snapshot_in_worktree(repo, scope)
+}
+
+pub(in crate::orch) fn snapshot_in_worktree(repo: &Path, scope: &[String]) -> Res<String> {
+    tree(repo, &Paths::existing(repo, scope)?)
+}
+
+pub(super) fn scoped_snapshots<'a>(
+    repo: &Path,
+    scopes: impl Iterator<Item = &'a Vec<String>>,
+) -> Res<Vec<String>> {
+    require_worktree(repo)?;
+    let mut trees = BTreeMap::new();
+    scopes
+        .map(|scope| {
+            let paths = Paths::existing(repo, scope)?;
+            let snapshot = match trees.entry(paths) {
+                Entry::Occupied(entry) => entry.into_mut(),
+                Entry::Vacant(entry) => {
+                    let snapshot = tree(repo, entry.key())?;
+                    entry.insert(snapshot)
+                }
+            };
+            Ok(snapshot.clone())
+        })
+        .collect()
+}
+
+#[derive(PartialEq, Eq)]
+enum FileStamp {
+    Directory,
+    File([u8; 32], bool),
+    Link(PathBuf),
+}
+
+type FileStamps = BTreeMap<PathBuf, FileStamp>;
+
+pub(in crate::orch) struct PublicationFence {
+    roots: BTreeSet<PathBuf>,
+    ignored: BTreeMap<PathBuf, bool>,
+    files: FileStamps,
+    converted: Option<ConvertedScopes>,
+}
+
+struct ConvertedScopes {
+    repo: PathBuf,
+    scopes: Vec<Vec<String>>,
+    trees: Vec<String>,
+}
+
+impl PublicationFence {
+    pub(in crate::orch) fn capture<'a>(
+        repo: &Path,
+        scopes: impl Iterator<Item = &'a Vec<String>>,
+    ) -> Res<(Self, Vec<String>)> {
+        let repo = std::path::absolute(repo).map_err(io)?;
+        let scopes = scopes.collect::<Vec<_>>();
+        let mut roots: BTreeSet<_> = scopes.iter().flat_map(|scope| scope.iter())
+            .map(|path| repo.join(path)).collect();
+        let mut controls = BTreeSet::from([repo.join(".gitignore"), repo.join(".gitattributes")]);
+        for scope in &roots {
+            if scope.strip_prefix(&repo).is_err()
+                || scope.components().any(|part| part == Component::ParentDir)
+            {
+                return Err(invalid(format!(
+                    "could not snapshot candidate tree: scope {} is outside the Git worktree",
+                    scope.display()
+                )));
+            }
+            for dir in scope.ancestors().skip(1).take_while(|dir| dir.starts_with(&repo)) {
+                controls.insert(dir.join(".gitignore"));
+                controls.insert(dir.join(".gitattributes"));
+            }
+        }
+        let scan_ignored = roots.iter().any(|path| path.is_dir());
+        let scope_roots = roots.clone();
+        roots.extend(controls);
+        if repo.join(".git").is_file() {
+            roots.insert(repo.join(".git"));
+            let config = git_output(
+                &repo,
+                None,
+                &[
+                    "rev-parse",
+                    "--path-format=absolute",
+                    "--git-path",
+                    "config",
+                    "--git-path",
+                    "info/exclude",
+                    "--git-path",
+                    "info/attributes",
+                    "--git-path",
+                    "config.worktree",
+                ],
+            )?;
+            roots.extend(config.lines().map(PathBuf::from));
+        } else {
+            roots.extend(
+                ["config", "info/exclude", "info/attributes"]
+                    .map(|path| repo.join(".git").join(path)),
+            );
+        }
+        let ignored = if scan_ignored {
+            git_output(
+                &repo,
+                None,
+                &[
+                    "ls-files",
+                    "--others",
+                    "--ignored",
+                    "--exclude-standard",
+                    "--directory",
+                    "-z",
+                ],
+            )?
+            .split_terminator('\0')
+            .map(|path| (repo.join(path), path.ends_with('/')))
+            .collect()
+        } else {
+            BTreeMap::new()
+        };
+        let files = file_stamps(&roots, &ignored)?;
+        let uses_filter = has_external_filter(&repo, &scope_roots, &files)?;
+        let trees = scoped_snapshots(&repo, scopes.iter().copied())?;
+        let converted = uses_filter.then(|| ConvertedScopes {
+            repo,
+            scopes: scopes.into_iter().cloned().collect(),
+            trees: trees.clone(),
+        });
+        Ok((Self {
+            roots,
+            ignored,
+            files,
+            converted,
+        }, trees))
+    }
+
+    pub(in crate::orch) fn with_lock<T>(&self, store: &Path, publish: impl FnMut() -> Res<T>) -> Res<T> {
+        Self::with_fences(store, &[self], publish)
+    }
+
+    pub(in crate::orch) fn with_fences<T>(
+        store: &Path,
+        fences: &[&Self],
+        mut publish: impl FnMut() -> Res<T>,
+    ) -> Res<T> {
+        use crate::orch::store::{try_with_lock, with_lock, with_lock_until, LOCK_TIMEOUT};
+
+        if fences.iter().all(|fence| fence.converted.is_none()) {
+            return with_lock(store, false, publish);
+        }
+        let deadline = base::locks::Rank::Store.deadline();
+        loop {
+            base::locks::child_allowed()?;
+            for converted in fences.iter().filter_map(|fence| fence.converted.as_ref()) {
+                if scoped_snapshots(&converted.repo, converted.scopes.iter())? != converted.trees {
+                    return Err(candidate_changed());
+                }
+            }
+            match try_with_lock(store, || Ok(publish())) {
+                Ok(outcome) => return outcome,
+                Err(error) if error.kind == LOCK_TIMEOUT && Instant::now() < deadline => {
+                    with_lock_until(store, deadline, || Ok(()))?;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
+    pub(in crate::orch) fn check(&self) -> Res<()> {
+        if file_stamps(&self.roots, &self.ignored)? != self.files {
+            return Err(candidate_changed());
+        }
+        Ok(())
+    }
+}
+
+fn candidate_changed() -> Failure {
+    Failure::new(
+        "validation_key_stale",
+        "ACCEPT candidate changed before evidence publication",
+    )
+}
+
+fn has_external_filter(repo: &Path, scopes: &BTreeSet<PathBuf>, files: &FileStamps) -> Res<bool> {
+    let config = git_output(repo, None, &["config", "--null", "--list"])?;
+    let drivers: BTreeSet<_> = config
+        .split_terminator('\0')
+        .filter_map(|entry| {
+            let (key, value) = entry.split_once('\n')?;
+            let (driver, operation) = key.strip_prefix("filter.")?.rsplit_once('.')?;
+            (!value.is_empty() && matches!(operation, "clean" | "process")).then_some(driver)
+        })
+        .collect();
+    if drivers.is_empty() {
+        return Ok(false);
+    }
+    let paths = Index(std::env::temp_dir().join(format!(
+        "orch-filter-paths-{}-{}",
+        std::process::id(),
+        base::unique()
+    )));
+    let mut input = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(&paths.0)
+        .map_err(io)?;
+    for (path, stamp) in files {
+        if matches!(stamp, FileStamp::Directory)
+            || !path.ancestors().any(|ancestor| scopes.contains(ancestor))
+        {
+            continue;
+        }
+        let relative = path.strip_prefix(repo).map_err(|error| invalid(error.to_string()))?;
+        let relative = relative
+            .to_str()
+            .ok_or_else(|| invalid("cannot check Git attributes on a non-UTF-8 candidate path"))?;
+        #[cfg(windows)]
+        let relative = relative.replace('\\', "/");
+        write!(input, "{relative}\0").map_err(io)?;
+    }
+    input.rewind().map_err(io)?;
+    let mut cmd = base::proc::cmd("git");
+    cmd.current_dir(repo)
+        .args(["check-attr", "-z", "--stdin", "filter"])
+        .stdin(input);
+    let attributes = read_git(cmd)?;
+    let mut fields = attributes.split_terminator('\0');
+    while let Some(_path) = fields.next() {
+        let _name = fields.next();
+        let driver = fields.next().ok_or_else(|| invalid("incomplete Git attributes"))?;
+        if drivers.contains(driver) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn file_stamps(roots: &BTreeSet<PathBuf>, ignored: &BTreeMap<PathBuf, bool>) -> Res<FileStamps> {
+    let mut files = BTreeMap::new();
+    for path in roots {
+        stamp(path, ignored, &mut files)?;
+    }
+    Ok(files)
+}
+
+fn stamp(path: &Path, ignored: &BTreeMap<PathBuf, bool>, files: &mut FileStamps) -> Res<()> {
+    if files.contains_key(path) {
+        return Ok(());
+    }
+    let metadata = match path.symlink_metadata() {
+        Ok(metadata) => metadata,
+        Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+            return Ok(());
+        }
+        Err(error) => return Err(io(error)),
+    };
+    let kind = metadata.file_type();
+    let value = if kind.is_symlink() {
+        FileStamp::Link(path.read_link().map_err(io)?)
+    } else if kind.is_dir() {
+        for entry in path.read_dir().map_err(io)? {
+            let entry = entry.map_err(io)?;
+            let child = entry.path();
+            if entry.file_name() == ".git" {
+                continue;
+            }
+            if let Some(is_dir) = ignored.get(&child) {
+                if entry.file_type().map_err(io)?.is_dir() == *is_dir {
+                    continue;
+                }
+            }
+            stamp(&child, ignored, files)?;
+        }
+        FileStamp::Directory
+    } else if kind.is_file() {
+        let mut file = fs::File::open(path).map_err(io)?;
+        let mut hash = Sha256::new();
+        let mut data = [0; 16 * 1024];
+        loop {
+            let size = file.read(&mut data).map_err(io)?;
+            if size == 0 {
+                break;
+            }
+            hash.update(&data[..size]);
+        }
+        #[cfg(unix)]
+        let executable = {
+            use std::os::unix::fs::PermissionsExt;
+            metadata.permissions().mode() & 0o111 != 0
+        };
+        #[cfg(not(unix))]
+        let executable = false;
+        FileStamp::File(hash.finalize().into(), executable)
+    } else {
+        return Err(invalid(format!(
+            "cannot fence candidate path {}",
+            path.display()
+        )));
+    };
+    files.insert(path.to_owned(), value);
+    Ok(())
+}

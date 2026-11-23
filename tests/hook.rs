@@ -115,6 +115,45 @@ fn notification_and_no_goal_prompt() {
     assert!(call(h, &prompt("hello")).is_some());
 }
 #[test]
+fn follow_up_blocks_when_its_store_cannot_be_written() {
+    let home = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    let h = home.path();
+    let g = goal::open(h, "s", "wish", repo.path().to_str()).unwrap();
+    let store = axiom::orch::store_for_goal(h, &g).unwrap();
+    std::fs::create_dir_all(store.parent().unwrap()).unwrap();
+    std::fs::write(&store, "store path occupied").unwrap();
+
+    let follow_up = prompt("Revise the plan");
+    let blocked = call(h, &follow_up).unwrap_or_default();
+    assert_eq!(
+        blocked["decision"], "block",
+        "a follow-up must be blocked if its wish store cannot be written"
+    );
+    assert!(blocked["reason"]
+        .as_str()
+        .is_some_and(|reason| reason.contains("could not save the interjection") && reason.contains("io:")));
+    assert!(goal::load(h, "s").unwrap().unwrap().amendments.is_empty());
+
+    std::fs::remove_file(store).unwrap();
+    let reply = call(h, &follow_up).unwrap();
+    assert!(reply["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .is_some_and(|context| context.contains("ij-1")));
+    let g = goal::load(h, "s").unwrap().unwrap();
+    assert_eq!(g.amendments, ["Revise the plan"]);
+    let receipts = axiom::engine::interjections::receipts(
+        &axiom::orch::store_for_goal(h, &g).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(receipts.len(), 1);
+    assert_eq!(receipts[0].id, "ij-1");
+    assert_eq!(
+        receipts[0].states.iter().map(|(state, _)| state.as_str()).collect::<Vec<_>>(),
+        ["interjection_sent", "interjection_received"]
+    );
+}
+#[test]
 fn stop_reason_pending_only() {
     let d = tempfile::tempdir().unwrap();
     let h = d.path();
@@ -154,19 +193,14 @@ fn memory_keeper_background_requires_foreground_for_active_goal() {
         open(h);
         assert!(denial(call(h, &background)).contains("foreground"));
         assert!(denial(call(h, &sub(background.clone()))).contains("foreground"));
-        assert!(call(
-            h,
-            &tool(name, json!({"subagent_type":"chronos:memory-keeper"}))
-        )
-        .is_none());
-        assert!(call(
-            h,
-            &tool(
-                name,
-                json!({"subagent_type":"chronos:memory-keeper", "run_in_background":false})
-            )
-        )
-        .is_none());
+        for background in [None, Some(false)] {
+            let mut input = json!({"subagent_type":"chronos:memory-keeper", "prompt":"Distill verified units."});
+            if let Some(background) = background {
+                input["run_in_background"] = json!(background);
+            }
+            let reply = call(h, &tool(name, input)).unwrap_or_default();
+            assert_eq!(reply["hookSpecificOutput"]["permissionDecision"], "allow", "a foreground memory keeper with a prompt must receive its contract");
+        }
         goal::set_status(h, "s", "done", None).unwrap();
         assert!(call(h, &background).is_none());
     }
@@ -288,6 +322,300 @@ fn dispatcher_stays_on_its_module() {
     denial(call(h, &run("u4", Some("a"))));
     denial(call(h, &run("u4", None)));
 }
+
+#[test]
+fn dispatcher_requires_durable_module_binding() {
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    open(h);
+    goal::set_mode(h, "s", "change").unwrap();
+    let store = axiom::orch::store_for(h, "demo").unwrap();
+    std::fs::create_dir_all(&store).unwrap();
+    std::fs::write(store.join("modules.md"), "## a\n## b\n").unwrap();
+    std::fs::write(
+        store.join("units.tsv"),
+        "id\ttrack\tstate\tbranch\tpr\tsha\tbrief\n",
+    ).unwrap();
+    let agents = store.join("agents");
+    std::fs::write(&agents, "file blocks binding directory").unwrap();
+    let run = sub(tool(CODEX, json!({
+        "project":"demo","unit":"u1","track":"a","role":"terra","sandbox":"workspace-write"
+    })));
+    let result = call(h, &run).unwrap_or_default();
+    assert_eq!(
+        result["hookSpecificOutput"]["permissionDecision"], "deny",
+        "dispatch must fail when its module binding cannot be saved"
+    );
+    std::fs::remove_file(agents).unwrap();
+    assert!(call(h, &run).is_none(), "a retry can bind after I/O recovery");
+    assert_eq!(std::fs::read_to_string(store.join("agents/a")).unwrap(), "a");
+}
+
+#[test]
+fn unreadable_handoff_refuses_dispatch_before_recording_it() {
+    let home = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    let h = home.path();
+    let g = goal::open(h, "s", "wish", repo.path().to_str()).unwrap();
+    goal::set_mode(h, "s", "change").unwrap();
+    let store = axiom::orch::store_for_goal(h, &g).unwrap();
+    let note = axiom::orch::handoff_path(&store, None);
+    std::fs::create_dir_all(note.parent().unwrap()).unwrap();
+    std::fs::write(&note, "{broken").unwrap();
+
+    let call_dispatch = || call(h, &dispatch("Agent")).unwrap_or_default();
+    let out = call_dispatch();
+    assert_eq!(
+        out["hookSpecificOutput"]["permissionDecision"], "deny",
+        "an unreadable handoff must prevent dispatch"
+    );
+    assert!(!goal::load(h, "s").unwrap().unwrap().dispatched,
+        "a denied dispatch must not consume the dispatch state");
+    std::fs::write(store.join("modules.md"), "## a\n").unwrap();
+    let mut background = dispatch("Agent");
+    background["tool_input"]["run_in_background"] = json!(true);
+    let reason = denial(call(h, &background));
+    assert_eq!(
+        reason,
+        format!("Could not read pending handoffs: {}", axiom::orch::pending_handoffs(&store).unwrap_err()),
+        "background dispatch must report the handoff read error"
+    );
+    std::fs::remove_file(note).unwrap();
+    let map = store.join("modules.md");
+    let malformed = "OUT OF SCOPE invalid";
+    std::fs::write(&map, malformed).unwrap();
+    let error = axiom::orch::parse_map(malformed).err().unwrap();
+    let malformed_reason = denial(call(h, &background));
+    std::fs::remove_file(&map).unwrap();
+    std::fs::create_dir(&map).unwrap();
+    let io = std::fs::read_to_string(&map).unwrap_err();
+    assert_eq!(
+        [malformed_reason, denial(call(h, &background))],
+        [
+            format!("Could not read the dispatcher module map: invalid_argument: {error}"),
+            format!("Could not read the dispatcher module map: io: {io}"),
+        ],
+        "background dispatch must report malformed and unreadable module maps"
+    );
+    assert!(!goal::load(h, "s").unwrap().unwrap().dispatched);
+    std::fs::remove_dir(map).unwrap();
+    assert_eq!(call_dispatch()["hookSpecificOutput"]["permissionDecision"], "allow");
+    assert!(goal::load(h, "s").unwrap().unwrap().dispatched);
+}
+
+#[test]
+fn foreground_dispatch_validates_module_map_without_pending_handoffs() {
+    let valid = "## alpha\nPURPOSE test\nPATHS .\nDEPENDS none\nCONTRACT x\nACCEPT test `echo ok`\n";
+    axiom::orch::parse_map(valid).expect("valid repair fixture");
+    for repair in [Some(valid), None] {
+        let home = tempfile::tempdir().unwrap();
+        let repo = tempfile::tempdir().unwrap();
+        let h = home.path();
+        let g = goal::open(h, "s", "wish", repo.path().to_str()).unwrap();
+        goal::set_mode(h, "s", "change").unwrap();
+        let store = axiom::orch::store_for_goal(h, &g).unwrap();
+        let map = store.join("modules.md");
+        std::fs::create_dir_all(&store).unwrap();
+        std::fs::write(&map, "OUT OF SCOPE invalid").unwrap();
+        assert!(axiom::orch::pending_handoffs(&store).unwrap().is_empty());
+
+        let dispatch = dispatch("Agent");
+        let reply = call(h, &dispatch).unwrap_or_default();
+        assert_eq!(
+            reply["hookSpecificOutput"]["permissionDecision"], "deny",
+            "foreground dispatch must validate the map even with no handoff"
+        );
+        assert!(denial(Some(reply)).contains("Could not read the dispatcher module map"));
+        assert!(!goal::load(h, "s").unwrap().unwrap().dispatched);
+
+        match repair {
+            Some(valid) => std::fs::write(&map, valid).unwrap(),
+            None => std::fs::remove_file(&map).unwrap(),
+        }
+        let reply = call(h, &dispatch).unwrap();
+        assert_eq!(reply["hookSpecificOutput"]["permissionDecision"], "allow", "{reply}");
+        assert!(goal::load(h, "s").unwrap().unwrap().dispatched);
+    }
+}
+
+#[test]
+fn dispatcher_briefs_require_a_readable_valid_module_map_when_present() {
+    let home = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    let h = home.path();
+    let goal = goal::open(h, "s", "wish", repo.path().to_str()).unwrap();
+    goal::set_mode(h, "s", "change").unwrap();
+    let store = axiom::orch::store_for_goal(h, &goal).unwrap();
+    let map = store.join("modules.md");
+    let brief = store.join("briefs/unit.md");
+    std::fs::create_dir_all(brief.parent().unwrap()).unwrap();
+    let alpha = "GOAL Edit alpha\nSCOPE src/alpha/file.rs\nVERIFY echo ok\n";
+    let beta = alpha.replace("src/alpha/", "src/beta/");
+    let write = |content: &str| tool("Write", json!({"file_path":brief,"content":content}));
+    let edit = tool("Edit", json!({"file_path":brief,"old_string":"src/alpha/","new_string":"src/beta/"}));
+    let dispatch_write = |mut event: Value| {
+        event["agent_type"] = json!("chronos:dispatcher");
+        call(h, &sub(event))
+    };
+    let valid = "## alpha\nPURPOSE test\nPATHS src/alpha/\nDEPENDS none\nCONTRACT x\nACCEPT test `echo ok`\n\n## beta\nPURPOSE test\nPATHS src/beta/\nDEPENDS none\nCONTRACT x\nACCEPT test `echo ok`\n";
+    axiom::orch::parse_map(valid).expect("valid repair fixture");
+    axiom::orch::parse_brief(alpha).expect("valid brief fixture");
+    std::fs::write(store.join("units.tsv"), "id\ttrack\tstate\tbranch\tpr\tsha\tbrief\n").unwrap();
+    assert!(dispatch_write(write(alpha)).is_none(), "an unbuilt map preserves the compatibility path");
+    std::fs::write(&map, valid).unwrap();
+    assert_eq!(call(h, &dispatch("Agent")).unwrap()["hookSpecificOutput"]["permissionDecision"], "allow");
+    assert!(dispatch_write(write(alpha)).is_none());
+    let marker = store.join("agents/a");
+    assert_eq!(std::fs::read_to_string(&marker).unwrap(), "alpha");
+    std::fs::write(&brief, alpha).unwrap();
+
+    let parse_error = axiom::orch::parse_map("OUT OF SCOPE invalid").err().unwrap();
+    std::fs::remove_file(&map).unwrap();
+    std::fs::create_dir(&map).unwrap();
+    let unreadable = dispatch_write(write(&beta));
+    std::fs::remove_dir(&map).unwrap();
+    std::fs::write(&map, "OUT OF SCOPE invalid").unwrap();
+    let malformed = dispatch_write(edit.clone());
+    assert_eq!(
+        [&unreadable, &malformed].map(|reply| reply.as_ref().and_then(|out| out["hookSpecificOutput"]["permissionDecision"].as_str())),
+        [Some("deny"), Some("deny")],
+        "dispatcher Write and Edit must fail closed on unreadable and malformed maps"
+    );
+    assert!(denial(unreadable).contains("Could not read the dispatcher module map"));
+    assert!(denial(malformed).contains(&parse_error));
+    assert_eq!(std::fs::read_to_string(&marker).unwrap(), "alpha");
+
+    std::fs::write(&map, valid).unwrap();
+    assert!(denial(dispatch_write(write(&beta))).contains("belongs to beta"));
+    assert!(denial(dispatch_write(edit)).contains("belongs to beta"));
+    assert!(dispatch_write(write(alpha)).is_none(), "repair must restore same-module writes");
+}
+
+#[test]
+fn dispatcher_briefs_refuse_unreadable_ownership_inputs() {
+    let home = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    let h = home.path();
+    let goal = goal::open(h, "s", "wish", repo.path().to_str()).unwrap();
+    goal::set_mode(h, "s", "change").unwrap();
+    let store = axiom::orch::store_for_goal(h, &goal).unwrap();
+    let brief = store.join("briefs/unit.md");
+    let marker = store.join("agents/a");
+    let units = store.join("units.tsv");
+    let body = "GOAL test\nSCOPE src/alpha/file.rs\nVERIFY echo ok\n";
+    std::fs::create_dir_all(brief.parent().unwrap()).unwrap();
+    std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
+    std::fs::write(store.join("modules.md"), "## alpha\nPURPOSE test\nPATHS src/alpha/\nDEPENDS none\nCONTRACT x\nACCEPT test `echo ok`\n").unwrap();
+    let header = "id\ttrack\tstate\tbranch\tpr\tsha\tbrief\n";
+    let write = tool("Write", json!({"file_path":brief,"content":body}));
+    let edit = tool("Edit", json!({"file_path":brief,"old_string":"GOAL test","new_string":"GOAL revised"}));
+    let dispatch_write = |mut event: Value| {
+        event["agent_type"] = json!("chronos:dispatcher");
+        call(h, &sub(event))
+    };
+
+    std::fs::write(&units, "broken header").unwrap();
+    let bad_units = dispatch_write(write.clone());
+    let bound_during_error = marker.exists();
+    if bound_during_error {
+        std::fs::remove_file(&marker).unwrap();
+    }
+    std::fs::write(&units, header).unwrap();
+    std::fs::create_dir(&marker).unwrap();
+    let bad_binding = dispatch_write(write.clone());
+    std::fs::remove_dir(&marker).unwrap();
+    std::fs::create_dir(&brief).unwrap();
+    let bad_brief = dispatch_write(edit.clone());
+    std::fs::remove_dir(&brief).unwrap();
+    std::fs::write(&brief, body).unwrap();
+
+    let cases = [(bad_units, "invalid header"), (bad_binding, "module binding"), (bad_brief, "current brief")];
+    assert_eq!(
+        cases.each_ref().map(|(reply, _)| reply.as_ref().and_then(|out| out["hookSpecificOutput"]["permissionDecision"].as_str())),
+        [Some("deny"); 3],
+        "dispatcher brief ownership must fail closed on units, binding and current-brief errors"
+    );
+    for (reply, reason) in cases {
+        assert!(denial(reply).contains(reason));
+    }
+    assert!(!bound_during_error, "a unit-read failure must precede the module binding write");
+    assert!(!marker.exists(), "failed checks must not bind the dispatcher");
+    assert!(dispatch_write(edit).is_none(), "repair must restore edits");
+    assert_eq!(std::fs::read_to_string(marker).unwrap(), "alpha");
+}
+
+#[test]
+fn background_dispatch_reports_unreadable_schedule_claims() {
+    let home = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    let h = home.path();
+    let g = goal::open(h, "s", "wish", repo.path().to_str()).unwrap();
+    goal::set_mode(h, "s", "change").unwrap();
+    let store = axiom::orch::store_for_goal(h, &g).unwrap();
+    let journal = store.join("events.jsonl");
+    std::fs::create_dir_all(&journal).unwrap();
+    std::fs::write(
+        store.join("modules.md"),
+        "## alpha\nPURPOSE test\nPATHS .\nDEPENDS none\nCONTRACT x\nACCEPT test `echo ok`\n",
+    ).unwrap();
+    std::fs::write(store.join("units.tsv"), "id\ttrack\tstate\tbranch\tpr\tsha\tbrief\n").unwrap();
+    let error = axiom::orch::lifecycle::scheduler::claimed_modules(&store).unwrap_err();
+    assert_eq!(error.kind, "io", "fixture must fail on the claim journal read");
+    let input = tool("Agent", json!({
+        "subagent_type":"chronos:dispatcher",
+        "prompt":"Run module alpha.",
+        "run_in_background":true
+    }));
+    assert_eq!(
+        denial(call(h, &input)),
+        format!("Could not read dispatcher schedule claims: {error}"),
+        "background dispatch must report the schedule claim read error"
+    );
+    assert!(!goal::load(h, "s").unwrap().unwrap().dispatched);
+    std::fs::remove_dir(journal).unwrap();
+    use axiom::base::events;
+    events::append_event(&store, events::MODULE_CLAIMED, Some("alpha"), None, json!({})).unwrap();
+    let out = call(h, &input).unwrap_or_default();
+    assert_eq!(out["hookSpecificOutput"]["permissionDecision"], "allow");
+    assert!(goal::load(h, "s").unwrap().unwrap().dispatched);
+}
+
+#[test]
+fn unreadable_goal_blocks_wish_and_stop() {
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    open(h);
+    std::fs::write(h.join("goals/s.json"), "{broken").unwrap();
+    let decision = |e| call(h, &e).unwrap_or_default()["decision"].clone();
+    assert_eq!(
+        [decision(prompt("/chronos:wish repair")), decision(event("Stop"))],
+        [json!("block"), json!("block")],
+        "wish startup and Stop must refuse an unreadable goal"
+    );
+    let mut retry = event("Stop");
+    retry["stop_hook_active"] = json!(true);
+    assert!(call(h, &retry).is_none(), "a retry must end after reporting an unreadable goal");
+}
+
+#[test]
+fn unreadable_progress_blocks_stop_until_recovery() {
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    open(h);
+    let progress = h.join("goals/s.progress");
+    std::fs::write(&progress, "{broken").unwrap();
+    let stop = event("Stop");
+    let reply = call(h, &stop).unwrap_or_default();
+    assert_eq!(reply["decision"], "block", "a progress read error must block Stop");
+    assert!(reply["reason"].as_str().unwrap().contains("progress"));
+    let mut retry = stop.clone();
+    retry["stop_hook_active"] = json!(true);
+    assert!(call(h, &retry).is_none(), "a retry must end after reporting unreadable progress");
+    std::fs::remove_file(progress).unwrap();
+    assert_eq!(call(h, &retry).unwrap()["decision"], "block", "an active Stop still blocks when progress is readable");
+    assert!(call(h, &stop).is_none(), "unchanged progress follows the existing Stop rule");
+}
+
 #[test]
 fn nested_agents_only_reviewer() {
     let d = tempfile::tempdir().unwrap();
@@ -559,6 +887,69 @@ fn dispatcher_agent_prompt_gets_selected_skill_text() {
         assert_eq!(updated["subagent_type"], input["subagent_type"]);
     }
 }
+
+#[test]
+fn wish_agents_receive_their_contract_even_when_close_precedes_the_narrator() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("data");
+    let plugin = plugin_at(dir.path(), None);
+    let startup = hook_process(&home, Some(&plugin), &prompt("/chronos:wish verify the contract"));
+    assert!(startup["hookSpecificOutput"]["additionalContext"].is_string(), "installed wish did not open: {startup}");
+    let installed = |path: &str| std::fs::read_to_string(plugin.join(path)).unwrap();
+    let dispatch = installed("DISPATCH.md");
+    let mode = installed("pstack/skills/poteto-mode/SKILL.md");
+    let verifier = installed("pstack/roles/verifier.md");
+    let gardener = installed("pstack/roles/gardener.md");
+    let unslop = installed("pstack/skills/unslop/SKILL.md");
+    let launch = |name, agent| {
+        hook_process(&home, Some(&plugin), &tool(name, json!({
+            "subagent_type":agent,"prompt":"Use the evidence.","description":"Read the evidence"
+        })))["hookSpecificOutput"].clone()
+    };
+    let critic = launch("Agent", "chronos:critic");
+    let memory = launch("Task", "chronos:memory-keeper");
+    let narrator = launch("Agent", "chronos:narrator");
+    goal::set_status(&home, "s", "done", None).unwrap();
+    let after_close = launch("Agent", "chronos:narrator");
+    let cases = [(critic, &verifier), (memory, &gardener), (narrator, &gardener), (after_close, &gardener)];
+    assert_eq!(
+        cases.each_ref().map(|(reply, _)| reply["permissionDecision"].as_str()),
+        [Some("allow"); 4],
+        "critic, memory keeper and narrator must receive the wish contract"
+    );
+    for (index, (reply, role)) in cases.iter().enumerate() {
+        let input = &reply["updatedInput"];
+        let text = input["prompt"].as_str().unwrap();
+        assert!(text.starts_with("<chronos-contract>\n"));
+        assert!(text.contains(&dispatch));
+        assert_eq!(text.matches(&mode).count(), 1);
+        assert!(text.contains(role.as_str()));
+        assert_eq!(text.contains(&unslop), index >= 2);
+        assert!(text.ends_with("</chronos-contract>\n\nUse the evidence."));
+        assert_eq!(input["description"], "Read the evidence");
+    }
+}
+
+#[test]
+fn wish_agents_are_denied_when_the_prompt_cannot_receive_the_contract() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("data");
+    let plugin = plugin_at(dir.path(), None);
+    let startup = hook_process(&home, Some(&plugin), &prompt("/chronos:wish verify the contract"));
+    assert!(startup["hookSpecificOutput"]["additionalContext"].is_string(), "installed wish did not open: {startup}");
+    for (name, agent, invalid) in [
+        ("Agent", "chronos:critic", json!({})),
+        ("Task", "chronos:memory-keeper", json!({"prompt":"  "})),
+        ("Agent", "chronos:narrator", json!({"prompt":17})),
+    ] {
+        let mut input = invalid;
+        input["subagent_type"] = json!(agent);
+        let reply = hook_process(&home, Some(&plugin), &tool(name, input));
+        assert_eq!(reply["hookSpecificOutput"]["permissionDecision"], "deny", "{agent} must be denied when its prompt cannot receive the contract");
+        assert!(denial(Some(reply)).contains("needs a prompt"));
+    }
+}
+
 #[test]
 fn plugin_of_another_version_stops_the_wish_before_a_goal_opens() {
     let d = tempfile::tempdir().unwrap();

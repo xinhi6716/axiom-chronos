@@ -161,15 +161,16 @@ fn read_checkpoint(store: &Path, unit: &str) -> Res<Checkpoint> {
     serde_json::from_slice(&bytes).map_err(|e| Failure::new("io", e.to_string()))
 }
 
-pub(super) fn awaiting_worker_result(store: &Path, unit: &str) -> Res<bool> {
+pub(super) fn active_worker_base(store: &Path, unit: &str) -> Res<Option<(String, String)>> {
     let bytes = match std::fs::read(checkpoint_path(store, unit)) {
         Ok(bytes) => bytes,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(Failure::new("io", e.to_string())),
     };
     let checkpoint: Checkpoint =
         serde_json::from_slice(&bytes).map_err(|e| Failure::new("io", e.to_string()))?;
-    Ok(checkpoint.unit == unit && checkpoint.pid == std::process::id() && checkpoint.stage == "claimed")
+    Ok((checkpoint.unit == unit && checkpoint.pid == std::process::id() && checkpoint.stage == "claimed")
+        .then_some((checkpoint.attempt_id, checkpoint.base_tree)))
 }
 
 fn owned_checkpoint(store: &Path, unit: &str, attempt: &str) -> Res<Checkpoint> {
@@ -353,12 +354,18 @@ struct UnitState {
     needs_accept: bool,
     state: String,
 }
+impl UnitState {
+    fn next_after_check(&self) -> Option<String> {
+        matches!(self.state.as_str(), "built" | "accept-failed" | "review-failed")
+            .then(|| next_step(&self.rows, &self.state, self.needs_accept))
+    }
+}
 /// One read of a store shared by the scheduling read paths of a single call.
 ///
 /// Units, claims, the module map, each unit's evidence and brief, and each module's missing
 /// dependencies are read or derived at most once, so one call costs one pass over the store
 /// instead of one pass per unit and per dependency. Each part is read when a read path first
-/// needs it, so a call reads nothing it did not read before and fails on the same input.
+/// needs it.
 /// It never takes the store lock.
 pub(crate) struct Scan<'a> {
     store: &'a Path,
@@ -585,8 +592,8 @@ impl<'a> Scan<'a> {
                 }
             } else if matches!(state.as_str(), "premise_check" | "rebrief") {
                 state.clone()
-            } else if ["built", "accept-failed", "review-failed"].contains(&state.as_str()) {
-                next_step(&s.rows, state, s.needs_accept)
+            } else if let Some(next) = s.next_after_check() {
+                next
             } else {
                 let missing = self.missing(u)?;
                 if !missing.is_empty() {
@@ -607,6 +614,14 @@ impl<'a> Scan<'a> {
     }
     /// What `unit` waits on: "ready", a waiting unit's next step, or "verified".
     pub(crate) fn next_step(&self, unit: &str) -> Res<String> {
+        if let Some(row) = self.units.iter().find(|u| u.id == unit && u.superseded_by().is_none()) {
+            let state = self.unit_state(row)?;
+            if let Some(next) = state.next_after_check() {
+                if self.known_track(row)? && !self.claims()?.iter().any(|claim| claim.unit == unit) {
+                    return Ok(next);
+                }
+            }
+        }
         if self.ready()?.iter().any(|id| id == unit) {
             return Ok("ready".into());
         }

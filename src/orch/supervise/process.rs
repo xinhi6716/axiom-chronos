@@ -147,16 +147,15 @@ pub(super) fn register(store: &Path, owner: &Owner) -> Res<Registration> {
     })
 }
 
-pub(super) fn start(store: &Path, repo: &Path) -> Res<u32> {
+pub(super) fn start(store: &Path, repo: &Path, exe: &Path) -> Res<u32> {
     let store = fs::canonicalize(store).map_err(io)?;
     let repo = fs::canonicalize(repo).map_err(io)?;
     if let Some(pid) = running(&store)? {
         return Ok(pid);
     }
     state::set_stopped(&store, false)?;
-    let exe = std::env::current_exe().map_err(io)?;
     let child = crate::base::proc::spawn_detached(
-        &exe,
+        exe,
         &[
             OsStr::new("supervise"),
             OsStr::new("--store"),

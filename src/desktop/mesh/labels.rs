@@ -1,4 +1,18 @@
-use super::*;
+use super::geometry::{CONTROLS_GAP, Pt, Rect, View, controls_rect};
+use super::layout::Graph;
+use gpui_kit::*;
+
+pub(super) const TIP_W: f32 = 260.0;
+/// A tooltip is cut off here, so its placement can be worked out before it is measured.
+pub(super) const TIP_MAX_H: f32 = 220.0;
+const TIP_EDGE: f32 = 8.0;
+
+/// Where a tooltip goes: its corner, and whether that corner is its bottom-left (it grows upward).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct TipPlace {
+    pub(super) at: Pt,
+    pub(super) from_bottom: bool,
+}
 
 pub(super) fn draw_labels(
     mut elements: [Option<AnyElement>; 4],

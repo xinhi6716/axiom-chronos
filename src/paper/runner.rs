@@ -220,10 +220,10 @@ pub fn run_passes(
                     &dir,
                     pass,
                     &evidence_hash,
-                    Status::BudgetCut,
-                    &format!("budget_exceeded: {}", e.message),
+                    Status::Failed,
+                    &format!("{}: {}", e.kind, e.message),
                 )?;
-                return Err(blocked(step, "budget_exceeded", e.message, on_event));
+                return Err(blocked(step, &e.kind, e.message, on_event));
             }
             if !estimated {
                 on_event(&PaperEvent::Estimate(budget::estimate(
@@ -395,10 +395,10 @@ pub fn run_passes(
                 record.output_hash = None;
                 record
                     .validation
-                    .push(format!("budget_exceeded: {}", e.message));
+                    .push(format!("metering_failed: {}", e.message));
                 write_json(&dir.join("validation.json"), &record.validation)?;
                 write_json(&dir.join("pass-record.json"), &record)?;
-                return Err(blocked(step, "budget_exceeded", e.message, on_event));
+                return Err(blocked(step, "metering_failed", e.message, on_event));
             }
             let mut inputs = BTreeMap::from([
                 ("evidence".into(), evidence_hash.clone()),

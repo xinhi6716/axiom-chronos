@@ -29,7 +29,36 @@ pub struct CleanupPlan {
     pub id: String,
     pub version: u64,
     pub items: Vec<StorageItem>,
-    pub bytes: u64,
+    pub bytes: CleanupBytes,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CleanupBytes {
+    Exact(u64),
+    Incomplete { measured: Option<u64> },
+    Overflow,
+}
+
+impl CleanupBytes {
+    pub(crate) fn from_items(items: &[StorageItem]) -> Self {
+        let mut measured: Option<u64> = None;
+        let mut complete = true;
+        for item in items {
+            if !item.measured {
+                complete = false;
+                continue;
+            }
+            let Some(total) = measured.unwrap_or(0).checked_add(item.bytes) else {
+                return Self::Overflow;
+            };
+            measured = Some(total);
+        }
+        if complete {
+            Self::Exact(measured.unwrap_or(0))
+        } else {
+            Self::Incomplete { measured }
+        }
+    }
 }
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CleanupProgress {
@@ -138,7 +167,7 @@ impl StorageService for FakeStorage {
         let plan = CleanupPlan {
             id: format!("plan-{}", s.next),
             version: s.revision,
-            bytes: items.iter().filter(|i| i.measured).map(|i| i.bytes).sum(),
+            bytes: CleanupBytes::from_items(&items),
             items,
         };
         s.plans.insert(plan.id.clone(), plan.clone());

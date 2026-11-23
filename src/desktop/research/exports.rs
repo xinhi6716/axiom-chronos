@@ -13,7 +13,6 @@ use gpui_kit::{
 use std::path::PathBuf;
 
 const T: Table = &[
-    ("No research open", "尚未開啟研究"),
     ("Destination", "目的地"),
     ("Enter a destination", "請輸入目的地"),
     ("Export CSV", "匯出 CSV"),
@@ -101,8 +100,7 @@ impl ExportsPanel {
                 tr(lang, "Vault and memory are not in this version").into(),
             ));
         if !matches!(wb.load, LoadState::Ready) {
-            return panel
-                .child(tr(lang, "No research open").test_text(tr(lang, "No research open")));
+            return panel.child(super::empty_state(lang));
         }
         let dest_input = self.dest.clone();
         let left_content = div()
@@ -225,13 +223,7 @@ impl ExportsPanel {
                     let left = (widths[0] + delta.as_f32()).clamp(0., available);
                     let next = vec![left, (available - left).max(0.)];
                     this.sizes = Some(next.clone());
-                    if cx.try_global::<persist::LayoutState>().is_some()
-                        && this.wb.read(cx).layout_persistence_safe()
-                    {
-                        if let Err(error) = persist::remember("research.exports", next, cx) {
-                            eprintln!("axiom: {error}");
-                        }
-                    }
+                    this.wb.update(cx, |wb, cx| wb.remember_layout("research.exports", next, cx));
                     cx.notify();
                 });
             });

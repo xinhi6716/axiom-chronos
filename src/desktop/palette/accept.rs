@@ -2,6 +2,26 @@ use super::*;
 use crate::desktop::{demo, i18n::{role_duty, role_name, role_tooltip, ROLES}};
 use std::prelude::v1::test;
 
+#[test]
+fn registered_wish_dialogs_prepare_the_run_view() {
+    use crate::desktop::targets::{self, CaptureState};
+
+    for id in ["dialog.control", "dialog.interjection"] {
+        let target = targets::find(id).expect("registered overlay target");
+        let mut state = demo::state();
+        state.view = Screen::Wishes;
+        assert!(
+            targets::prepare(&target, CaptureState::Live, &mut state).is_ok(),
+            "{id}: the Registered Live capture must prepare successfully"
+        );
+        assert_eq!(state.view, Screen::Run, "{id}: prepare the run view");
+        assert!(
+            targets::prepare(&target, CaptureState::Action, &mut state).is_err(),
+            "{id}: unregistered captures must fail closed"
+        );
+    }
+}
+
 const GLOBALS: [(Global, &str); 8] = [
     (Global::Palette, "OpenPalette"),
     (Global::NewWish, "NewWish"),
@@ -133,41 +153,37 @@ fn context_menu_entries_follow_run_status() {
         let entries = menu::entries_for(&state, &target);
         assert_eq!(entries, state.menu_entries(&target));
         assert!(entries.contains(&(MenuAction::Resume, enabled)), "{status:?}");
-        assert_eq!(menu::click_runs(&state, &target, MenuAction::Resume), enabled);
     }
 }
 
 #[test]
-fn context_menu_click_resolves_run_by_session_after_changes() {
+fn context_menu_entries_resolve_run_by_session_after_changes() {
     let mut state = demo::state();
     let session = state.runs[0].session.clone();
     let target = MenuTarget::Run(session.clone());
     let opened = menu::entries_for(&state, &target);
     assert!(opened.contains(&(MenuAction::OpenRun, true)));
-    assert!(menu::click_runs(&state, &target, MenuAction::OpenRun));
 
     let mut other = state.runs[0].clone();
     other.session = "inserted-run".into();
     state.runs.insert(0, other);
-    assert!(menu::click_runs(&state, &target, MenuAction::OpenRun));
+    assert_eq!(menu::entries_for(&state, &target), opened);
 
     state.runs.retain(|run| run.session != session);
-    assert!(!menu::click_runs(&state, &target, MenuAction::OpenRun));
     assert!(menu::entries_for(&state, &target).is_empty());
-    assert!(!menu::click_runs(&state, &MenuTarget::Run("missing".into()), MenuAction::OpenRun));
+    assert!(menu::entries_for(&state, &MenuTarget::Run("missing".into())).is_empty());
 }
 
 #[test]
-fn context_menu_rejects_removed_unit() {
+fn context_menu_entries_exclude_removed_unit() {
     let mut state = demo::state();
     let run = state.runs.iter_mut().find(|run| !run.units.is_empty()).unwrap();
     let unit = run.units[0].id.clone();
     let target = MenuTarget::Unit { session: run.session.clone(), unit: unit.clone() };
-    assert!(menu::click_runs(&state, &target, MenuAction::OpenDetail));
+    assert!(menu::entries_for(&state, &target).contains(&(MenuAction::OpenDetail, true)));
     let run = state.runs.iter_mut().find(|run| matches!(&target, MenuTarget::Unit { session, .. } if &run.session == session)).unwrap();
     run.units.retain(|item| item.id != unit);
     assert!(menu::entries_for(&state, &target).is_empty());
-    assert!(!menu::click_runs(&state, &target, MenuAction::OpenDetail));
 }
 
 #[test]
@@ -189,19 +205,22 @@ fn context_menu_actions_have_effects_and_translated_labels() {
 }
 #[test]
 fn ux_commands_follow_seams_and_data() {
+    use crate::desktop::model::facade::keys::registered_pages;
     use crate::desktop::{ux::prefs::UxPrefs, wishes::read_state::{change_mark, ReadAction}};
     let mut state = demo::state();
     let mut prefs = UxPrefs::default();
+    let page = |kind| Command::Page(registered_pages().into_iter().find(|page| page.kind == kind).unwrap());
+    let modes = [page("storage"), page("chat"), page("quick"), page("plaza")];
     let commands = |s: &AppState, p: &UxPrefs| index(s, Lang::En, true, p).into_iter().filter_map(|i| match i.target { Target::Command(c) => Some(c), _ => None }).collect::<Vec<_>>();
     state.ux.seams.storage = None; state.ux.seams.modes = None;
     state.ux.usage_sessions.clear(); state.current = None; state.runs.clear();
     let c = commands(&state, &prefs);
-    for missing in [Command::Storage,Command::Chat,Command::QuickTask,Command::Plaza,Command::UsageForWish,Command::CompareUsage,Command::MarkAllRead,Command::ExtremeOff] { assert!(!c.contains(&missing), "{missing:?}"); }
+    for missing in modes.into_iter().chain([page("routine"), Command::UsageForWish, Command::CompareUsage, Command::MarkAllRead, Command::ExtremeOff]) { assert!(!c.contains(&missing), "{missing:?}"); }
     assert!(c.contains(&Command::ExtremeOn));
     state = demo::state();
     state.ux.seams = crate::desktop::ux::Seams::demo();
     let c = commands(&state, &prefs);
-    for present in [Command::Storage,Command::Chat,Command::QuickTask,Command::Plaza,Command::UsageForWish,Command::CompareUsage,Command::MarkAllRead,Command::ExtremeOn] { assert!(c.contains(&present), "{present:?}"); }
+    for present in modes.into_iter().chain([Command::UsageForWish, Command::CompareUsage, Command::MarkAllRead, Command::ExtremeOn]) { assert!(c.contains(&present), "{present:?}"); }
     prefs.extreme = true;
     for r in &state.runs { change_mark(r, &mut prefs, ReadAction::MarkRead); }
     let c = commands(&state, &prefs);
@@ -211,7 +230,7 @@ fn ux_commands_follow_seams_and_data() {
     let one = state.ux.usage_sessions[0].wish.clone();
     for s in &mut state.ux.usage_sessions { s.wish = one.clone(); }
     assert!(!commands(&state,&prefs).contains(&Command::CompareUsage));
-    for target in [Command::Storage,Command::Chat,Command::QuickTask,Command::Plaza,Command::UsageForWish,Command::ExtremeOff] {
+    for target in modes.into_iter().chain([Command::UsageForWish, Command::ExtremeOff]) {
         let find = |lang| index(&state,lang,true,&prefs).into_iter().find(|i| i.target == Target::Command(target)).unwrap().title;
         assert_ne!(find(Lang::En),find(Lang::ZhTw));
     }

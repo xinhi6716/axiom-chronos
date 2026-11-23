@@ -417,7 +417,18 @@ fn accept_error_keeps_next_from_recorded_evidence() {
     fs::write(
         &script,
         format!(
-            "import pathlib\np = pathlib.Path({:?})\np.unlink()\np.mkdir()\nraise SystemExit(1)\n",
+            r#"import pathlib
+second = pathlib.Path({:?})
+first = second.with_name('one.evidence.tsv')
+verified = next(line for line in reversed(first.read_text(encoding='utf-8').splitlines())
+                if line.startswith('verify\t'))
+_, _, _, tree, at = verified.split('\t')
+with first.open('a', encoding='utf-8', newline='\n') as evidence:
+    evidence.write('accept\tprevious failed ACCEPT\t1\t' + tree + '\t' + at + '\n')
+second.unlink()
+second.mkdir()
+raise SystemExit(1)
+"#,
             second.to_string_lossy()
         ),
     )
@@ -429,6 +440,9 @@ fn accept_error_keeps_next_from_recorded_evidence() {
     )).unwrap();
     let result = f.cycle("one");
     assert_eq!(result["accept"]["reason"], "error", "{result}");
+    let accepts = orch::evidence(&f.store, "one").unwrap().into_iter()
+        .filter(|row| row.kind == "accept").map(|row| row.command).collect::<Vec<_>>();
+    assert_eq!(accepts, ["previous failed ACCEPT"], "no partial ACCEPT batch may be published");
     assert_eq!(
         orch::summary::next_for(&f.store, "one").unwrap(),
         orch::summary::Next::Fix
@@ -560,4 +574,65 @@ fn cycle_reports_outside_scope() {
     assert!(f.repo.join("outside.txt").is_file());
     assert!(r["verify_exit"].is_null());
     assert_eq!(r["accept"]["ran"], false);
+}
+
+#[test]
+fn slop_violations_return_to_same_session() {
+    let mut f = Fixture::new(&[("one", "echo ok")], "echo ok");
+    let file = f.repo.join("src/lib.rs");
+    fs::write(&file, "pub fn answer() -> u8 { 1 }\n").unwrap();
+    git(&f.repo, &["add", "src/lib.rs"]);
+    git(&f.repo, &["-c", "user.name=Test", "-c", "user.email=test@example.com",
+        "commit", "-qm", "Rust fixture"]);
+    for name in ["one.brief", "modules.md"] {
+        let path = f.store.join(name);
+        let text = fs::read_to_string(&path).unwrap().replace("src/mod.py", "src/");
+        fs::write(path, text).unwrap();
+    }
+    let wrapper = f.temp.path().join("slop-worker.py");
+    let log = f.temp.path().join("slop-turns.jsonl");
+    fs::write(&wrapper, r#"
+import json, pathlib, runpy, sys
+fake, target, *args = sys.argv[1:]
+sys.argv = [fake, *args]
+original = sys.stdin
+class WorkerInput:
+    def __getattr__(self, name):
+        return getattr(original, name)
+    def __iter__(self):
+        return self
+    def __next__(self):
+        line = next(original)
+        request = json.loads(line)
+        if request.get('method') == 'turn/start':
+            text = request['params']['input'][0]['text']
+            comment = '' if '[RULE S01] at src/lib.rs:1' in text else ' // added narrative'
+            pathlib.Path(target).write_text('pub fn answer() -> u8 { 2 }' + comment + '\n')
+        return line
+sys.stdin = WorkerInput()
+runpy.run_path(fake, run_name='__main__')
+"#).unwrap();
+    let mut config = Config::from_home(Some(f.temp.path().into()));
+    config.codex = Ok(vec![
+        common::python(),
+        "-I".into(),
+        wrapper.to_string_lossy().into_owned(),
+        common::fake("fake_codex")[2].clone(),
+        file.to_string_lossy().into_owned(),
+        format!("--fake-log={}", log.display()),
+    ]);
+    config.wsl = None;
+    config.on_windows = false;
+    f.bridge = Bridge::new(config);
+    let result = f.cycle("one");
+    let turns: Vec<Value> = fs::read_to_string(&log).unwrap().lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .filter(|row: &Value| row["method"] == "turn/start")
+        .collect();
+    assert_eq!(turns.len(), 2, "the cycle must send a correction before VERIFY: {result}");
+    let worker = turns[0]["params"]["threadId"].as_str().expect("first worker thread");
+    assert_eq!(turns[1]["params"]["threadId"].as_str(), Some(worker));
+    let correction = turns[1]["params"]["input"][0]["text"].as_str().unwrap();
+    assert!(correction.contains("[RULE S01] at src/lib.rs:1"), "{correction}");
+    assert_eq!(result["verify_exit"], 0, "the corrected tree must reach VERIFY: {result}");
 }

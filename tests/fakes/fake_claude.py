@@ -180,7 +180,7 @@ if scenario == 'rolling':
         emit({'type': 'system', 'subtype': 'task_notification', 'task_id': module, 'status': 'completed'})
         schedule()
         emit({'type': 'result', 'is_error': False, 'result': 'completion turn', 'total_cost_usd': .2})
-if scenario == 'tick':
+if scenario in ('tick', 'tick_until_eof'):
     emit_lock = threading.Lock()
     def emit_text(text):
         with emit_lock:
@@ -195,11 +195,21 @@ if scenario == 'tick':
     while True:
         message = incoming.get()
         if message is None:
+            if scenario == 'tick_until_eof':
+                sys.exit(0)
             # Keep ticking until killed, even after stdin closes.
             threading.Event().wait()
         text = message.get('message', {}).get('content', [{}])[0].get('text', '')
         emit_text(f'heard: {text}')
 if scenario == 'alive':
+    gate = os.environ.get('FAKE_CLAUDE_ALIVE_GATE')
+    if gate:
+        gate = Path(gate)
+        deadline = time.monotonic() + 30
+        while not gate.exists():
+            if time.monotonic() >= deadline:
+                sys.exit('liveness fixture did not observe init')
+            time.sleep(.01)
     time.sleep(int(os.environ.get('FAKE_CLAUDE_ALIVE_MS', '800')) / 1000)
     path = data_home() / 'goals' / (session + '.json')
     goal = json.loads(path.read_text(encoding='utf-8'))

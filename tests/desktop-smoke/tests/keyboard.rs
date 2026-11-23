@@ -4,7 +4,7 @@ use axiom::desktop::model::{AppState, Screen};
 use axiom::desktop::{demo, i18n, theme, Shell, Store};
 use gpui_kit::component::ThemeMode;
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{px, size, AnyWindowHandle, AppContext as _, Bounds, Entity, Point, TestAppContext, WindowBounds, WindowOptions};
+use gpui_kit::{px, size, AnyWindowHandle, AppContext as _, Bounds, ElementId, Entity, Point, TestAppContext, WindowBounds, WindowOptions};
 
 const PALETTE: &str = if cfg!(target_os = "macos") { "cmd-k" } else { "ctrl-k" };
 const NEW_WISH: &str = if cfg!(target_os = "macos") { "cmd-n" } else { "ctrl-n" };
@@ -51,6 +51,25 @@ fn type_text(cx: &mut TestAppContext, window: AnyWindowHandle, text: &str) {
 
 fn shown(cx: &mut TestAppContext, window: AnyWindowHandle, id: &'static str) -> bool {
     cx.update_window(window, |_, window, _| window.try_find(id).is_some()).expect("query")
+}
+
+#[gpui_kit::test]
+fn palette_opens_the_registered_routine_page(cx: &mut TestAppContext) {
+    use axiom::desktop::ux::{real::routines::StoreRoutines, Page};
+
+    let home = tempfile::tempdir().unwrap();
+    let (window, state) = open_with(cx, |state| {
+        state.ux.seams.routines = Some(std::sync::Arc::new(StoreRoutines::new(home.path().into())));
+    });
+    press(cx, window, PALETTE);
+    type_text(cx, window, "Routine");
+    press(cx, window, "enter");
+    assert_eq!(
+        state.read_with(cx, |state, _| state.ux.page.clone()),
+        Some(Page::Routine),
+        "a newly registered page must open through the same palette dispatch"
+    );
+    assert!(shown(cx, window, "routine.page"));
 }
 
 #[gpui_kit::test]
@@ -111,9 +130,17 @@ fn a_question_mark_shows_the_shortcuts_outside_text_boxes_only(cx: &mut TestAppC
 
 #[gpui_kit::test]
 fn an_at_sign_in_a_wish_offers_the_project_files(cx: &mut TestAppContext) {
-    // The open run's folder is this repository, so git has real files to list.
-    let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
-    let (window, state) = open_with(cx, |s| s.runs[0].cwd = Some(repo));
+    let repo = tempfile::tempdir().expect("temporary mention project");
+    let git = axiom::base::proc::cmd("git")
+        .args(["init", "--quiet"])
+        .current_dir(repo.path())
+        .status()
+        .expect("initialize the mention project");
+    assert!(git.success(), "Git initialized the temporary mention project");
+    for name in ["desk.md", "palette.md"] {
+        std::fs::write(repo.path().join(name), "").expect("write a mention candidate");
+    }
+    let (window, state) = open_with(cx, |s| s.runs[0].cwd = Some(repo.path().to_owned()));
     press(cx, window, NEW_WISH);
     assert!(state.read_with(cx, |s, _| s.composing), "Ctrl+N opens the dialog");
     type_text(cx, window, "fix @desk");
@@ -129,43 +156,77 @@ fn an_at_sign_in_a_wish_offers_the_project_files(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn research_budgets_link_keeps_the_wish_and_reopens_with_research_off(cx: &mut TestAppContext) {
-    let repo=std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
-    let (window,state)=open_with(cx,|s|s.runs[0].cwd=Some(repo));
-    press(cx,window,NEW_WISH);
-    type_text(cx,window,"keep the typed wish");
-    cx.update_window(window,|_,window,cx|window.click("composer-research-switch",cx)).unwrap();frame(cx,window);
-    assert!(shown(cx,window,"composer-budget-settings"));
-    let height=cx.update_window(window,|_,window,_|window.find("composer-budget-summary").bounds().size.height).unwrap();
-    assert!(height<=px(24.),"the budget summary stays on one quiet line: {height:?}");
-    let text=cx.update_window(window,|_,window,_|gpui_kit::base::test_support::texts(window).iter().map(|t|t.text().to_string()).collect::<Vec<_>>().join(" ")).unwrap();
-    assert!(text.contains("Fable $5.00") && text.contains("Astra 200k") && text.contains("Argon 400k tokens") && text.contains("3 rounds/phase"),"{text}");
-    cx.update_window(window,|_,window,cx|window.click("composer-budget-settings",cx)).unwrap();frame(cx,window);
-    assert_eq!(state.read_with(cx,|s,_|s.view),Screen::Doctor);
-    assert!(!state.read_with(cx,|s,_|s.composing));
-    press(cx,window,NEW_WISH);
-    assert!(!shown(cx,window,"composer-budget-settings"),"research starts off again");
-    press(cx,window,"ctrl-a");press(cx,window,"ctrl-c");
-    let draft=cx.update(|cx|cx.read_from_clipboard().and_then(|item|item.text()));
-    assert_eq!(draft.as_deref(),Some("keep the typed wish"));
+fn research_card_reopens_with_the_switch_off(cx: &mut TestAppContext) {
+    let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
+    let (window, state) = open_with(cx, |s| s.runs[0].cwd = Some(repo));
+    press(cx, window, NEW_WISH);
+    assert!(shown(cx, window, "composer-research-switch"));
+    assert!(!shown(cx, window, "composer-research-summary"), "research starts off");
+    type_text(cx, window, "keep the typed wish");
+    cx.update_window(window, |_, window, cx| window.click("composer-research-switch", cx)).unwrap();
+    frame(cx, window);
+    let summary = cx.update_window(window, |_, window, _| {
+        gpui_kit::base::test_support::texts(window).iter()
+            .filter(|text| text.path().contains(&"composer-research-summary".into()))
+            .map(|text| text.text().to_owned()).collect::<Vec<_>>().join(" ")
+    }).unwrap();
+    assert!(summary.contains("3 rounds per phase") && summary.contains("Every member is metered"),
+        "the new research card displays the rounds and metering: {summary}");
+    assert!(!shown(cx, window, "composer-budget-settings"), "the retired budgets link cannot appear");
+
+    cx.update_window(window, |_, window, cx| window.click("composer-wish", cx)).unwrap();
+    frame(cx, window);
+    press(cx, window, "ctrl-a");
+    press(cx, window, "ctrl-c");
+    let draft = cx.update(|cx| cx.read_from_clipboard().and_then(|item| item.text()));
+    assert_eq!(draft.as_deref(), Some("keep the typed wish"));
+    press(cx, window, "backspace");
+    press(cx, window, "escape");
+    assert!(!state.read_with(cx, |s, _| s.composing), "an empty draft closes from the keyboard");
+    press(cx, window, NEW_WISH);
+    assert!(shown(cx, window, "composer-research-switch"));
+    assert!(!shown(cx, window, "composer-research-summary"), "research starts off again on reopen");
 }
 #[gpui_kit::test]
-#[ignore = "3.0.0-beta.1: the shell migration that moves this test to the settings page's current ids is unfinished; the official 3.0.0 re-enables this test"]
 fn settings_budget_input_updates_the_store_and_shows_inline_validation(cx: &mut TestAppContext) {
-    let (window,state)=open_with(cx,|s|s.view=Screen::Doctor);
-    let _=state;
-    cx.update_window(window,|_,window,cx|window.click(("council-budget",0_usize),cx)).unwrap();frame(cx,window);
+    let (window, _) = open_with(cx, |s| s.view = Screen::Doctor);
+    cx.update(|cx| {
+        Store::edit(cx, |settings| {
+            let budgets = &mut settings.council_budgets;
+            budgets.fable = "NaN".into();
+            budgets.astra = "NaN".into();
+            budgets.argon = "NaN".into();
+        });
+    });
+    frame(cx, window);
+    assert!(
+        !shown(cx, window, "council-budget-error"),
+        "invalid legacy cap drafts do not trigger council budget validation",
+    );
+
+    let id = ElementId::from(("council-budget", 3_usize));
+    cx.update_window(window, |_, window, cx| window.click((id, "input"), cx)).unwrap();
+    frame(cx, window);
     press(cx,window,"ctrl-a");type_text(cx,window,"NaN");
-    let value=cx.update(|cx|Store::current(cx).council_budgets.fable.clone());assert_eq!(value,"NaN");
+    let value = cx.update(|cx| Store::current(cx).council_budgets.rounds.clone());
+    assert_eq!(value, "NaN", "the edited rounds value reaches the store");
     let text=cx.update_window(window,|_,window,_|gpui_kit::base::test_support::texts(window).iter().map(|t|t.text().to_string()).collect::<Vec<_>>().join(" ")).unwrap();
-    assert!(text.contains("Invalid budget") && text.contains("AXIOM_FABLE_CAP_USD") && text.contains("NaN"),"{text}");
+    assert!(text.contains("Invalid budget") && text.contains("Maximum council rounds") && text.contains("NaN"),"{text}");
+    let reported_caps: Vec<_> = ["AXIOM_FABLE_CAP_USD", "AXIOM_ASTRA_TOKEN_CAP", "AXIOM_ARGON_TOKEN_CAP"]
+        .into_iter()
+        .filter(|cap| text.contains(*cap))
+        .collect();
+    assert!(
+        reported_caps.is_empty(),
+        "inline council validation mentions removed cap variables: {reported_caps:?}",
+    );
 }
 
 #[gpui_kit::test]
-#[ignore = "3.0.0-beta.1: the shell migration that moves this test to the settings page's current ids is unfinished; the official 3.0.0 re-enables this test"]
 fn settings_codex_limit_validates_inline(cx: &mut TestAppContext) {
     let (window, _)=open_with(cx,|s|s.view=Screen::Doctor);
-    cx.update_window(window,|_,window,cx|window.click("codex-parallel-limit",cx)).unwrap();frame(cx,window);
+    cx.update_window(window, |_, window, cx| window.click((ElementId::from("codex-parallel-limit"), "input"), cx)).unwrap();
+    frame(cx, window);
     press(cx,window,"ctrl-a");type_text(cx,window,"0");
     let text=cx.update_window(window,|_,window,_|gpui_kit::base::test_support::texts(window).iter().map(|t|t.text().to_string()).collect::<Vec<_>>().join(" ")).unwrap();
     assert!(text.contains("AXIOM_CODEX_MAX_PARALLEL") && text.contains("positive whole number"),"{text}");

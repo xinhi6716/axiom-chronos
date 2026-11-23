@@ -17,7 +17,6 @@ fn ink(t: &Tokens, tone: QuotaTone) -> Hsla {
     }
 }
 
-// The shell still calls these hooks; quota changes repaint through state updates.
 pub fn repaint_after<T>(_: &T) -> Option<Duration> { None }
 pub struct Ticker;
 impl Ticker {
@@ -34,7 +33,6 @@ pub fn compact_strip_with(state: &Entity<AppState>, flash: f32, window: &gpui_ki
     strip_layout(state.read(cx), cx, Some(window), Some((state, flash)))
 }
 
-// The two quota providers occupy separate children, hence their extra gap.
 fn compact_fit(available: f32, quotas: f32, models: Option<f32>, parallel: f32, toggle: Option<f32>, notice: Option<f32>, gap: f32) -> (bool, bool, bool) {
     let mut total = parallel;
     if let Some(width) = toggle { total += gap + width; }
@@ -46,6 +44,23 @@ fn compact_fit(available: f32, quotas: f32, models: Option<f32>, parallel: f32, 
     (show_quotas, show_models, true)
 }
 
+fn visible_strip_rows(rows: &[QuotaRow]) -> Vec<&QuotaRow> {
+    rows.iter().filter(|row| row.value.chars().any(|c| c.is_ascii_digit())).collect()
+}
+
+fn strip_pool_row(row: &usage::PoolRow, lang: Lang) -> QuotaRow {
+    let value = usage::pool_text(row, lang);
+    QuotaRow {
+        provider: row.label,
+        window_id: row.id,
+        name: row.label.into(),
+        left: None,
+        tooltip: value.clone(),
+        value,
+        tone: usage::pool_tone(row),
+    }
+}
+
 fn strip_layout(state: &AppState, cx: &App, mini: Option<&gpui_kit::Window>, controls: Option<(&Entity<AppState>, f32)>) -> AnyElement {
     let compact = mini.is_some();
     let t = cx.tokens();
@@ -55,6 +70,9 @@ fn strip_layout(state: &AppState, cx: &App, mini: Option<&gpui_kit::Window>, con
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs().min(i64::MAX as u64) as i64).unwrap_or(0);
     let offset = adapter_quota::local_offset_minutes(now);
     let rows = usage::quota_rows(&state.quota, now, offset, lang, compact);
+    let rows = visible_strip_rows(&rows);
+    let has_claude = rows.iter().any(|row| row.provider == "Claude");
+    let has_codex = rows.iter().any(|row| row.provider == "Codex");
     let meter = |row: &QuotaRow, id: &'static str| {
         let color = ink(&t, row.tone);
         let tip = row.tooltip.clone();
@@ -101,6 +119,7 @@ fn strip_layout(state: &AppState, cx: &App, mini: Option<&gpui_kit::Window>, con
         }
         let mut quota_width=Pixels::default();
         for name in ["Claude", "Codex"] {
+            if !rows.iter().any(|row| row.provider == name) { continue; }
             quota_width += measure(name);
             for (index, row) in rows.iter().filter(|row| row.provider == name).enumerate() {
                 quota_width += spacing + theme::font(d, TypeSize::Caption) + measure(&row.value);
@@ -139,21 +158,21 @@ fn strip_layout(state: &AppState, cx: &App, mini: Option<&gpui_kit::Window>, con
          super::doctor::storage::low_disk_notice(space, lang, &t, d,
             Rc::new(move |_, cx| open_state.update(cx, |s, cx| s.open_page(super::ux::Page::Storage, cx)))))
     } else { (None, None, None) };
-    let pools = adapter_quota::pool_rows(cx);
+    let pools: Vec<_> = adapter_quota::pool_rows(cx).iter().map(|row| strip_pool_row(row, lang)).collect();
+    let pools = visible_strip_rows(&pools);
     h_flex().id("quota-strip").relative().w_full().h(theme::row_height(d)).min_h(theme::TARGET_MIN)
-        .px(spacing).gap(gap)
+        .px(spacing).pr(if compact { spacing } else { gap }).gap(gap)
         .border_t_1().border_color(t.border).bg(t.surface).text_size(theme::font(d,TypeSize::Caption))
         .children(current.map(|current| div().absolute().top(-theme::ornament_tokens::DIVIDER_LINE_HEIGHT).left_0().right_0().child(current)))
-        .when(show_quotas,|row|row
-            .child(provider("Claude", "quota-claude", "quota-claude-five-hour", "quota-claude-weekly"))
-            .child(provider("Codex", "quota-codex", "quota-codex-five-hour", "quota-codex-weekly")))
-        .when(!compact, |row| row.children(pools.iter().map(|status| {
-            let label = status.label;
-            let value = usage::pool_text(status, lang);
-            let id = format!("quota-pool-{}", status.id);
+        .when(show_quotas && has_claude,|row|row.child(provider("Claude", "quota-claude", "quota-claude-five-hour", "quota-claude-weekly")))
+        .when(show_quotas && has_codex,|row|row.child(provider("Codex", "quota-codex", "quota-codex-five-hour", "quota-codex-weekly")))
+        .when(!compact, |row| row.children(pools.iter().map(|pool| {
+            let label = pool.provider;
+            let value = pool.value.clone();
+            let id = format!("quota-pool-{}", pool.window_id);
             h_flex().id(SharedString::from(id)).flex_none().gap(spacing / 2.)
                 .child(div().text_color(t.gold.opacity(theme::superswitch_art::ALPHA_0_75)).child(label.test_text(label)))
-                .child(div().text_color(ink(&t, usage::pool_tone(status))).child(value.clone().test_text(value)))
+                .child(div().text_color(ink(&t, pool.tone)).child(value.clone().test_text(value)))
                 .test_support()
         })))
         .when(show_models,|row|row.child(model_row))
@@ -167,6 +186,76 @@ fn strip_layout(state: &AppState, cx: &App, mini: Option<&gpui_kit::Window>, con
 mod tests {
     use super::*;
     use std::prelude::v1::test;
+
+    #[test]
+    fn strip_rows_drop_unknown_windows() {
+        use crate::usage::quota::{self, Quotas};
+        const NOW: i64 = 1_704_067_200;
+        let mut quota = Quotas::default();
+        quota.codex = quota::parse_codex_read(&serde_json::json!({"rateLimits": {
+            "primary": {"windowDurationMins": 300, "usedPercent": 100},
+            "secondary": {"windowDurationMins": 10080, "usedPercent": 0}
+        }}), NOW);
+
+        for lang in [Lang::En, Lang::ZhTw] {
+            let facade_rows = usage::quota_rows(&quota, NOW, 0, lang, false);
+            let known_windows: Vec<_> = facade_rows.iter().filter(|row| row.provider == "Codex").cloned().collect();
+            assert_eq!(known_windows.len(), 2);
+            assert_eq!(known_windows[0].value, "0%");
+            let unknown_pools = usage::unknown_pool_rows();
+            let mut known_used = unknown_pools[0].clone();
+            known_used.used_tokens = Some(0);
+            let mut known_remaining = unknown_pools[1].clone();
+            known_remaining.remaining = usage::PoolRemaining::Known(0);
+            let mut known_cost = unknown_pools[0].clone();
+            known_cost.cost_usd = Some(0.0);
+            let mut unknown_exhausted = unknown_pools[1].clone();
+            unknown_exhausted.exhausted = true;
+
+            let mut rows = facade_rows.clone();
+            rows.push(strip_pool_row(&unknown_pools[0], lang));
+            rows.push(strip_pool_row(&known_used, lang));
+            rows.push(strip_pool_row(&unknown_pools[1], lang));
+            rows.push(strip_pool_row(&known_remaining, lang));
+            rows.push(strip_pool_row(&known_cost, lang));
+            rows.push(strip_pool_row(&unknown_exhausted, lang));
+            let before = rows.clone();
+            let mut expected = known_windows;
+            expected.push(strip_pool_row(&known_used, lang));
+            expected.push(strip_pool_row(&known_remaining, lang));
+            expected.push(strip_pool_row(&known_cost, lang));
+
+            assert_eq!(visible_strip_rows(&rows), expected.iter().collect::<Vec<_>>(),
+                "strip must omit unknown windows and no-data pools, retaining known zero values in order");
+            assert_eq!(rows, before, "filtering the strip must not mutate tooltip/page data");
+            assert_eq!(usage::quota_rows(&quota, NOW, 0, lang, false), facade_rows);
+            assert_eq!(usage::unknown_pool_rows(), unknown_pools);
+        }
+    }
+
+    #[test]
+    fn provider_with_only_unknown_rows_is_dropped() {
+        const NOW: i64 = 1_704_067_200;
+        let quota = crate::usage::quota::Quotas::default();
+        assert!(visible_strip_rows(&[]).is_empty());
+        for lang in [Lang::En, Lang::ZhTw] {
+            let mut rows = usage::quota_rows(&quota, NOW, 0, lang, false);
+            rows.extend(usage::unknown_pool_rows().iter().map(|row| strip_pool_row(row, lang)));
+            for provider in ["Claude", "Codex", "Hydrogen/Flash", "Argon"] {
+                let provider_rows: Vec<_> = rows.iter().filter(|row| row.provider == provider).cloned().collect();
+                assert!(!provider_rows.is_empty(), "fixture must contain {provider}");
+                assert!(visible_strip_rows(&provider_rows).is_empty(),
+                    "{provider} must have no strip rows when all its values are unknown ({lang:?})");
+            }
+            assert!(visible_strip_rows(&rows).is_empty(), "no provider should leave an empty label behind");
+            let mut known = usage::unknown_pool_rows().remove(0);
+            known.used_tokens = Some(1);
+            let known = strip_pool_row(&known, lang);
+            rows.push(known.clone());
+            assert_eq!(visible_strip_rows(&rows), vec![&known],
+                "providers with only unknown rows must also disappear beside a known provider ({lang:?})");
+        }
+    }
 
     #[test]
     fn pool_readout_is_honest_and_localized() {
@@ -211,7 +300,6 @@ mod tests {
         assert_eq!(fit(90.), (false, true, true));
         assert_eq!(fit(89.), (false, false, true));
         assert_eq!(fit(55.), (false, false, true));
-        // Only the toggle and notice (including their gap) fit here.
         assert_eq!(fit(30.), (false, false, false));
         assert_eq!(compact_fit(35., 60., Some(30.), 20., Some(10.), None, 5.), (false, false, true));
         assert_eq!(compact_fit(34., 60., Some(30.), 20., Some(10.), None, 5.), (false, false, false));

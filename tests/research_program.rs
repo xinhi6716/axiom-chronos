@@ -77,7 +77,16 @@ impl ResearchMember for Fake {
                 json!({"failures":[{"scenario":"fails", "item":"C1", "likelihood":"medium", "mitigation":"test"}]})
             }
             "synthesis" => {
-                json!({"summary":"s", "conclusions":[{"id":"E1", "claim":"claim", "confidence":"high", "evidence":["E1"]}], "open_questions":[], "priority_checks":[], "plan":{"summary":"s", "coverage":{"read":["src/a"],"not_read":[]}, "changes":[{"id":"C1", "area":"tests", "location":"src/a", "evidence":"proof", "problem":"risk", "change":"add test", "verify":"run test", "tier":"sol", "effort":"high", "risk":"standard", "reason":"Bounded test change"}], "out_of_scope":[]}})
+                json!({"summary":"s", "conclusions":[{"id":"E1", "claim":"claim", "confidence":"high", "evidence":["E1"]}],
+                    "open_questions":[], "priority_checks":[], "plan":{
+                        "schema_version":2, "summary":"s", "restated_goal":"cover src/a", "problem":"risk",
+                        "restated_problem":"a regression could escape", "done_predicate":"run the regression test",
+                        "rigor":{"level":"high","reason":"regression"}, "coverage":{"read":["src/a"],"not_read":[]},
+                        "changes":[{"id":"C1", "area":"tests", "location":"src/a", "evidence":"no record",
+                            "problem":"risk", "change":"add test", "verify":"run test", "tier":"sol", "effort":"high",
+                            "risk":"standard", "reason":"Bounded test change", "user":"caller", "justification":"catch regressions",
+                            "baseline":"run legacy suite", "raw_material":[], "outside_check":"existing integration suite"}],
+                        "out_of_scope":[]}})
             }
             _ => panic!("unknown stage"),
         };
@@ -122,7 +131,11 @@ impl Adjudicator for Judge {
                 .take(if self.missing { 1 } else { findings.len() })
                 .map(|f| Ruling {
                     finding: f.id.clone(),
-                    decision: RulingDecision::Upheld,
+                    decision: if f.check.as_deref() == Some("complexity") {
+                        RulingDecision::Overruled
+                    } else {
+                        RulingDecision::Upheld
+                    },
                     reason: "yes".into(),
                 })
                 .collect(),
@@ -620,7 +633,12 @@ mod council_stage_integration {
     if crate::isolated_home(concat!(module_path!(), "::", "program_council_argon_every_round_and_pool")) { return; }
         use axiom::usage::pools::{self, Pool};
         let case = Case::new();
-        let mut setup = case.setup("disagree,resolve-a", "disagree");
+        std::env::set_var(axiom::council::ENV, "1");
+        std::env::set_var("AXIOM_COUNCIL_GEMINI_TRANSPORT", "agy");
+        std::env::set_var("AXIOM_COUNCIL_ARGON_MODEL", "gemini-4-argon-high");
+        let mut setup = Setup::from_env().unwrap().unwrap();
+        setup.fable = case.member("disagree,resolve-a");
+        setup.argon = case.member("disagree");
         setup.argon_every_round = true;
         let reply = case.run(&setup, &Astra::ok()).unwrap();
         let rounds = reply["rounds"].as_array().unwrap();
@@ -635,6 +653,8 @@ mod council_stage_integration {
         let used = |pool| statuses.iter().find(|s| s.pool == pool).unwrap().used_tokens.unwrap();
         assert!(used(Pool::Argon) > 1234);
         assert_eq!(used(Pool::HydrogenFlash), 0);
+        assert!(statuses.iter().filter(|s| s.pool.id() == "neon")
+            .all(|s| s.used_tokens == Some(0)), "Argon cannot debit Neon");
     }
     #[test]
     fn program_council_off_calls_argon_once() {
@@ -681,6 +701,7 @@ mod bridge_program {
     }
     impl Program {
         fn new() -> Self {
+            axiom::cli::compose::compose();
             let temp = common::temp();
             let (cwd, home) = (temp.path().join("project"), temp.path().join("home"));
             let refs = home.join("refs");

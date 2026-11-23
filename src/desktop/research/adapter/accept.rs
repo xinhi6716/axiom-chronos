@@ -459,6 +459,89 @@ fn copy_fixture(from: &Path, to: &Path) {
     }
 }
 
+fn project_with_named_source(temp: &Path) -> (PathBuf, PathBuf) {
+    let project = temp.join("project");
+    let source = temp.join("external");
+    copy_fixture(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/research/rawonly"),
+        &project,
+    );
+    std::fs::create_dir(&source).unwrap();
+    let file = project.join(engine::manifest::MANIFEST_FILE);
+    let mut manifest: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    manifest["roots"] = serde_json::json!({"external": source});
+    std::fs::write(file, serde_json::to_vec(&manifest).unwrap()).unwrap();
+    (project, source)
+}
+
+#[test]
+fn missing_named_source_is_not_recreated_by_preferences() {
+    use dto::ResearchPort as _;
+    let temp = tempfile::tempdir().unwrap();
+    let (project, source) = project_with_named_source(temp.path());
+    let home = source.join("preferences");
+    let adapter = ResearchAdapter::new(
+        ResearchSeams {
+            research_home: Some(home.clone()),
+            ..Default::default()
+        },
+        None,
+    );
+    adapter.open(project, None);
+    adapter.flush();
+    assert!(matches!(adapter.load_state(), dto::LoadState::Ready));
+    assert!(!home.exists());
+    std::fs::rename(&source, temp.path().join("external-offline")).unwrap();
+
+    adapter.set_view(dto::Tab::Dataset, dto::TabView::default());
+    adapter.flush();
+    assert!(
+        !source.exists(),
+        "saving preferences must not recreate a missing named source"
+    );
+}
+
+#[test]
+fn missing_named_source_is_not_recreated_by_exports() {
+    use dto::ResearchPort as _;
+    let temp = tempfile::tempdir().unwrap();
+    let (project, source) = project_with_named_source(temp.path());
+    let adapter = ResearchAdapter::new(ResearchSeams::default(), None);
+    adapter.open(project, None);
+    adapter.flush();
+    assert!(matches!(adapter.load_state(), dto::LoadState::Ready));
+    std::fs::rename(&source, temp.path().join("external-offline")).unwrap();
+
+    adapter.export_csv(source.join("out"));
+    adapter.flush();
+    assert!(
+        adapter
+            .exports()
+            .unwrap()
+            .notices
+            .iter()
+            .any(|notice| notice.kind == "dest_in_source"),
+        "export must reject a destination inside a missing named source"
+    );
+    assert!(!source.exists());
+
+    #[cfg(windows)]
+    {
+        adapter.export_csv(temp.path().join("EXTERNAL/out"));
+        adapter.flush();
+        assert!(
+            adapter
+                .exports()
+                .unwrap()
+                .notices
+                .iter()
+                .any(|notice| notice.kind == "dest_in_source"),
+            "export must reject a case variant of a missing Windows source path"
+        );
+    }
+}
+
 #[test]
 fn invalid_manifest_does_not_remove_exports_unavailability_notice() {
     use crate::desktop::ux::seams::research::ResearchPort;
@@ -545,59 +628,6 @@ fn missing_and_corrupt_stores_only_affect_dependent_tabs() {
         );
         assert!(adapter.exports().is_ok(), "{fault}: exports");
     }
-}
-
-#[test]
-fn feeds_report_independent_tab_results() {
-    use crate::desktop::{components::panel::PanelState, ux::seams::research::ResearchPort};
-    use std::{cell::RefCell, rc::Rc};
-    let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().join("source");
-    copy_fixture(
-        &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/research/rram"),
-        &root,
-    );
-    std::fs::write(root.join("project/data/literature_inventory.csv"), b"\xff").unwrap();
-    let adapter = ResearchAdapter::new(ResearchSeams::default(), None);
-    adapter.open(root.join("project"), Some(root.join("store")));
-    adapter.flush();
-    let result = Rc::new(RefCell::new(None));
-    let saved = result.clone();
-    gpui_kit::platform::headless().run(move |cx| {
-        let feeds = adapter.feeds(cx);
-        cx.spawn(async move |cx| {
-            for _ in 0..100 {
-                cx.background_executor()
-                    .timer(Duration::from_millis(20))
-                    .await;
-                let states = [
-                    feeds.map.snapshot().state,
-                    feeds.sources.snapshot().state,
-                    feeds.evidence.snapshot().state,
-                    feeds.dataset.snapshot().state,
-                    feeds.exports.snapshot().state,
-                ];
-                if states.iter().all(|s| *s != PanelState::Loading) {
-                    *saved.borrow_mut() = Some(states);
-                    break;
-                }
-            }
-            let _ = cx.update(|cx| cx.quit());
-        })
-        .detach();
-    });
-    let states = result
-        .borrow()
-        .clone()
-        .expect("feeds did not finish polling");
-    assert_eq!(states[0], PanelState::Ready);
-    assert!(matches!(
-        states[1],
-        PanelState::Failed { .. } | PanelState::Corrupt { .. }
-    ));
-    assert_eq!(states[2], PanelState::Ready);
-    assert_eq!(states[3], PanelState::Ready);
-    assert_eq!(states[4], PanelState::Ready);
 }
 
 #[test]

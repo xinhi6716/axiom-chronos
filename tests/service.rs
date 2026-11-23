@@ -397,6 +397,7 @@ fn service_crash_releases_lock_and_preserves_resume() {
         std::process::Command::new(env!("CARGO_BIN_EXE_axiom"))
             .args(["serve", "--no-tray"])
             .env("AXIOM_HOME", &x.home)
+            .env("FAKE_CLAUDE_SCENARIO", "tick_until_eof")
             .env(
                 "AXIOM_CLAUDE_CMD",
                 serde_json::to_string(&common::fake("fake_claude")).unwrap(),

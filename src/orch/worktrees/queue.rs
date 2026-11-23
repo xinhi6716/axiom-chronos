@@ -28,6 +28,8 @@ struct Row {
     provenance: Vec<String>,
     pre_ref: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    attempt_base: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     land_commit: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     reason: Option<String>,
@@ -48,6 +50,7 @@ fn rows(store: &Path) -> Res<Vec<Row>> {
                 || !oid(&row.tip)
                 || !oid(&row.candidate_tree)
                 || !oid(&row.pre_ref)
+                || row.attempt_base.as_deref().is_some_and(|base| !oid(base))
                 || row.land_commit.as_deref().is_some_and(|c| !oid(c))
                 || row.provenance.iter().any(|c| !oid(c))
             {
@@ -107,15 +110,13 @@ pub fn enqueue(
     }
     let tip = commit(repo, &reference)?;
     let units = read_units(store)?;
-    if !units
+    let unit = units
         .iter()
-        .any(|u| u.track == module && u.state == "verified" && u.branch == branch && u.sha == tip)
-    {
-        return Err(Failure::new(
+        .find(|u| u.track == module && u.state == "verified" && u.branch == branch && u.sha == tip)
+        .ok_or_else(|| Failure::new(
             "candidate_unverified",
             "verified unit must name the exact branch tip",
-        ));
-    }
+        ))?;
     if provenance.last() != Some(&tip) || provenance.iter().any(|c| !oid(c)) {
         return Err(Failure::new(
             "candidate_provenance",
@@ -144,6 +145,13 @@ pub fn enqueue(
     {
         return serde_json::to_value(existing).map_err(io);
     }
+    let pre_ref = ctx.head(repo)?;
+    let writer = Ledger::open(&ctx.home)?.get(&writer_path(store, &unit.id))?;
+    let attempt_base = match writer.as_ref().filter(|entry| entry.meta["engine_created"] == true) {
+        Some(entry) => entry.meta["writer_base"].as_str().filter(|base| oid(base))
+            .ok_or_else(|| Failure::new("registry_base", "the writer has no valid original attempt base"))?,
+        None => &pre_ref,
+    };
     record(
         store,
         &Row {
@@ -154,7 +162,8 @@ pub fn enqueue(
             tip,
             state: State::Queued,
             provenance: provenance.to_vec(),
-            pre_ref: ctx.head(repo)?,
+            attempt_base: Some(attempt_base.to_owned()),
+            pre_ref,
             land_commit: None,
             reason: None,
         },
@@ -185,17 +194,18 @@ pub fn withdraw(store: &Path, repo: &Path, module: &str, branch: &str) -> Res<Va
     record(store, &row)
 }
 
-fn land_enabled(store: &Path) -> Res<bool> {
+pub(crate) fn land_policy(store: &Path) -> Res<Option<bool>> {
     match fs::read(store.join("merge-policy.json")) {
         Ok(bytes) => serde_json::from_slice::<Value>(&bytes).map_err(io)?["land"]
             .as_bool()
+            .map(Some)
             .ok_or_else(|| {
                 Failure::new(
                     "queue_invalid",
                     "merge-policy.json must have a boolean land field",
                 )
             }),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(io(e)),
     }
 }
@@ -276,7 +286,7 @@ fn next_row(
 
 pub fn merge_next(store: &Path, repo: &Path) -> Res<Option<Value>> {
     with_os_space(|space| {
-        merge_next_space(
+        merge_in_space(
             store,
             repo,
             &|path, _| {
@@ -285,7 +295,7 @@ pub fn merge_next(store: &Path, repo: &Path) -> Res<Option<Value>> {
                 let _lock = lock(&target.join("axiom-merge.lock"), "lane_busy")?;
                 cargo_check(path, &target, space)
             },
-            &validation::integration_gate,
+            None,
             space,
         )
     })
@@ -408,6 +418,16 @@ pub fn merge_next_space(
     gate: &dyn Fn(&Path, &Path, &str) -> Res<()>,
     space: &Space,
 ) -> Res<Option<Value>> {
+    merge_in_space(store, repo, build, Some(gate), space)
+}
+
+fn merge_in_space(
+    store: &Path,
+    repo: &Path,
+    build: &dyn Fn(&Path, &str) -> Res<()>,
+    gate: Option<&dyn Fn(&Path, &Path, &str) -> Res<()>>,
+    space: &Space,
+) -> Res<Option<Value>> {
     let ctx = Context::new(store, repo)?;
     let _lock = lock(&ctx.lock_dir()?.join("merge.lock"), "merge_busy")?;
     sweep_checkouts(&ctx, store, repo)?;
@@ -416,7 +436,7 @@ pub fn merge_next_space(
         return Ok(None);
     }
     let current = ctx.head(repo)?;
-    let land = land_enabled(store)?;
+    let land = land_policy(store)?.unwrap_or(true);
     let Some(mut row) = next_row(store, repo, &current, &history, land)? else {
         return Ok(None);
     };
@@ -426,6 +446,11 @@ pub fn merge_next_space(
     }
     disk(space, store)?;
     let checkout = Checkout::new(&ctx, store, repo, &current)?;
+    let attempt_base = row.attempt_base.clone().or_else(|| history.iter().rev()
+        .find(|queued| queued.state == State::Queued && queued.module == row.module
+            && queued.branch == row.branch && queued.tip == row.tip)
+        .map(|queued| queued.pre_ref.clone()))
+        .ok_or_else(|| Failure::new("registry_base", "queue has no original candidate base"))?;
     row.state = State::Building;
     row.pre_ref = current;
     row.reason = None;
@@ -439,7 +464,16 @@ pub fn merge_next_space(
         disk(space, &checkout.path)?;
         build(&checkout.path, &row.candidate_tree)?;
         clean_checkout(&checkout.path, &head)?;
-        gate(store, &checkout.path, &row.candidate_tree)?;
+        crate::orch::hooks::check_registry_candidate(&checkout.path, &attempt_base)?;
+        if attempt_base != row.pre_ref {
+            crate::orch::hooks::check_registry_candidate(&checkout.path, &row.pre_ref)?;
+        }
+        if let Some(gate) = gate {
+            gate(store, &checkout.path, &row.candidate_tree)?;
+        } else {
+            review_candidate(&ctx, store, &checkout.path, &head, &row)?;
+            validation::integration_gate(store, &checkout.path, &row.candidate_tree)?;
+        }
         clean_checkout(&checkout.path, &head)?;
         Ok(head)
     })();
@@ -489,4 +523,30 @@ pub fn merge_next_space(
     }
     row.state = State::Merged;
     record(store, &row).map(Some)
+}
+
+fn writer_model(store: &Path, row: &Row) -> Res<String> {
+    let invalid = || Failure::new("integration_gate", "candidate verdict requires a current writer receipt");
+    let unit = read_units(store)?.into_iter().find(|unit| {
+        unit.track == row.module && unit.branch == row.branch && unit.sha == row.tip
+            && unit.state == "verified" && unit.superseded_by().is_none()
+    }).ok_or_else(invalid)?;
+    super::super::evidence(store, &unit.id)?.into_iter().rfind(|record| record.kind == "run")
+        .filter(|record| record.exit_code == 0 && base::family_of(&record.command) != base::Family::Unknown)
+        .map(|record| record.command)
+        .ok_or_else(invalid)
+}
+
+fn review_candidate(ctx: &Context, store: &Path, checkout: &Path, head: &str, row: &Row) -> Res<()> {
+    validation::require_integration_suite(store, checkout, &row.candidate_tree)?;
+    let writer = writer_model(store, row)?;
+    let verdict = super::super::ext::candidate_review(
+        &ctx.home, store, checkout, &row.pre_ref, &row.candidate_tree, &writer,
+    )?;
+    clean_checkout(checkout, head)?;
+    if writer_model(store, row)? != writer {
+        return Err(Failure::new("integration_gate", "candidate writer changed during review"));
+    }
+    let bytes = serde_json::to_vec(&verdict).map_err(io)?;
+    base::atomic_write(&store.join("evidence/candidate-verdict.json"), &bytes).map_err(io)
 }

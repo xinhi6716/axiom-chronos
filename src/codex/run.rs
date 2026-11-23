@@ -1,4 +1,4 @@
-use super::{slots, AppServer, SANDBOXES};
+use super::{request_usage, slots, AppServer, SANDBOXES};
 use crate::base::{self, Failure, Res};
 use serde_json::{json, Map, Value};
 use std::sync::OnceLock;
@@ -361,6 +361,7 @@ impl AppServer {
         let events = self.subscribe(&thread_id);
         let mut input = req.brief.clone();
         let mut usage = Vec::new();
+        let mut requests = request_usage::Requests::new();
         let mut previous_total: Option<Value> = None;
         loop {
             let mut turn = json!({"threadId":thread_id,"input":[{"type":"text","text":input}]});
@@ -555,6 +556,7 @@ impl AppServer {
                 }
                 match method {
                     "thread/tokenUsage/updated" => {
+                        requests.observe(&params["tokenUsage"]);
                         report["usage"] = params["tokenUsage"]["total"].clone();
                         last_usage = params["tokenUsage"]["last"].clone();
                         if let Some(total) =
@@ -710,6 +712,7 @@ impl AppServer {
             if usage.len() > 1 {
                 report["turn_usage"] = json!(usage);
             }
+            requests.annotate(&mut report);
             return Ok(report);
         }
     }
