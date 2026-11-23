@@ -1865,7 +1865,7 @@ fn record_supervisor_quality_fixture() {
 
 #[test]
 fn killed_launcher_leaves_real_units_progressing() {
-    let _timing = SLOT_TIMING.read().unwrap_or_else(PoisonError::into_inner);
+    let _timing = SLOT_TIMING.write().unwrap_or_else(PoisonError::into_inner);
     use std::{io::Write, process::Stdio};
     let f = PoolFixture::new(1, 1, "");
     let home = f.temp.path();
@@ -2371,7 +2371,7 @@ fn security_event_stops_new_claims() {
 
 #[test]
 fn wish_land_false_stops_at_gated() {
-    let _timing = SLOT_TIMING.read().unwrap_or_else(PoisonError::into_inner);
+    let _timing = SLOT_TIMING.write().unwrap_or_else(PoisonError::into_inner);
     use axiom::{base, goal, orch, orch::worktrees as wt};
     use std::process::Stdio;
 
