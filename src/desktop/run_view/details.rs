@@ -247,7 +247,7 @@ impl RunView {
             .border_b_1()
             .border_color(t.border)
             .child(h_flex().flex_none().gap(theme::space(theme::density(cx), Step::Sm))
-                .child(Button::new("action:run.make-wish", tr(cx, TEXT, "Make a wish"), &t).gold_leaf()
+                .child(Button::new("action:run.make-wish", tr(cx, TEXT, "Make a wish"), &t).variant(ButtonVariant::Secondary)
                     .on_click({ let state = self.state.clone(); move |_, _, cx| state.update(cx, |s, cx| s.set_composing(true, cx)) }))
                 .child(Button::new("action:run.open-wishes", tr(cx, TEXT, "Open Wishes"), &t).variant(ButtonVariant::Ghost)
                     .on_click({ let state = self.state.clone(); move |_, _, cx| state.update(cx, |s, cx| s.set_view(Screen::Wishes, cx)) }))

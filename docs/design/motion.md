@@ -83,3 +83,14 @@ Not adopted, with the reason:
   their confirmation dialogs.
 - **Jelly Pad, Merge Drops, Card Fan, Orbit Dial, Pebble Rating, Wave Dots.** No state in
   Chronos they would explain; decoration alone is against the first rule.
+
+## Round 3: traversal and the wish launch
+
+| Moment | Where | Tokens | Settled end state | Reduced motion |
+|---|---|---|---|---|
+| Graph traversal (read) | Run mesh: selecting a module or unit lights core › module › unit edge by edge; the node lights when reached; a strip (`mesh-trail`) names the path. Memory: opening a memory lights the edges to its neighbours in order; the strip (`memory-graph-stages`) reads Read › Follow links › Ready; the open list row carries a gold mark. | `TRAIL_STEP` 140 ms per edge, `TRAIL_MAX` 900 ms per path, `TRAIL_REST` 0.55 | path at rest, softly lit; every node on it lit | drawn at rest at once (also on a frozen capture clock) |
+| Graph traversal (write) | Run mesh: a unit that starts work lights its path once, then fades with `Pace::Glow`. Memory: a new graph revision of the open memory restarts its traversal. | same | as above (Run: fades out) | at rest at once |
+| Wish launch | Run view, once the module map is fixed (a watched wish goes from no modules to some), or on demand from the Play button beside "Open Wishes". Modules register one by one with owner (plan goals) and kind (unit count) tags; counters tick modules n/N, units n/N, workers; a segmented strip fills; warm particles gather into one star per module, then settle into the mesh's module column and fade into the live Run view. | `ASSEMBLY_MIN` 3 s, `ASSEMBLY_MAX` 5 s, `ASSEMBLY_STEP` 260 ms per module, `ASSEMBLY_REGISTER` 0.62, `ASSEMBLY_HANDOVER` 0.16 | the Run view itself | never plays; Skip, a click or Esc ends it at once |
+
+Implementation: `motion::Trail` (src/desktop/motion/trail.rs), `mesh/traverse.rs`, `memory/graph.rs`,
+`run_view/assembly.rs`. Each is tested for its settled end state, the reduced-motion snap and its token budget.

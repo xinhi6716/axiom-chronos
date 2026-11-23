@@ -336,7 +336,7 @@ impl DoctorView {
             (tr(cx, T, "Everything is ready").into(), t.ok)
         };
         let recheck = Button::new("recheck", if checking { tr(cx, T, "Checking…") } else { tr(cx, T, "Re-check") }, &t)
-                .gold_leaf()
+                .variant(ButtonVariant::Secondary)
                 .leading_icon(IconName::RefreshCw)
                 .loading(checking)
                 .on_click(cx.listener(|this, _, _, cx| this.start_recheck(cx)));

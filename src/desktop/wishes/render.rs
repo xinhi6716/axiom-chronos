@@ -182,7 +182,7 @@ impl Render for WishesView {
                 .child(ornament::page_title(&t, tr(cx, T, "Wishes")).id("wishes-page-title"))
                 .child(h_flex().gap(theme::space(d, Step::Xs))
                     .child(div().id("action:wishes.make-wish").test_support().child(
-                        Button::new("wishes-make-wish", tr(cx, T, "Make a wish"), &t).gold_leaf().disabled(blocked)
+                        Button::new("wishes-make-wish", tr(cx, T, "Make a wish"), &t).variant(ButtonVariant::Secondary).disabled(blocked)
                             .on_click(move |_, _, cx| make_state.update(cx, |state, cx| state.set_composing(true, cx)))))
                     .child(div().id("action:wishes.mark-all-read").test_support().child(
                         Button::new("wishes-mark-all-read", tr(cx, T, "Mark all read"), &t).variant(ButtonVariant::Ghost)

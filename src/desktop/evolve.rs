@@ -4,7 +4,7 @@ use super::model::{AppState, EvolveOutcome, EvolveState};
 use super::doctor::adapter::verdict_label;
 use super::theme::{Tokened as _, Step, TypeSize};
 use super::theme;
-use super::components::{Button, DialogFrame};
+use super::components::{Button, ButtonVariant, DialogFrame};
 use gpui_kit::base::{TestSupportExt as _, TestTextExt as _};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{v_flex, Disableable as _, StyledExt as _, WindowExt as _};
@@ -261,7 +261,7 @@ impl Render for EvolvePanel {
         }
         let t = cx.tokens();
         let dialog = self.open.then(|| self.dialog(window, cx).into_any_element());
-        div().child(Button::new("evolve-open", tr(cx, TEXT, "Auto-evolve"), &t).gold_leaf()
+        div().child(Button::new("evolve-open", tr(cx, TEXT, "Auto-evolve"), &t).variant(ButtonVariant::Secondary)
             .on_click(cx.listener(|this, _, window, cx| open_evolve_dialog(&this.state, window, cx))))
             .children(dialog.map(|dialog| deferred(dialog).with_priority(gpui_kit::base::POPUP_PRIORITY)))
     }

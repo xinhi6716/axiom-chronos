@@ -482,11 +482,12 @@ impl MemoryView {
             let state = state.clone();
             let runner = runner.clone();
             let focus = focus.clone();
-            div().id(("memory-row-container", id as u64)).w_full().h_full()
+            div().id(("memory-row-container", id as u64)).w_full().h_full().flex().flex_row()
+                .child(div().id(("memory-row-mark", id as u64)).test_support().flex_none().w(graph::OPEN_MARK).h_full().when(selected == Some(row), |this| this.bg(t.gold)))
                 .on_prepaint(move |rect, _, _| { bounds.borrow_mut().insert(id, rect); })
                 .on_mouse_down(MouseButton::Right, move |_, window, cx| focus.focus(window, cx))
                 .context_menu(move |menu, _, cx| keys::context_menu(menu, target.clone(), state.clone(), runner.clone(), cx))
-                .child(item).into_any_element()
+                .child(div().flex_1().min_w_0().h_full().child(item)).into_any_element()
         })
     }
 

@@ -288,9 +288,6 @@ impl Shell {
             .id(("nav-glow", target.slot()))
             .relative()
             .rounded(theme::RADIUS)
-            .when(lit > 0.01 && !ring, |this| {
-                this.shadow(ornament::gold_glow(&t, lit))
-            })
             .when(ring, |this| this.shadow(theme::focus_ring(&t)))
             .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                 if *hovered {
@@ -650,7 +647,7 @@ impl Render for Shell {
                                             .flex_shrink_0()
                                             .text_size(theme::font(d, TypeSize::Body))
                                             .font_medium()
-                                            .text_color(tokens.gold)
+                                            .text_color(tokens.text)
                                             .child("Axiom Chronos"),
                                     )
                                     .when(chrome.title_extras, |this| this.children(status))

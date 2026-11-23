@@ -60,3 +60,16 @@ allows, and overlap between the graph's layers and between the overview cards an
 Accessibility is unchanged: toggles and tabs are still the same focusable buttons with the same
 labels, `toggled` state, keyboard paths and focus rings; the switch and indicator are drawn in
 addition. Colours come from the theme tokens in both themes.
+
+## Round 3: Vienna Secession (identity in `DESIGN.md`)
+
+| # | Fix | Where |
+|---|-----|-------|
+| 16 | Ink `#121110` ground and paper `#F2EDE2` type in dark mode, swapped in light mode; stamp gold `#C99A2E`; warm neutral surfaces. | `theme.rs` (`INK`, `PAPER`, `STAMP_GOLD`, `DARK`, `LIGHT`) |
+| 17 | Right angles: controls 2 px, tags 0 px, panels 2 px; switches, tab indicators and progress bars square. Supersedes round 2's 6/10 px. | `theme::RADIUS*`, `components::radius`, controls |
+| 18 | The primary button is the stamp: flat gold, ink type, in both themes. | `Tokens::gold_leaf` |
+| 19 | Checkerboard divider (two rows of 4 px squares) replaces the hairline-and-diamond divider everywhere `ornament::divider` is used. | `ornament::checker_geometry` |
+| 20 | Section headings: semibold, type colour (not gold), Latin tracked with hair spaces. | `components::heading`, `ornament::tracked_latin` |
+| 21 | Eight-column grid for the wide views; Memory's list spans three of eight columns. | `layout::grid::Eight`, `memory::logic::list_width` |
+| 22 | Regions end on a whole row, card or form: the Run checklist, the Run overview cards ("Working now") and the Overview form (Reason, Approve/Reject) are never cut by the bottom bar. Form fields share one row with their buttons. | `layout::snap`, `todo/render.rs`, `run_view/details.rs`, `wishes/detail/render.rs`, `detail/approvals.rs` |
+| 23 | Critique pass (Impeccable / Hallmark over after3): gold kept to the stamp roles. Header "Make a wish" (Run, Wishes, Usage), Auto-evolve and Re-check are Secondary; the rail's "New wish" is the one primary. The nav's gold glow is gone (the underline marks the active item); the window title and quota labels use the type and muted colours. | `run_view/details.rs`, `wishes/render.rs`, `usage.rs`, `evolve.rs`, `doctor.rs`, `shell.rs`, `quota.rs` |

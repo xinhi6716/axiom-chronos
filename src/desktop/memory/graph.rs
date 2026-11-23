@@ -24,9 +24,13 @@ const FIELD_HEIGHT: f32 = 150.0;
 const NODE: f32 = 7.0;
 const CENTER: f32 = 11.0;
 const HEAD: f32 = 4.0;
+/// A caption's line box as a multiple of its font size.
+const NAME_LINE: f32 = 1.4;
 /// Up to this many neighbours carry a name on the field; more would crowd the ring.
 const NAMED_MAX: usize = 8;
 const NAME_WIDTH: f32 = 112.0;
+/// The stamp on the list row of the memory being read.
+pub(super) const OPEN_MARK: Pixels = px(2.0);
 
 /// The traversal of the open memory's graph, keyed by the memory and its graph revision.
 #[derive(Default)]
@@ -68,6 +72,12 @@ pub(super) fn stage(reached: usize, steps: usize) -> usize {
     } else {
         0
     }
+}
+
+/// How far a name sits from its node's centre: below a node in the lower half, above one in the
+/// upper half, so a name never lies across the edge that leads to its node.
+pub(super) fn name_offset(y: f32, line: f32) -> f32 {
+    if y < 0.5 { -(NODE + line) } else { NODE }
 }
 
 /// Where neighbour `index` of `n` sits, as shares of the field.
@@ -137,11 +147,12 @@ pub(super) fn panel(entry: &MemoryEntry, reading: &Reading, reduce: bool, cx: &A
             .child(tr(cx, G, name)));
     }
     strip = strip.child(div().flex_1()).child(div().text_color(t.muted).child(format!("{} {linked}/{n}", tr(cx, G, "Linked notes"))));
+    let line = f32::from(theme::font(d, TypeSize::Caption)) * NAME_LINE;
     let names = (n <= NAMED_MAX).then(|| graph.neighbours.iter().enumerate().map(|(i, neighbour)| {
         let (x, y) = spot(i, n);
         let name: SharedString = if neighbour.label.trim().is_empty() { neighbour.key.clone().into() } else { neighbour.label.clone().into() };
         div().id(("memory-graph-node", i)).test_support().absolute().left(relative(x)).top(relative(y))
-            .ml(px(-NAME_WIDTH / 2.0)).mt(px(NODE)).w(px(NAME_WIDTH)).flex().justify_center()
+            .ml(px(-NAME_WIDTH / 2.0)).mt(px(name_offset(y, line))).w(px(NAME_WIDTH)).flex().justify_center()
             .child(div().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap()
                 .text_size(theme::font(d, TypeSize::Caption))
                 .text_color(if lit.reached > i + 1 { t.text } else { t.muted })
@@ -158,7 +169,7 @@ pub(super) fn panel(entry: &MemoryEntry, reading: &Reading, reduce: bool, cx: &A
 
 #[cfg(test)]
 mod tests {
-    use super::{links, spot, stage, Reading, NAMED_MAX};
+    use super::{links, name_offset, spot, stage, Reading, NAMED_MAX, NODE};
     use crate::desktop::model::MemoryEntry;
     use crate::desktop::motion::{TRAIL_MAX, TRAIL_REST};
     use crate::desktop::motion::Settling as _;
@@ -224,6 +235,8 @@ mod tests {
                 assert!((0.1..=0.9).contains(&x) && (0.1..=0.9).contains(&y), "{i}/{n} at {x},{y}");
             }
         }
+        assert!(name_offset(0.2, 17.0) + 17.0 <= -NODE + 0.01, "a name above its node ends before the node");
+        assert_eq!(name_offset(0.8, 17.0), NODE, "a name below its node starts after it");
         let (x, y) = spot(0, 4);
         assert!((x - 0.5).abs() < 1e-4 && (y - 0.18).abs() < 1e-4, "the first neighbour sits on top");
     }

@@ -705,7 +705,7 @@ impl Render for UsageView {
                                     .child(div().truncate().text_size(theme::font(theme::density(cx), TypeSize::Caption)).text_color(t.muted).child(subtitle)),
                             )
                             .child(h_flex().gap(theme::space(theme::density(cx), Step::Md)).flex_none().when(wish.is_none(), |bar| bar.child(self.scope_tabs(scope, current.is_some(), cx))).child(self.evolve.clone())
-                                .child(Button::new("action:usage.make-wish", tr(cx, TEXT, "Make a wish"), &t).gold_leaf()
+                                .child(Button::new("action:usage.make-wish", tr(cx, TEXT, "Make a wish"), &t).variant(ButtonVariant::Secondary)
                                     .on_click(cx.listener(|this, _, _, cx| this.state.update(cx, |state, cx| state.set_composing(true, cx)))))),
                     )
                     .when(matches!(panel_state, PanelState::Stale(_)), |view| { if let PanelState::Stale(message) = &panel_state { view.child(self.retry_note(message.clone(), cx)) } else { view } })

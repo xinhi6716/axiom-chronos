@@ -88,7 +88,7 @@ fn strip_layout(state: &AppState, cx: &App, mini: Option<&gpui_kit::Window>, con
     };
     let provider = |name: &'static str, id: &'static str, five_id, weekly_id| {
         h_flex().id(id).flex_none().gap(spacing / 2.)
-            .child(div().text_color(t.gold.opacity(theme::superswitch_art::ALPHA_0_75)).child(name.test_text(name)))
+            .child(div().text_color(t.muted).child(name.test_text(name)))
             .children(rows.iter().filter(|row| row.provider == name).enumerate().map(|(index, row)| {
                 h_flex().gap(spacing / 2.)
                     .when(index>0, |row|row.child(div().text_color(t.muted).child("·")))
@@ -171,7 +171,7 @@ fn strip_layout(state: &AppState, cx: &App, mini: Option<&gpui_kit::Window>, con
             let value = pool.value.clone();
             let id = format!("quota-pool-{}", pool.window_id);
             h_flex().id(SharedString::from(id)).flex_none().gap(spacing / 2.)
-                .child(div().text_color(t.gold.opacity(theme::superswitch_art::ALPHA_0_75)).child(label.test_text(label)))
+                .child(div().text_color(t.muted).child(label.test_text(label)))
                 .child(div().text_color(ink(&t, pool.tone)).child(value.clone().test_text(value)))
                 .test_support()
         })))
