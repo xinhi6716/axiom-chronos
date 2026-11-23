@@ -576,9 +576,14 @@ print(json.dumps({'type':'result', 'subtype':'success', 'is_error':False,
         "Background detail. ".repeat(5000)), "the complete typed plan must persist through orch decide");
     let expected: Vec<_> = orch::parse_plan(&plan).into_iter().map(|item| item.id).collect();
     assert_eq!(expected, ["Ship17", "Fixture29"]);
+    wait_until(deadline(), || f.store.join("arena/map/ready.json").exists().then_some(()))
+        .expect("the supervisor must run the map arena for the saved plan before any map is ruled");
     let refused = apply(Some("phase-reject-map"), "multi-module map");
-    assert_eq!(refused["reason"], "arena_required", "the map dispatcher must see the saved plan items before arena validation: {refused}");
+    assert_eq!(refused["reason"], "arena_reframe", "the map dispatcher must see the saved plan items before arena validation: {refused}");
     assert_eq!(refused["status"], "NOT_APPLIED");
+    let ready: Value = serde_json::from_slice(&fs::read(f.store.join("arena/map/ready.json")).unwrap()).unwrap();
+    assert_eq!(ready["reframe"], true, "failed map runners must leave a reframed arena, not an unrefereed map: {ready}");
+    assert!(!f.store.join("arena/map/closed.json").exists(), "a reframed map arena must never close");
     assert!(!f.store.join("modules.md").exists(), "refused map must stay unavailable to dispatch");
     let accepted = apply(Some("phase-write-map"), "single-file map");
     assert_eq!(accepted["status"], "DONE", "{accepted}");
