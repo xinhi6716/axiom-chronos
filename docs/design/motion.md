@@ -94,3 +94,17 @@ Not adopted, with the reason:
 
 Implementation: `motion::Trail` (src/desktop/motion/trail.rs), `mesh/traverse.rs`, `memory/graph.rs`,
 `run_view/assembly.rs`. Each is tested for its settled end state, the reduced-motion snap and its token budget.
+
+## Round 5: when the launch and a write are drawn
+
+- The launch plays where it can be seen. A focus mode (graph or checklist) draws no launch, so it stays owed
+  until the whole window is back. Esc ends it from anywhere in the window: the shell intercepts the key before
+  any element sees it, so focus on the left nav or on an element the launch hides does not swallow it.
+- While the veil covers the Run view (until `ASSEMBLY_HANDOVER`), the Run panes are not drawn under it; the
+  mesh keeps the card positions of its last draw, so the stars still land on its cards. The roster
+  (counters, strip, module list) fades as the constellation settles, so the hand-over draws only the veil and
+  the field over the returning Run view.
+- A write that still shows (its traversal and its glow's fade) holds the mesh's stage strip over a selected
+  node's read path; the strip goes back to the read path once the write has shown.
+- Every frame that draws the launch or a write is named in the perf log (`motion::Drawn`, the frame record's
+  `motions`), and the real-app motion scenario samples exactly those frames, first to last.
