@@ -4,7 +4,7 @@ use super::evolve::EvolvePanel;
 use super::model::{panel_state, AppState, FeedKind, ModelCost, Note, PanelState, Run, RunStatus, Screen, Usage};
 use super::{ornament, theme, viz};
 use super::model::facade::{settings, usage as usage_data};
-use super::components::{Alert, Button, ButtonVariant, EmptyState, Icon, IconColor, Select, Tag, Tabs, TextField, TagTone};
+use super::components::{Alert, Button, ButtonVariant, EmptyState, Icon, IconColor, Odometer, Select, Tag, Tabs, TextField, TagTone};
 use super::theme::{Step, TypeSize};
 use std::{cell::Cell, rc::Rc};
 mod logic;
@@ -145,7 +145,7 @@ fn panel_title(t: Tokens, text: &str) -> Div {
     ornament::section_label(&t, text)
 }
 
-fn tile(t: Tokens, d: theme::Density, label: &str, value: String, color: Hsla, note: Option<(String, Hsla)>) -> Div {
+fn tile(t: Tokens, d: theme::Density, label: &str, value: impl IntoElement, color: Hsla, note: Option<(String, Hsla)>) -> Div {
     v_flex()
         .flex_1()
         .min_w_0()
@@ -163,6 +163,8 @@ fn tile(t: Tokens, d: theme::Density, label: &str, value: String, color: Hsla, n
         )
 }
 
+fn cost_meter(cost: Dollars) -> Odometer { Odometer::new("usage-cost", cost.known, fmt_dollars(cost), move |v| fmt_dollars(Dollars { known: Some(v), ..cost })) }
+fn count_meter(id: &'static str, count: TokenCount) -> Odometer { let missing = count.missing; Odometer::new(id, count.value.map(|v| v as f64), count.label(), move |v| fmt_count(v.round() as u64, true, missing)) }
 fn totals(summary: &Summary, cx: &App) -> Div {
     let t = cx.tokens();
     let limit = fmt_limit();
@@ -192,10 +194,10 @@ fn totals(summary: &Summary, cx: &App) -> Div {
         }
     });
     let tiles = [
-        tile(t, theme::density(cx), tr(cx, TEXT, "Cost at API prices"), fmt_dollars(summary.cost), t.gold, None),
-        tile(t, theme::density(cx), tr(cx, TEXT, "Input"), summary.input.label(), t.text, None),
-        tile(t, theme::density(cx), tr(cx, TEXT, "Cached"), summary.cached.label(), t.text, None),
-        tile(t, theme::density(cx), tr(cx, TEXT, "Output"), summary.output.label(), t.text, None),
+        tile(t, theme::density(cx), tr(cx, TEXT, "Cost at API prices"), cost_meter(summary.cost), t.gold, None),
+        tile(t, theme::density(cx), tr(cx, TEXT, "Input"), count_meter("usage-input", summary.input), t.text, None),
+        tile(t, theme::density(cx), tr(cx, TEXT, "Cached"), count_meter("usage-cached", summary.cached), t.text, None),
+        tile(t, theme::density(cx), tr(cx, TEXT, "Output"), count_meter("usage-output", summary.output), t.text, None),
         tile(
             t,
             theme::density(cx),

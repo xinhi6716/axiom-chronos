@@ -137,7 +137,7 @@ impl Control {
                     .child(self.entry_box(RUNNING_ENTRY_HEIGHT, cx))
                     .child(
                         Button::new("action:dialog.control.send", tr(cx, T, "Send"), &cx.tokens())
-                            .gold_leaf().leading_icon(IconName::ArrowUp)
+                            .gold_leaf().leading_icon(IconName::ArrowUp).launches()
                             .disabled(blank || self.pending.is_some())
                             .on_click(cx.listener(|this, _, window, cx| this.send(window, cx))),
                     ),

@@ -182,7 +182,13 @@ impl Todo {
                                     .left(px(tier.icon))
                                     .top(px(mark_top))
                                     .when(done, |this| this.opacity(COMPLETED_ROW_OPACITY))
-                                    .child(state_mark(row.progress, tier.size, live, &t)),
+                                    .child(crate::desktop::components::CheckMark::new(
+                                        gpui_kit::ElementId::Name(format!("todo-tick-{key:?}").into()),
+                                        row.progress == Progress::Done,
+                                        tier.size,
+                                        progress_color(&t, Progress::Done),
+                                        state_mark(row.progress, tier.size, live, &t),
+                                    )),
                             )
                             .child(
                                 v_flex()
