@@ -212,7 +212,7 @@ fn ux_commands_follow_seams_and_data() {
     let page = |kind| Command::Page(registered_pages().into_iter().find(|page| page.kind == kind).unwrap());
     let modes = [page("storage"), page("chat"), page("quick"), page("plaza")];
     let commands = |s: &AppState, p: &UxPrefs| index(s, Lang::En, true, p).into_iter().filter_map(|i| match i.target { Target::Command(c) => Some(c), _ => None }).collect::<Vec<_>>();
-    state.ux.seams.storage = None; state.ux.seams.modes = None;
+    state.ux.seams.storage = None; state.ux.seams.modes = None; state.ux.seams.routines = None;
     state.ux.usage_sessions.clear(); state.current = None; state.runs.clear();
     let c = commands(&state, &prefs);
     for missing in modes.into_iter().chain([page("routine"), Command::UsageForWish, Command::CompareUsage, Command::MarkAllRead, Command::ExtremeOff]) { assert!(!c.contains(&missing), "{missing:?}"); }
@@ -220,7 +220,7 @@ fn ux_commands_follow_seams_and_data() {
     state = demo::state();
     state.ux.seams = crate::desktop::ux::Seams::demo();
     let c = commands(&state, &prefs);
-    for present in modes.into_iter().chain([Command::UsageForWish, Command::CompareUsage, Command::MarkAllRead, Command::ExtremeOn]) { assert!(c.contains(&present), "{present:?}"); }
+    for present in modes.into_iter().chain([page("routine"), Command::UsageForWish, Command::CompareUsage, Command::MarkAllRead, Command::ExtremeOn]) { assert!(c.contains(&present), "{present:?}"); }
     prefs.extreme = true;
     for r in &state.runs { change_mark(r, &mut prefs, ReadAction::MarkRead); }
     let c = commands(&state, &prefs);

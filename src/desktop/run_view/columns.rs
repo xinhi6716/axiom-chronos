@@ -1,6 +1,7 @@
 //! The Run screen layout: brief, header, stage rail, the three columns and the control bar.
 use super::*;
 use crate::desktop::model::PanelState;
+use crate::desktop::data::FaultPanel;
 use gpui_kit::base::TestSupportExt as _;
 
 #[derive(Debug, PartialEq)]
@@ -163,8 +164,8 @@ impl Render for RunView {
         let status_text = self.status_feed.as_ref().map(|feed| status::panel_text(&feed.snapshot(), lang)).unwrap_or_else(|| status::unavailable(lang));
         if let Some(target) = focus_target(settings::Store::current(cx).mode) {
             let focused = match target {
-                settings::FocusPanel::Graph => panel("focus.graph.panel", div().id("focus.graph.panel").size_full().child(self.graph_column(run, &mut driver, cx))),
-                settings::FocusPanel::Checklist => panel("focus.checklist.panel", div().id("focus.checklist.panel").size_full().child(column(self.todo.clone()).bg(t.surface))),
+                settings::FocusPanel::Graph => div().id("focus.graph.panel").test_support().size_full().child(FaultPanel::new("focus.graph.panel", self.graph_column(run, &mut driver, cx))).into_any_element(),
+                settings::FocusPanel::Checklist => div().id("focus.checklist.panel").test_support().size_full().child(FaultPanel::new("focus.checklist.panel", column(self.todo.clone()).bg(t.surface))).into_any_element(),
             };
             let result = v_flex().size_full()
                 .when(needs_you(run), |this| this.child(self.overview_status(run, status_text, heights.brief, cx)))

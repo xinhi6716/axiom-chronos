@@ -1,4 +1,5 @@
 use super::*;
+use crate::desktop::data::FaultPanel;
 
 impl Composer {
     pub(super) fn dialog_body(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -7,7 +8,7 @@ impl Composer {
             div()
                 .id("dialog.composer.form")
                 .p_1()
-                .child(self.form(cx))
+                .child(FaultPanel::new("dialog.composer.form", FaultPanel::new("composer.form", self.form(cx))))
                 .test_support(),
         )
     }

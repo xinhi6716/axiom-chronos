@@ -11,6 +11,7 @@ use super::model::{clean_wish, AppState, GoalItem, Run, RunStatus, Screen, UnitS
 #[cfg(test)]
 use super::model::*;
 use super::motion::{self, Driver, Presence};
+use super::data::FaultPanel;
 use super::ornament;
 use super::theme::{self, Step, Tokened as _, Tokens};
 use gpui_kit::component::input::{InputEvent, InputState};
@@ -585,7 +586,7 @@ impl Palette {
                                             .child(div().flex_1().min_w_0().child(TextField::new("palette-query", &self.query, &t))),
                                     )
                                     .child(div().h(theme::ornament_tokens::DIVIDER_LINE_HEIGHT).bg(t.border))
-                                    .child(body)
+                                    .child(FaultPanel::new("palette.results", body))
                                     .child(div().h(theme::ornament_tokens::DIVIDER_LINE_HEIGHT).bg(t.border))
                                     .child(
                                         h_flex()

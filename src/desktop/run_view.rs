@@ -566,7 +566,7 @@ fn apply_scene(state: &mut AppState, scene: &str) {
                 stage.note = Some("3 failed, 409 passed".into());
             }
             run.usage.total_usd = None;
-            run.report = Some(TextSource::Path("Z:\\no-such-folder\\report.md".into()));
+            run.report = Some(TextSource::Path("/no-such-folder/report.md".into()));
             run.warnings = vec![
                 "Could not read reports/review_causal.md".into(),
                 "A background worker was stopped before it wrote its result, so its unit stays unverified.".into(),
@@ -578,7 +578,7 @@ fn apply_scene(state: &mut AppState, scene: &str) {
                 再把清理步驟寫成可以重跑的腳本，最後為每一步補上測試與說明文件，確保任何人都能從頭重建同樣的結果。";
             run.wish = (0..18).map(|_| paragraph).collect::<Vec<_>>().join("\n\n").into();
             run.project = "a-project-with-a-remarkably-long-folder-name-that-keeps-going-and-going-past-any-reasonable-width".into();
-            run.cwd = Some("E:\\codex\\a-very-long-path\\that-goes-on\\and-on\\for-many-levels\\of-nesting\\project".into());
+            run.cwd = Some("/home/demo/a-very-long-path/that-goes-on/and-on/for-many-levels/of-nesting/project".into());
             run.hosted = false;
             for stage in &mut run.stages {
                 stage.note = Some("a rather long note that cannot possibly fit".into());

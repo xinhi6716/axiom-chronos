@@ -38,34 +38,6 @@ resolution = "manual_runner"
 runner = "captures-final, Windows, quiet machine (cargo test --locked --offline --manifest-path tests/desktop-smoke/Cargo.toml --test desk_drive -- --ignored --exact six_groups_drive_isolated_instance); evidence: captures-final desk-drive log"
 
 [[ignore]]
-file = "tests/desktop-smoke/tests/fault_matrix.rs"
-test = "mini::fault_matrix"
-reason = "mini view migration pending; desk-gates re-enables this fault matrix test"
-owner = "desk-gates"
-resolution = "remove"
-
-[[ignore]]
-file = "tests/desktop-smoke/tests/fault_matrix.rs"
-test = "modes::fault_matrix"
-reason = "modes view migration pending; desk-gates re-enables this fault matrix test"
-owner = "desk-gates"
-resolution = "remove"
-
-[[ignore]]
-file = "tests/desktop-smoke/tests/fault_matrix.rs"
-test = "overlays::fault_matrix"
-reason = "overlays view migration pending; desk-gates re-enables this fault matrix test"
-owner = "desk-gates"
-resolution = "remove"
-
-[[ignore]]
-file = "tests/desktop-smoke/tests/fault_matrix.rs"
-test = "wishes::fault_matrix"
-reason = "wishes view migration pending; desk-gates re-enables this fault matrix test"
-owner = "desk-gates"
-resolution = "remove"
-
-[[ignore]]
 file = "tests/desktop-smoke/tests/isolation.rs"
 test = "cleanup::normal_drop"
 reason = "launches release chronos.exe to verify clean process cleanup on normal guard drop"
@@ -96,125 +68,6 @@ reason = "launches release chronos.exe against seeded real seams and service to 
 owner = "capture-harness"
 resolution = "manual_runner"
 runner = "release step (cargo test --locked --offline --manifest-path tests/desktop-smoke/Cargo.toml --test isolation -- --ignored --test-threads=1); evidence: accept-gate full evidence"
-
-[[ignore]]
-file = "tests/desktop-smoke/tests/layout_matrix.rs"
-test = "mini::focus_checklist"
-reason = "mini view migration pending; desk-gates re-enables this layout matrix test"
-owner = "desk-gates"
-resolution = "remove"
-
-[[ignore]]
-file = "tests/desktop-smoke/tests/layout_matrix.rs"
-test = "mini::focus_graph"
-reason = "mini view migration pending; desk-gates re-enables this layout matrix test"
-owner = "desk-gates"
-resolution = "remove"
-
-[[ignore]]
-file = "tests/desktop-smoke/tests/layout_matrix.rs"
-test = "mini::mini"
-reason = "mini view migration pending; desk-gates re-enables this layout matrix test"
-owner = "desk-gates"
-resolution = "remove"
-
-[[ignore]]
-file = "tests/desktop-smoke/tests/layout_matrix.rs"
-test = "modes::chat"
-reason = "modes view migration pending; desk-gates re-enables this layout matrix test"
-owner = "desk-gates"
-resolution = "remove"
-
-[[ignore]]
-file = "tests/desktop-smoke/tests/layout_matrix.rs"
-test = "modes::plaza"
-reason = "modes view migration pending; desk-gates re-enables this layout matrix test"
-owner = "desk-gates"
-resolution = "remove"
-
-[[ignore]]
-file = "tests/desktop-smoke/tests/layout_matrix.rs"
-test = "modes::quick"
-reason = "modes view migration pending; desk-gates re-enables this layout matrix test"
-owner = "desk-gates"
-resolution = "remove"
-
-[[ignore]]
-file = "tests/desktop-smoke/tests/layout_matrix.rs"
-test = "modes::routine"
-reason = "modes view migration pending; desk-gates re-enables this layout matrix test"
-owner = "desk-gates"
-resolution = "remove"
-
-[[ignore]]
-file = "tests/desktop-smoke/tests/layout_matrix.rs"
-test = "overlays::composer"
-reason = "overlays view migration pending; desk-gates re-enables this layout matrix test"
-owner = "desk-gates"
-resolution = "remove"
-
-[[ignore]]
-file = "tests/desktop-smoke/tests/layout_matrix.rs"
-test = "overlays::dialog_close"
-reason = "overlays view migration pending; desk-gates re-enables this layout matrix test"
-owner = "desk-gates"
-resolution = "remove"
-
-[[ignore]]
-file = "tests/desktop-smoke/tests/layout_matrix.rs"
-test = "overlays::dialog_composer"
-reason = "overlays view migration pending; desk-gates re-enables this layout matrix test"
-owner = "desk-gates"
-resolution = "remove"
-
-[[ignore]]
-file = "tests/desktop-smoke/tests/layout_matrix.rs"
-test = "overlays::dialog_control"
-reason = "overlays view migration pending; desk-gates re-enables this layout matrix test"
-owner = "desk-gates"
-resolution = "remove"
-
-[[ignore]]
-file = "tests/desktop-smoke/tests/layout_matrix.rs"
-test = "overlays::dialog_evolve"
-reason = "overlays view migration pending; desk-gates re-enables this layout matrix test"
-owner = "desk-gates"
-resolution = "remove"
-
-[[ignore]]
-file = "tests/desktop-smoke/tests/layout_matrix.rs"
-test = "overlays::dialog_interjection"
-reason = "overlays view migration pending; desk-gates re-enables this layout matrix test"
-owner = "desk-gates"
-resolution = "remove"
-
-[[ignore]]
-file = "tests/desktop-smoke/tests/layout_matrix.rs"
-test = "overlays::palette"
-reason = "overlays view migration pending; desk-gates re-enables this layout matrix test"
-owner = "desk-gates"
-resolution = "remove"
-
-[[ignore]]
-file = "tests/desktop-smoke/tests/layout_matrix.rs"
-test = "shell::run"
-reason = "run page migration pending; desk-gates re-enables this layout matrix test"
-owner = "desk-gates"
-resolution = "remove"
-
-[[ignore]]
-file = "tests/desktop-smoke/tests/layout_matrix.rs"
-test = "shell::usage"
-reason = "usage page migration pending; desk-gates re-enables this layout matrix test"
-owner = "desk-gates"
-resolution = "remove"
-
-[[ignore]]
-file = "tests/desktop-smoke/tests/layout_matrix.rs"
-test = "wishes::wishes"
-reason = "wishes view migration pending; desk-gates re-enables this layout matrix test"
-owner = "desk-gates"
-resolution = "remove"
 
 [[ignore]]
 file = "tests/desktop-smoke/tests/perf_gates.rs"
@@ -284,109 +137,6 @@ reason = "regenerates tracked tests/desktop-smoke/captures/before/ baselines on 
 owner = "arch-ignores"
 resolution = "manual_runner"
 runner = "Windows captures-final fixture preparation on an approved disposable checkout. Run cargo test --locked --offline --manifest-path tests/desktop-smoke/Cargo.toml --test ux_before -- --ignored --exact a0_record_before. Retain the reviewed diff of tests/desktop-smoke/captures/before/."
-
-[[group_skip]]
-file = "tests/desktop_architecture.rs"
-group = "deps::mini"
-test = "deps::mini::violations"
-reason = "mini view migration pending; desk-gates re-enables this architecture gate"
-owner = "desk-gates"
-resolution = "remove"
-
-[[group_skip]]
-file = "tests/desktop_architecture.rs"
-group = "deps::modes"
-test = "deps::modes::violations"
-reason = "modes view migration pending; desk-gates re-enables this architecture gate"
-owner = "desk-gates"
-resolution = "remove"
-
-[[group_skip]]
-file = "tests/desktop_architecture.rs"
-group = "deps::overlays"
-test = "deps::overlays::violations"
-reason = "overlays view migration pending; desk-gates re-enables this architecture gate"
-owner = "desk-gates"
-resolution = "remove"
-
-[[group_skip]]
-file = "tests/desktop_architecture.rs"
-group = "deps::panels"
-test = "deps::panels::violations"
-reason = "panels view migration pending; desk-gates re-enables this architecture gate"
-owner = "desk-gates"
-resolution = "remove"
-
-[[group_skip]]
-file = "tests/desktop_architecture.rs"
-group = "deps::run"
-test = "deps::run::violations"
-reason = "run view migration pending; desk-gates re-enables this architecture gate"
-owner = "desk-gates"
-resolution = "remove"
-
-[[group_skip]]
-file = "tests/desktop_architecture.rs"
-group = "deps::wishes"
-test = "deps::wishes::violations"
-reason = "wishes view migration pending; desk-gates re-enables this architecture gate"
-owner = "desk-gates"
-resolution = "remove"
-
-[[group_skip]]
-file = "tests/desktop_architecture.rs"
-group = "tokens::mini"
-test = "tokens::mini::violations"
-reason = "mini view migration pending; desk-gates re-enables this architecture gate"
-owner = "desk-gates"
-resolution = "remove"
-
-[[group_skip]]
-file = "tests/desktop_architecture.rs"
-group = "tokens::modes"
-test = "tokens::modes::violations"
-reason = "modes view migration pending; desk-gates re-enables this architecture gate"
-owner = "desk-gates"
-resolution = "remove"
-
-[[group_skip]]
-file = "tests/desktop_architecture.rs"
-group = "tokens::overlays"
-test = "tokens::overlays::violations"
-reason = "overlays view migration pending; desk-gates re-enables this architecture gate"
-owner = "desk-gates"
-resolution = "remove"
-
-[[group_skip]]
-file = "tests/desktop_architecture.rs"
-group = "tokens::panels"
-test = "tokens::panels::violations"
-reason = "panels view migration pending; desk-gates re-enables this architecture gate"
-owner = "desk-gates"
-resolution = "remove"
-
-[[group_skip]]
-file = "tests/desktop_architecture.rs"
-group = "tokens::run"
-test = "tokens::run::violations"
-reason = "run view migration pending; desk-gates re-enables this architecture gate"
-owner = "desk-gates"
-resolution = "remove"
-
-[[group_skip]]
-file = "tests/desktop_architecture.rs"
-group = "tokens::wishes"
-test = "tokens::wishes::violations"
-reason = "wishes view migration pending; desk-gates re-enables this architecture gate"
-owner = "desk-gates"
-resolution = "remove"
-
-[[ignore]]
-file = "tests/engine_integration.rs"
-test = "accept_p95_on_150_units"
-reason = "engine-integration ACCEPT after the accept-gate A11 fix (AM-2026-11-21-05)"
-owner = "engine-integration"
-resolution = "remove"
 
 [[ignore]]
 file = "tests/graph_ab_live.rs"
@@ -619,3 +369,11 @@ reason = "fake PDF opener process; runs only when open_pdf_uses_configured_opene
 owner = "research-fixes"
 resolution = "manual_runner"
 runner = "invoked as a child process by src/desktop/ux/real/paper_accept.rs::open_pdf_uses_configured_opener via --exact --ignored; evidence: that test's passing run"
+
+[[ignore]]
+file = "tests/desktop-smoke/tests/ui_fuzz.rs"
+test = "seeded_storm_keeps_app_alive"
+reason = "launches isolated real Chronos instances and posts a seeded input storm to every view"
+owner = "desk-gates"
+resolution = "manual_runner"
+runner = "captures-final, Windows, quiet machine, fake member CLIs (cargo test --locked --offline --manifest-path tests/desktop-smoke/Cargo.toml --test ui_fuzz -- --ignored --exact seeded_storm_keeps_app_alive; replay a failure with AXIOM_UI_FUZZ_SEED=<printed seed>); evidence: the printed seed and each view's stderr.log"

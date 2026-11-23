@@ -328,6 +328,9 @@ pub struct Control {
     errors_seen: u64,
     log: LogPanel,
     report: Option<ReportView>,
+    /// Only the Control dialog carries the registered `action:dialog.control.*` ids; the bar on
+    /// the Run screen has its own, so the open dialog's actions stay unambiguous.
+    in_dialog: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -362,8 +365,14 @@ impl Control {
             pending_timeout: None,
             errors_seen: 0,
             report: None,
+            in_dialog: false,
             _subscriptions: subscriptions,
         }
+    }
+
+    pub(crate) fn in_dialog(mut self) -> Self {
+        self.in_dialog = true;
+        self
     }
 
     fn facts(&self, cx: &App) -> Option<Facts> {

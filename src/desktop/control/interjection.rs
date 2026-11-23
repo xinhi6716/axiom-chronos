@@ -1,7 +1,10 @@
 use super::*;
 use crate::desktop::components::Toggle;
 use crate::desktop::{
-    data::outbox::{Outbox, Ticket, TicketState},
+    data::{
+        outbox::{Outbox, Ticket, TicketState},
+        FaultPanel,
+    },
     model::facade::settings::{Store, UxPrefs},
     ux::seams::{Amendment, Draft, Interjections, Receipt, ReceiptStage},
 };
@@ -625,9 +628,10 @@ pub(super) fn open(
             .title(tr(cx, T, "Interjection"))
             .on_ok(|_, _, _| false)
             .child(
-                div().id("dialog.interjection.prompt").test_support().child(
+                div().id("dialog.interjection.prompt").test_support().child(FaultPanel::new(
+                    "dialog.interjection.prompt",
                     DialogFrame::new("interjection-dialog-frame", &cx.tokens()).child(panel.clone()),
-                ),
+                )),
             )
     });
 }

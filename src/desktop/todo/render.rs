@@ -332,6 +332,8 @@ impl Todo {
         let painted = self.painted_scroll.clone();
         let handle = self.scroll.clone();
         let show_jump = !self.follow && self.target_visible(self.scroll_pos()) == Some(false);
+        let inset = theme::space(d, Step::Xs);
+        let available = px(viewport.get().1) - inset * 2.;
         self.row_bounds.borrow_mut().clear();
         div()
             .id("todo-list")
@@ -344,10 +346,10 @@ impl Todo {
             .on_key_down(cx.listener(Self::on_key))
             .on_action(cx.listener(Self::open_cursor_menu))
             .child(
-                div().size_full().py(theme::space(d, Step::Xs)).child(
+                div().size_full().py(inset).child(
                     VirtualList::for_entity("todo-rows", self.scroll.clone(), &t, cx.entity(), |this, index, window, cx| {
                         this.render_row(index, window, cx)
-                    }).bare(),
+                    }).bare().whole_rows(available),
                 ),
             )
             .when(show_jump, |this| {

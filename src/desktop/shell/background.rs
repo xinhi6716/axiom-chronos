@@ -1,6 +1,7 @@
 use super::Shell;
 use crate::desktop::{
     components::DialogFrame,
+    data::FaultPanel,
     i18n::{fill, tr, translate, Lang, Table},
     model::*,
     motion, settings::{self, WindowMode},
@@ -300,6 +301,11 @@ pub(crate) fn close_plan_for(state: &AppState, sessions: &[String]) -> ClosePlan
     }
 }
 
+/// The registered close prompt, isolated so a failed render keeps the dialog and offers Retry.
+fn close_prompt(frame: DialogFrame) -> impl IntoElement {
+    div().id("dialog.close.prompt").w_full().child(FaultPanel::new("dialog.close.prompt", frame)).test_support()
+}
+
 pub(super) fn clipped(text: &str, max_chars: usize) -> String {
     match text.char_indices().nth(max_chars) {
         Some((end, _)) => format!("{}…", text[..end].trim_end()),
@@ -595,7 +601,7 @@ impl Shell {
             alert
                 .entrance(motion::DIALOG_ENTRANCE)
                 .title(copy.title.clone())
-                .footer(DialogFrame::new("dialog.close.prompt", &t).child(
+                .footer(close_prompt(DialogFrame::new("dialog.close.frame", &t).child(
                     div()
                         .id("close-keeps-working")
                         .test_support()
@@ -626,7 +632,7 @@ impl Shell {
                                     }
                                 })),
                         ),
-                ))
+                )))
                 .centered()
                 .on_close(move |_, _, cx| {
                     let _ = closed.update(cx, |s, _| s.asking_close = false);
@@ -684,7 +690,7 @@ impl Shell {
                 .entrance(motion::DIALOG_ENTRANCE)
                 .icon(Icon::new(IconName::TriangleAlert).size(px(ALERT_ICON_SIZE)).text_color(t.review))
                 .title(title.test_text(title))
-                .footer(DialogFrame::new("dialog.close.prompt", &t).child(description).footer(
+                .footer(close_prompt(DialogFrame::new("dialog.close.frame", &t).child(description).footer(
                     DialogFooter::new()
                         .child(
                             div().id("action:dialog.close.confirm").test_support().child(Button::new(if service_quit { "stop-and-quit" } else { "stop-and-close" })
@@ -707,7 +713,7 @@ impl Shell {
                                     let _ = keep.update(cx, |shell, cx| shell.dismiss_quit(window, cx));
                                 })),
                         ),
-                ))
+                )))
                 .centered()
                 .on_ok(move |_, _, _| !stopping)
                 .on_cancel(move |_, _, _| !stopping)

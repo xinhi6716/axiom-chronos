@@ -197,7 +197,7 @@ impl Render for PlazaPage {
                             .test_support()
                             .border_1()
                             .rounded_full()
-                            .border_color(if active { t.gold } else { t.border.opacity(0.0) })
+                            .border_color(if active { t.gold } else { transparent_black() })
                             .px(theme::space(d, Step::Xs))
                             .child(marked("plaza-seat", seat_label(seat.member))))
                         .child(marked("plaza-budget", budget))

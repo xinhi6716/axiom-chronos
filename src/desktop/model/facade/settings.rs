@@ -1,11 +1,8 @@
 //! Settings store, view memory and UX preferences.
 use crate::desktop::i18n::{self, Lang};
-use crate::desktop::layout::window;
 use crate::desktop::model::{AppState, Screen};
 use crate::desktop::theme::{self, ThemeMode};
 pub use crate::desktop::theme::Density;
-use crate::desktop::ux::ReadFilter;
-use crate::desktop::ux::seams::ModeKind;
 use gpui_kit::*;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -13,6 +10,14 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+
+#[path = "../parts/settings_prefs.rs"]
+mod prefs;
+#[path = "../parts/settings_placement.rs"]
+mod placement;
+pub use prefs::{ReadMark, UxPrefs};
+pub use placement::{opening_bounds, WindowPlacement};
+
 
 pub use crate::codex::slots::{Runtime, DEFAULT, parse, load_runtime, save_runtime};
 pub use crate::engine::policy::Models;
@@ -32,97 +37,6 @@ pub fn set_login_start(state: &mut AppState, on: bool) {
         Some(Ok(())) => (),
         Some(Err(error)) => state.report(crate::desktop::model::Action::Engine, None, error.message),
         None => state.report(crate::desktop::model::Action::Engine, None, "Not connected to the engine."),
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ReadMark {
-    pub key: u64,
-    pub archived: bool,
-}
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct UxPrefs {
-    pub extreme: bool,
-    pub read: BTreeMap<String, ReadMark>,
-    pub read_filter: ReadFilter,
-    pub usage_wish: Option<String>,
-    pub usage_compare: Option<String>,
-    pub drafts: BTreeMap<String, String>,
-    pub draft_ids: BTreeMap<String, String>,
-    pub last_mode: ModeKind,
-}
-impl UxPrefs {
-    pub fn parse(v: &Value) -> Self {
-        let string = |key| v.get(key).and_then(Value::as_str).map(str::to_owned);
-        Self {
-            extreme: v.get("extreme").and_then(Value::as_bool).unwrap_or(false),
-            read: v
-                .get("read")
-                .and_then(Value::as_object)
-                .map(|map| {
-                    map.iter()
-                        .filter_map(|(k, v)| {
-                            Some((
-                                k.clone(),
-                                ReadMark {
-                                    key: v.get("key")?.as_u64()?,
-                                    archived: v.get("archived")?.as_bool()?,
-                                },
-                            ))
-                        })
-                        .collect()
-                })
-                .unwrap_or_default(),
-            read_filter: match string("read_filter").as_deref() {
-                Some("unread") => ReadFilter::Unread,
-                Some("archived") => ReadFilter::Archived,
-                _ => ReadFilter::All,
-            },
-            usage_wish: string("usage_wish"),
-            usage_compare: string("usage_compare"),
-            drafts: v
-                .get("drafts")
-                .and_then(Value::as_object)
-                .map(|map| {
-                    map.iter()
-                        .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned())))
-                        .collect()
-                })
-                .unwrap_or_default(),
-            draft_ids: v
-                .get("draft_ids")
-                .and_then(Value::as_object)
-                .map(|map| {
-                    map.iter()
-                        .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned())))
-                        .collect()
-                })
-                .unwrap_or_default(),
-            last_mode: match string("last_mode").as_deref() {
-                Some("chat") => ModeKind::Chat,
-                Some("quick_task") => ModeKind::QuickTask,
-                Some("plaza") => ModeKind::Plaza,
-                _ => ModeKind::Wish,
-            },
-        }
-    }
-    pub fn to_json(&self) -> Value {
-        let read: serde_json::Map<String, Value> = self
-            .read
-            .iter()
-            .map(|(k, v)| (k.clone(), json!({"key":v.key,"archived":v.archived})))
-            .collect();
-        json!({"extreme":self.extreme,"read":read,"read_filter":match self.read_filter { ReadFilter::All=>"all",ReadFilter::Unread=>"unread",ReadFilter::Archived=>"archived" },"usage_wish":self.usage_wish,"usage_compare":self.usage_compare,"drafts":self.drafts,"draft_ids":self.draft_ids,"last_mode":match self.last_mode { ModeKind::Wish=>"wish",ModeKind::Chat=>"chat",ModeKind::QuickTask=>"quick_task",ModeKind::Plaza=>"plaza" }})
-    }
-    pub fn draft_client_id(&mut self, session: &str, make: impl FnOnce() -> String) -> String {
-        self.draft_ids.entry(session.to_owned()).or_insert_with(make).clone()
-    }
-    pub fn rotate_draft_client_id(&mut self, session: &str, id: String) {
-        self.draft_ids.insert(session.to_owned(), id);
-    }
-    pub fn clear_draft(&mut self, session: &str) {
-        self.drafts.remove(session);
-        self.draft_ids.remove(session);
     }
 }
 
@@ -339,77 +253,6 @@ const KNOWN_KEYS: &[&str] = &[
     "reduce_motion", "window", "last_screen", "recent_projects", "first_day_done", "density",
     "mode", "mini_on_top", "columns", "views", "board", "board_tokens",
 ];
-
-/// The window's restore rectangle, and whether it opens maximized over it.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct WindowPlacement {
-    pub x: f32,
-    pub y: f32,
-    pub width: f32,
-    pub height: f32,
-    pub maximized: bool,
-}
-
-impl WindowPlacement {
-    pub fn of(bounds: WindowBounds) -> Self {
-        let rect = bounds.get_bounds();
-        Self {
-            x: rect.origin.x.as_f32(),
-            y: rect.origin.y.as_f32(),
-            width: rect.size.width.as_f32(),
-            height: rect.size.height.as_f32(),
-            maximized: matches!(bounds, WindowBounds::Maximized(_)),
-        }
-    }
-
-    fn parse(value: &Value) -> Option<Self> {
-        let number = |key: &str| value.get(key)?.as_f64().map(|n| n as f32).filter(|n| n.is_finite());
-        let (width, height) = (number("width")?, number("height")?);
-        if width <= 0.0 || height <= 0.0 {
-            return None;
-        }
-        Some(Self {
-            x: number("x")?,
-            y: number("y")?,
-            width,
-            height,
-            maximized: value.get("maximized").and_then(|value| value.as_bool()).unwrap_or(false),
-        })
-    }
-
-    /// Where to reopen, moved fully onto the display it overlaps most. `None` when the title
-    /// strip would not be reachable on any connected display.
-    pub fn restored(&self, displays: &[Bounds<Pixels>], min: Size<Pixels>) -> Option<WindowBounds> {
-        let saved = Bounds {
-            origin: point(px(self.x), px(self.y)),
-            size: size(px(self.width).max(min.width), px(self.height).max(min.height)),
-        };
-        let strip = Bounds {
-            origin: saved.origin,
-            size: size(saved.size.width, px(TITLE_STRIP_HEIGHT)),
-        };
-        let overlap = |display: &Bounds<Pixels>| {
-            let shared = display.intersect(&strip);
-            shared.size.width.max(Pixels::ZERO).as_f32() * shared.size.height.max(Pixels::ZERO).as_f32()
-        };
-        let display = displays
-            .iter()
-            .filter(|d| overlap(d) >= MIN_REACHABLE_STRIP)
-            .max_by(|a, b| overlap(a).total_cmp(&overlap(b)))?;
-        let width = saved.size.width.min(display.size.width).max(min.width);
-        let height = saved.size.height.min(display.size.height).max(min.height);
-        let origin = point(
-            saved.origin.x.min(display.right() - width).max(display.left()),
-            saved.origin.y.min(display.bottom() - height).max(display.top()),
-        );
-        let rect = Bounds { origin, size: size(width, height) };
-        Some(if self.maximized { WindowBounds::Maximized(rect) } else { WindowBounds::Windowed(rect) })
-    }
-}
-
-const TITLE_STRIP_HEIGHT: f32 = 34.0;
-/// A strip about 120 by 24 pixels: enough to grab and drag.
-const MIN_REACHABLE_STRIP: f32 = 2880.0;
 
 /// Keep invalid drafts visible across restarts; the shared parser blocks advanced wishes.
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
@@ -917,29 +760,6 @@ pub fn recent_projects(cx: &App) -> &[PathBuf] {
 }
 
 /// Where the window opens: its saved spot if a connected display can still show it, otherwise centered.
-fn recovered_bounds(settings: &Settings, displays: &[Bounds<Pixels>], default: Size<Pixels>, min: Size<Pixels>) -> WindowBounds {
-    let saved = settings.window.map(|w| Bounds {
-        origin: point(px(w.x), px(w.y)),
-        size: size(px(w.width), px(w.height)),
-    });
-    let default = displays.first().filter(|d| {
-        let w = d.size.width.as_f32();
-        let h = d.size.height.as_f32();
-        w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0
-    }).map_or(default, |d| size(default.width.min(d.size.width), default.height.min(d.size.height)));
-    let rect = window::recover(saved, displays, default, min);
-    if settings.window.is_some_and(|w| w.maximized) {
-        WindowBounds::Maximized(rect)
-    } else {
-        WindowBounds::Windowed(rect)
-    }
-}
-
-pub fn opening_bounds(settings: &Settings, default: Size<Pixels>, min: Size<Pixels>, cx: &App) -> WindowBounds {
-    let displays: Vec<_> = cx.displays().iter().map(|d| d.visible_bounds()).collect();
-    recovered_bounds(settings, &displays, default, min)
-}
-
 // p7-runtime seam
 pub fn save_runtime_and_models(
     home: &Path,
@@ -955,6 +775,8 @@ pub fn save_runtime_and_models(
 // end p7-runtime seam
 
 
+#[cfg(test)]
+use placement::recovered_bounds;
 #[cfg(test)]
 #[path = "settings_accept.rs"]
 mod accept;

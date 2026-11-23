@@ -5,6 +5,7 @@ use super::doctor::adapter::verdict_label;
 use super::theme::{Tokened as _, Step, TypeSize};
 use super::theme;
 use super::components::{Button, DialogFrame};
+use super::data::FaultPanel;
 use gpui_kit::base::{TestSupportExt as _, TestTextExt as _};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{v_flex, Disableable as _, StyledExt as _, WindowExt as _};
@@ -246,10 +247,10 @@ impl EvolvePanel {
         anchored().position_mode(AnchoredPositionMode::Window).position(Point::default())
             .child(div().w(viewport.width).h(viewport.height).bg(backdrop).flex().items_center().justify_center().occlude()
                 .child(div().id("dialog.evolve.prompt").test_support().bg(t.surface).w(DIALOG_WIDTH).max_w(viewport.width - theme::space(d, Step::Xxl))
-                    .p(theme::space(d, Step::Xl)).shadow_lg().child(DialogFrame::new("evolve-dialog-frame", &t).child(v_flex().gap(theme::space(d, Step::Lg)).w_full()
+                    .p(theme::space(d, Step::Xl)).shadow_lg().child(FaultPanel::new("dialog.evolve.prompt", DialogFrame::new("evolve-dialog-frame", &t).child(v_flex().gap(theme::space(d, Step::Lg)).w_full()
                         .child(div().text_size(theme::font(d, TypeSize::Title)).font_medium().text_color(t.text).child(tr(cx, TEXT, "Check and improve this repository")))
                         .child(div().id("evolve-content").max_h(viewport.height - DIALOG_HEIGHT_RESERVE).overflow_y_scrollbar().child(body))
-                        ).footer(footer))))
+                        ).footer(footer)))))
     }
 }
 
@@ -279,7 +280,7 @@ pub(crate) fn open_evolve_dialog(_: &Entity<AppState>, window: &mut Window, cx: 
                 div()
                     .id("dialog.evolve.prompt")
                     .test_support()
-                    .child(DialogFrame::new("evolve-notice-frame", &tokens)
+                    .child(FaultPanel::new("dialog.evolve.prompt", DialogFrame::new("evolve-notice-frame", &tokens)
                     .child(
                         div()
                             .id("evolve-planned-notice")
@@ -298,7 +299,7 @@ pub(crate) fn open_evolve_dialog(_: &Entity<AppState>, window: &mut Window, cx: 
                                 .on_click(|_, window, cx| window.close_dialog(cx)),
                             )
                             .test_support(),
-                    )),
+                    ))),
             )
     });
 }

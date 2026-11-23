@@ -22,8 +22,7 @@ const SESSION: &str = "12345678-1234-1234-1234-123456789abc";
 struct ChildGuard(Child);
 impl Drop for ChildGuard {
     fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+        axiom::base::proc::kill_tree(&mut self.0);
     }
 }
 

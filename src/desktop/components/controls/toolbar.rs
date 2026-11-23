@@ -7,8 +7,13 @@ use crate::desktop::motion::{self, Driver};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, AnyElement, App, ElementId, FocusHandle, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, RenderOnce, StatefulInteractiveElement, Styled, Window,
+    ParentElement, Pixels, RenderOnce, StatefulInteractiveElement, Styled, Window,
 };
+
+/// The space between a toolbar's edge and its children.
+pub(super) fn padding() -> Pixels {
+    space(Density::Comfortable, Step::Xs)
+}
 
 #[derive(IntoElement)]
 pub struct Toolbar {
@@ -127,7 +132,7 @@ impl RenderOnce for Toolbar {
             .items_center()
             .when(glass.is_some(), |this| this.flex_col().items_stretch())
             .gap(space(Density::Comfortable, Step::Sm))
-            .p(space(Density::Comfortable, Step::Xs))
+            .p(padding())
             .rounded(radius(Radius::Md))
             .when_some(glass, |this, style| {
                 this.border_1().border_color(style.border)
