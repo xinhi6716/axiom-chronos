@@ -1,4 +1,4 @@
-use super::{slots, AppServer, SANDBOXES};
+use super::{request_usage, slots, AppServer, SANDBOXES};
 use crate::base::{self, Failure, Res};
 use serde_json::{json, Map, Value};
 use std::sync::OnceLock;
@@ -139,7 +139,7 @@ impl AppServer {
         stop: Option<&AtomicBool>,
         env: &[(String, String)],
         writable_roots: &[PathBuf],
-        next: &mut dyn FnMut(&Value) -> Res<Option<String>>,
+        next: &mut dyn FnMut(Option<&Value>) -> Res<Option<String>>,
     ) -> Res<Value> {
         self.run_internal(
             req,
@@ -187,7 +187,7 @@ impl AppServer {
         read_access: Option<(&[PathBuf], &[PathBuf])>,
         store: Option<&Path>,
         slots_root: Option<&Path>,
-        mut next: Option<&mut dyn FnMut(&Value) -> Res<Option<String>>>,
+        mut next: Option<&mut dyn FnMut(Option<&Value>) -> Res<Option<String>>>,
     ) -> Res<Value> {
         base::require_directory(&req.cwd)?;
         if !SANDBOXES.contains(&req.sandbox.as_str())
@@ -358,9 +358,13 @@ impl AppServer {
             .and_then(Value::as_str)
             .ok_or_else(|| with_wait(self.protocol_failure("thread/start: missing thread id")))?
             .to_owned();
+        if let Some(next) = next.as_deref_mut() {
+            next(None)?;
+        }
         let events = self.subscribe(&thread_id);
         let mut input = req.brief.clone();
         let mut usage = Vec::new();
+        let mut requests = request_usage::Requests::new();
         let mut previous_total: Option<Value> = None;
         loop {
             let mut turn = json!({"threadId":thread_id,"input":[{"type":"text","text":input}]});
@@ -555,6 +559,7 @@ impl AppServer {
                 }
                 match method {
                     "thread/tokenUsage/updated" => {
+                        requests.observe(&params["tokenUsage"]);
                         report["usage"] = params["tokenUsage"]["total"].clone();
                         last_usage = params["tokenUsage"]["last"].clone();
                         if let Some(total) =
@@ -693,7 +698,7 @@ impl AppServer {
             usage.push(last_usage);
             if report["status"] == "completed" && !cancelled() {
                 if let Some(next) = next.as_deref_mut() {
-                    match next(&report) {
+                    match next(Some(&report)) {
                         Ok(Some(text)) => {
                             input = text;
                             continue;
@@ -710,6 +715,7 @@ impl AppServer {
             if usage.len() > 1 {
                 report["turn_usage"] = json!(usage);
             }
+            requests.annotate(&mut report);
             return Ok(report);
         }
     }

@@ -17,9 +17,11 @@ pub(super) enum Stage {
     Claimed,
     PrepareWriter,
     Worker,
+    RecoverClaim,
     Verify,
     ReadyAccept,
     Accept,
+    RecoverAccept,
     Settling,
     WaitingExpiry,
     Done,
@@ -36,9 +38,11 @@ impl Stage {
             Self::Claimed
                 | Self::PrepareWriter
                 | Self::Worker
+                | Self::RecoverClaim
                 | Self::Verify
                 | Self::ReadyAccept
                 | Self::Accept
+                | Self::RecoverAccept
                 | Self::Settling
         )
     }
@@ -64,6 +68,8 @@ pub(super) struct Entry {
     pub writer: Option<Writer>,
     #[serde(default)]
     pub receipt_open: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_started: Option<bool>,
     #[serde(default)]
     pub usage: Usage,
     #[serde(default)]
@@ -222,6 +228,7 @@ pub(super) fn claim(store: &Path, unit: &str, owner: &Owner, now: u64) -> Res<Op
                 retryable_failure: false,
                 writer: None,
                 receipt_open: false,
+                turn_started: None,
                 usage: Usage::default(),
                 completed: vec![],
             },
@@ -336,13 +343,23 @@ pub(super) fn maintain(store: &Path, owner: &Owner, renew: bool) -> Res<Vec<(Str
                     changed = true;
                 }
             } else if entry.lease.expires_ms <= now {
-                if entry.stage == Stage::ReadyAccept && entry.writer.is_some() {
+                let resume = match entry.stage {
+                    Stage::Worker if entry.turn_started == Some(false) => Some(Stage::RecoverClaim),
+                    Stage::Accept => Some(Stage::RecoverAccept),
+                    Stage::Settling if entry.message.is_none() && entry.completed.contains(&Stage::Accept) => {
+                        Some(Stage::RecoverAccept)
+                    }
+                    Stage::ReadyAccept | Stage::RecoverClaim | Stage::RecoverAccept => Some(entry.stage),
+                    _ => None,
+                };
+                if let Some(stage) = resume.filter(|_| entry.writer.is_some()) {
                     j.next_fence = j.next_fence.checked_add(1).ok_or_else(|| {
                         Failure::new("fence_exhausted", "supervisor fencing counter exhausted")
                     })?;
                     entry.lease.fence = j.next_fence;
                     entry.lease.owner = owner.clone();
                     entry.lease.expires_ms = now.saturating_add(LEASE_MS);
+                    entry.stage = stage;
                     changed = true;
                     continue;
                 }

@@ -49,7 +49,7 @@ fn map(store: &Path) -> Res<orch::Map> {
 fn map_with_text(store: &Path) -> Res<(orch::Map, String)> {
     #[cfg(test)]
     orch::evidence::read_count::map();
-    let text = std::fs::read_to_string(store.join("modules.md")).map_err(|e| {
+    let text = crate::base::read_view::read_to_string(store.join("modules.md")).map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
             Failure::new("no_map", "modules.md not found")
         } else {

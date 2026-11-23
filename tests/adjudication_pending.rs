@@ -1,6 +1,6 @@
 use axiom::{orch::{self, lifecycle::scheduler}, session::stage::{self, Stage}};
 use serde_json::json;
-use std::{fs, path::PathBuf, time::Duration};
+use std::{fs, path::{Path, PathBuf}, time::Duration};
 
 struct Fixture { home: tempfile::TempDir, store: PathBuf }
 impl Fixture {
@@ -52,9 +52,29 @@ impl Fixture {
     }
     fn current(&self) -> Stage { stage::current(self.home.path(), "s") }
     fn review(&self, unit: &str, count: usize) {
+        let repo = self.home.path().join("repo");
+        if !repo.exists() {
+            fs::create_dir_all(repo.join("src")).unwrap();
+            git(&repo, &["init", "-q"]);
+            fs::write(repo.join("src/a"), "standing premise\n").unwrap();
+        }
+        let scope = orch::unit_brief(&self.store, unit).unwrap().scope;
+        let base = orch::snapshot(&repo, &[]);
+        let tree = orch::snapshot(&repo, &scope);
+        for (kind, commit) in [("run", base), ("verify", tree.clone())] {
+            orch::append_evidence(&self.store, unit, &orch::Evidence {
+                kind: kind.into(), command: "git".into(), exit_code: 0, commit,
+                ts: "2026-01-01T00:00:00Z".into(),
+            }).unwrap();
+        }
         let findings: Vec<_> = (0..count).map(|_| json!({"severity":"blocker", "check":"x", "location":"src/a:1", "evidence":"x", "fix":"x"})).collect();
-        fs::write(orch::verdict_path(&self.store, unit), json!({"unit":unit,"tree":"tree:0","verdict":"fail","findings":findings}).to_string()).unwrap();
-        orch::append_evidence(&self.store, unit, &orch::Evidence { kind:"review".into(), command:"test".into(), exit_code:1, commit:"tree:0".into(), ts:"2026-01-01T00:00:00Z".into() }).unwrap();
+        fs::write(orch::verdict_path(&self.store, unit), json!({"unit":unit,"tree":tree,"verdict":"fail","findings":findings}).to_string()).unwrap();
+        orch::append_evidence(&self.store, unit, &orch::Evidence { kind:"review".into(), command:"test".into(), exit_code:1, commit:tree, ts:"2026-01-01T00:00:00Z".into() }).unwrap();
+    }
+    fn premise(&self, unit: &str) {
+        axiom::cli::compose::compose();
+        orch::brief_gate::pre_review_lint(&self.store, unit, &self.home.path().join("repo")).unwrap();
+        orch::premise::record(&self.store, unit, "The premise is recorded in src/a.", "git hash-object src/a").unwrap();
     }
     fn waive(&self, unit: &str, number: &str) { self.ok(&["waive", unit, number, "--reason", "core ruling"]); }
     fn stuck(&self) {
@@ -64,6 +84,11 @@ impl Fixture {
         assert_eq!(reply.stuck.len(), 1);
         assert_eq!(reply.stuck[0].reason, "released");
     }
+}
+
+fn git(repo: &Path, args: &[&str]) {
+    let out = axiom::base::proc::cmd("git").current_dir(repo).args(args).output().unwrap();
+    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
 }
 
 #[test]
@@ -94,7 +119,24 @@ fn waive_last_blocking_finding_clears_unit_and_stage() {
     let f = Fixture::new();
     let unit = f.exhaust("u");
     f.review(&unit, 2);
+    let refused = || {
+        let out = f.call(&["waive", &unit, "1", "--reason", "core ruling"]);
+        assert_ne!(out.exit_code, 0, "FixRounds waiver must refuse missing, forged or stale premise evidence");
+        assert!(out.stderr.contains("premise_check"), "{}", out.stderr);
+        assert!(orch::waivers(&orch::evidence(&f.store, &unit).unwrap()).is_empty());
+        assert_eq!(f.pending(), format!("fix_rounds {unit}\n"));
+    };
+    refused();
+    let receipt = f.store.join("reports").join(format!("{unit}.premise.json"));
+    fs::write(&receipt, r#"{"engine_run":true}"#).unwrap();
+    refused();
+    f.premise(&unit);
+    let source = f.home.path().join("repo/src/a");
+    fs::write(&source, "changed candidate\n").unwrap();
+    refused();
+    fs::write(&source, "standing premise\n").unwrap();
     f.waive(&unit, "1");
+    assert_eq!(orch::waivers(&orch::evidence(&f.store, &unit).unwrap()).len(), 1);
     assert_eq!(f.pending(), format!("fix_rounds {unit}\n"));
     f.waive(&unit, "2");
     assert!(f.pending().is_empty());
@@ -118,6 +160,7 @@ fn clearing_one_of_two_units_keeps_the_other() {
     let b = f.exhaust("b");
     assert_eq!(f.pending().lines().count(), 2);
     f.review(&a, 1);
+    f.premise(&a);
     f.waive(&a, "1");
     assert_eq!(f.pending(), format!("fix_rounds {b}\n"));
     assert_eq!(f.current(), Stage::Escalation);
@@ -149,6 +192,8 @@ fn module_waive_waits_for_other_blocking_units() {
     f.stuck();
     f.review(&a, 1);
     f.review(&b, 1);
+    f.premise(&a);
+    f.premise(&b);
     f.waive(&a, "1");
     assert_eq!(f.pending(), format!("fix_rounds {b}\nstuck core\n"));
     f.waive(&b, "1");
@@ -171,4 +216,32 @@ fn module_claim_keeps_other_module_and_stuck_is_idempotent() {
     f.ok(&["schedule", "claim", "core"]);
     assert_eq!(f.pending(), "stuck other\n");
     assert_eq!(f.current(), Stage::Escalation);
+}
+
+#[test]
+fn blocked_close_requires_a_current_fix_rounds_premise() {
+    let f = Fixture::new();
+    let unit = f.exhaust("u");
+    f.review(&unit, 1);
+    fs::write(f.store.join("reports/block.txt"), "checked locally").unwrap();
+    let note = "Reason: credential required\nTried: local check\nEvidence: reports/block.txt";
+    let close = || axiom::goal::set_status_with_batch(f.home.path(), "s", "blocked", Some(note), None);
+    let refused = || {
+        let result = close();
+        assert_eq!(
+            result.as_ref().err().map(|e| e.kind.as_str()), Some("premise_check"),
+            "blocked close must refuse a missing, forged or stale FixRounds premise: {result:?}"
+        );
+        assert_eq!(axiom::goal::load(f.home.path(), "s").unwrap().unwrap().status, "active");
+    };
+    refused();
+    fs::write(f.store.join(format!("reports/{unit}.premise.json")), r#"{"engine_run":true}"#).unwrap();
+    refused();
+    f.premise(&unit);
+    let source = f.home.path().join("repo/src/a");
+    fs::write(&source, "replaced premise\n").unwrap();
+    refused();
+    fs::write(&source, "standing premise\n").unwrap();
+    close().unwrap();
+    assert_eq!(axiom::goal::load(f.home.path(), "s").unwrap().unwrap().status, "blocked");
 }

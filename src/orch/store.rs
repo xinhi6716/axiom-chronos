@@ -179,7 +179,13 @@ fn required(s: &str, name: &str) -> Res<String> {
 fn read_file(store: &Path, name: &str) -> Res<String> {
     #[cfg(test)]
     if name == "modules.md" { crate::orch::evidence::read_count::map(); }
-    std::fs::read_to_string(store.join(name)).map_err(|e| {
+    let path = store.join(name);
+    let text = if name == "modules.md" {
+        crate::base::read_view::read_to_string(&path)
+    } else {
+        std::fs::read_to_string(&path)
+    };
+    text.map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
             fail(format!(
                 "store is not initialized at {}; run orch init",
@@ -194,7 +200,7 @@ fn write(store: &Path, name: &str, text: &str) -> Res<()> {
     base::atomic_write(&store.join(name), text.as_bytes()).map_err(io)
 }
 
-fn adjudication_entries(store: &Path) -> Res<Vec<String>> {
+pub(super) fn adjudication_entries(store: &Path) -> Res<Vec<String>> {
     match std::fs::read_to_string(store.join("adjudication.pending")) {
         Ok(text) => Ok(text.lines().filter(|s| !s.trim().is_empty()).map(str::to_owned).collect()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
@@ -215,42 +221,46 @@ pub(crate) fn add_adjudication_locked(store: &Path, reason: &str, target: &str) 
 
 pub(crate) fn clear_adjudication(store: &Path, target: &str, module: bool) -> Res<()> {
     with_lock(store, false, || {
-        let mut entries = adjudication_entries(store)?;
-        if entries.is_empty() { return Ok(()); }
-        let units = read_units(store)?;
-        let track = units.iter().find(|u| u.id == target).map(|u| u.track.as_str());
-        let mut module_resolved = !module && track.is_some();
-        if module_resolved {
-            for unit in units.iter().filter(|u| Some(u.track.as_str()) == track && u.id != target && !u.state.starts_with(SUPERSEDED)) {
-                if entries.contains(&format!("fix_rounds {}", unit.id)) {
+        clear_adjudication_locked(store, target, module)
+    })
+}
+
+pub(super) fn clear_adjudication_locked(store: &Path, target: &str, module: bool) -> Res<()> {
+    let mut entries = adjudication_entries(store)?;
+    if entries.is_empty() { return Ok(()); }
+    let units = read_units(store)?;
+    let track = units.iter().find(|u| u.id == target).map(|u| u.track.as_str());
+    let mut module_resolved = !module && track.is_some();
+    if module_resolved {
+        for unit in units.iter().filter(|u| Some(u.track.as_str()) == track && u.id != target && !u.state.starts_with(SUPERSEDED)) {
+            if entries.contains(&format!("fix_rounds {}", unit.id)) {
+                module_resolved = false;
+                break;
+            }
+            if let Some(verdict) = super::read_verdict(store, &unit.id)? {
+                let waived = super::waivers(&super::evidence(store, &unit.id)?)
+                    .into_iter().map(|w| w.number).collect();
+                if !super::passes(&verdict, &waived) {
                     module_resolved = false;
                     break;
                 }
-                if let Some(verdict) = super::read_verdict(store, &unit.id)? {
-                    let waived = super::waivers(&super::evidence(store, &unit.id)?)
-                        .into_iter().map(|w| w.number).collect();
-                    if !super::passes(&verdict, &waived) {
-                        module_resolved = false;
-                        break;
-                    }
-                }
             }
         }
-        let before = entries.len();
-        entries.retain(|entry| match entry.split_once(' ') {
-            Some(("fix_rounds", unit)) => {
-                if module { !units.iter().any(|u| u.id == unit && u.track == target) }
-                else { unit != target }
-            }
-            Some(("stuck", id)) => if module { id != target } else { !(module_resolved && Some(id) == track) },
-            _ => true,
-        });
-        if entries.len() != before {
-            let text = if entries.is_empty() { String::new() } else { entries.join("\n") + "\n" };
-            write(store, "adjudication.pending", &text)?;
+    }
+    let before = entries.len();
+    entries.retain(|entry| match entry.split_once(' ') {
+        Some(("fix_rounds", unit)) => {
+            if module { !units.iter().any(|u| u.id == unit && u.track == target) }
+            else { unit != target }
         }
-        Ok(())
-    })
+        Some(("stuck", id)) => if module { id != target } else { !(module_resolved && Some(id) == track) },
+        _ => true,
+    });
+    if entries.len() != before {
+        let text = if entries.is_empty() { String::new() } else { entries.join("\n") + "\n" };
+        write(store, "adjudication.pending", &text)?;
+    }
+    Ok(())
 }
 
 pub fn read_units(store: &Path) -> Res<Vec<Unit>> {
@@ -325,11 +335,14 @@ fn validate_add_brief(store: &Path, row: &Unit) -> Res<()> {
             }
         })?;
         let b = parse_brief(&text).map_err(|why| fail(format!("brief {} {why}", row.brief)))?;
+        if crate::orch::dag::race_offer(&row.id, &text)?.is_some() {
+            return Err(Failure::new("planned_feature", "RACE dispatch is planned (3.1) by race-dispatch"));
+        }
         let path = store.join("modules.md");
         if path.exists() {
             #[cfg(test)]
             crate::orch::evidence::read_count::map();
-            let map = crate::orch::parse_map(&std::fs::read_to_string(path).map_err(io)?)
+            let map = crate::orch::parse_map(&crate::base::read_view::read_to_string(path).map_err(io)?)
                 .map_err(fail)?;
             if let Some(module) = map.modules.iter().find(|m| m.id == row.track) {
                 for path in &b.scope {
@@ -490,6 +503,7 @@ mod views;
 use views::*;
 
 mod cli;
+mod map_amend;
 pub use cli::run;
 
 #[cfg(test)]

@@ -21,7 +21,7 @@ pub(in crate::council) fn ask_fable(
     ask_fable_model(command, ask, tools, meter, FABLE_MODEL)
 }
 
-pub(in crate::council) fn ask_fable_model(
+pub(crate) fn ask_fable_model(
     command: &Res<Vec<String>>,
     ask: Ask,
     tools: Tools,
@@ -282,8 +282,10 @@ fn ask_claude(
         Err(e) => return Answer::bad(Status::Missing, 0, e.message.clone()),
     };
     let configured = argv.len();
+    let required_review = crate::council::sandbox_guard::claude_review_required();
+    let tools = if required_review { Tools::ReadOnly } else { tools };
     let local = ask.cwd.join(".claude/settings.local.json");
-    let local = (tools == Tools::ReadOnly && local.is_file()).then_some(local);
+    let local = (tools == Tools::ReadOnly && !required_review && local.is_file()).then_some(local);
     argv.extend(
         [
             "-p",
@@ -314,7 +316,9 @@ fn ask_claude(
             if let Some(local) = &local {
                 argv.extend(["--settings".into(), plain_path(local).to_string_lossy().into_owned()]);
             }
-            deny_claude_siblings(&mut argv, &ask, "fable");
+            if !required_review {
+                deny_claude_siblings(&mut argv, &ask, "fable");
+            }
         }
     }
     let child = match launch_member(Provider::Claude, &argv, configured, &ask, local.as_deref()) {

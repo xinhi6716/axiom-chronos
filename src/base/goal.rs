@@ -3,6 +3,17 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};
 
+pub fn is_reserved(text: &str) -> bool {
+    use regex::Regex;
+    static RESERVED: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    RESERVED.get_or_init(|| Regex::new(r"(?i)\b(?:push|publish|merge to main|delete data|pay|order|purchase|credential|login|password|token|licence|license|goal change|scope change|change the goal|change the scope)\b").unwrap()).is_match(text)
+}
+
+pub trait DiskProbe: Send + Sync {
+    fn volume(&self, path: &Path) -> Res<String>;
+    fn free_bytes(&self, path: &Path) -> Res<u64>;
+}
+
 pub(crate) const DISK_SPACE_REASON: &str = "disk_space";
 
 pub(crate) fn path(home: &Path, session: &str) -> Res<PathBuf> {

@@ -6,14 +6,18 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 pub(crate) mod clock;
+pub mod domain;
 pub mod events;
 pub mod goal;
 pub mod graph_write;
 pub mod ipc;
 pub mod locks;
+pub mod models;
 pub mod price;
 pub(crate) mod metering;
 pub mod proc;
+pub mod quote;
+pub mod read_view;
 pub mod schema;
 #[derive(Serialize, Debug, Clone, PartialEq)]
 pub struct Failure {
@@ -38,6 +42,43 @@ impl std::fmt::Display for Failure {
 }
 impl std::error::Error for Failure {}
 pub type Res<T> = Result<T, Failure>;
+
+/// Offline estimate for context budgets. Groups up to five ASCII word bytes and
+/// counts punctuation and non-ASCII scalars separately. A single space is
+/// absorbed into the neighboring word, and runs of additional spaces are counted.
+pub fn estimate_context_tokens(text: &str) -> usize {
+    let mut estimate = 0;
+    let mut word_bytes = 0usize;
+    let mut spaces = 0usize;
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\r' && chars.peek() == Some(&'\n') {
+            continue;
+        }
+        if ch.is_ascii_alphanumeric() {
+            spaces = 0;
+            estimate += usize::from(word_bytes == 0);
+            word_bytes = (word_bytes + 1) % 5;
+        } else if ch == ' ' {
+            word_bytes = 0;
+            estimate += usize::from(spaces == 1);
+            spaces = if spaces == 16 { 1 } else { spaces + 1 };
+        } else {
+            word_bytes = 0;
+            spaces = 0;
+            estimate += 1;
+        }
+    }
+    estimate
+}
+
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
 
 pub const FABLE_MODEL: &str = "claude-fable-5-2";
 
@@ -321,6 +362,7 @@ pub fn unique() -> String {
         .collect()
 }
 pub fn atomic_write(path: &Path, contents: &[u8]) -> std::io::Result<()> {
+    read_view::forget(path);
     let parent = path.parent().unwrap_or(Path::new("."));
     let name = path
         .file_name()

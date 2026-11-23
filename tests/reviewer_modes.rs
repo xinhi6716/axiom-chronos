@@ -398,7 +398,12 @@ fn same_family_default_and_failure_gate() {
 #[test]
 fn astra_finding_is_checked_once_and_both_verdicts_can_block() {
     if !common::in_isolated_member_home() { return; }
-    let finding = json!({"severity":"major","location":"a.txt:1","check":"contract","evidence":"bad","fix":"repair"});
+    let finding = json!({
+        "severity":"major", "location":"a.txt:1", "check":"contract",
+        "evidence":"expected two but got one", "fix":"produce two",
+        "command":[std::env::current_exe().unwrap(),"--exact","reproduce_astra_fixture","--nocapture"],
+        "output":"a.txt:1 expected two", "expected":"a.txt contains two"
+    });
     let f = Fixture::new(
         "gpt-6-terra",
         json!({"verdict":"fail","findings":[finding]}),
@@ -415,9 +420,15 @@ fn astra_finding_is_checked_once_and_both_verdicts_can_block() {
     f.verify();
     f.pack();
     f.run();
+    let turns = lines(&f.log);
+    let review = turns.iter().find(|row| row["method"] == "turn/start").unwrap();
+    let fields = &review["params"]["outputSchema"]["properties"]["findings"]["items"]["properties"];
+    for field in ["command", "output", "expected"] {
+        assert!(fields[field].is_object(), "reviewer schema must request {field} for a reproducible finding");
+    }
     let other = Fixture::new(
         "gpt-6-terra",
-        json!({"verdict":"fail","findings":[{"severity":"major","location":"a.txt:1","check":"contract","evidence":"bad","fix":"repair"}]}),
+        json!({"verdict":"fail","findings":[finding]}),
     );
     policy::set(&other.store, "reviewer", "both").unwrap();
     other.verify();
@@ -460,6 +471,15 @@ fn astra_finding_is_checked_once_and_both_verdicts_can_block() {
         json!([{"number":1,"severity":"major","location":"a.txt:1"}])
     );
     assert_eq!(e.data["paths"], json!(["a.txt"]));
+}
+
+#[test]
+fn reproduce_astra_fixture() {
+    let path = Path::new("a.txt");
+    if !path.is_file() {
+        return;
+    }
+    assert_eq!(fs::read_to_string(path).unwrap().trim(), "two", "a.txt:1 expected two");
 }
 
 #[test]

@@ -282,6 +282,7 @@ fn unpriced_model_reports_unknown() {
 #[test]
 fn member_argv_denies_sibling_work_dirs() {
     if crate::isolated_home(concat!(module_path!(), "::", "member_argv_denies_sibling_work_dirs")) { return; }
+    axiom::cli::compose::compose();
     let case = Case::new();
     let home = case.temp.path().join("home");
     let project = case.temp.path().join("project");
@@ -367,6 +368,10 @@ log = option('log')"#,
         &json!({"action":"program", "project":"demo", "cwd":project,
         "brief":"Investigate evidence.txt", "sources":["evidence.txt"]}),
     );
+    let pools = axiom::usage::pools::status(&home, 0).unwrap();
+    let neon = pools.iter().find(|pool| pool.pool == axiom::usage::pools::Pool::Neon).unwrap();
+    assert!(neon.used_tokens.is_some_and(|tokens| tokens > 0), "research agy calls must charge the Neon pool: {pools:?}");
+    assert!(neon.cost_usd.is_none(), "the fake research provider only reports a quota total: {pools:?}");
     let calls = case.calls();
     for role in ["fable", "argon"] {
         let invocations: Vec<_> = calls
@@ -959,7 +964,7 @@ fn readonly_flags_and_neutral_latest_replies_are_preserved() {
     if crate::isolated_home(concat!(module_path!(), "::", "readonly_flags_and_neutral_latest_replies_are_preserved")) { return; }
     let case = Case::new();
     let astra = Astra::ok();
-    case.run(&case.evidence_setup("ok", "ok"), &astra).unwrap();
+    case.run(&case.evidence_setup("ok", "ok,usage-breakdown"), &astra).unwrap();
     for (role, round) in [("fable", 1), ("fable", 2), ("argon", 1)] {
         let calls = case.calls_of(role, round);
         let call = &calls[0];
@@ -969,7 +974,7 @@ fn readonly_flags_and_neutral_latest_replies_are_preserved() {
             if role == "fable" {
                 "claude-fable-5-2"
             } else {
-                "gemini-4-argon-high"
+                "gemini-4-neon-xhigh"
             }
         );
         if role == "fable" {
@@ -1305,6 +1310,7 @@ fn bridge_args(store: &Path, repo: &Path) -> Value {
 }
 
 fn bridge_fixture(temp: &tempfile::TempDir) -> (PathBuf, PathBuf) {
+    axiom::cli::compose::compose();
     let store = orch::store_for(temp.path(), "demo").unwrap();
     let repo = temp.path().join("repo");
     fs::create_dir_all(store.join("astra")).unwrap();
@@ -1420,7 +1426,8 @@ fn launch(
     words: &[&str],
 ) -> (Value, std::process::Output) {
     let mut c = Command::new(env!("CARGO_BIN_EXE_axiom"));
-    c.env("AXIOM_HOME", home)
+    c.current_dir(home)
+        .env("AXIOM_HOME", home)
         .env_remove("AXIOM_DATA_HOME").env_remove("CLAUDE_PLUGIN_DATA")
         .env_remove(council::ENV)
         .env(

@@ -14,6 +14,7 @@ use std::{
     path::{Path, PathBuf},
     process::Stdio,
 };
+pub(super) use crate::orch::wish_checkout::worktree_root;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LaunchSpec {
@@ -35,6 +36,65 @@ pub enum Launched {
 
 fn io(e: impl std::fmt::Display) -> Failure {
     Failure::new("io", e.to_string())
+}
+
+pub(super) fn worktree_owner(goal: Option<&goal::Goal>) -> Owner {
+    Owner {
+        project: goal.and_then(|g| g.project.clone()).unwrap_or_else(|| storage::SYSTEM_PROJECT.into()),
+        wish: goal.filter(|g| g.project.is_some()).and_then(|g| g.wish_id.clone()),
+    }
+}
+
+pub(super) fn register_worktree(home: &Path, root: &Path, owner: &Owner) -> Res<()> {
+    storage::worktree::register(home, root, owner)?
+        .ok_or_else(|| Failure::new("git", format!("linked worktree disappeared: {}", root.display())))?;
+    Ok(())
+}
+
+fn require_pilot(home: &Path, goal: Option<&goal::Goal>, cwd: &Path) -> Res<()> {
+    let missing = || {
+        Failure::new("pilot_required", "record a verified pilot unit named pilot with a passing module ACCEPT on the current files before launching the detached batch")
+    };
+    let g = goal
+        .filter(|g| g.project.is_some() && g.status == "active")
+        .ok_or_else(missing)?;
+    let store = orch::store_for_goal(home, g)?;
+    if !store.join("units.tsv").is_file() || !store.join("modules.md").is_file() {
+        return Err(missing());
+    }
+    let pilot = orch::read_units(&store)?
+        .into_iter()
+        .find(|u| u.id == "pilot" && u.state == "verified")
+        .ok_or_else(missing)?;
+    let map = orch::parse_map(&crate::base::read_view::read_to_string(store.join("modules.md")).map_err(io)?)
+        .map_err(|s| Failure::new("invalid_argument", s))?;
+    let module = map
+        .modules
+        .iter()
+        .find(|m| m.id == pilot.track && !m.accept_command.trim().is_empty())
+        .ok_or_else(missing)?;
+    let rows = orch::evidence(&store, &pilot.id)?;
+    if orch::derive_state(&rows, true) != "verified" {
+        return Err(missing());
+    }
+    let brief = orch::unit_brief(&store, &pilot.id)?;
+    let tree = orch::snapshot(cwd, &brief.scope);
+    if tree.is_empty()
+        || ![
+            ("verify", &brief.verify),
+            ("accept", &module.accept_command),
+        ]
+        .into_iter()
+        .all(|(kind, cmd)| {
+            rows.iter()
+                .rev()
+                .find(|r| r.kind == kind)
+                .is_some_and(|r| r.exit_code == 0 && r.commit == tree && &r.command == cmd)
+        })
+    {
+        return Err(missing());
+    }
+    Ok(())
 }
 
 pub fn launch(home: &Path, probe: &dyn Probe, spec: &LaunchSpec) -> Res<Launched> {
@@ -88,15 +148,30 @@ pub fn launch(home: &Path, probe: &dyn Probe, spec: &LaunchSpec) -> Res<Launched
             return Ok(Launched::Paused { check });
         }
     };
-    let owner = Owner {
-        project: goal
-            .as_ref()
-            .and_then(|g| g.project.clone())
-            .unwrap_or_else(|| storage::SYSTEM_PROJECT.into()),
-        wish: goal.and_then(|g| g.wish_id),
+    if matches!(spec.kind, preflight::Kind::Batch) {
+        require_pilot(home, goal.as_ref(), &spec.cwd)?;
+    }
+    let owner = worktree_owner(goal.as_ref());
+    let root = if goal.as_ref().is_some_and(|g| g.project.is_some()) {
+        worktree_root(&spec.cwd)?
+    } else {
+        None
     };
+    if let Some(root) = root {
+        register_worktree(home, root, &owner)?;
+    }
     for (path, class) in &spec.register {
-        storage::ensure_dir(home, path, *class, &owner)?;
+        if *class == Class::Worktree {
+            if root == Some(path.as_path()) {
+                continue;
+            }
+            if let Some(linked) = worktree_root(path)?.filter(|p| *p == path) {
+                register_worktree(home, linked, &owner)?;
+                continue;
+            }
+        }
+        fs::create_dir_all(path).map_err(io)?;
+        Ledger::open(home)?.register(path, *class, &owner, json!({}))?;
     }
     let managed = home.join("storage").join("managed");
     fs::create_dir_all(&managed).map_err(io)?;
@@ -220,7 +295,7 @@ mod tests {
         #[cfg(unix)]
         let argv = vec!["sleep".into(), "3".into()];
         LaunchSpec {
-            kind: preflight::Kind::Batch,
+            kind: preflight::Kind::Unpack,
             argv,
             cwd: cwd.into(),
             need_bytes: Some(100),

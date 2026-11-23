@@ -1,8 +1,38 @@
-use super::{fail, io, read_file, write};
-use crate::base::{Failure, Res};
-use std::path::Path;
+use super::*;
+use crate::orch::{evidence::snapshots::PublicationFence, hooks, worktrees};
 
-pub(super) fn amend_map(store: &Path, repo: Option<&Path>, module: &str, amendment: &str) -> Res<()> {
+pub(super) fn amend_map(
+    store: &Path,
+    repo: Option<&Path>,
+    module: &str,
+    amendment: &str,
+    force: bool,
+    note: &mut String,
+) -> Res<()> {
+    let cwd = std::env::current_dir().map_err(io)?;
+    let candidate = repo.unwrap_or(&cwd);
+    let Some(original) = worktrees::registered_writer_base(store, candidate, module)? else {
+        return locked(store, force, note, || amend_map_locked(store, repo, None, module, amendment));
+    };
+    let scope = vec![".".into()];
+    let (fence, _) = PublicationFence::capture(candidate, std::iter::once(&scope))?;
+    hooks::check_registry_candidate(candidate, &original)?;
+    fence.with_lock(store, || {
+        fence.check()?;
+        if worktrees::registered_writer_base(store, candidate, module)?.as_deref() != Some(&original) {
+            return Err(Failure::new("registry_base", "the registered writer changed during map review"));
+        }
+        amend_map_locked(store, Some(candidate), Some(&original), module, amendment)
+    })
+}
+
+fn amend_map_locked(
+    store: &Path,
+    repo: Option<&Path>,
+    original: Option<&str>,
+    module: &str,
+    amendment: &str,
+) -> Res<()> {
     let text = read_file(store, "modules.md")?;
     let marker = format!("## {module}");
     let mut offset = 0;
@@ -51,9 +81,11 @@ pub(super) fn amend_map(store: &Path, repo: Option<&Path>, module: &str, amendme
         .map(|path| path.strip_suffix('/').map_or_else(|| path.clone(), |dir| format!("{dir}/**")))
         .collect();
     let cwd = std::env::current_dir().map_err(io)?;
-    crate::orch::hooks::on_registry_change(
-        repo.unwrap_or(&cwd),
-        &serde_json::json!({"op":"module_paths", "paths":paths}),
-    )?;
+    let repo = repo.unwrap_or(&cwd);
+    let change = serde_json::json!({"op":"module_paths", "paths":paths});
+    match original {
+        Some(base) => hooks::on_registry_change_at(repo, base, &change)?,
+        None => hooks::on_registry_change(repo, &change)?,
+    }
     write(store, "modules.md", &draft)
 }

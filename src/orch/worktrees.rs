@@ -269,6 +269,23 @@ fn writer_path(store: &Path, unit: &str) -> PathBuf {
     ledger::normalize(&store.join("writer-worktrees").join(unit))
 }
 
+pub(super) fn registered_writer_base(store: &Path, repo: &Path, module: &str) -> Res<Option<String>> {
+    let path = ledger::normalize(repo);
+    let root = ledger::normalize(&store.join("writer-worktrees"));
+    let Ok(relative) = path.strip_prefix(root) else { return Ok(None) };
+    let unit = relative.to_str().filter(|unit| base::require_slug("unit", unit).is_ok())
+        .ok_or_else(|| Failure::new("registry_base", "repository is not an engine writer root"))?;
+    if !super::read_units(store)?.iter().any(|row| row.id == unit && row.track == module && row.superseded_by().is_none()) {
+        return Err(Failure::new("registry_base", "the writer must belong to the current module"));
+    }
+    let (home, _) = store::storage_context(store)?;
+    let base = Ledger::open(&home)?.get(&path)?
+        .filter(|entry| entry.state == EntryState::Present && entry.meta["engine_created"] == true)
+        .and_then(|entry| entry.meta["writer_base"].as_str().filter(|base| oid(base)).map(str::to_owned))
+        .ok_or_else(|| Failure::new("registry_base", "restore the engine writer's recorded original base"))?;
+    Ok(Some(base))
+}
+
 struct HeldWriter {
     attempt: Option<String>,
     _file: File,
@@ -294,23 +311,6 @@ fn cargo_check(repo: &Path, target: &Path, space: &Space) -> Res<()> {
         return Err(Failure::new("build_red", text(&output.stderr)));
     }
     Ok(())
-}
-
-fn real_gate(store: &Path, repo: &Path, tree: &str) -> Res<()> {
-    crate::orch::validation::integration_gate(store, repo, tree).map_err(|error| {
-        let ci_failure = error
-            .message
-            .strip_prefix("CI failure for ")
-            .and_then(|message| message.split_once(" on "))
-            .is_some_and(|(candidate, _)| {
-                candidate.strip_prefix("tree:").unwrap_or(candidate) == tree
-            });
-        if error.kind == "integration_gate" && ci_failure {
-            Failure::new("gate_red", error.message)
-        } else {
-            error
-        }
-    })
 }
 
 fn merge(repo: &Path, tip: &str) -> Res<()> {
@@ -793,4 +793,5 @@ fn append(path: &Path, value: &Value) -> Res<()> {
 }
 
 mod queue;
+pub(crate) use queue::land_policy;
 pub use queue::{enqueue, merge_next, merge_next_space, merge_next_with, withdraw};

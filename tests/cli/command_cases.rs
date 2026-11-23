@@ -17,8 +17,9 @@ fn command(home: &std::path::Path) -> Command {
 fn wish_exports_validated_codex_parallel_limit() {
     let t = common::temp(); let record = t.path().join("record.json");
     for (value, expected) in [(None, "48"), (Some("2"), "2")] {
+        let project = common::temp();
         let mut c = command(t.path());
-        c.args(["wish", "test"]).env_remove("AXIOM_CODEX_MAX_PARALLEL")
+        c.current_dir(project.path()).args(["wish", "test"]).env_remove("AXIOM_CODEX_MAX_PARALLEL")
             .env("AXIOM_CLAUDE_CMD", serde_json::to_string(&common::fake("fake_claude")).unwrap())
             .env("FAKE_CLAUDE_RECORD", &record).stdin(Stdio::null());
         if let Some(value) = value { c.env("AXIOM_CODEX_MAX_PARALLEL", value); }
@@ -27,7 +28,8 @@ fn wish_exports_validated_codex_parallel_limit() {
         assert_eq!(v["env"]["AXIOM_CODEX_MAX_PARALLEL"], expected);
     }
     std::fs::remove_file(&record).unwrap();
-    let out = command(t.path()).args(["wish", "test"])
+    let project = common::temp();
+    let out = command(t.path()).current_dir(project.path()).args(["wish", "test"])
         .env("AXIOM_CODEX_MAX_PARALLEL", "bad")
         .env("AXIOM_CLAUDE_CMD", serde_json::to_string(&common::fake("fake_claude")).unwrap())
         .env("FAKE_CLAUDE_RECORD", &record).stdin(Stdio::null()).output().unwrap();
@@ -85,6 +87,7 @@ fn wish_astra_option_removed() {
     let record = t.path().join("record.json");
     let fake = serde_json::to_string(&common::fake("fake_claude")).unwrap();
     let o = command(t.path())
+        .current_dir(t.path())
         .args(["wish", "--astra", "x"])
         .env("AXIOM_CLAUDE_CMD", &fake)
         .env("FAKE_CLAUDE_RECORD", &record)
@@ -98,7 +101,9 @@ fn wish_astra_option_removed() {
         (["wish", "x", "--astra"], "/chronos:wish x --astra"),
         (["wish", "add", "x"], "/chronos:wish add x"),
     ] {
+        let project = common::temp();
         let o = command(t.path())
+            .current_dir(project.path())
             .args(args)
             .env("AXIOM_CLAUDE_CMD", &fake)
             .env("FAKE_CLAUDE_RECORD", &record)
@@ -369,7 +374,9 @@ fn creative_and_resume_usage() {
             "/chronos:wish [creative] x",
         ),
     ] {
+        let project = common::temp();
         let o = command(t.path())
+            .current_dir(project.path())
             .args(args)
             .env(
                 "AXIOM_CLAUDE_CMD",
@@ -393,7 +400,7 @@ fn creative_and_resume_usage() {
         vec!["wish", "--resume"],
         vec!["wish", "--resume", "--max-turns", "3"],
     ] {
-        let o = command(t.path()).args(&args).output().unwrap();
+        let o = command(t.path()).current_dir(t.path()).args(&args).output().unwrap();
         assert_eq!(o.status.code(), Some(2), "{args:?}");
         assert!(
             String::from_utf8_lossy(&o.stderr)
@@ -435,7 +442,7 @@ fn resume_with_message() {
         ),
     ] {
         goal::open(&t.path(), session, "wish", t.path().to_str()).unwrap();
-        goal::set_status(&t.path(), session, "blocked", Some("stopped")).unwrap();
+        goal::interrupt(t.path(), session, "stopped").unwrap();
         let o = command(t.path())
             .args(args)
             .env(

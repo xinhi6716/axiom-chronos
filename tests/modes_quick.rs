@@ -175,6 +175,34 @@ fn end_to_end_and_receipt() {
     assert!(text.contains("use this context"));
 }
 #[test]
+fn quick_receipts_use_independent_astra_request_tiers() {
+    let f = Fixture::new();
+    let script = f._temp.path().join("tiered-usage.json");
+    common::tiered_usage_script(&script);
+    for (name, expected) in [
+        ("meter-split", Some(2.052)), ("meter-single", Some(4.088)), ("meter-aggregate", None)
+    ] {
+        let mut config = f.config(Arc::new(AtomicUsize::new(0)), true);
+        config.model = "gpt-6.2-astra".into();
+        config.codex.push(format!("--fake-script={}", script.display()));
+        let mut input = brief();
+        input.goal = name.into();
+        let out = modes::quick::run_quick(&config, None, None, &input, None).unwrap();
+        assert!(out.passed);
+        let saved = receipts::load(&f.home, &out.run.id).unwrap();
+        assert_eq!(saved.parts[0].usage, Some(receipts::Usage {
+            input: Some(300000), cached_input: Some(50000), output: Some(800),
+        }));
+        assert_eq!(saved.parts[0].cost, saved.cost);
+        assert!(match (saved.cost, expected) {
+            (Cost::Usd(actual), Some(expected)) => (actual - expected).abs() < 1e-12,
+            (Cost::Unknown, None) => true,
+            _ => false,
+        }, "Quick receipt for {name}: {saved:?}");
+    }
+}
+
+#[test]
 fn failure_rejection_and_review_gate() {
     for (verify, scope, review, review_pass, expected, review_calls) in [
         ("exit 1", "src/mod.py", true, true, "failed", 0),

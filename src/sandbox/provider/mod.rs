@@ -1,4 +1,4 @@
-use super::{spawn_in, Guard, LaunchCommand, Policy, SandboxChild};
+use super::{spawn_in, spawn_required_in, Confinement, Guard, LaunchCommand, Policy, SandboxChild};
 use crate::base::{proc, Failure, Res};
 use std::{
     env,
@@ -283,6 +283,7 @@ pub(crate) fn launch(
     argv: &[String],
     args: &[String],
     scope: &proc::ReadScope,
+    confinement: Confinement,
     inspect: Option<&Inspect>,
 ) -> Res<Child> {
     let mut native = Native::resolve(provider, argv)?;
@@ -399,9 +400,12 @@ pub(crate) fn launch(
         provider_runtime,
     };
     let (process, guard) = match probe {
-        Ok(()) => spawn_in(command, &policy, &scope.home),
+        Ok(()) => match confinement {
+            Confinement::Required => spawn_required_in(command, &policy, &scope.home),
+            Confinement::OwnerOptOut => spawn_in(command, &policy, &scope.home),
+        },
         Err(err) if native.fixture && err.kind == "sandbox_unavailable" => {
-            super::spawn_with_probe(command, &policy, Err(err.message), &scope.home)
+            super::spawn_with_probe(command, &policy, Err(err.message), &scope.home, confinement)
         }
         Err(err) => Err(err),
     }?;

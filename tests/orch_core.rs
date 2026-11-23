@@ -6,6 +6,8 @@ mod orch_command_cost;
 #[allow(dead_code)]
 #[path = "../src/orch/lifecycle/core/completion_fixture.rs"]
 mod completion_fixture;
+#[path = "orch_core/read_view.rs"]
+mod read_view;
 
 #[test]
 fn p95_on_150_units() {

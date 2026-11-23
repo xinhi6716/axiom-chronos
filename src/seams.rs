@@ -4,7 +4,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 pub mod domain;
 pub mod contracts;
-use sha2::{Digest, Sha256};
 use std::collections::VecDeque;
 use std::io::{self, IsTerminal};
 use std::path::{Path, PathBuf};
@@ -13,6 +12,20 @@ use std::sync::{Mutex, OnceLock};
 
 type CodexLauncher = fn(&[String], &[String], &crate::base::proc::ReadScope) -> Res<crate::base::proc::ManagedLaunch>;
 static CODEX_LAUNCHER: OnceLock<CodexLauncher> = OnceLock::new();
+
+type MemoryCorrection = fn(&Path, &crate::base::graph_write::Record) -> Res<Value>;
+static MEMORY_CORRECTION: OnceLock<MemoryCorrection> = OnceLock::new();
+
+pub(crate) fn install_memory_correction(record: MemoryCorrection) {
+    MEMORY_CORRECTION.get_or_init(|| record);
+}
+
+pub(crate) fn record_memory_correction(home: &Path, record: &crate::base::graph_write::Record) -> Res<Value> {
+    let write = MEMORY_CORRECTION.get().ok_or_else(|| {
+        Failure::new("seam_not_installed", "Install the memory correction adapter during composition")
+    })?;
+    write(home, record)
+}
 
 pub(crate) fn install_codex_launcher(launch: CodexLauncher) {
     CODEX_LAUNCHER.get_or_init(|| launch);
@@ -306,9 +319,4 @@ impl Clock for FakeClock {
     }
 }
 
-pub fn sha256_hex(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
-}
+pub use crate::base::sha256_hex;

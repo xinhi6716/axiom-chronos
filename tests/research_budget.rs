@@ -19,9 +19,10 @@ fn run(id: &str, kind: &str, names: &[&str], usd: f64, unpriced: u64) -> RunSumm
         per_provider: BTreeMap::from([(
             "provider".into(),
             ProviderSpend {
-                usd,
-                priced_tokens: 100,
-                unpriced_tokens: unpriced,
+                priced_usd: Some(usd),
+                priced_tokens: Some(100),
+                unpriced_tokens: Some(unpriced),
+                has_unpriced: unpriced != 0,
             },
         )]),
         completed: true,
@@ -52,8 +53,8 @@ fn history_averages_matching_type_and_model_set_and_skips_bad_lines() {
     assert_eq!(estimate.models, models(&["a", "b"]));
     assert_eq!(estimate.samples, 2);
     assert_eq!(estimate.priced_usd, Some(4.0));
-    assert_eq!(estimate.per_provider["provider"].priced_usd, 4.0);
-    assert_eq!(estimate.per_provider["provider"].unpriced_tokens, 200);
+    assert_eq!(estimate.per_provider["provider"].priced_usd, Some(4.0));
+    assert_eq!(estimate.per_provider["provider"].unpriced_tokens, Some(200));
     assert!(estimate.per_provider["provider"].has_unpriced);
     assert_eq!(estimate.line(), "estimate from 2 past runs: provider $4.00 + unknown (200 tokens unpriced); priced total $4.00");
     let empty = history::estimate(home, "missing", &models(&["a"])).unwrap();
@@ -76,9 +77,10 @@ fn unknown_charges_remain_separate_from_priced_spend() {
     assert_eq!(
         summary.per_provider["provider"],
         ProviderSpend {
-            usd: 3.0,
-            priced_tokens: 20,
-            unpriced_tokens: 120
+            priced_usd: Some(3.0),
+            priced_tokens: Some(20),
+            unpriced_tokens: Some(120),
+            has_unpriced: true,
         }
     );
     history::append(dir.path(), &summary).unwrap();
@@ -146,7 +148,7 @@ fn reopen_preserves_state_and_rejects_wrong_run() {
     assert!(!reopened.exceeded());
     assert_eq!(
         reopened.summary("x", &[], true).per_provider["p"].unpriced_tokens,
-        30
+        Some(30)
     );
     let state: BudgetState = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     assert_eq!(state.initial_cap_usd, 10.0);

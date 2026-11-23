@@ -130,11 +130,18 @@ fn heartbeats_during_drive_stop_at_return_and_do_not_change_activity() {
     let f = Fixture::new();
     fs::create_dir_all(&f.store).unwrap();
     events::activity_start(&f.store, "m1", "core", "brief").unwrap();
-    let latest = events::latest_activity_at(&f.store).unwrap();
     let mut during = 0;
     let (code, _) = f.execute("alive", None, false, &mut |e| {
         if e["type"] == "result" {
-            during = count(&f.store);
+            let mut latest = None;
+            for event in events::read_events(&f.store, 0).unwrap() {
+                if event.kind == events::HEARTBEAT {
+                    during += 1;
+                    assert_eq!(event.data["latest_activity_at"].as_str(), latest.as_deref());
+                } else {
+                    latest = Some(event.ts);
+                }
+            }
             assert_eq!(events::latest_activity_at(&f.store).unwrap(), latest);
         }
     });

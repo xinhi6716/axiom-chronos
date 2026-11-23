@@ -5,7 +5,7 @@ use crate::{
 };
 use serde_json::{json, Value};
 use std::{
-    io::{Read, Write},
+    io::{ErrorKind, Read, Write},
     path::{Component, Path, PathBuf},
     sync::OnceLock,
 };
@@ -234,28 +234,41 @@ fn other_module(home: &Path, event: &Value, input: &Value) -> Option<String> {
         return None;
     }
     let unit = input.get("unit")?.as_str()?;
-    let store = crate::orch::store_for(home, input.get("project")?.as_str()?).ok()?;
-    if !store.join("modules.md").is_file() {
-        return None;
+    let store = match crate::orch::store_for(home, input.get("project")?.as_str()?) {
+        Ok(store) => store,
+        Err(e) => return Some(format!("Could not locate the dispatcher store: {e}")),
+    };
+    match std::fs::metadata(store.join("modules.md")) {
+        Ok(metadata) if metadata.is_file() => {}
+        Ok(_) => return Some("The dispatcher module map must be a file.".into()),
+        Err(e) if e.kind() == ErrorKind::NotFound => return None,
+        Err(e) => return Some(format!("Could not read the dispatcher module map: {e}")),
     }
-    let units = crate::orch::read_units(&store).ok()?;
+    let units = match crate::orch::read_units(&store) {
+        Ok(units) => units,
+        Err(e) => return Some(format!("Could not read units for the dispatcher module binding: {e}")),
+    };
     let track = match units.iter().find(|u| u.id == unit) {
         Some(u) => u.track.as_str(),
         None => input.get("track")?.as_str()?,
     };
     let marker = store.join("agents").join(agent);
-    // Parallel hooks can see the marker before its writer finishes, so an empty one counts as absent.
-    let first = crate::orch::with_lock(&store, false, || {
-        if let Ok(first) = std::fs::read_to_string(&marker) {
-            if !first.trim().is_empty() {
-                return Ok(first);
-            }
+    let io_error = |e: std::io::Error| base::Failure::new("io", e.to_string());
+    let binding = crate::orch::with_lock(&store, false, || {
+        match std::fs::read_to_string(&marker) {
+            Ok(first) if !first.trim().is_empty() => return Ok(first),
+            Ok(_) => {}
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            Err(e) => return Err(io_error(e)),
         }
-        let _ = std::fs::create_dir_all(store.join("agents"));
-        let _ = base::atomic_write(&marker, track.as_bytes());
+        std::fs::create_dir_all(store.join("agents")).map_err(io_error)?;
+        base::atomic_write(&marker, track.as_bytes()).map_err(io_error)?;
         Ok(track.to_string())
-    })
-    .ok()?;
+    });
+    let first = match binding {
+        Ok(module) => module,
+        Err(e) => return Some(format!("Could not record the dispatcher module binding: {e}")),
+    };
     (first.trim() != track).then(|| format!(
         "This dispatcher already works on module {}; unit {unit} belongs to {track}. Report back: each module gets a fresh dispatcher.",
         first.trim()
@@ -275,8 +288,6 @@ fn brief_ownership(store: &Path, event: &Value, input: &Value, tool: &str) -> Op
     if !matches!(tool, "Write" | "Edit") {
         return None;
     }
-    let map =
-        crate::orch::parse_map(&std::fs::read_to_string(store.join("modules.md")).ok()?).ok()?;
     let cwd = event.get("cwd").and_then(Value::as_str);
     let path = resolved_path(input.get("file_path")?.as_str()?, cwd)?;
     if !path
@@ -285,10 +296,22 @@ fn brief_ownership(store: &Path, event: &Value, input: &Value, tool: &str) -> Op
     {
         return None;
     }
+    let map_text = match crate::base::read_view::read_to_string(store.join("modules.md")) {
+        Ok(text) => text,
+        Err(e) if e.kind() == ErrorKind::NotFound => return None,
+        Err(e) => return Some(format!("Could not read the dispatcher module map: {e}")),
+    };
+    let map = match crate::orch::parse_map(&map_text) {
+        Ok(map) => map,
+        Err(e) => return Some(format!("Could not parse the dispatcher module map: {e}")),
+    };
     let text = if tool == "Write" {
         input.get("content")?.as_str()?.to_string()
     } else {
-        let current = std::fs::read_to_string(&path).ok()?;
+        let current = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(e) => return Some(format!("Could not read the current brief: {e}")),
+        };
         let old = input.get("old_string")?.as_str()?;
         let new = input.get("new_string")?.as_str()?;
         if old.is_empty() || !current.contains(old) {
@@ -301,21 +324,22 @@ fn brief_ownership(store: &Path, event: &Value, input: &Value, tool: &str) -> Op
         }
     };
     let brief = crate::orch::parse_brief(&text).ok()?;
-    let marker = store.join("agents").join(key);
-    let read_marker = || {
-        std::fs::read_to_string(&marker)
-            .ok()
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
+    let units = match crate::orch::read_units(store) {
+        Ok(units) => units,
+        Err(e) => return Some(format!("Could not read units for the dispatcher brief: {e}")),
     };
+    let marker = store.join("agents").join(key);
     let mut matches = map
         .modules
         .iter()
         .filter(|m| brief.scope.iter().all(|p| crate::orch::covers(&m.paths, p)));
     let candidate = matches.next().filter(|_| matches.next().is_none());
-    let bound = crate::orch::with_lock(store, false, || {
-        if let Some(bound) = read_marker() {
-            return Ok(Some(bound));
+    let binding = crate::orch::with_lock(store, false, || {
+        match std::fs::read_to_string(&marker) {
+            Ok(bound) if !bound.trim().is_empty() => return Ok(Some(bound.trim().to_string())),
+            Ok(_) => {}
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            Err(e) => return Err(base::Failure::new("io", e.to_string())),
         }
         let Some(candidate) = candidate else {
             return Ok(None);
@@ -325,20 +349,21 @@ fn brief_ownership(store: &Path, event: &Value, input: &Value, tool: &str) -> Op
         base::atomic_write(&marker, candidate.id.as_bytes())
             .map_err(|e| base::Failure::new("io", e.to_string()))?;
         Ok(Some(candidate.id.clone()))
-    })
-    .ok()??;
-    if let Ok(units) = crate::orch::read_units(store) {
-        if let Some(unit) = units.iter().find(|u| {
-            u.track != bound
-                && (path.file_stem().and_then(|s| s.to_str()) == Some(u.id.as_str())
-                    || (!u.brief.is_empty()
-                        && resolved_path(&u.brief, cwd).is_some_and(|p| same_path(&path, &p))))
-        }) {
-            return Some(format!(
-                "This dispatcher works on module {bound}; brief belongs to module {} (unit {}).",
-                unit.track, unit.id
-            ));
-        }
+    });
+    let bound = match binding {
+        Ok(bound) => bound?,
+        Err(e) => return Some(format!("Could not check the dispatcher module binding: {e}")),
+    };
+    if let Some(unit) = units.iter().find(|u| {
+        u.track != bound
+            && (path.file_stem().and_then(|s| s.to_str()) == Some(u.id.as_str())
+                || (!u.brief.is_empty()
+                    && resolved_path(&u.brief, cwd).is_some_and(|p| same_path(&path, &p))))
+    }) {
+        return Some(format!(
+            "This dispatcher works on module {bound}; brief belongs to module {} (unit {}).",
+            unit.track, unit.id
+        ));
     }
     let module = map.modules.iter().find(|m| m.id == bound);
     if let Some(path) = brief
@@ -427,12 +452,9 @@ enum Target {
 }
 /// The only module the prompt names; among several, the only one the description names too.
 /// Other names are background or exclusions, never assignments.
-fn target(store: &Path, input: &Value, pending: &[Handoff]) -> Target {
+fn target(store: &Path, input: &Value, pending: &[Handoff]) -> base::Res<Target> {
     let text = |key: &str| input.get(key).and_then(Value::as_str).unwrap_or("");
-    let mut modules = crate::orch::map_modules(store)
-        .ok()
-        .flatten()
-        .unwrap_or_default();
+    let mut modules = crate::orch::map_modules(store)?.unwrap_or_default();
     modules.extend(pending.iter().filter_map(|h| h.module.clone()));
     modules.sort();
     modules.dedup();
@@ -445,12 +467,12 @@ fn target(store: &Path, input: &Value, pending: &[Handoff]) -> Target {
         .filter(|m| names_module(text("description"), m))
         .cloned()
         .collect();
-    match (named.len(), described.len()) {
+    Ok(match (named.len(), described.len()) {
         (0, _) => Target::Wish,
         (1, _) => Target::Module(named[0].clone()),
         (_, 1) => Target::Module(described[0].clone()),
         _ => Target::Unclear(named),
-    }
+    })
 }
 const HANDED_OFF: &str = "\n\nA previous dispatcher handed this work off when its context grew too large. Continue from its handoff and the store; do not redo verified units.\n";
 /// A fresh dispatcher's input with the pending handoff of the work it carries out appended, or
@@ -463,11 +485,17 @@ fn start_dispatcher(
 ) -> Option<Result<Value, String>> {
     let store = store_of_goal(home, g)?;
     let prompt = input.get("prompt")?.as_str()?;
-    let pending = crate::orch::pending_handoffs(&store).ok()?;
+    let pending = match crate::orch::pending_handoffs(&store) {
+        Ok(pending) => pending,
+        Err(e) => return Some(Err(format!("Could not read pending handoffs: {e}"))),
+    };
+    let target = match target(&store, input, &pending) {
+        Ok(target) => target,
+        Err(e) => return Some(Err(format!("Could not read the dispatcher module map: {e}"))),
+    };
     if pending.is_empty() {
         return None;
     }
-    let target = target(&store, input, &pending);
     let module = match &target {
         Target::Module(m) => Some(m.as_str()),
         _ => None,

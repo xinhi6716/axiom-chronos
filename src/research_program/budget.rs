@@ -2,8 +2,9 @@ use crate::base::{atomic_write, now_iso, Failure, Res};
 use crate::research_program::history::{ProviderSpend, RunSummary};
 use crate::seams::{sha256_hex, ApprovalRequest, Decision, PersonApproval};
 pub use crate::usage::receipt::UsageReceipt;
-use crate::usage::receipt::{count_or_unknown, unknown_counts};
-use serde::{Deserialize, Serialize};
+use crate::usage::receipt::count_or_unknown;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde_json::Value;
 use std::{
     collections::BTreeMap,
     fs::{self, File, OpenOptions},
@@ -24,7 +25,7 @@ pub struct BudgetState {
     pub run_id: String,
     pub initial_cap_usd: f64,
     pub spent: BTreeMap<String, MemberSpend>,
-    #[serde(default)]
+    #[serde(default, serialize_with = "write_receipts", deserialize_with = "read_receipts")]
     pub receipts: Vec<UsageReceipt>,
     pub raises: Vec<RaiseReceipt>,
 }
@@ -61,12 +62,12 @@ pub struct MemberSpend {
 impl From<MemberSpend> for serde_json::Value {
     fn from(s: MemberSpend) -> Self {
         let mut value = serde_json::to_value(s.totals).unwrap();
-        value["input_tokens"] = s.input_tokens.into();
-        value["cached_input_tokens"] = s.cached_input_tokens.into();
-        value["uncached_input_tokens"] = s.uncached_input_tokens.into();
-        value["output_tokens"] = s.output_tokens.into();
+        value["input_tokens"] = (!s.usage_unknown).then_some(s.input_tokens).into();
+        value["cached_input_tokens"] = (!s.usage_unknown).then_some(s.cached_input_tokens).into();
+        value["uncached_input_tokens"] = (!s.usage_unknown).then_some(s.uncached_input_tokens).into();
+        value["output_tokens"] = (!s.usage_unknown).then_some(s.output_tokens).into();
         value["models"] = serde_json::json!(s.models);
-        if s.usage_unknown { unknown_counts(&mut value); }
+        if s.usage_unknown { value["usage_unknown"] = true.into(); }
         value
     }
 }
@@ -78,11 +79,36 @@ fn lock(path: &Path) -> Res<File> {
     Ok(file)
 }
 
+fn receipt_value(receipt: &UsageReceipt) -> Value {
+    let mut value: Value = receipt.clone().into();
+    if receipt.usage_unknown {
+        value["unpriced_tokens"] = Value::Null;
+    }
+    value
+}
+
+fn decode_receipt(mut value: Value) -> Res<UsageReceipt> {
+    if value.get("unpriced_tokens") == Some(&Value::Null) && value["usage_unknown"] == true {
+        value["unpriced_tokens"] = 0_u64.into();
+    }
+    UsageReceipt::from_value(&value)
+}
+
+fn write_receipts<S: Serializer>(receipts: &[UsageReceipt], serializer: S) -> Result<S::Ok, S::Error> {
+    receipts.iter().map(receipt_value).collect::<Vec<_>>().serialize(serializer)
+}
+
+fn read_receipts<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<UsageReceipt>, D::Error> {
+    Vec::<Value>::deserialize(deserializer)?.into_iter()
+        .map(|value| decode_receipt(value).map_err(serde::de::Error::custom))
+        .collect()
+}
+
 pub fn record_turn(store: &Path, provider: &str, receipt: &UsageReceipt, call: &str) -> Res<()> {
     use crate::{engine::{budgets::Role, kinds}, orch::events};
     let run_id = store.file_name().ok_or_else(|| Failure::new("invalid_argument", "store has no name"))?.to_string_lossy();
     Budget::open(&super::program_dir(store).join("budget.json"), &run_id, 0.0)?.charge_turn(provider, receipt)?;
-    let mut data = serde_json::to_value(receipt).map_err(|e| Failure::new("json", e.to_string()))?;
+    let mut data = receipt_value(receipt);
     data["role"] = serde_json::json!(Role::CouncilMember.name());
     data["call"] = serde_json::json!(call);
     data["member"] = serde_json::json!(provider);
@@ -104,7 +130,7 @@ pub fn record_council(store: &Path, path: &Path, call: &str) -> Res<()> {
     for round in saved["rounds"].as_array().into_iter().flatten() {
         for turn in round["turns"].as_array().into_iter().flatten() {
             if turn.get("model").is_none() { continue; }
-            let mut receipt = UsageReceipt::from_value(turn)?;
+            let mut receipt = decode_receipt(turn.clone())?;
             receipt.id = Some(format!("council:{}:{}:{}:{}", saved["key"], round["phase"], round["n"], turn["member"]));
             let member = turn["member"].as_str().unwrap_or("council");
             if member == "argon" {
@@ -188,16 +214,8 @@ impl Budget {
         let spend = next.spent.entry(provider.to_owned()).or_default();
         spend.usage_unknown |= receipt.usage_unknown;
         let add = |a: u64, b: u64| a.checked_add(b).ok_or_else(|| Failure::new("invalid_argument", "token count overflow"));
-        let tokens = add(receipt.input_tokens, receipt.output_tokens)?;
-        match receipt.usd {
-            Some(usd) if usd.is_finite() && usd >= 0.0 => {
-                spend.totals.usd += usd;
-                if !spend.totals.usd.is_finite() { return Err(Failure::new("invalid_argument", "charge overflow")); }
-                spend.totals.priced_tokens = add(spend.totals.priced_tokens, tokens)?;
-            }
-            None => spend.totals.unpriced_tokens = add(spend.totals.unpriced_tokens, tokens)?,
-            _ => return Err(Failure::new("invalid_argument", "invalid spend")),
-        }
+        let tokens = receipt.input_tokens.checked_add(receipt.output_tokens).filter(|_| !receipt.usage_unknown);
+        spend.totals.record(receipt.usd, tokens)?;
         spend.input_tokens = add(spend.input_tokens, receipt.input_tokens)?;
         spend.cached_input_tokens = add(spend.cached_input_tokens, receipt.cached_input_tokens)?;
         spend.uncached_input_tokens = add(spend.uncached_input_tokens, receipt.uncached_input_tokens)?;
@@ -223,7 +241,7 @@ impl Budget {
             .map_or(self.state.initial_cap_usd, |receipt| receipt.to_usd)
     }
     pub fn priced_spent(&self) -> f64 {
-        self.state.spent.values().map(|spend| spend.totals.usd).sum()
+        self.state.spent.values().filter_map(|spend| spend.totals.priced_usd).sum()
     }
     pub fn remaining_usd(&self) -> f64 {
         (self.cap_usd() - self.priced_spent()).max(0.0)
@@ -238,34 +256,16 @@ impl Budget {
     }
 
     pub fn charge(&mut self, provider: &str, usd: Option<f64>, tokens: u64) -> Res<()> {
-        if usd.is_some_and(|usd| !usd.is_finite() || usd < 0.0) {
-            return Err(Failure::new(
-                "invalid_argument",
-                "charge must be finite and nonnegative",
-            ));
-        }
+        self.charge_total(provider, usd, Some(tokens))
+    }
+
+    pub(crate) fn charge_total(&mut self, provider: &str, usd: Option<f64>, tokens: Option<u64>) -> Res<()> {
         let _lock = lock(&self.path)?;
         self.refresh()?;
         let mut next = self.state.clone();
-        let spend = &mut next.spent.entry(provider.to_owned()).or_default().totals;
-        match usd {
-            Some(usd) => {
-                spend.usd += usd;
-                spend.priced_tokens = spend
-                    .priced_tokens
-                    .checked_add(tokens)
-                    .ok_or_else(|| Failure::new("invalid_argument", "token count overflow"))?;
-            }
-            None => {
-                spend.unpriced_tokens = spend
-                    .unpriced_tokens
-                    .checked_add(tokens)
-                    .ok_or_else(|| Failure::new("invalid_argument", "token count overflow"))?
-            }
-        }
-        if !spend.usd.is_finite() {
-            return Err(Failure::new("invalid_argument", "charge overflow"));
-        }
+        let member = next.spent.entry(provider.to_owned()).or_default();
+        member.usage_unknown = true;
+        member.totals.record(usd, tokens)?;
         persist(&self.path, &next)?;
         self.state = next;
         Ok(())
@@ -381,7 +381,7 @@ mod tests {
         record_turn(&store, "astra", &receipt, "program").unwrap();
         record_turn(&store, "astra", &receipt, "program").unwrap();
         let budget = Budget::open(&path, "run", 0.0).unwrap();
-        assert_eq!(budget.summary("research", &[], true).per_provider["astra"].priced_tokens, 110);
+        assert_eq!(budget.summary("research", &[], true).per_provider["astra"].priced_tokens, Some(110));
         assert_eq!(crate::orch::events::read_events(&store, 0).unwrap().len(), 1);
     }
 }

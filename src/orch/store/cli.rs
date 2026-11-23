@@ -1,7 +1,6 @@
 use super::*;
 
-mod amend;
-use amend::amend_map;
+use super::map_amend::amend_map;
 
 fn preview(store: &Path, args: &[String], json: bool) -> Res<String> {
     let argv: Vec<_> = args.iter().map(String::as_str).filter(|s| *s != "--dry-run").collect();
@@ -23,6 +22,7 @@ fn preview(store: &Path, args: &[String], json: bool) -> Res<String> {
 
 pub fn run(store: &Path, args: &[String], json: bool, force: bool) -> Output {
     let _call = call_scope(&format!("orch {}", args.join(" ")));
+    let _reads = crate::base::read_view::open();
     let mut note = String::new();
     let mut ledger_missing = false;
     let mut extra_output = None;
@@ -651,14 +651,14 @@ pub fn run(store: &Path, args: &[String], json: bool, force: bool) -> Output {
                     return Err(fail("amendment text must not be empty"));
                 }
                 let repo = option(args, "--repo")?.map(Path::new);
-                locked(store, force, &mut note, || amend_map(store, repo, module, &amendment))?;
+                amend_map(store, repo, module, &amendment, force, &mut note)?;
                 Ok(emit(serde_json::json!({"module":module,"amended":true}), format!("amended {module}"), json))
             }
             ("map", _) => {
                 let map_path = store.join("modules.md");
                 #[cfg(test)]
                 crate::orch::evidence::read_count::map();
-                let text = std::fs::read_to_string(&map_path).map_err(|e| {
+                let text = crate::base::read_view::read_to_string(&map_path).map_err(|e| {
                     Failure::new("io", format!("cannot read {}: {e}", map_path.display()))
                 })?;
                 let plan_path = store.join("astra").join("plan-final.md");

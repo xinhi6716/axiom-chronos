@@ -10,6 +10,7 @@ pub struct Policy {
     pub pm_qa: bool,
     pub reviewer: ReviewerMode,
     pub dual_core: bool,
+    pub dual_core_all: bool,
     pub budgets: BTreeMap<Role, f64>,
     #[serde(default)]
     pub models: Option<Models>,
@@ -20,8 +21,10 @@ pub struct Policy {
 #[serde(default, deny_unknown_fields)]
 pub struct AdjudicatorPolicy {
     pub enabled: bool,
-    pub max_adjudications: u32,
-    pub max_usd: f64,
+    #[serde(rename = "max_adjudications", skip_serializing)]
+    _legacy_count: Option<u32>,
+    #[serde(rename = "max_usd", skip_serializing)]
+    _legacy_usd: Option<f64>,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -33,9 +36,9 @@ pub enum ReviewerMode {
 impl Default for AdjudicatorPolicy {
     fn default() -> Self {
         Self {
-            enabled: false,
-            max_adjudications: 5,
-            max_usd: 5.0,
+            enabled: true,
+            _legacy_count: None,
+            _legacy_usd: None,
         }
     }
 }
@@ -45,7 +48,8 @@ impl Default for Policy {
             adjudicator: AdjudicatorPolicy::default(),
             pm_qa: false,
             reviewer: ReviewerMode::Claude,
-            dual_core: false,
+            dual_core: true,
+            dual_core_all: false,
             budgets: BTreeMap::new(),
             models: None,
             version: 0,
@@ -56,10 +60,7 @@ fn invalid(message: impl Into<String>) -> Failure {
     Failure::new("invalid_argument", message)
 }
 fn validate(p: &Policy) -> Res<()> {
-    if !p.adjudicator.max_usd.is_finite()
-        || p.adjudicator.max_usd < 0.0
-        || p.budgets.values().any(|v| !v.is_finite() || *v < 0.0)
-    {
+    if p.budgets.values().any(|v| !v.is_finite() || *v < 0.0) {
         return Err(invalid("amount must be finite and nonnegative"));
     }
     if let Some(models) = &p.models {
@@ -76,8 +77,11 @@ pub fn load(store: &Path) -> Res<Policy> {
     let mut p: Policy = serde_json::from_slice(&bytes).map_err(|e| invalid(e.to_string()))?;
     let fields: serde_json::Value =
         serde_json::from_slice(&bytes).map_err(|e| invalid(e.to_string()))?;
+    if fields.get("dual_core").is_some() && fields.get("dual_core_all").is_none() {
+        p.dual_core_all = p.dual_core;
+    }
     if fields.get("reviewer").is_none()
-        && crate::orch::brief_gate::routed_store(store).unwrap_or(false)
+        && crate::orch::brief_gate::routed_store(store)?
     {
         p.reviewer = ReviewerMode::AstraMax;
     }
@@ -101,13 +105,11 @@ pub fn set(store: &Path, key: &str, value: &str) -> Res<Policy> {
     let amount = || value.parse::<f64>().map_err(|_| invalid("invalid amount"));
     match key {
         "adjudicator" => p.adjudicator.enabled = boolean()?,
-        "adjudicator.max_adjudications" => {
-            p.adjudicator.max_adjudications =
-                value.parse().map_err(|_| invalid("invalid maximum"))?
-        }
-        "adjudicator.max_usd" => p.adjudicator.max_usd = amount()?,
         "pm_qa" => p.pm_qa = boolean()?,
-        "dual_core" => p.dual_core = boolean()?,
+        "dual_core" => {
+            p.dual_core = boolean()?;
+            p.dual_core_all = p.dual_core;
+        }
         "reviewer" => {
             p.reviewer = match value {
                 "claude" => ReviewerMode::Claude,
@@ -123,16 +125,14 @@ pub fn set(store: &Path, key: &str, value: &str) -> Res<Policy> {
                     let (tier, effort) = value
                         .split_once('/')
                         .ok_or_else(|| invalid("expected tier/effort"))?;
-                    let stage = CodexStage {
-                        tier: tier.into(),
-                        effort: effort.into(),
-                    };
-                    validate_stage(&stage)?;
-                    if key == "models.self_check" {
-                        models.self_check = stage;
+                    let stage = if key == "models.self_check" {
+                        &mut models.self_check
                     } else {
-                        models.reviewer = stage;
-                    }
+                        &mut models.reviewer
+                    };
+                    stage.tier = tier.into();
+                    stage.effort = effort.into();
+                    validate_stage(stage)?;
                 }
                 "models.core.planning"
                 | "models.core.build"
@@ -187,8 +187,6 @@ mod tests {
         assert_eq!(load(d.path()).unwrap(), Policy::default());
         for (k, v) in [
             ("adjudicator", "on"),
-            ("adjudicator.max_adjudications", "7"),
-            ("adjudicator.max_usd", "2.5"),
             ("pm_qa", "on"),
             ("reviewer", "astra-max"),
             ("dual_core", "on"),
@@ -198,8 +196,6 @@ mod tests {
         }
         let p = load(d.path()).unwrap();
         assert!(p.adjudicator.enabled && p.pm_qa && p.dual_core);
-        assert_eq!(p.adjudicator.max_adjudications, 7);
-        assert_eq!(p.adjudicator.max_usd, 2.5);
         assert_eq!(p.reviewer, ReviewerMode::AstraMax);
         assert_eq!(p.budgets[&Role::CoCore], 1.2);
         set(d.path(), "budget.co_core", "none").unwrap();
@@ -229,10 +225,22 @@ mod tests {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub struct CodexStage {
     pub tier: String,
     pub effort: String,
+    pub model: String,
+    pub fast: bool,
+}
+impl Default for CodexStage {
+    fn default() -> Self {
+        Self {
+            tier: "astra".into(),
+            effort: "max".into(),
+            model: "gpt-6.2-astra".into(),
+            fast: false,
+        }
+    }
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -241,6 +249,8 @@ pub struct CoreModels {
     pub build: String,
     pub escalation: String,
     pub close: String,
+    pub effort: String,
+    pub fast: bool,
 }
 impl Default for CoreModels {
     fn default() -> Self {
@@ -249,9 +259,36 @@ impl Default for CoreModels {
             build: "sonnet".into(),
             escalation: "opus".into(),
             close: "opus".into(),
+            effort: "high".into(),
+            fast: false,
         }
     }
 }
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RoleModel {
+    pub model: String,
+    pub effort: String,
+    #[serde(default)]
+    pub fast: bool,
+}
+impl RoleModel {
+    fn new(model: &str, effort: &str) -> Self {
+        Self { model: model.into(), effort: effort.into(), fast: false }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Budget {
+    Unlimited,
+    #[default]
+    Large,
+    Medium,
+    Small,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Models {
@@ -259,20 +296,69 @@ pub struct Models {
     pub self_check: CodexStage,
     pub reviewer: CodexStage,
     pub core: CoreModels,
+    #[serde(default = "legacy_defaults")]
+    pub defaults: u32,
+    pub budget: Budget,
+    pub council_astra: RoleModel,
+    pub council_fable: RoleModel,
+    pub council_argon: RoleModel,
+    pub dispatcher: RoleModel,
+    pub engineer: RoleModel,
+    pub docs_writer: RoleModel,
+    #[serde(skip_serializing)]
+    reflect_tooling: PlannedSetting,
+    #[serde(skip_serializing)]
+    reflect_judgment: PlannedSetting,
+    pub judgment_and_prose: RoleModel,
+    pub arena_runners: Vec<String>,
+    pub architect_runners: Vec<String>,
+    pub cross_judge_pool: Vec<String>,
+    pub adversaries: Vec<String>,
 }
+fn legacy_defaults() -> u32 { 1 }
+
+/// A persisted key reserved for a planned (3.1) role: accepted on load, never shown or routed.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum PlannedSetting {
+    #[default]
+    Absent,
+    Present,
+}
+
+impl<'de> Deserialize<'de> for PlannedSetting {
+    fn deserialize<D: serde::Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
+        serde::de::IgnoredAny::deserialize(input).map(|_| Self::Present)
+    }
+}
+
 impl Default for Models {
     fn default() -> Self {
+        let panel = vec!["opus".into(), "gpt-6.2-astra".into()];
         Self {
             worker: BTreeMap::new(),
             self_check: CodexStage {
                 tier: "sol".into(),
                 effort: "xhigh".into(),
+                model: "gpt-6.2-sol".into(),
+                fast: false,
             },
-            reviewer: CodexStage {
-                tier: "astra".into(),
-                effort: "max".into(),
-            },
+            reviewer: CodexStage::default(),
             core: CoreModels::default(),
+            defaults: 2,
+            budget: Budget::Large,
+            council_astra: RoleModel::new("gpt-6.2-astra", "max"),
+            council_fable: RoleModel::new(base::FABLE_MODEL, "high"),
+            council_argon: RoleModel::new("gemini-4-neon-high", "high"),
+            dispatcher: RoleModel::new("gpt-6.2-sol", "high"),
+            engineer: RoleModel::new("auto", "high"),
+            docs_writer: RoleModel::new("gemini-4-hydrogen", "high"),
+            reflect_tooling: PlannedSetting::Absent,
+            reflect_judgment: PlannedSetting::Absent,
+            judgment_and_prose: RoleModel::new("opus", "high"),
+            arena_runners: panel.clone(),
+            architect_runners: panel.clone(),
+            cross_judge_pool: panel.clone(),
+            adversaries: panel,
         }
     }
 }
@@ -291,12 +377,84 @@ fn validate_stage(s: &CodexStage) -> Res<()> {
     crate::codex::routing::parse_effort(&s.effort).map_err(invalid)?;
     Ok(())
 }
+
+pub fn model_switch(model: &str) -> Option<&str> {
+    (!matches!(model, "auto" | "inherit-parent")).then_some(model)
+}
+
+fn priced(model: &str) -> bool {
+    static TARIFF: std::sync::OnceLock<Option<serde_json::Value>> = std::sync::OnceLock::new();
+    let tariff = TARIFF.get_or_init(|| serde_json::from_str(include_str!("../../tools/ab/tariff.json")).ok());
+    matches!(model, "opus" | "sonnet" | "haiku")
+        || base::price::council_usd_on(model, "2026-11-21", 1, 0, 1).is_some()
+        || tariff.as_ref().and_then(|v| v["models"].get(model)).is_some()
+}
+
+fn model_family(model: &str) -> &'static str {
+    if model.starts_with("claude-fable") {
+        return "fable";
+    }
+    match base::family_of(model) {
+        base::Family::Anthropic => "anthropic",
+        base::Family::OpenAi => "openai",
+        base::Family::Google => "google",
+        base::Family::Unknown => "unknown",
+    }
+}
+
+fn validate_model(role: &str, model: &str, effort: Option<&str>, fast: bool) -> Res<()> {
+    if !token(model) {
+        return Err(invalid(format!("{role}: expected a model slug or alias")));
+    }
+    let cap = model_family(model) == "google";
+    if cap && effort.is_some_and(|effort| matches!(effort, "xhigh" | "max")) {
+        return Err(invalid(format!("{role}: Gemini effort cannot exceed high")));
+    }
+    if model.ends_with("-fast") || (fast && (cap || model_family(model) == "fable")) {
+        return Err(invalid(format!("{role}: use the fast field on a supported model")));
+    }
+    if model_switch(model).is_some() && !priced(model) {
+        return Err(invalid(format!("{role}: no price for model {model}")));
+    }
+    if let Some(effort) = effort {
+        crate::codex::routing::parse_effort(effort).map_err(|e| invalid(format!("{role}: {e}")))?;
+    }
+    Ok(())
+}
+
 impl Models {
+    fn roles(&self) -> [(&str, &str, &str, bool); 10] {
+        fn entry<'a>(key: &'a str, role: &'a RoleModel) -> (&'a str, &'a str, &'a str, bool) {
+            (key, &role.model, &role.effort, role.fast)
+        }
+        [
+            ("core", &self.core.planning, &self.core.effort, self.core.fast),
+            ("reviewer", &self.reviewer.model, &self.reviewer.effort, self.reviewer.fast),
+            ("self_check", &self.self_check.model, &self.self_check.effort, self.self_check.fast),
+            entry("council_astra", &self.council_astra),
+            entry("council_fable", &self.council_fable),
+            entry("council_argon", &self.council_argon),
+            entry("dispatcher", &self.dispatcher),
+            entry("engineer", &self.engineer),
+            entry("docs_writer", &self.docs_writer),
+            entry("judgment_and_prose", &self.judgment_and_prose),
+        ]
+    }
+
+    fn panels(&self) -> [(&str, &[String]); 4] {
+        [
+            ("arena_runners", &self.arena_runners),
+            ("architect_runners", &self.architect_runners),
+            ("cross_judge_pool", &self.cross_judge_pool),
+            ("adversaries", &self.adversaries),
+        ]
+    }
+
     pub fn validate(&self) -> Res<()> {
         validate_stage(&self.self_check)?;
         validate_stage(&self.reviewer)?;
-        for k in self.worker.keys() {
-            validate_tier(k)?;
+        for tier in self.worker.keys() {
+            validate_tier(tier)?;
         }
         if [
             &self.core.planning,
@@ -309,7 +467,71 @@ impl Models {
         {
             return Err(invalid("invalid core model"));
         }
+        for (role, model, effort, fast) in self.roles() {
+            validate_model(role, model, Some(effort), fast)?;
+        }
+        for (role, panel) in self.panels() {
+            for model in panel {
+                validate_model(role, model, None, false)?;
+            }
+        }
+        if model_switch(&self.core.planning).is_some()
+            && model_switch(&self.reviewer.model).is_some()
+            && model_family(&self.core.planning) == model_family(&self.reviewer.model)
+        {
+            return Err(invalid("reviewer must be from a different family than core"));
+        }
         Ok(())
+    }
+
+    pub fn validate_available(&self, detected: &[String]) -> Res<()> {
+        self.validate()?;
+        let available = |role: &str, model: &str| {
+            if model_switch(model).is_some() && !detected.iter().any(|entry| entry == model) {
+                return Err(invalid(format!("{role}: {model} is unavailable; available: {}", detected.join(", "))));
+            }
+            Ok(())
+        };
+        for (role, model, _, _) in self.roles() {
+            available(role, model)?;
+        }
+        for (role, models) in self.panels() {
+            for model in models {
+                available(role, model)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn apply_budget(&mut self, budget: Budget) {
+        const EFFORT: [&str; 5] = ["max", "xhigh", "high", "medium", "low"];
+        let adjust = |effort: &mut String, baseline: &str, model: &str| {
+            let start = EFFORT.iter().position(|candidate| *candidate == baseline).unwrap_or(2);
+            let target = match budget {
+                Budget::Unlimited => start.saturating_sub(1),
+                Budget::Large => start,
+                Budget::Medium => (start + 1).min(4),
+                Budget::Small => (start + 2).min(4),
+            };
+            let target = if model_family(model) == "google" { target.max(2) } else { target };
+            *effort = EFFORT[target].into();
+        };
+        let baseline = Self::default();
+        adjust(&mut self.core.effort, &baseline.core.effort, &self.core.planning);
+        adjust(&mut self.reviewer.effort, &baseline.reviewer.effort, &self.reviewer.model);
+        adjust(&mut self.self_check.effort, &baseline.self_check.effort, &self.self_check.model);
+        for (role, default) in [
+            (&mut self.council_astra, baseline.council_astra),
+            (&mut self.council_fable, baseline.council_fable),
+            (&mut self.council_argon, baseline.council_argon),
+            (&mut self.dispatcher, baseline.dispatcher),
+            (&mut self.engineer, baseline.engineer),
+            (&mut self.docs_writer, baseline.docs_writer),
+            (&mut self.judgment_and_prose, baseline.judgment_and_prose),
+        ] {
+            adjust(&mut role.effort, &default.effort, &role.model);
+        }
+        self.budget = budget;
     }
 }
 #[derive(Serialize, Deserialize)]
@@ -356,14 +578,26 @@ pub fn effective_models(home: Option<&Path>, store: &Path) -> Res<EffectiveModel
 }
 pub fn save_global_models(home: &Path, models: &Models) -> Res<u64> {
     models.validate()?;
-    let version = read_global(home)?
-        .map_or(0, |g| g.version)
+    let rank = base::locks::Rank::Store;
+    let _guard = base::locks::file(&home.join("models-settings.lock"), rank, "save models", rank.deadline())?;
+    let existing = read_global(home)?;
+    let mut models = models.clone();
+    models.defaults = 2;
+    models.reflect_tooling = PlannedSetting::Absent;
+    models.reflect_judgment = PlannedSetting::Absent;
+    if let Some(global) = &existing {
+        if global.models == models {
+            return Ok(global.version);
+        }
+    }
+    let version = existing
+        .map_or(0, |global| global.version)
         .checked_add(1)
         .ok_or_else(|| invalid("version overflow"))?;
     let path = home.join("settings/models.json");
     let bytes = serde_json::to_vec_pretty(&GlobalModels {
         version,
-        models: models.clone(),
+        models,
     })
     .map_err(|e| invalid(e.to_string()))?;
     std::fs::create_dir_all(path.parent().unwrap())

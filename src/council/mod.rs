@@ -1,6 +1,7 @@
 //! Advanced research: an ordered planning dialogue, one independent review, then replies. The
 //! engine settles what they agree on mechanically. The switch is explicit: a session gets the
 //! bridge's `council` tool only when `--advanced-research` launched it.
+pub use crate::base::domain::{CouncilSetup as Setup, CrossReply, CrossRequest, Status};
 pub mod budgets;
 pub mod packet;
 pub mod sandbox_guard;
@@ -10,7 +11,7 @@ mod converge;
 mod dialogue;
 mod session;
 pub use session::{run, run_with_events};
-mod member;
+pub(crate) mod member;
 mod evidence;
 pub use evidence::evidence_dirs;
 pub(crate) use evidence::plain_path;
@@ -34,7 +35,8 @@ use std::{
 };
 
 pub const ENV: &str = "AXIOM_ADVANCED_RESEARCH";
-pub const ARGON_MODEL: &str = "gemini-4-argon-high";
+pub const ARGON_MODEL: &str = "gemini-4-neon-xhigh";
+pub(crate) use member::gemini::install as install_gemini_transport;
 pub const DEFAULT_FABLE_CAP_USD: f64 = 5.0;
 pub const TOOL: &str = "mcp__plugin_chronos_bridge__council";
 pub const SYSTEM_PROMPT: &str = "Advanced research is on for this session: run the council bullet of the wish or research skill with the bridge `council` tool.";
@@ -46,17 +48,6 @@ const CLAIM_TEXT_CHARS: usize = 400;
 const CLAIM_EVIDENCE_CHARS: usize = 300;
 const BRIEF_ECHO_CHARS: usize = 2_000;
 
-#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
-#[serde(rename_all = "snake_case")]
-pub enum Status {
-    Ok,
-    Missing,
-    Quota,
-    Timeout,
-    BudgetCut,
-    Malformed,
-    Failed,
-}
 impl Status {
     pub fn word(self) -> &'static str {
         match self {
@@ -104,10 +95,10 @@ pub struct Member {
     pub usage_unknown: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
-    #[serde(default, skip_serializing_if = "is_zero")]
-    pub unpriced_tokens: u64,
+    #[serde(default = "known_zero")]
+    pub unpriced_tokens: Option<u64>,
 }
-fn is_zero(n: &u64) -> bool { *n == 0 }
+fn known_zero() -> Option<u64> { Some(0) }
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Position {
     pub member: String,
@@ -182,8 +173,8 @@ pub struct Cost {
     #[serde(default, deserialize_with = "read_cost_usd")]
     pub usd: f64,
     pub cap_usd: f64,
-    #[serde(default)]
-    pub unpriced_tokens: u64,
+    #[serde(default = "known_zero")]
+    pub unpriced_tokens: Option<u64>,
     #[serde(default)]
     pub usage_unknown: bool,
     pub cut: Vec<String>,
@@ -193,9 +184,10 @@ fn read_cost_usd<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f64, D::Error
 }
 impl Serialize for Cost {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        json!({"usd":(!self.usage_unknown && self.unpriced_tokens == 0).then_some(self.usd),
+        let priced = !self.usage_unknown && self.unpriced_tokens == Some(0) && self.usd.is_finite();
+        json!({"usd":priced.then_some(self.usd),
             "usage_unknown":self.usage_unknown,
-            "price":if self.usage_unknown || self.unpriced_tokens > 0 { "unknown" } else { "known" },
+            "price":if priced { "known" } else { "unknown" },
             "cap_usd":self.cap_usd, "unpriced_tokens":self.unpriced_tokens,
             "cut":self.cut}).serialize(s)
     }
@@ -228,23 +220,14 @@ pub struct DegradedMember {
     pub reason: String,
 }
 
-pub struct Setup {
-    pub argon_every_round: bool,
-    pub fable: Res<Vec<String>>,
-    pub argon: Res<Vec<String>>,
-    pub fable_cap_usd: f64,
-    pub astra_token_cap: u64,
-    pub argon_token_cap: u64,
-    pub rounds: u64,
-    pub round1_timeout: Duration,
-    pub round2_timeout: Duration,
-}
 impl Setup {
     pub fn new(fable: Res<Vec<String>>, argon: Res<Vec<String>>) -> Self {
         Self {
             argon_every_round: true,
             fable,
             argon,
+            gemini_api: false,
+            gemini_model: ARGON_MODEL.into(),
             fable_cap_usd: DEFAULT_FABLE_CAP_USD,
             astra_token_cap: 200_000,
             argon_token_cap: 400_000,
@@ -259,10 +242,21 @@ impl Setup {
             return Ok(None);
         }
         let budgets = Budgets::from_env()?;
-        let mut setup = Self::new(
-            commands::resolve("AXIOM_CLAUDE_CMD", "claude"),
-            commands::resolve("AXIOM_AGY_CMD", "agy"),
-        );
+        let use_api = match std::env::var(member::gemini::TRANSPORT_ENV).as_deref() {
+            Ok("agy") => false,
+            Ok("api") | Err(std::env::VarError::NotPresent) => true,
+            _ => return Err(Failure::new("config", "AXIOM_COUNCIL_GEMINI_TRANSPORT must be api or agy")),
+        };
+        let model = member::gemini::model_from_env()?;
+        let argon = if use_api {
+            Err(Failure::new("config", "personal agy is not enabled"))
+        } else {
+            eprintln!("{}", member::gemini::AGY_WARNING);
+            commands::resolve("AXIOM_AGY_CMD", "agy")
+        };
+        let mut setup = Self::new(commands::resolve("AXIOM_CLAUDE_CMD", "claude"), argon);
+        setup.gemini_api = use_api;
+        setup.gemini_model = model;
         setup.fable_cap_usd = budgets.fable_cap_usd;
         setup.astra_token_cap = budgets.astra_token_cap;
         setup.argon_token_cap = budgets.argon_token_cap;
@@ -275,6 +269,10 @@ impl Setup {
         };
         Ok(Some(setup))
     }
+
+    pub fn gemini_model(&self) -> &str {
+        &self.gemini_model
+    }
 }
 
 pub struct Request {
@@ -283,21 +281,6 @@ pub struct Request {
     pub plan_path: PathBuf,
     pub schema_path: PathBuf,
 }
-pub struct CrossRequest {
-    pub prompt: String,
-    pub schema: Value,
-    pub timeout_s: u64,
-    pub token_cap: u64,
-}
-pub struct CrossReply {
-    pub status: Status,
-    pub output: Option<Value>,
-    pub raw: Option<String>,
-    pub tokens: u64,
-    pub model: Option<String>,
-    pub detail: Option<String>,
-}
-
 /// One agy call outside a council: `axiom review` asks Argon for a verdict on a diff. The
 /// invocation and output parsing are the council's own, so the two cannot drift apart.
 pub fn ask_agy(
@@ -362,6 +345,36 @@ pub(crate) fn ask_agy_scoped(
         scope,
         data_home,
     }, schema_path)
+}
+
+pub(crate) fn ask_gemini_reading(
+    setup: &Setup,
+    prompt: &str,
+    cwd: &Path,
+    readable: &[PathBuf],
+    schema: &Value,
+    schema_path: &Path,
+    timeout: Duration,
+    stop: &AtomicBool,
+) -> CrossReply {
+    let model = setup.gemini_model();
+    let (scope, data_home) = match member_paths(cwd) {
+        Ok(paths) => paths,
+        Err(error) => return member_setup_error(model, error),
+    };
+    let ask = Ask {
+        prompt: prompt.to_owned(), cwd, readable, schema, timeout, stop,
+        raw_path: None, scope: &scope, data_home: &data_home,
+    };
+    let answer = member::gemini::ask(setup, ask, schema_path, "");
+    CrossReply {
+        status: answer.status,
+        output: answer.output,
+        raw: answer.raw,
+        tokens: answer.tokens,
+        model: Some(model.to_owned()),
+        detail: answer.detail,
+    }
 }
 
 fn argon_reply(command: &Res<Vec<String>>, ask: Ask<'_>, schema_path: &Path) -> CrossReply {
@@ -442,7 +455,7 @@ fn member_setup_error(model: &str, error: Failure) -> CrossReply {
 }
 
 #[track_caller]
-fn member_paths(cwd: &Path) -> Res<(base::proc::ReadScope, PathBuf)> {
+pub(crate) fn member_paths(cwd: &Path) -> Res<(base::proc::ReadScope, PathBuf)> {
     let config_home = base::axiom_home()?;
     let data_home = base::configured_data_home()?.unwrap_or_else(|| config_home.clone());
     Ok((base::proc::ReadScope::new(&config_home, cwd), data_home))
@@ -506,7 +519,7 @@ struct Seat {
     tokens: u64,
     usd: Option<f64>,
     detail: Option<String>,
-    unpriced_tokens: u64,
+    unpriced_tokens: Option<u64>,
     usage_unknown: bool,
 }
 impl Seat {
@@ -524,7 +537,7 @@ impl Seat {
             tokens: 0,
             usd: Some(0.0),
             detail: None,
-            unpriced_tokens: 0,
+            unpriced_tokens: Some(0),
             usage_unknown: false,
         }
     }
@@ -616,4 +629,3 @@ pub fn rule(plan_path: &Path, rulings: &[(String, String, String)]) -> Res<Value
 pub fn stage_note_at(dir: &Path) -> Option<String> {
     Some(stage_note(&load_council(&dir.join("council.json"))?))
 }
-pub mod paper_member; // p8

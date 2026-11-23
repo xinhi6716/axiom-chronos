@@ -196,6 +196,29 @@ impl Fixture {
         .unwrap();
     }
     fn launch_batch(&self) -> u32 {
+        assert!(base::proc::cmd("git").args(["init", "-q"]).current_dir(&self.repo)
+            .status().unwrap().success());
+        fs::write(self.repo.join("pilot.txt"), "pilot trial").unwrap();
+        let tree = orch::snapshot(&self.repo, &["pilot.txt".into()]);
+        assert!(tree.starts_with("tree:"));
+        let brief = self.store.join("pilot-brief.md");
+        fs::write(&brief, "GOAL check the pilot\nSCOPE pilot.txt\nVERIFY echo pilot\n").unwrap();
+        fs::write(self.store.join("modules.md"),
+            "## smoke\nPURPOSE check the pilot\nPATHS pilot.txt\nDEPENDS none\nCONTRACT keep the pilot\nACCEPT `echo accepted`\n").unwrap();
+        fs::write(self.store.join("units.tsv"), format!(
+            "id\ttrack\tstate\tbranch\tpr\tsha\tbrief\npilot\tsmoke\tverified\t\t\t\t{}\n", brief.display()
+        )).unwrap();
+        for (kind, command) in [
+            ("run", "gpt-worker"),
+            ("verify", "echo pilot"),
+            ("accept", "echo accepted"),
+            ("review", "claude-review"),
+        ] {
+            orch::append_evidence(&self.store, "pilot", &orch::Evidence {
+                kind: kind.into(), command: command.into(), exit_code: 0,
+                commit: tree.clone(), ts: base::now_iso(),
+            }).unwrap();
+        }
         let spec = session::launch::LaunchSpec {
             kind: preflight::Kind::Batch,
             argv: vec![

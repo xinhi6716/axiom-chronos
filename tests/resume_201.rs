@@ -163,11 +163,27 @@ fn compare(
             return Err(format!("illegal transition {id}"));
         }
     }
+    let timestamp = Path::new("store/timestamp.ms");
+    let read_timestamp = |bytes: &[u8]| -> Result<i64, String> {
+        std::str::from_utf8(bytes)
+            .ok()
+            .and_then(|text| text.trim().parse().ok())
+            .filter(|value| *value >= 0)
+            .ok_or_else(|| "invalid store clock".into())
+    };
+    if let Some(new) = after.get(timestamp) {
+        let now = read_timestamp(new)?;
+        if let Some(old) = before.get(timestamp) {
+            if now < read_timestamp(old)? {
+                return Err("store clock went backwards".into());
+            }
+        }
+    }
     for (path, old) in before {
         let new = after.get(path).ok_or_else(|| format!("deleted {path:?}"))?;
         if path == Path::new("goal.json") {
             goal_change_ok(old, new)?;
-        } else if path == units_path {
+        } else if path == units_path || path == timestamp {
             continue;
         } else if path == Path::new("store/events.jsonl")
             || path.starts_with("store/receipts") && path.extension().is_some_and(|x| x == "jsonl")
@@ -195,7 +211,7 @@ fn compare(
                         .filter(|id| !old_units.contains_key(*id))
                         .any(|id| name.starts_with(&format!("{id}.")))
                 });
-            if !(append_log || lock || new_unit_artifact) {
+            if !(append_log || lock || new_unit_artifact || path == timestamp) {
                 return Err(format!("unexpected new file {path:?}"));
             }
         }
@@ -331,7 +347,36 @@ fn cycle(home: &Path, store: &Path, id: &str, project: &str, completed: Option<&
         .expect("must pause");
     for _ in 0..2 {
         let wrapper = home.join("fake-claude-wrapper.py");
-        fs::write(&wrapper, format!("import os,runpy,sys,json,pathlib\nos.environ['FAKE_CLAUDE_SCENARIO']='resume'\nos.environ['FAKE_CLAUDE_SESSION']={}\nos.environ['FAKE_CLAUDE_RECORD']={}\nwrite=pathlib.Path.write_text\ndef pause(path,data,*args,**kwargs):\n if path.parent.name=='goals' and path.name==os.environ['FAKE_CLAUDE_SESSION']+'.json':\n  goal=json.loads(data); goal['status']='blocked'; goal['reason']='interrupted'; data=json.dumps(goal)\n return write(path,data,*args,**kwargs)\npathlib.Path.write_text=pause\nsys.argv=sys.argv[1:]\nrunpy.run_path(sys.argv[0],run_name='__main__')\n", json!(id), json!(home.join("fake-claude.json").to_string_lossy()))).unwrap();
+        fs::write(&wrapper, format!(r#"
+import os, runpy, sys, json, pathlib, time
+os.environ['FAKE_CLAUDE_SCENARIO'] = 'resume'
+os.environ['FAKE_CLAUDE_SESSION'] = {}
+os.environ['FAKE_CLAUDE_RECORD'] = {}
+write = pathlib.Path.write_text
+def pause(path, data, *args, **kwargs):
+    if path.parent.name == 'goals' and path.name == os.environ['FAKE_CLAUDE_SESSION'] + '.json':
+        goal = json.loads(data)
+        goal['status'] = 'blocked'
+        goal['reason'] = 'interrupted'
+        staged = path.with_suffix('.fixture-tmp')
+        size = write(staged, json.dumps(goal), *args, **kwargs)
+        deadline = time.monotonic() + 5
+        try:
+            while True:
+                try:
+                    staged.replace(path)
+                    return size
+                except OSError as error:
+                    if getattr(error, 'winerror', None) not in (5, 32) or time.monotonic() >= deadline:
+                        raise
+                    time.sleep(.01)
+        finally:
+            staged.unlink(missing_ok=True)
+    return write(path, data, *args, **kwargs)
+pathlib.Path.write_text = pause
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name='__main__')
+"#, json!(id), json!(home.join("fake-claude.json").to_string_lossy()))).unwrap();
         let mut cfg = session::Config::with_home(home.into());
         cfg.bin = home.join("axiom");
         let fake = common::fake("fake_claude");

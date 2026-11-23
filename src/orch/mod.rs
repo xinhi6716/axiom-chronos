@@ -24,6 +24,7 @@ pub mod hooks;
 pub mod dag;
 pub mod validation;
 pub mod worktrees;
+pub(crate) mod wish_checkout;
 pub mod attempts;
 pub mod brief_gate;
 pub mod registry;

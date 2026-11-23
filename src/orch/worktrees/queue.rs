@@ -1,8 +1,5 @@
 use super::*;
-use crate::{
-    base::events,
-    orch::{forensics, parse_map, read_units, validation, Map},
-};
+use crate::orch::{parse_map, read_units, validation, Map};
 use std::{
     collections::HashMap,
     io::Read,
@@ -34,6 +31,8 @@ struct Row {
     state: State,
     provenance: Vec<String>,
     pre_ref: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    attempt_base: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     land_commit: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -68,6 +67,7 @@ fn rows(store: &Path) -> Res<Vec<Row>> {
                 || !oid(&row.tip)
                 || !oid(&row.candidate_tree)
                 || !oid(&row.pre_ref)
+                || row.attempt_base.as_deref().is_some_and(|base| !oid(base))
                 || row.land_commit.as_deref().is_some_and(|c| !oid(c))
                 || row.provenance.iter().any(|c| !oid(c))
             {
@@ -93,160 +93,11 @@ fn record(store: &Path, row: &Row) -> Res<Value> {
     Ok(value)
 }
 
-fn record_after(store: &Path, history: &[Row], row: &Row) -> Res<Value> {
-    let result = record(store, row)?;
-    sync_conflict_notice(store, history, row)?;
-    Ok(result)
-}
-
-fn wait_event(store: &Path, row: &Row, id: &str, kind: &str) -> Res<()> {
-    let pid = std::process::id();
-    events::append_event(
-        store,
-        kind,
-        Some(&row.module),
-        None,
-        json!({
-            "site": "merge_queue", "id": id, "attempt": id, "branch": row.branch,
-            "tip": row.tip, "pid": pid, "pid_start": forensics::process_start_token(pid),
-        }),
-    )?;
-    Ok(())
-}
-
-fn recover_wait(store: &Path, history: &[Row]) -> Res<()> {
-    let Some(row) = history.last() else {
-        return Ok(());
-    };
-    let Some(id) = row.wait_id.as_deref() else {
-        return Ok(());
-    };
-    let latest = events::read_events(store, 0)?
-        .into_iter()
-        .rev()
-        .find(|event| {
-            matches!(event.kind.as_str(), "wait_started" | "wait_finished")
-                && event.data["id"] == id
-                && event.data["attempt"] == id
-        });
-    if latest.is_some_and(|event| event.kind == "wait_started") {
-        wait_event(store, row, id, "wait_finished")?;
-    }
-    Ok(())
-}
-
-fn held_conflict(row: &Row) -> bool {
-    row.state == State::Conflict
-        && row
-            .reason
-            .as_deref()
-            .is_some_and(|r| r.starts_with(CONFLICT_HOLD))
-}
-
-fn sync_conflict_notice(store: &Path, history: &[Row], row: &Row) -> Res<()> {
-    let previous = history
-        .iter()
-        .rev()
-        .find(|r| r.module == row.module && r.branch == row.branch);
-    let (held, kind) = if held_conflict(row) {
-        (row, "person_request")
-    } else if let Some(previous) = previous.filter(|r| held_conflict(r)) {
-        (previous, "person_request_resolved")
-    } else {
-        return Ok(());
-    };
-    let id = format!(
-        "merge-conflict/{}/{}/{}",
-        held.module, held.branch, held.tip
-    );
-    let last = events::read_events(store, 0)?
-        .into_iter()
-        .rev()
-        .find(|event| {
-            matches!(
-                event.kind.as_str(),
-                "person_request" | "person_request_resolved"
-            ) && event.data["id"] == id
-        });
-    if last.as_ref().map(|e| e.kind.as_str()) != Some(kind)
-        && (kind == "person_request" || last.is_some())
-    {
-        events::append_event(
-            store,
-            kind,
-            Some(&held.module),
-            None,
-            json!({
-                "id": id, "tip": held.tip, "branch": held.branch,
-                "what_changes": "Candidate held after three merge conflicts. Resolve locally and re-verify.",
-                "evidence": "merge-queue.jsonl",
-            }),
-        )?;
-    }
-    Ok(())
-}
-
-fn landing_ref(ctx: &Context) -> String {
-    format!("refs/axiom/worktree-landing/{}", ctx.wish)
-}
-
-fn reconcile(
-    store: &Path,
-    repo: &Path,
-    ctx: &Context,
-    history: &mut Vec<Row>,
-) -> Res<Option<Value>> {
-    recover_wait(store, history)?;
-    let mut recovered = None;
-    if let Some((last, previous)) = history.split_last() {
-        sync_conflict_notice(store, previous, last)?;
-    }
-    if let Some(last) = history
-        .last()
-        .filter(|row| row.state == State::Gated && row.land_commit.is_some())
-    {
-        require_direct_ref(repo, &ctx.integration, "integration_ref")?;
-        let head = commit(repo, &ctx.integration)?;
-        let landed = last.land_commit.as_deref().unwrap();
-        let probe = run_git(
-            repo,
-            ["cat-file", "--batch-check=%(objecttype)"],
-            Some(&format!("{landed}\n")),
-        )?;
-        if !probe.stderr.is_empty() {
-            return Err(Failure::new("git", text(&probe.stderr)));
-        }
-        let kind = checked(probe)?;
-        let mut row = last.clone();
-        row.wait_id = None;
-        match kind.as_str() {
-            "commit" if landed != last.pre_ref && ancestor(repo, landed, &head)? => {
-                row.state = State::Merged;
-            }
-            "commit" => return Ok(None),
-            missing if missing == format!("{landed} missing") => {
-                row.state = State::Queued;
-                row.land_commit = None;
-            }
-            _ => {
-                return Err(Failure::new(
-                    "queue_invalid",
-                    "landing object is not a commit",
-                ))
-            }
-        }
-        let result = record(store, &row)?;
-        if row.state == State::Merged {
-            recovered = Some(result);
-        }
-        history.push(row);
-    }
-    git(repo, &["update-ref", "--no-deref", "-d", &landing_ref(ctx)])?;
-    Ok(recovered)
-}
+mod recovery;
+use recovery::{landing_ref, reconcile, record_after, wait_event};
 
 fn modules(store: &Path) -> Res<Map> {
-    match fs::read_to_string(store.join("modules.md")) {
+    match crate::base::read_view::read_to_string(store.join("modules.md")) {
         Ok(text) => parse_map(&text).map_err(|e| Failure::new("invalid_map", e)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(Failure::new(
             "map_missing",
@@ -290,15 +141,13 @@ pub fn enqueue(
     require_direct_ref(repo, &ctx.integration, "integration_ref")?;
     let tip = commit(repo, &reference)?;
     let units = read_units(store)?;
-    if !units
+    let unit = units
         .iter()
-        .any(|u| u.track == module && u.state == "verified" && u.branch == branch && u.sha == tip)
-    {
-        return Err(Failure::new(
+        .find(|u| u.track == module && u.state == "verified" && u.branch == branch && u.sha == tip)
+        .ok_or_else(|| Failure::new(
             "candidate_unverified",
             "verified unit must name the exact branch tip",
-        ));
-    }
+        ))?;
     if provenance.last() != Some(&tip) || provenance.iter().any(|c| !oid(c)) {
         return Err(Failure::new(
             "candidate_provenance",
@@ -329,6 +178,13 @@ pub fn enqueue(
     {
         return serde_json::to_value(existing).map_err(io);
     }
+    let pre_ref = ctx.head(repo)?;
+    let writer = Ledger::open(&ctx.home)?.get(&writer_path(store, &unit.id))?;
+    let attempt_base = match writer.as_ref().filter(|entry| entry.meta["engine_created"] == true) {
+        Some(entry) => entry.meta["writer_base"].as_str().filter(|base| oid(base))
+            .ok_or_else(|| Failure::new("registry_base", "the writer has no valid original attempt base"))?,
+        None => &pre_ref,
+    };
     let row = Row {
         v: 1,
         module: module.into(),
@@ -337,7 +193,8 @@ pub fn enqueue(
         tip,
         state: State::Queued,
         provenance: provenance.to_vec(),
-        pre_ref: ctx.head(repo)?,
+        attempt_base: Some(attempt_base.to_owned()),
+        pre_ref,
         land_commit: None,
         reason: None,
         wait_id: None,
@@ -373,17 +230,18 @@ pub fn withdraw(store: &Path, repo: &Path, module: &str, branch: &str) -> Res<Va
     record_after(store, &history, &row)
 }
 
-fn land_enabled(store: &Path) -> Res<bool> {
+pub(crate) fn land_policy(store: &Path) -> Res<Option<bool>> {
     match fs::read(store.join("merge-policy.json")) {
         Ok(bytes) => serde_json::from_slice::<Value>(&bytes).map_err(io)?["land"]
             .as_bool()
+            .map(Some)
             .ok_or_else(|| {
                 Failure::new(
                     "queue_invalid",
                     "merge-policy.json must have a boolean land field",
                 )
             }),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(io(e)),
     }
 }
@@ -494,7 +352,7 @@ fn next_row(
 
 pub fn merge_next(store: &Path, repo: &Path) -> Res<Option<Value>> {
     with_os_space(|space| {
-        merge_next_space(
+        merge_in_space(
             store,
             repo,
             &|path, _| {
@@ -503,7 +361,7 @@ pub fn merge_next(store: &Path, repo: &Path) -> Res<Option<Value>> {
                 let _lock = lock(&target.join("axiom-merge.lock"), "lane_busy")?;
                 cargo_check(path, &target, space)
             },
-            &real_gate,
+            None,
             space,
         )
     })
@@ -637,6 +495,16 @@ pub fn merge_next_space(
     gate: &dyn Fn(&Path, &Path, &str) -> Res<()>,
     space: &Space,
 ) -> Res<Option<Value>> {
+    merge_in_space(store, repo, build, Some(gate), space)
+}
+
+fn merge_in_space(
+    store: &Path,
+    repo: &Path,
+    build: &dyn Fn(&Path, &str) -> Res<()>,
+    gate: Option<&dyn Fn(&Path, &Path, &str) -> Res<()>>,
+    space: &Space,
+) -> Res<Option<Value>> {
     let ctx = Context::new(store, repo)?;
     let _lock = lock(&ctx.lock_dir()?.join("merge.lock"), "merge_busy")?;
     let mut history = rows(store)?;
@@ -650,7 +518,7 @@ pub fn merge_next_space(
     }
     require_direct_ref(repo, &ctx.integration, "integration_ref")?;
     let current = ctx.head(repo)?;
-    let land = land_enabled(store)?;
+    let land = land_policy(store)?.unwrap_or(true);
     retire_held(store, repo, &mut history, land)?;
     let Some(mut row) = next_row(store, repo, &current, &history, land)? else {
         return Ok(None);
@@ -667,6 +535,11 @@ pub fn merge_next_space(
         base::locks::process_start_id(),
         NEXT_WAIT.fetch_add(1, Ordering::Relaxed)
     );
+    let attempt_base = row.attempt_base.clone().or_else(|| history.iter().rev()
+        .find(|queued| queued.state == State::Queued && queued.module == row.module
+            && queued.branch == row.branch && queued.tip == row.tip)
+        .map(|queued| queued.pre_ref.clone()))
+        .ok_or_else(|| Failure::new("registry_base", "queue has no original candidate base"))?;
     row.state = State::Building;
     row.pre_ref = current;
     row.reason = None;
@@ -684,7 +557,16 @@ pub fn merge_next_space(
             disk(space, &checkout.path)?;
             build(&checkout.path, &row.candidate_tree)?;
             clean_checkout(&checkout.path, &head)?;
-            gate(store, &checkout.path, &row.candidate_tree)?;
+            crate::orch::hooks::check_registry_candidate(&checkout.path, &attempt_base)?;
+            if attempt_base != row.pre_ref {
+                crate::orch::hooks::check_registry_candidate(&checkout.path, &row.pre_ref)?;
+            }
+            if let Some(gate) = gate {
+                gate(store, &checkout.path, &row.candidate_tree)?;
+            } else {
+                review_candidate(&ctx, store, &checkout.path, &head, &row)?;
+                validation::integration_gate(store, &checkout.path, &row.candidate_tree)?;
+            }
             clean_checkout(&checkout.path, &head)?;
             Ok(head)
         })();
@@ -777,4 +659,30 @@ fn finish_merge(
         }
         Err(error) => Err(error),
     }
+}
+
+fn writer_model(store: &Path, row: &Row) -> Res<String> {
+    let invalid = || Failure::new("integration_gate", "candidate verdict requires a current writer receipt");
+    let unit = read_units(store)?.into_iter().find(|unit| {
+        unit.track == row.module && unit.branch == row.branch && unit.sha == row.tip
+            && unit.state == "verified" && unit.superseded_by().is_none()
+    }).ok_or_else(invalid)?;
+    super::super::evidence(store, &unit.id)?.into_iter().rfind(|record| record.kind == "run")
+        .filter(|record| record.exit_code == 0 && base::family_of(&record.command) != base::Family::Unknown)
+        .map(|record| record.command)
+        .ok_or_else(invalid)
+}
+
+fn review_candidate(ctx: &Context, store: &Path, checkout: &Path, head: &str, row: &Row) -> Res<()> {
+    validation::require_integration_suite(store, checkout, &row.candidate_tree)?;
+    let writer = writer_model(store, row)?;
+    let verdict = super::super::ext::candidate_review(
+        &ctx.home, store, checkout, &row.pre_ref, &row.candidate_tree, &writer,
+    )?;
+    clean_checkout(checkout, head)?;
+    if writer_model(store, row)? != writer {
+        return Err(Failure::new("integration_gate", "candidate writer changed during review"));
+    }
+    let bytes = serde_json::to_vec(&verdict).map_err(io)?;
+    base::atomic_write(&store.join("evidence/candidate-verdict.json"), &bytes).map_err(io)
 }

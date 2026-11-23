@@ -217,13 +217,7 @@ pub fn append_evidence_locked(store: &Path, unit: &str, row: &Evidence) -> Res<(
     let path = store.join("reports").join(format!("{unit}.evidence.tsv"));
     crate::storage::archive::restore(&path).map_err(io)?;
     let mut all = rows(store, unit)?;
-    let mut row = row.clone();
-    if let Some(sampled_ms) = base::parse_timestamp(&row.ts) {
-        let issued_ms = base::clock::issue(store, sampled_ms)?;
-        if issued_ms > sampled_ms {
-            row.ts = base::iso_ms(issued_ms);
-        }
-    }
+    let row = stamp_row(store, row)?;
     if unit == "_stages" {
         let dir = store.join("reports");
         let path = dir.join("_stages.evidence.tsv");
@@ -259,18 +253,6 @@ pub fn append_evidence_locked(store: &Path, unit: &str, row: &Evidence) -> Res<(
         return base::atomic_write(&path, &text).map_err(io);
     }
     all.push(row);
-    let mut text = format!("{HEADER}\n");
-    for r in all {
-        let clean = |s: &str| s.replace(['\t', '\r', '\n'], " ");
-        text.push_str(&format!(
-            "{}\t{}\t{}\t{}\t{}\n",
-            clean(&r.kind),
-            clean(&r.command),
-            r.exit_code,
-            clean(&r.commit),
-            clean(&r.ts)
-        ));
-    }
     let dir = store.join("reports");
     let (home, owner) = super::store::storage_context(store)?;
     crate::storage::ensure_dir(
@@ -279,72 +261,44 @@ pub fn append_evidence_locked(store: &Path, unit: &str, row: &Evidence) -> Res<(
         crate::storage::Class::Evidence,
         &owner,
     )?;
-    base::atomic_write(&dir.join(format!("{unit}.evidence.tsv")), text.as_bytes()).map_err(io)
+    write_evidence_rows(&path, &all)
 }
-fn git(repo: &Path, args: &[&str]) -> String {
-    base::proc::cmd("git")
-        .current_dir(repo)
-        .args(args)
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .unwrap_or_default()
+
+fn stamp_row(store: &Path, row: &Evidence) -> Res<Evidence> {
+    let mut row = row.clone();
+    if let Some(sampled_ms) = base::parse_timestamp(&row.ts) {
+        let issued_ms = base::clock::issue(store, sampled_ms)?;
+        if issued_ms > sampled_ms {
+            row.ts = base::iso_ms(issued_ms);
+        }
+    }
+    for field in [&mut row.kind, &mut row.command, &mut row.commit, &mut row.ts] {
+        *field = field.replace(['\t', '\r', '\n'], " ");
+    }
+    Ok(row)
 }
-/// The tree of the paths in `scope` as they are now. A path that does not exist (deleted, or
-/// not yet created) is left out, since `git add` refuses a pathspec that matches nothing.
+
+fn write_evidence_rows(path: &Path, rows: &[Evidence]) -> Res<()> {
+    let mut text = format!("{HEADER}\n");
+    for row in rows {
+        let clean = |value: &str| value.replace(['\t', '\r', '\n'], " ");
+        text.push_str(&format!(
+            "{}\t{}\t{}\t{}\t{}\n",
+            clean(&row.kind),
+            clean(&row.command),
+            row.exit_code,
+            clean(&row.commit),
+            clean(&row.ts),
+        ));
+    }
+    base::atomic_write(path, text.as_bytes()).map_err(io)
+}
+pub(super) mod snapshots;
+use snapshots::required_snapshot;
+
+/// The tree of the paths in `scope` as they are now. Missing paths are left out.
 pub fn snapshot(repo: &Path, scope: &[String]) -> String {
-    let (dirs, files): (Vec<&String>, Vec<&String>) = scope
-        .iter()
-        .filter(|path| repo.join(path).exists())
-        .partition(|path| path.ends_with('/') || !repo.join(path).is_file());
-    if dirs.is_empty() && files.is_empty() {
-        if git(repo, &["rev-parse", "--is-inside-work-tree"]) != "true" {
-            return String::new();
-        }
-        let tree = git(repo, &["mktree"]);
-        return if tree.is_empty() { tree } else { format!("tree:{tree}") };
-    }
-    let index = std::env::temp_dir().join(format!(
-        "orch-index-{}-{}",
-        std::process::id(),
-        base::unique()
-    ));
-    let run = |args: &[&str]| {
-        base::proc::cmd("git")
-            .current_dir(repo)
-            .env("GIT_INDEX_FILE", &index)
-            .args(args)
-            .output()
-    };
-    let result = (|| {
-        if !dirs.is_empty() {
-            let mut args = vec!["add", "-A", "--"];
-            args.extend(dirs.iter().map(|path| path.as_str()));
-            if !run(&args).ok()?.status.success() {
-                return None;
-            }
-        }
-        if !files.is_empty() {
-            let mut args = vec!["--literal-pathspecs", "add", "-A", "--force", "--"];
-            args.extend(files.iter().map(|path| path.as_str()));
-            if !run(&args).ok()?.status.success() {
-                return None;
-            }
-        }
-        let out = run(&["write-tree"]).ok()?;
-        if !out.status.success() {
-            return None;
-        }
-        Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
-    })()
-    .unwrap_or_default();
-    let _ = std::fs::remove_file(index);
-    if result.is_empty() {
-        result
-    } else {
-        format!("tree:{result}")
-    }
+    required_snapshot(repo, scope).unwrap_or_default()
 }
 /// The tree of `scope` before a worker runs. Paths the worker has yet to create are left out.
 pub fn base_snapshot(repo: &Path, scope: &[String]) -> String {
@@ -353,7 +307,7 @@ pub fn base_snapshot(repo: &Path, scope: &[String]) -> String {
 fn map(store: &Path) -> Res<super::Map> {
     #[cfg(test)]
     read_count::map();
-    let text = std::fs::read_to_string(store.join("modules.md")).map_err(io)?;
+    let text = crate::base::read_view::read_to_string(store.join("modules.md")).map_err(io)?;
     parse_map(&text).map_err(invalid)
 }
 pub fn needs_accept(store: &Path, unit: &str) -> Res<bool> {
@@ -383,12 +337,25 @@ use carry::append_check_with_requirements;
 pub(crate) fn update_unit_state(store: &Path, unit: &str) -> Res<String> {
     with_lock(store, false, || update_unit_state_locked(store, unit))
 }
-fn update_unit_state_locked(store: &Path, unit: &str) -> Res<String> {
+pub(super) fn update_unit_state_locked(store: &Path, unit: &str) -> Res<String> {
     let previous = read_units(store)?
         .into_iter()
         .find(|u| u.id == unit)
         .ok_or_else(|| Failure::new("not_found", format!("unit {unit} not found")))?;
-    let state = derive_state(&evidence(store, unit)?, needs_accept(store, unit)?);
+    let rows = evidence(store, unit)?;
+    let needs_accept = store.join("modules.md").try_exists().map_err(io)?
+        && map(store)?.modules.iter().any(|module| module.id == previous.track);
+    update_unit_state_from_rows(store, &previous, &rows, needs_accept)
+}
+
+fn update_unit_state_from_rows(
+    store: &Path,
+    previous: &super::Unit,
+    rows: &[Evidence],
+    needs_accept: bool,
+) -> Res<String> {
+    let unit = &previous.id;
+    let state = derive_state(rows, needs_accept);
     if previous.state != state {
         save_unit_state(store, unit, &state)?;
         super::events::append_event(
@@ -398,7 +365,7 @@ fn update_unit_state_locked(store: &Path, unit: &str) -> Res<String> {
             Some(unit),
             serde_json::json!({"state":state,"previous":previous.state}),
         )?;
-        if previous.state != "verified"
+        if state == "verified" && previous.state != "verified"
             && super::lifecycle::scheduler::module_verified(store, &previous.track)?
         {
             super::events::append_event(

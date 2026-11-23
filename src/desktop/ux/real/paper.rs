@@ -457,7 +457,8 @@ impl SessionPaper {
                     base::resolve_command("AXIOM_CLAUDE_CMD", "claude"),
                     base::resolve_command("AXIOM_AGY_CMD", "agy"),
                 );
-                let members = ProductionMembers::new(&bridge, &setup, &s.store, &s.project_root);
+                let host = bridge.domain_host(&setup, &s.store);
+                let members = ProductionMembers::new(&host, &s.project_root);
                 s.write_with_venue(&members.members(), &digest, &stop, &|_| {}, venue.as_deref())
                     .map(|_| ())
             },

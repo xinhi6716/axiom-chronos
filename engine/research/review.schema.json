@@ -9,7 +9,7 @@
         "type": "object",
         "required": ["check", "item", "reason"],
         "properties": {
-          "check": {"type": "string", "enum": ["out_of_scope", "overclaim", "unfalsifiable", "complexity"]},
+          "check": {"type": "string", "enum": ["out_of_scope", "overclaim", "unfalsifiable", "complexity", "goal_mismatch", "misread", "target_shape"]},
           "item": {"type": "string"},
           "reason": {"type": "string"}
         }

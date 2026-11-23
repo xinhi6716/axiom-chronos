@@ -1,8 +1,27 @@
 use axiom::{goal, hook};
 use serde_json::{json, Value};
-use std::{path::Path, fs};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::Path,
+};
 
 const ORCH: &str = "mcp__plugin_chronos_bridge__orch";
+const EXISTING_WORDING_TESTS: &[&str] = &[
+    "agent_window.rs::wish_skill_has_no_auto_compact_window",
+    "cost_controls.rs::a_module_dispatcher_leaves_the_full_test_to_the_last_one",
+    "engine/text_cases.rs::council_precedes_astra_in_step_2a",
+    "engine/text_cases.rs::required_phrases_are_present",
+    "engine/text_cases.rs::wish_forbids_obsolete_dispatch_rules",
+    "graph_docs.rs::graph_documents_and_agent_contracts",
+    "narrator.rs::wish_hands_the_digest_to_the_narrator",
+    "narrator.rs::wish_starts_narrator_and_closes_goal_in_parallel",
+    "paper_gates.rs::always_loaded_prompts_do_not_reference_engine_paper",
+    "wish_flow.rs::dispatcher_reports_the_digest_and_reviews_through_the_pack",
+    "wish_flow.rs::empty_memory_and_module_outcomes_are_forwarded",
+    "wish_flow.rs::fix_rounds_are_resolved_by_the_core",
+    "wish_flow.rs::the_core_reads_a_digest_not_the_reports_directory",
+];
 
 #[test]
 fn engine_install_ships_the_prompts_map() {
@@ -232,20 +251,996 @@ fn hook_module_under_800_lines() {
     assert!(lines < 800, "hook/mod.rs must stay under 800 lines: {lines}");
 }
 
-#[test]
-fn every_prompt_under_cap() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let data = fs::read_to_string(root.join("tests/fixtures/pstack_prompt_caps.json"));
-    assert!(data.is_ok(), "per-prompt cap fixture missing");
-    let mut caps: std::collections::BTreeMap<String, usize> = serde_json::from_str(&data.unwrap()).unwrap();
-    for &(path, text) in axiom::engine::FILES {
-        if path == "DISPATCH.md" || (path.ends_with(".md") && (path.starts_with("agents/") || path.starts_with("roles/")))
-            || (path.starts_with("skills/") && path.ends_with("/SKILL.md")) {
-            let cap = caps.remove(path).unwrap_or_else(|| panic!("missing cap for {path}"));
-            assert!(text.replace("\r\n", "\n").len() <= cap, "prompt exceeds cap: {path}");
+fn installed_registry(plugin: &Path) -> Value {
+    serde_json::from_str(&fs::read_to_string(plugin.join("registry/gates.json")).unwrap()).unwrap()
+}
+
+const BATCH_PROMPT: &str = "skills/wish/BATCH.md";
+
+fn shipped_prompt(path: &str) -> bool {
+    path == "DISPATCH.md"
+        || path == BATCH_PROMPT
+        || (path.ends_with(".md") && (path.starts_with("agents/") || path.starts_with("roles/")))
+        || (path.starts_with("skills/") && path.ends_with("/SKILL.md"))
+}
+
+fn registry_entries(registry: &Value) -> &[Value] {
+    assert_eq!(registry["version"], 1, "unsupported gate registry version");
+    registry["entries"].as_array().expect("registry entries")
+}
+
+fn prompt_cap_rows(registry: &Value) -> impl Iterator<Item = &Value> {
+    registry_entries(registry)
+        .iter()
+        .filter(|row| row["kind"] == "prompt_cap" && row["asserts"]["quantity"] == "prompt_bytes")
+}
+
+fn check_prompt_caps(plugin: &Path, registry: &Value) -> Result<(), String> {
+    let expected: BTreeSet<_> = axiom::engine::FILES
+        .iter()
+        .map(|(path, _)| *path)
+        .filter(|path| shipped_prompt(path))
+        .collect();
+    let mut checked = BTreeSet::new();
+    for row in prompt_cap_rows(registry) {
+        let [scope] = row["scope"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+        else {
+            return Err(format!("invalid cap scope: {}", row["id"]));
+        };
+        let path = scope
+            .as_str()
+            .and_then(|s| s.strip_prefix("engine/"))
+            .filter(|path| expected.contains(path))
+            .ok_or_else(|| format!("cap names an uninstalled prompt: {scope}"))?;
+        let cap = row["value"]
+            .as_u64()
+            .and_then(|value| usize::try_from(value).ok())
+            .filter(|_| row["asserts"]["bound"] == "max")
+            .ok_or_else(|| format!("invalid cap: engine/{path}"))?;
+        if !checked.insert(path) {
+            return Err(format!("duplicate cap: engine/{path}"));
+        }
+        let bytes = fs::read_to_string(plugin.join(path))
+            .map_err(|e| format!("unreadable prompt: engine/{path}: {e}"))?
+            .replace("\r\n", "\n")
+            .len();
+        if bytes > cap {
+            return Err(format!(
+                "prompt exceeds cap: engine/{path}: {bytes} LF bytes, cap {cap}"
+            ));
         }
     }
-    assert!(caps.is_empty(), "caps name uninstalled prompts: {caps:?}");
+    if let Some(path) = expected.difference(&checked).next() {
+        return Err(format!("missing cap: engine/{path}"));
+    }
+    Ok(())
+}
+
+fn words(text: &str) -> String {
+    text.split(|ch: char| !ch.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+fn check_prompt_rules(path: &str, prompt: &str, registry: &Value) -> Result<(), String> {
+    let sentences: Vec<_> = prompt
+        .split(['.', '!', '?', ';'])
+        .map(|sentence| format!(" {} ", words(sentence)))
+        .collect();
+    for row in registry_entries(registry)
+        .iter()
+        .filter(|row| row["kind"] == "rule")
+    {
+        let error = |detail: &str| format!("{path}: {}: {detail}", row["id"]);
+        if row["level"] == "prose" {
+            if !row["failure_example"]
+                .as_str()
+                .is_some_and(|example| !example.trim().is_empty())
+            {
+                return Err(error("missing failure_example"));
+            }
+            continue;
+        }
+        let enforcer = &row["enforced_by"];
+        if !enforcer["file"]
+            .as_str()
+            .is_some_and(|file| !file.is_empty() && !file.ends_with(".md"))
+            || enforcer["test"]
+                .as_str()
+                .and_then(|test| test.rsplit_once("::"))
+                .is_none_or(|(file, test)| file.is_empty() || test.is_empty())
+        {
+            return Err(error("missing code enforcer and test"));
+        }
+        let assertion = &row["asserts"];
+        let phrases = if let Some(text) = assertion.as_str() {
+            vec![text.to_owned()]
+        } else if let (Some(before), Some(after)) =
+            (assertion["before"].as_str(), assertion["after"].as_str())
+        {
+            let mut phrases = vec![
+                format!("{before} before {after}"),
+                format!("{after} after {before}"),
+            ];
+            if assertion["workflow"] == "lock_order" {
+                for article in ["", "the "] {
+                    phrases.extend([
+                        format!("{before} lock before {article}{after} lock"),
+                        format!("{after} lock after {article}{before} lock"),
+                        format!("{after} lock only after {article}{before} lock"),
+                    ]);
+                }
+            }
+            phrases
+        } else if let (Some(fact), Some(required)) =
+            (assertion["fact"].as_str(), assertion["requires"].as_bool())
+        {
+            if required {
+                vec![fact.to_owned()]
+            } else {
+                vec![
+                    format!("no {fact}"),
+                    format!("never {fact}"),
+                    format!("do not {fact}"),
+                ]
+            }
+        } else if let (Some(quantity), Some(bound), Some(value)) = (
+            assertion["quantity"].as_str(),
+            assertion["bound"].as_str(),
+            row["value"].as_number(),
+        ) {
+            let term = match bound {
+                "min" => "at least",
+                "max" => "at most",
+                "exact" => "exactly",
+                _ => return Err(error("unknown quantity bound")),
+            };
+            vec![format!("{term} {value} {quantity}")]
+        } else {
+            return Err(error("unknown rule assertion"));
+        };
+        for phrase in phrases {
+            let phrase = words(&phrase);
+            if phrase.is_empty() {
+                return Err(error("empty rule assertion"));
+            }
+            let phrase = format!(" {phrase} ");
+            if sentences.iter().any(|sentence| sentence.contains(&phrase)) {
+                return Err(error("prompt duplicates a code-enforced rule"));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn add_batch_cap_fixture(registry: &mut Value, bytes: usize) {
+    registry["entries"].as_array_mut().unwrap().push(json!({
+        "id": "prompt.wish-batch", "kind": "prompt_cap",
+        "asserts": {"quantity": "prompt_bytes", "bound": "max"},
+        "scope": [format!("engine/{BATCH_PROMPT}")], "value": bytes
+    }));
+}
+
+#[test]
+fn registered_prompt_caps_fail_closed() {
+    let home = tempfile::tempdir().unwrap();
+    let plugin = axiom::engine::plugin_dir(home.path()).unwrap();
+    let mut original = installed_registry(&plugin);
+    let batch_scope = json!([format!("engine/{BATCH_PROMPT}")]);
+    if !prompt_cap_rows(&original).any(|row| row["scope"] == batch_scope) {
+        let batch = fs::read_to_string(plugin.join(BATCH_PROMPT)).unwrap();
+        add_batch_cap_fixture(&mut original, batch.replace("\r\n", "\n").len());
+    }
+    assert_eq!(
+        check_prompt_caps(&plugin, &original),
+        Ok(()),
+        "installed prompts must satisfy their registered caps"
+    );
+
+    let mut registry = original.clone();
+    let rows = registry["entries"].as_array_mut().unwrap();
+    let index = rows
+        .iter()
+        .position(|row| row["id"] == "prompt.dispatch")
+        .unwrap();
+    let dispatch = rows[index].clone();
+    rows[index]["value"] = json!(1);
+    assert!(
+        check_prompt_caps(&plugin, &registry)
+            .is_err_and(|e| e.contains("exceeds cap: engine/DISPATCH.md")),
+        "a registered one-byte cap must reject the installed prompt"
+    );
+
+    for (replacement, message) in [(None, "missing cap"), (Some(json!(-1)), "invalid cap")] {
+        let mut registry = original.clone();
+        let rows = registry["entries"].as_array_mut().unwrap();
+        if let Some(value) = replacement {
+            rows[index]["value"] = value;
+        } else {
+            rows.remove(index);
+        }
+        assert!(
+            check_prompt_caps(&plugin, &registry)
+                .is_err_and(|e| e.contains(message) && e.contains("engine/DISPATCH.md")),
+            "registry must reject {message}"
+        );
+    }
+    let mut duplicate = original.clone();
+    duplicate["entries"].as_array_mut().unwrap().push(dispatch);
+    assert!(
+        check_prompt_caps(&plugin, &duplicate)
+            .is_err_and(|e| e.contains("duplicate cap") && e.contains("engine/DISPATCH.md")),
+        "two rows must not define the same cap"
+    );
+
+    fs::remove_file(plugin.join("DISPATCH.md")).unwrap();
+    assert!(
+        check_prompt_caps(&plugin, &original)
+            .is_err_and(|e| e.contains("unreadable prompt: engine/DISPATCH.md")),
+        "unreadable installed prompts must fail the gate"
+    );
+}
+
+#[test]
+fn registered_batch_cap_is_required_and_enforced() {
+    let home = tempfile::tempdir().unwrap();
+    let plugin = axiom::engine::plugin_dir(home.path()).unwrap();
+    let mut registry = installed_registry(&plugin);
+    let rows = registry["entries"].as_array_mut().unwrap();
+    rows.retain(|row| row["scope"] != json!(["engine/skills/wish/BATCH.md"]));
+    assert_eq!(
+        check_prompt_caps(&plugin, &registry),
+        Err("missing cap: engine/skills/wish/BATCH.md".into()),
+        "the installed batch prompt must require its own registry cap"
+    );
+
+    let batch = plugin.join(BATCH_PROMPT);
+    let prompt = fs::read_to_string(&batch).unwrap().replace("\r\n", "\n");
+    add_batch_cap_fixture(&mut registry, prompt.len());
+    assert_eq!(check_prompt_caps(&plugin, &registry), Ok(()));
+    fs::write(batch, format!("{prompt}x")).unwrap();
+    assert!(
+        check_prompt_caps(&plugin, &registry)
+            .is_err_and(|e| e.contains("exceeds cap: engine/skills/wish/BATCH.md")),
+        "the batch cap must reject one excess LF byte"
+    );
+}
+
+#[test]
+fn prompt_restating_code_enforced_rule_fails() {
+    let home = tempfile::tempdir().unwrap();
+    let plugin = axiom::engine::plugin_dir(home.path()).unwrap();
+    let registry = installed_registry(&plugin);
+    for &(path, _) in axiom::engine::FILES {
+        if shipped_prompt(path) {
+            let prompt = fs::read_to_string(plugin.join(path)).unwrap();
+            assert_eq!(
+                check_prompt_rules(&format!("engine/{path}"), &prompt, &registry),
+                Ok(())
+            );
+        }
+    }
+    let path = "engine/DISPATCH.md";
+    assert!(
+        check_prompt_rules(path, "Lock the `store`\r\nbefore `claims`.", &registry)
+            .is_err_and(|e| e.contains(path) && e.contains("rule.lock-order")),
+        "must detect a restatement of the installed lock-order rule"
+    );
+    for wording in [
+        "Acquire the store lock before the claims lock.",
+        "Acquire the claims lock only after the store lock.",
+    ] {
+        assert!(
+            check_prompt_rules(path, wording, &registry)
+                .is_err_and(|e| e.contains(path) && e.contains("rule.lock-order")),
+            "must detect lock-order restatements with lock nouns: {wording}"
+        );
+    }
+    assert_eq!(
+        check_prompt_rules(
+            path,
+            "Summarize store updates. Before continuing, inspect claims. Describe the store lock before describing the claims lock.",
+            &registry
+        ),
+        Ok(()),
+        "unrelated instructions must remain allowed"
+    );
+
+    let mut registry = registry;
+    let row = registry["entries"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|r| r["id"] == "rule.lock-order")
+        .unwrap();
+    row["asserts"] = json!("Summarize an ambiguous change");
+    row["level"] = json!("prose");
+    row["failure_example"] = json!("Naming a conclusion before describing the uncertainty");
+    let instruction = "Summarize an ambiguous change.";
+    assert_eq!(
+        check_prompt_rules(path, instruction, &registry),
+        Ok(()),
+        "judgment rules with examples may appear in prompts"
+    );
+    let row = registry["entries"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|r| r["id"] == "rule.lock-order")
+        .unwrap();
+    row.as_object_mut().unwrap().remove("failure_example");
+    assert!(
+        check_prompt_rules(path, instruction, &registry)
+            .is_err_and(|e| e.contains("failure_example")),
+        "judgment rules must supply a failure example"
+    );
+}
+
+#[test]
+fn prompt_wording_pins_with_expected_string_bindings_are_refused() {
+    let source = r#"
+        const PROMPT: &str = include_str!("../engine/DISPATCH.md");
+        const EXPECTED: &str = "the expected text";
+        #[test]
+        fn local_string() {
+            let expected: &str = "the expected text";
+            let alias = expected;
+            assert_eq!(PROMPT, alias);
+        }
+        #[test]
+        fn string_constant() { assert!(EXPECTED != PROMPT); }
+        #[test]
+        fn shadowed_string() {
+            let expected = "the expected text";
+            let expected = generate_expected_contract();
+            assert_eq!(PROMPT, expected);
+        }
+        #[test]
+        fn ordinary_literal() {
+            let expected = "ok";
+            assert_eq!(run_workflow(), expected);
+        }
+    "#;
+    let home = tempfile::tempdir().unwrap();
+    let plugin = axiom::engine::plugin_dir(home.path()).unwrap();
+    assert_eq!(
+        prompt_wording_tests(source, &installed_registry(&plugin)),
+        ["local_string", "string_constant"],
+        "an expected string stored in a binding must still count as a wording pin"
+    );
+}
+
+#[test]
+fn batch_prompt_wording_pins_are_refused_in_isolation() {
+    let source = r#"
+        #[test]
+        fn batch_only() {
+            let batch = fs::read_to_string(root.join("skills/wish/BATCH.md")).unwrap();
+            assert!(batch.contains("pinned wording"));
+        }
+    "#;
+    let home = tempfile::tempdir().unwrap();
+    let plugin = axiom::engine::plugin_dir(home.path()).unwrap();
+    assert_eq!(
+        prompt_wording_tests(source, &installed_registry(&plugin)),
+        ["batch_only"],
+        "a wording test that only reads the installed batch prompt must be detected"
+    );
+}
+
+#[test]
+fn indirect_prompt_wording_assertions_are_refused() {
+    let source = r#"
+        use axiom::engine::FILES as ASSETS;
+        fn prompt() -> &'static str { ASSETS.iter().find(|row| row.0 == "DISPATCH.md").unwrap().1 }
+        const WISH: &str = include_str!("../engine/skills/wish/SKILL.md");
+        #[test]
+        fn direct_include() { assert!(include_str!("../engine/DISPATCH.md").contains("pinned words")); }
+        #[test]
+        fn embedded_alias() { let text = prompt(); assert!(text.contains("pinned words")); }
+        #[test]
+        fn included_const() { let pinned = WISH.starts_with("pinned words"); assert!(pinned); }
+        #[test]
+        fn equality() { assert_eq!(WISH, "pinned prompt"); }
+        #[test]
+        fn derived_line() {
+            let step = WISH.lines().find(|line| line.starts_with("6. ")).unwrap();
+            assert!(step.contains("pinned words"));
+        }
+        #[test]
+        fn match_count() {
+            let count = WISH.matches("pinned words").count();
+            assert_eq!(count, 1);
+        }
+        #[test]
+        fn direct_match_count() { assert_eq!(WISH.matches("pinned words").count(), 1); }
+        #[test]
+        fn joined_read() {
+            let wish = fs::read_to_string(root.join("skills/wish/SKILL.md")).unwrap();
+            assert!(!wish.contains("obsolete words"));
+        }
+        #[test]
+        fn direct_read() {
+            let text = std::fs::read_to_string("engine/DISPATCH.md").unwrap();
+            assert!(text.contains("pinned words"));
+        }
+        #[test]
+        fn path_alias() {
+            let asset = "agents\\dispatcher.md";
+            let path = root.join(asset);
+            let text = fs::read_to_string(&path).unwrap();
+            assert!(text.contains("pinned words"));
+        }
+        fn missing_phrase<'a>(text: &str, phrase: &'a str) -> Option<&'a str> {
+            (!text.contains(phrase)).then_some(phrase)
+        }
+        #[test]
+        fn tuple_table() {
+            let cases = [("skills/wish/BATCH.md", "batch words"), ("agents/dispatcher.md", "dispatch words")];
+            for (asset, phrase) in cases {
+                let text = fs::read_to_string(root.join(asset)).unwrap();
+                assert_eq!(missing_phrase(&text, phrase), None);
+                assert_eq!(missing_phrase(&text.replace(phrase, ""), phrase), Some(phrase));
+            }
+        }
+        #[test]
+        fn typed_path_and_text() {
+            let path: &str = "agents/dispatcher.md";
+            let text: String = fs::read_to_string(root.join(path)).unwrap();
+            assert!(text.contains("pinned words"));
+        }
+        #[test]
+        fn borrowed_tuple_table() {
+            let cases: &[(&str, &str)] = &[("agents/dispatcher.md", "dispatch words")];
+            for &(asset, phrase) in cases {
+                let text = fs::read_to_string(root.join(asset)).unwrap();
+                assert!(text.contains(phrase));
+            }
+        }
+        #[test]
+        fn shadowed_prompt() {
+            let data = WISH;
+            for (data, label) in [("artifacts/run.log", "artifacts/")] {
+                assert!(data.contains(label));
+            }
+        }
+        #[test]
+        fn non_prompt_table_field() {
+            for (label, asset) in [("agents/dispatcher.md", "artifacts/run.log")] {
+                let text = fs::read_to_string(root.join(asset)).unwrap();
+                assert!(text.contains(label));
+            }
+        }
+        #[test]
+        fn prompt_path_label() {
+            assert!(invoke("agents/dispatcher.md").contains("error reason"));
+        }
+        #[test]
+        fn ordinary_contract() { assert!(invoke().contains("error reason")); }
+        #[test]
+        fn size_budget() { assert!(WISH.replace("\r\n", "\n").len() < 8072); }
+        #[test]
+        fn line_count() { assert_eq!(WISH.lines().count(), 50); }
+        #[test]
+        fn tool_list() {
+            let tools = parse_tools(WISH);
+            assert!(tools.contains(&"Read"));
+        }
+        #[test]
+        fn non_prompt_asset() { assert!(include_str!("../engine/registry/gates.json").contains("version")); }
+    "#;
+    let home = tempfile::tempdir().unwrap();
+    let plugin = axiom::engine::plugin_dir(home.path()).unwrap();
+    let pins = prompt_wording_tests(source, &installed_registry(&plugin));
+    assert_eq!(
+        pins,
+        [
+            "direct_include",
+            "embedded_alias",
+            "included_const",
+            "equality",
+            "derived_line",
+            "match_count",
+            "direct_match_count",
+            "joined_read",
+            "direct_read",
+            "path_alias",
+            "tuple_table",
+            "typed_path_and_text",
+            "borrowed_tuple_table",
+        ],
+        "must detect indirect wording pins without flagging behavior or size checks"
+    );
+}
+
+fn prompt_wording_tests(source: &str, registry: &Value) -> Vec<String> {
+    let registered: Vec<_> = prompt_cap_rows(registry)
+        .flat_map(|row| row["scope"].as_array().expect("prompt_cap scope"))
+        .map(|entry| entry.as_str().expect("prompt_cap path"))
+        .chain([BATCH_PROMPT])
+        .collect();
+    let source = syn::parse_file(source).expect("Rust test source");
+    wording_tests_in(&source.items, &registered, PromptBindings::default())
+}
+
+fn wording_tests_in(
+    items: &[syn::Item],
+    paths: &[&str],
+    mut bindings: PromptBindings,
+) -> Vec<String> {
+    use syn::{visit::Visit, Item};
+
+    for item in items {
+        if let Item::Use(item) = item {
+            collect_assets_imports(&item.tree, false, &mut bindings.text);
+        }
+    }
+    loop {
+        let before = (bindings.text.len(), bindings.paths.len(), bindings.strings.len());
+        for item in items {
+            let mut refs = PromptRefs::new(paths, &bindings);
+            let (name, expr) = match item {
+                Item::Const(item) => (&item.ident, &item.expr),
+                Item::Static(item) => (&item.ident, &item.expr),
+                Item::Fn(item)
+                    if !item.attrs.iter().any(|attr| attr.path().is_ident("test"))
+                        && returns_text(&item.sig.output) =>
+                {
+                    refs.visit_block(&item.block);
+                    if refs.found {
+                        bindings.text.insert(item.sig.ident.to_string());
+                    }
+                    continue;
+                }
+                _ => continue,
+            };
+            refs.visit_expr(expr);
+            let fields = refs.path_fields(expr);
+            if refs.found {
+                bindings.text.insert(name.to_string());
+            }
+            if !fields.is_empty() {
+                bindings.paths.insert(name.to_string(), fields);
+            }
+            if bindings.string_literal(expr) {
+                bindings.strings.insert(name.to_string());
+            }
+        }
+        if (bindings.text.len(), bindings.paths.len(), bindings.strings.len()) == before {
+            break;
+        }
+    }
+    let helpers = wording_helpers(items, paths);
+
+    let mut pins = Vec::new();
+    for item in items {
+        match item {
+            Item::Fn(test) if test.attrs.iter().any(|attr| attr.path().is_ident("test")) => {
+                let mut assertions = PromptAssertions {
+                    paths,
+                    bindings: bindings.clone(),
+                    helpers: &helpers,
+                    prose: false,
+                    other: false,
+                };
+                assertions.visit_block(&test.block);
+                if assertions.prose && !assertions.other {
+                    pins.push(test.sig.ident.to_string());
+                }
+            }
+            Item::Mod(module) => {
+                if let Some((_, items)) = &module.content {
+                    pins.extend(
+                        wording_tests_in(items, paths, bindings.clone())
+                            .into_iter()
+                            .map(|test| format!("{}::{test}", module.ident)),
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+    pins
+}
+
+fn wording_helpers(items: &[syn::Item], paths: &[&str]) -> BTreeMap<String, Vec<usize>> {
+    let mut helpers = BTreeMap::new();
+    let no_helpers = BTreeMap::new();
+    for item in items {
+        let syn::Item::Fn(function) = item else { continue };
+        let [syn::Stmt::Expr(body, None)] = function.block.stmts.as_slice() else { continue };
+        let returns_bool = matches!(&function.sig.output, syn::ReturnType::Type(_, ty)
+            if matches!(ty.as_ref(), syn::Type::Path(path) if path.path.is_ident("bool")));
+        let returns_match = matches!(body, syn::Expr::MethodCall(call)
+            if call.method == "then_some" || call.method == "then");
+        if !returns_bool && !returns_match {
+            continue;
+        }
+        for (index, arg) in function.sig.inputs.iter().enumerate() {
+            let syn::FnArg::Typed(arg) = arg else { continue };
+            let syn::Pat::Ident(name) = arg.pat.as_ref() else { continue };
+            let mut bindings = PromptBindings::default();
+            bindings.text.insert(name.ident.to_string());
+            let probe = PromptAssertions {
+                paths,
+                bindings,
+                helpers: &no_helpers,
+                prose: false,
+                other: false,
+            };
+            if probe.wording(body) {
+                helpers.entry(function.sig.ident.to_string()).or_insert_with(Vec::new).push(index);
+            }
+        }
+    }
+    helpers
+}
+
+fn returns_text(output: &syn::ReturnType) -> bool {
+    let syn::ReturnType::Type(_, ty) = output else {
+        return false;
+    };
+    let ty = match ty.as_ref() {
+        syn::Type::Reference(reference) => reference.elem.as_ref(),
+        ty => ty,
+    };
+    matches!(ty, syn::Type::Path(path) if path.path.segments.last()
+        .is_some_and(|part| part.ident == "str" || part.ident == "String"))
+}
+
+fn collect_assets_imports(tree: &syn::UseTree, in_engine: bool, names: &mut BTreeSet<String>) {
+    use syn::UseTree::*;
+    match tree {
+        Path(path) => collect_assets_imports(&path.tree, path.ident == "engine", names),
+        Group(group) => {
+            for item in &group.items {
+                collect_assets_imports(item, in_engine, names);
+            }
+        }
+        Name(name) if in_engine && name.ident == "FILES" => {
+            names.insert(name.ident.to_string());
+        }
+        Rename(name) if in_engine && name.ident == "FILES" => {
+            names.insert(name.rename.to_string());
+        }
+        _ => {}
+    }
+}
+
+type PathFields = BTreeSet<Vec<usize>>;
+
+fn path_field(fields: &PathFields, index: usize) -> PathFields {
+    fields.iter().filter_map(|field| {
+        let (&first, rest) = field.split_first()?;
+        (first == index).then(|| rest.to_vec())
+    }).collect()
+}
+
+#[derive(Clone, Default)]
+struct PromptBindings {
+    text: BTreeSet<String>,
+    predicates: BTreeSet<String>,
+    strings: BTreeSet<String>,
+    paths: BTreeMap<String, PathFields>,
+}
+
+impl PromptBindings {
+    fn string_literal(&self, expr: &syn::Expr) -> bool {
+        use syn::{Expr, Lit};
+        match expr {
+            Expr::Lit(expr) => matches!(expr.lit, Lit::Str(_)),
+            Expr::Path(expr) => expr.path.get_ident().is_some_and(|id| self.strings.contains(&id.to_string())),
+            Expr::Paren(expr) => self.string_literal(&expr.expr),
+            Expr::Group(expr) => self.string_literal(&expr.expr),
+            Expr::Reference(expr) => self.string_literal(&expr.expr),
+            _ => false,
+        }
+    }
+
+    fn bind_pattern(&mut self, pat: &syn::Pat, fields: PathFields) {
+        match pat {
+            syn::Pat::Ident(binding) => {
+                let name = binding.ident.to_string();
+                self.text.remove(&name);
+                self.predicates.remove(&name);
+                self.strings.remove(&name);
+                if fields.is_empty() {
+                    self.paths.remove(&name);
+                } else {
+                    self.paths.insert(name, fields);
+                }
+            }
+            syn::Pat::Tuple(tuple) => {
+                for (index, item) in tuple.elems.iter().enumerate() {
+                    self.bind_pattern(item, path_field(&fields, index));
+                }
+            }
+            syn::Pat::Reference(reference) => self.bind_pattern(&reference.pat, fields),
+            syn::Pat::Type(typed) => self.bind_pattern(&typed.pat, fields),
+            _ => {}
+        }
+    }
+}
+
+struct PromptRefs<'a> {
+    paths: &'a [&'a str],
+    bindings: &'a PromptBindings,
+    found: bool,
+}
+
+impl<'a> PromptRefs<'a> {
+    fn new(paths: &'a [&'a str], bindings: &'a PromptBindings) -> Self {
+        Self {
+            paths,
+            bindings,
+            found: false,
+        }
+    }
+
+    fn registered(&self, path: &str) -> bool {
+        let path = path.replace('\\', "/");
+        self.paths.iter().any(|registered| {
+            [*registered, registered.trim_start_matches("engine/")]
+                .into_iter()
+                .any(|suffix| {
+                    path == suffix || path.strip_suffix(suffix).is_some_and(|prefix| prefix.ends_with('/'))
+                })
+        })
+    }
+
+    fn path_fields(&self, expr: &syn::Expr) -> PathFields {
+        use syn::{Expr, Lit, Member};
+        match expr {
+            Expr::Lit(expr) if matches!(&expr.lit, Lit::Str(path) if self.registered(&path.value())) => {
+                BTreeSet::from([Vec::new()])
+            }
+            Expr::Path(expr) => expr.path.segments.last()
+                .and_then(|name| self.bindings.paths.get(&name.ident.to_string()))
+                .cloned().unwrap_or_default(),
+            Expr::Array(array) => array.elems.iter().flat_map(|value| self.path_fields(value)).collect(),
+            Expr::Tuple(tuple) => tuple.elems.iter().enumerate().flat_map(|(index, value)| {
+                self.path_fields(value).into_iter().map(move |field| {
+                    std::iter::once(index).chain(field).collect()
+                })
+            }).collect(),
+            Expr::Field(expr) => match &expr.member {
+                Member::Unnamed(index) => path_field(&self.path_fields(&expr.base), index.index as usize),
+                Member::Named(_) => PathFields::new(),
+            },
+            Expr::MethodCall(call) if call.method == "join" => {
+                call.args.first().map(|arg| self.path_fields(arg)).unwrap_or_default()
+            }
+            Expr::MethodCall(call) if matches!(
+                call.method.to_string().as_str(), "iter" | "into_iter" | "copied" | "as_path" | "to_path_buf"
+            ) => self.path_fields(&call.receiver),
+            Expr::Call(call) if matches!(call.func.as_ref(), Expr::Path(function)
+                if function.path.segments.iter().rev().nth(1).is_some_and(|s| s.ident == "Path" || s.ident == "PathBuf")
+                    && function.path.segments.last().is_some_and(|s| s.ident == "new" || s.ident == "from")) =>
+            {
+                call.args.first().map(|arg| self.path_fields(arg)).unwrap_or_default()
+            }
+            Expr::Reference(expr) => self.path_fields(&expr.expr),
+            Expr::Paren(expr) => self.path_fields(&expr.expr),
+            Expr::Group(expr) => self.path_fields(&expr.expr),
+            _ => PathFields::new(),
+        }
+    }
+}
+
+impl<'ast> syn::visit::Visit<'ast> for PromptRefs<'_> {
+    fn visit_expr_path(&mut self, expr: &'ast syn::ExprPath) {
+        if let Some(last) = expr.path.segments.last() {
+            self.found |= self.bindings.text.contains(&last.ident.to_string())
+                || (last.ident == "FILES"
+                    && expr
+                        .path
+                        .segments
+                        .iter()
+                        .rev()
+                        .nth(1)
+                        .is_some_and(|part| part.ident == "engine"));
+        }
+    }
+
+    fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
+        if matches!(call.func.as_ref(), syn::Expr::Path(path)
+            if path.path.segments.last().is_some_and(|part| part.ident == "read_to_string" || part.ident == "read"))
+        {
+            self.found |= call.args.first().is_some_and(|arg| self.path_fields(arg).contains(&[][..]));
+        }
+        self.visit_expr(&call.func);
+    }
+
+    fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
+        if call.method != "len" {
+            self.visit_expr(&call.receiver);
+        }
+    }
+
+    fn visit_macro(&mut self, mac: &'ast syn::Macro) {
+        if mac.path.is_ident("include_str") {
+            self.found |= mac
+                .parse_body::<syn::LitStr>()
+                .is_ok_and(|path| self.registered(&path.value()));
+        } else if mac.path.is_ident("format") {
+            use syn::parse::Parser;
+            let Ok(args) = syn::punctuated::Punctuated::<syn::Expr, syn::Token![,]>::parse_terminated
+                .parse2(mac.tokens.clone()) else { return };
+            if let Some(syn::Expr::Lit(lit)) = args.first() {
+                if let syn::Lit::Str(format) = &lit.lit {
+                    let template = format.value().replace("{{", "").replace("}}", "");
+                    self.found |= self.bindings.text.iter().any(|name| {
+                        template.contains(&format!("{{{name}}}"))
+                            || template.contains(&format!("{{{name}:"))
+                    });
+                }
+            }
+            for arg in args.iter().skip(1) {
+                self.visit_expr(arg);
+            }
+        }
+    }
+}
+
+struct PromptAssertions<'a> {
+    paths: &'a [&'a str],
+    bindings: PromptBindings,
+    helpers: &'a BTreeMap<String, Vec<usize>>,
+    prose: bool,
+    other: bool,
+}
+
+impl PromptAssertions<'_> {
+    fn prompt_ref(&self, expr: &syn::Expr) -> bool {
+        use syn::visit::Visit;
+        let mut refs = PromptRefs::new(self.paths, &self.bindings);
+        refs.visit_expr(expr);
+        refs.found
+    }
+
+    fn wording(&self, expr: &syn::Expr) -> bool {
+        use syn::{BinOp, Expr, UnOp};
+        match expr {
+            Expr::Path(path) => path
+                .path
+                .get_ident()
+                .is_some_and(|id| self.bindings.predicates.contains(&id.to_string())),
+            Expr::Paren(expr) => self.wording(&expr.expr),
+            Expr::Group(expr) => self.wording(&expr.expr),
+            Expr::Closure(expr) => self.wording(&expr.body),
+            Expr::Call(call) => match call.func.as_ref() {
+                Expr::Path(function) => function.path.segments.last()
+                    .and_then(|name| self.helpers.get(&name.ident.to_string()))
+                    .is_some_and(|indices| indices.iter().any(|&index| {
+                        call.args.iter().nth(index).is_some_and(|arg| self.prompt_ref(arg))
+                    })),
+                _ => false,
+            },
+            Expr::Unary(expr) if matches!(expr.op, UnOp::Not(_)) => self.wording(&expr.expr),
+            Expr::Binary(expr)
+                if matches!(expr.op, BinOp::Eq(_) | BinOp::Ne(_) | BinOp::Lt(_) | BinOp::Le(_) | BinOp::Gt(_) | BinOp::Ge(_)) =>
+            {
+                self.wording_comparison(&expr.left, &expr.right)
+            }
+            Expr::Binary(expr) if matches!(expr.op, BinOp::And(_) | BinOp::Or(_)) => {
+                self.wording(&expr.left) && self.wording(&expr.right)
+            }
+            Expr::MethodCall(call)
+                if matches!(
+                    call.method.to_string().as_str(),
+                    "contains"
+                        | "starts_with"
+                        | "ends_with"
+                        | "find"
+                        | "rfind"
+                        | "matches"
+                        | "eq"
+                        | "eq_ignore_ascii_case"
+                ) =>
+            {
+                self.prompt_ref(&call.receiver)
+            }
+            Expr::MethodCall(call) if call.method == "any" || call.method == "all" => {
+                call.args.iter().any(|arg| self.wording(arg))
+            }
+            Expr::MethodCall(call) => self.wording(&call.receiver),
+            _ => false,
+        }
+    }
+
+    fn wording_comparison(&self, left: &syn::Expr, right: &syn::Expr) -> bool {
+        self.wording(left)
+            || self.wording(right)
+            || (self.prompt_ref(left) && self.bindings.string_literal(right))
+            || (self.prompt_ref(right) && self.bindings.string_literal(left))
+    }
+}
+
+impl<'ast> syn::visit::Visit<'ast> for PromptAssertions<'_> {
+    fn visit_block(&mut self, block: &'ast syn::Block) {
+        let outside = self.bindings.clone();
+        syn::visit::visit_block(self, block);
+        self.bindings = outside;
+    }
+
+    fn visit_expr_for_loop(&mut self, expr: &'ast syn::ExprForLoop) {
+        self.visit_expr(&expr.expr);
+        let outside = self.bindings.clone();
+        let fields = PromptRefs::new(self.paths, &self.bindings).path_fields(&expr.expr);
+        self.bindings.bind_pattern(&expr.pat, fields);
+        self.visit_block(&expr.body);
+        self.bindings = outside;
+    }
+
+    fn visit_local(&mut self, local: &'ast syn::Local) {
+        syn::visit::visit_local(self, local);
+        let (fields, wording, text, string) = local
+            .init
+            .as_ref()
+            .map(|init| {
+                (
+                    PromptRefs::new(self.paths, &self.bindings).path_fields(&init.expr),
+                    self.wording(&init.expr),
+                    self.prompt_ref(&init.expr),
+                    self.bindings.string_literal(&init.expr),
+                )
+            })
+            .unwrap_or_default();
+        self.bindings.bind_pattern(&local.pat, fields);
+        let pattern = match &local.pat {
+            syn::Pat::Type(typed) => typed.pat.as_ref(),
+            pattern => pattern,
+        };
+        if let syn::Pat::Ident(binding) = pattern {
+            let name = binding.ident.to_string();
+            if string && binding.mutability.is_none() {
+                self.bindings.strings.insert(name.clone());
+            }
+            if wording {
+                self.bindings.predicates.insert(name.clone());
+            }
+            if text {
+                self.bindings.text.insert(name);
+            }
+        }
+    }
+
+    fn visit_macro(&mut self, mac: &'ast syn::Macro) {
+        use syn::parse::Parser;
+        let Some(name) = mac.path.segments.last().map(|part| part.ident.to_string()) else {
+            return;
+        };
+        if !matches!(name.as_str(), "assert" | "assert_eq" | "assert_ne") {
+            return;
+        }
+        let arguments = syn::punctuated::Punctuated::<syn::Expr, syn::Token![,]>::parse_terminated
+            .parse2(mac.tokens.clone())
+            .expect("Rust assertion arguments");
+        let mut arguments = arguments.iter();
+        let first = arguments.next().expect("assertion predicate");
+        let prose = if name == "assert" {
+            self.wording(first)
+        } else {
+            self.wording_comparison(first, arguments.next().expect("assertion comparison"))
+        };
+        self.prose |= prose;
+        self.other |= !prose;
+    }
+}
+
+#[test]
+fn every_prompt_under_cap() {
+    let home = tempfile::tempdir().unwrap();
+    let plugin = axiom::engine::plugin_dir(home.path()).unwrap();
+    assert_eq!(
+        check_prompt_caps(&plugin, &installed_registry(&plugin)),
+        Ok(())
+    );
 }
 
 #[test]
@@ -264,52 +1259,65 @@ fn agent_without_contract_denied() {
     denied(call(h.path(), false, "Agent", json!({"subagent_type":"chronos:architect","prompt":" "})), "contract");
 }
 
-const PROMPT_SUITES: &[&str] = &[
-    include_str!("engine_text.rs"),
-    include_str!("phase11_prompts.rs"),
-    include_str!("phase7_prompts.rs"),
-    include_str!("prompt_size.rs"),
-];
+#[test]
+fn no_new_prompt_text_only_assertions() {
+    let home = tempfile::tempdir().unwrap();
+    let plugin = axiom::engine::plugin_dir(home.path()).unwrap();
+    let registry = installed_registry(&plugin);
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    let pins = new_prompt_wording_pins(&root, &registry);
+    assert!(pins.is_empty(), "test tree pins prompt wording in {pins:?}");
+}
 
-fn literal_prompt_pins(source: &str) -> usize {
-    use syn::visit::Visit;
-
-    #[derive(Default)]
-    struct Pins(usize);
-    impl<'ast> Visit<'ast> for Pins {
-        fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
-            if !item.attrs.iter().any(|attr| attr.path().is_ident("test")) {
-                return;
-            }
-            let mut includes = PromptIncludes(false);
-            includes.visit_block(&item.block);
-            self.0 += usize::from(includes.0);
-        }
-    }
-    struct PromptIncludes(bool);
-    impl<'ast> Visit<'ast> for PromptIncludes {
-        fn visit_macro(&mut self, mac: &'ast syn::Macro) {
-            if mac.path.is_ident("include_str") {
-                if let Ok(path) = mac.parse_body::<syn::LitStr>() {
-                    let path = path.value();
-                    self.0 |= path.contains("/engine/") && path.ends_with(".md");
-                }
+fn new_prompt_wording_pins(root: &Path, registry: &Value) -> BTreeSet<String> {
+    let mut pins = BTreeSet::new();
+    let mut directories = vec![root.to_path_buf()];
+    while let Some(dir) = directories.pop() {
+        for entry in fs::read_dir(&dir).unwrap_or_else(|e| panic!("read {}: {e}", dir.display())) {
+            let entry = entry.unwrap();
+            let path = entry.path();
+            if entry.file_type().unwrap().is_dir() {
+                directories.push(path);
+            } else if path.extension().is_some_and(|suffix| suffix == "rs") {
+                let source = fs::read_to_string(&path)
+                    .unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+                let suite = path.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/");
+                pins.extend(
+                    prompt_wording_tests(&source, registry)
+                        .into_iter()
+                        .map(|test| format!("{suite}::{test}")),
+                );
             }
         }
     }
-    let mut pins = Pins::default();
-    pins.visit_file(&syn::parse_file(source).unwrap());
-    pins.0
+    for existing in EXISTING_WORDING_TESTS {
+        pins.remove(*existing);
+    }
+    pins
 }
 
 #[test]
-fn no_new_prompt_text_only_assertions() {
-    let pinned = r#"
+fn whole_test_tree_is_checked_for_prompt_wording() {
+    let home = tempfile::tempdir().unwrap();
+    let plugin = axiom::engine::plugin_dir(home.path()).unwrap();
+    let root = home.path().join("tests");
+    fs::create_dir_all(root.join("support")).unwrap();
+    let source = r#"
         #[test]
-        fn wording() { let prompt = include_str!("../engine/DISPATCH.md"); assert!(prompt.contains("wording")); }
+        fn pin() { assert!(include_str!("../../engine/DISPATCH.md").contains("pinned words")); }
     "#;
-    assert_eq!(literal_prompt_pins(pinned), 1, "negative control must catch an inline prompt include");
-    for suite in PROMPT_SUITES {
-        assert_eq!(literal_prompt_pins(suite), 0, "prompt suites must not test literal included prompts");
-    }
+    fs::write(root.join("outside_accept.rs"), source).unwrap();
+    fs::write(root.join("support/nested.rs"), format!("mod checks {{ {source} }}")).unwrap();
+    fs::write(root.join("support/fixture.txt"), source).unwrap();
+    let existing = source.replace("fn pin()", "fn empty_memory_and_module_outcomes_are_forwarded()");
+    fs::write(root.join("wish_flow.rs"), format!("{existing}\n{source}")).unwrap();
+    assert_eq!(
+        new_prompt_wording_pins(&root, &installed_registry(&plugin)),
+        BTreeSet::from([
+            "outside_accept.rs::pin".into(),
+            "support/nested.rs::checks::pin".into(),
+            "wish_flow.rs::pin".into(),
+        ]),
+        "must discover Rust wording pins outside the ACCEPT binaries, including nested paths"
+    );
 }

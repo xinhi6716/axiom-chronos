@@ -222,3 +222,30 @@ pub fn inject_once(home: &Path, goal: &crate::goal::Goal) -> Res<Option<LaunchPa
     let _ = fs::remove_file(&temp);
     result.map(|created| created.then_some(packet))
 }
+pub(crate) fn recall_memory(home: &Path, project: &str, target: Option<&str>) -> Res<Vec<String>> {
+    let mut digest_lines = Vec::new();
+    if !home.join("memory").is_dir() {
+        return Ok(digest_lines);
+    }
+    let mem = crate::memory::Memory::open(home)?;
+    let digest = mem.digest(project, None)?;
+    digest_lines.extend(
+        digest["digest"]
+            .as_str()
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_owned),
+    );
+    if let Some(t) = target.filter(|s| !crate::memory::query_terms(s).is_empty()) {
+        let result = mem.search(t, Some(project), 5)?;
+        for e in result["entries"].as_array().into_iter().flatten() {
+            digest_lines.push(format!(
+                "{}: {}{}",
+                e["id"],
+                e["summary"].as_str().unwrap_or_default(),
+                if e["stale"] == true { " [stale]" } else { "" }
+            ));
+        }
+    }
+    Ok(digest_lines)
+}

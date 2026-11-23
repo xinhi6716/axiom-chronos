@@ -95,7 +95,7 @@ pub struct RaceOffer {
     pub brief_sha256: String,
 }
 
-fn race_offer(unit: &str, text: &str) -> Res<Option<RaceOffer>> {
+pub(super) fn race_offer(unit: &str, text: &str) -> Res<Option<RaceOffer>> {
     let invalid = |message| Failure::new("race_invalid", format!("unit {unit} RACE: {message}"));
     let mut declaration = None;
     let mut arms = Vec::new();
@@ -241,7 +241,7 @@ pub(super) fn checkpoint_error() -> Failure {
 pub(super) fn load_map(store: &Path) -> Res<(Option<Map>, Option<String>)> {
     #[cfg(test)]
     super::evidence::read_count::map();
-    match fs::read_to_string(store.join("modules.md")) {
+    match crate::base::read_view::read_to_string(store.join("modules.md")) {
         Ok(text) => Ok((Some(parse_map(&text).map_err(|e| Failure::new("invalid_argument", e))?), Some(text))),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok((None, None)),
         Err(e) => Err(Failure::new("io", e.to_string())),

@@ -39,7 +39,7 @@ Gemini 已於第五輪收尾移除。
 採納：handoff-templates 固定交接欄位與 reality-checker 須有證據、允許零問題；reviewer 一次審一個完整單元（單元 id、全部檔案含測試、契約），回傳 JSON 寫入 unit。
 落點：engine-text engine/agents/reviewer.md
 問題：第四輪共 27 次 review_code：14 次完成、5 次 too_large、3 次 900 秒逾時、5 次取消，逐檔切碎審查。
-測試：tests/engine_text.rs::contract_sentences_are_embedded tests/engine_text.rs::reviewer_and_critic_use_claude
+測試：tests/report_pack.rs::review_pack_manifest_names_only_verified_tree_files tests/engine_text.rs::reviewer_and_critic_use_claude
 不採納：角色大集合與強制多輪審查；標準版只有固定的幾個角色，多輪審查會增加無效 loop。
 
 ## Trail-Code
@@ -49,7 +49,7 @@ Gemini 已於第五輪收尾移除。
 採納：依內容雜湊重用既有結果；標準版已有 memory_search／memory_get 與來源雜湊，只在 dispatcher 規定寫 brief 之前先呼叫它們。
 落點：engine-text engine/agents/dispatcher.md
 問題：第四輪沒有任何 memory_search／memory_get 呼叫，已入庫的內容沒被重用。
-測試：tests/engine_text.rs::contract_sentences_are_embedded
+測試：tests/bridge/server_cases.rs::memory_verified_round_trip_and_refusal
 不採納：全庫 LLM 摘要快取與 PageRank 選檔；沒有 token／品質比較支持，且摘要不能取代完整程式審查。
 
 ## Stop That Shit

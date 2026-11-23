@@ -1,6 +1,6 @@
 use super::{
     asset,
-    budgets::{self, Role},
+    budgets::Role,
     calls::{self, EngineCall},
     kinds, policy,
 };
@@ -13,9 +13,10 @@ use crate::{
     },
 };
 use regex::Regex;
+use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
-    collections::HashSet,
+    collections::{BTreeMap, BTreeSet, HashSet},
     fs::{self, OpenOptions},
     io::Write,
     path::{Path, PathBuf},
@@ -116,6 +117,17 @@ fn person(store: &Path, case: &Case, reason: &str) -> Res<Outcome> {
         reason: reason.into(),
     })
 }
+
+fn failed(store: &Path, case: &Case, error: Failure) -> Res<Outcome> {
+    events::append_event(
+        store,
+        "adjudication_failed",
+        None,
+        case.unit(),
+        json!({"case":case.name(),"error_kind":error.kind,"error":error.message}),
+    )?;
+    person(store, case, "failed")
+}
 fn line(store: &Path, text: &str) -> Res<()> {
     fs::create_dir_all(store).map_err(|e| Failure::new("io", e.to_string()))?;
     let mut f = OpenOptions::new()
@@ -134,6 +146,19 @@ pub fn adjudicate(
     evidence: Vec<Evidence>,
     reserved: bool,
 ) -> Res<Outcome> {
+    let family = base::family_of(&policy::effective_models(None, store)?.models.core.planning);
+    adjudicate_from(codex, store, repo, case, evidence, reserved, family)
+}
+
+pub(crate) fn adjudicate_from(
+    codex: &AppServer,
+    store: &Path,
+    repo: &Path,
+    case: &Case,
+    evidence: Vec<Evidence>,
+    reserved: bool,
+    author: base::Family,
+) -> Res<Outcome> {
     if reserved
         || match case {
             Case::CloseAsk { question } => is_reserved(question),
@@ -147,17 +172,6 @@ pub fn adjudicate(
     if !p.enabled {
         return person(store, case, "disabled");
     }
-    let count = events::read_events(store, 0)?
-        .iter()
-        .filter(|e| e.kind == kinds::ADJUDICATION)
-        .count();
-    if count >= p.max_adjudications as usize {
-        return person(store, case, "cap_count");
-    }
-    let spend = budgets::spent(store, Role::Adjudicator)?;
-    if spend.unknown || spend.usd >= p.max_usd {
-        return person(store, case, "cap_spend");
-    }
     if evidence.is_empty() {
         return person(store, case, "missing_evidence");
     }
@@ -165,6 +179,14 @@ pub fn adjudicate(
         Case::FixRounds { unit } => Some(orch::premise::require_standing_receipt(store, unit, Some(repo))?),
         _ => None,
     };
+    let why = match case {
+        Case::FixRounds { unit } => match why_trail(store, repo, unit) {
+            Ok(trail) => trail,
+            Err(error) => return failed(store, case, error),
+        },
+        _ => WhyTrail::default(),
+    };
+    let trail = why.citations();
     let mut pack = format!(
         "{}\n{}",
         asset("roles/adjudicator.md").unwrap_or_default(),
@@ -173,8 +195,17 @@ pub fn adjudicate(
     for item in &evidence {
         pack.push_str(&format!("\n[{}] {}", item.id, item.text));
     }
-    let schema = json!({"type":"object","properties":{"decision":{"type":"string"},"reason":{"type":"string"},"evidence":{"type":"array","items":{"type":"string"}},"answer":{"type":"string"}},"required":["decision","reason","evidence"],"additionalProperties":false});
-    let call = EngineCall {
+    if matches!(case, Case::FixRounds { .. }) {
+        let record = json!({"commits":why.commits,"pr_discussions":why.discussions,"sources":why.sources});
+        pack.push_str(&format!("\n{}\nWhy record trail: {record}", super::pstack::skill("why")?));
+        events::append_event(store, "why_trail", None, case.unit(), record)?;
+    }
+    let schema = json!({"type":"object","properties":{
+        "decision":{"type":"string"},"reason":{"type":"string"},"evidence":{"type":"array","items":{"type":"string"}},"answer":{"type":"string"},
+        "confidence":{"enum":["direct","inferred","unknown"]},"quote":{"type":"string"},"searched":{"type":"array","items":{"type":"string"}},
+        "why_answer":{"type":"object"}
+    },"required":["decision","reason","evidence"],"additionalProperties":false});
+    let mut call = EngineCall {
         role: Role::Adjudicator,
         case: case.name(),
         pack,
@@ -182,19 +213,35 @@ pub fn adjudicate(
         schema,
         timeout_s: 600,
     };
-    let value = match calls::astra_max(codex, store, &call) {
+    let response = |call: &EngineCall<'_>| match author {
+        base::Family::Anthropic | base::Family::Google => calls::astra_max(codex, store, call),
+        base::Family::OpenAi => calls::claude_quick(store, call, "sonnet"),
+        base::Family::Unknown => Err(Failure::new("unknown_family", "cannot select an independent adjudicator")),
+    };
+    let mut value = match response(&call) {
         Ok(v) => v,
-        Err(e) => {
-            return person(
-                store,
-                case,
-                if e.kind == "budget_exceeded" {
-                    "budget_exceeded"
-                } else {
-                    "failed"
-                },
-            )
+        Err(e) => return failed(store, case, e),
+    };
+    if let Some(answer) = value.get("why_answer") {
+        if let Err(err) = validate_why_answer(answer, &trail) {
+            call.pack.push_str(&format!("\nThe why answer was refused. {}", err.message));
+            value = match response(&call) {
+                Ok(value) => value,
+                Err(err) => return failed(store, case, err),
+            };
+            match value.get("why_answer") {
+                Some(answer) => {
+                    if let Err(err) = validate_why_answer(answer, &trail) {
+                        return failed_why(store, case, err, &trail);
+                    }
+                }
+                None => return failed_why(store, case, Failure::new("invalid_response", "missing retried why answer"), &trail),
+            }
         }
+    }
+    let confidence = match response_confidence(&value, repo, store) {
+        Ok(confidence) => confidence,
+        Err(err) => return failed(store, case, err),
     };
     let parsed = || -> Option<(String, String, Vec<String>, Option<String>)> {
         let decision = value.get("decision")?.as_str()?.to_owned();
@@ -212,19 +259,53 @@ pub fn adjudicate(
         Some((decision, reason, ids, answer))
     };
     let Some((decision, reason, ids, answer)) = parsed() else {
-        return person(store, case, "failed");
+        return failed(store, case, Failure::new("invalid_response", "invalid adjudication response"));
     };
-    if !case.allowed(&decision) {
-        return person(store, case, "failed");
+    if !case.allowed(&decision) || reason.trim().is_empty() {
+        return failed(store, case, Failure::new("invalid_response", "missing reason or invalid decision for case"));
     }
-    if decision == "pass" && !ids.iter().any(|id| evidence.iter().any(|e| &e.id == id)) {
+    let cited: Vec<_> = evidence.iter().filter(|e| ids.contains(&e.id)).collect();
+    if decision == "pass" && cited.is_empty() {
         return person(store, case, "missing_evidence");
     }
-    let id = format!("adj-{}", count + 1);
+    if decision == "waive" {
+        let mut found = false;
+        for path in cited.iter().filter_map(|e| e.path.as_deref()) {
+            if artifact_path(repo, store, path)?.is_some() {
+                found = true;
+                break;
+            }
+        }
+        if !found {
+            return person(store, case, "missing_runtime_artifact");
+        }
+        if trail.is_empty() || value.get("why_answer").is_none() {
+            return person(store, case, "missing_why_trail");
+        }
+    }
     let subject = case.subject();
-    let record = |premise: Option<&orch::premise::StandingPremise>| -> Res<()> {
-        let mut data = json!({"id":id,"case":case.name(),"subject":subject,"decision":decision,"reason":reason,"evidence":ids,"on_behalf_of_person":true});
-        if let Some(premise) = premise {
+    if let (Case::FixRounds { unit }, Some(before)) = (case, &premise) {
+        if orch::premise::require_standing_receipt(store, unit, Some(repo))? != *before {
+            return Err(Failure::new("premise_check", "the verified premise changed during adjudication"));
+        }
+    }
+    let id = orch::with_lock(store, false, || {
+        if let (Case::FixRounds { unit }, Some(before)) = (case, &premise) {
+            if orch::premise::standing_receipt(store, unit)? != *before {
+                return Err(Failure::new("premise_check", "the verified premise changed during adjudication"));
+            }
+        }
+        let count = events::read_events(store, 0)?
+            .iter()
+            .filter(|e| e.kind == kinds::ADJUDICATION)
+            .count()
+            .checked_add(1)
+            .ok_or_else(|| Failure::new("overflow", "adjudication count overflow"))?;
+        let id = format!("adj-{count}");
+        let mut data = json!({"id":id,"case":case.name(),"subject":subject,"decision":decision,"reason":reason,"evidence":ids,
+            "confidence":confidence,"quote":value.get("quote"),"searched":value.get("searched"),
+            "why_answer":value.get("why_answer"),"on_behalf_of_person":true});
+        if let Some(premise) = &premise {
             data["premise"] = premise.binding();
         }
         events::append_event(store, kinds::ADJUDICATION, None, case.unit(), data)?;
@@ -235,21 +316,9 @@ pub fn adjudicate(
                 case.name(),
                 ids.join(", ")
             ),
-        )
-    };
-    if let (Case::FixRounds { unit }, Some(before)) = (case, &premise) {
-        if orch::premise::require_standing_receipt(store, unit, Some(repo))? != *before {
-            return Err(Failure::new("premise_check", "the verified premise changed during adjudication"));
-        }
-        orch::with_lock(store, false, || {
-            if orch::premise::standing_receipt(store, unit)? != *before {
-                return Err(Failure::new("premise_check", "the verified premise changed during adjudication"));
-            }
-            record(Some(before))
-        })?;
-    } else {
-        record(None)?;
-    }
+        )?;
+        Ok(id)
+    })?;
     Ok(Outcome::Ruled(Ruling {
         id,
         decision,
@@ -258,9 +327,258 @@ pub fn adjudicate(
         answer,
     }))
 }
-pub fn is_reserved(text: &str) -> bool {
-    Regex::new(r"(?i)\b(?:push|publish|merge to main|delete data|pay|order|purchase|credential|login|password|token|licence|license|goal change|scope change|change the goal|change the scope)\b").unwrap().is_match(text)
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Cited {
+    quote: String,
+    source: String,
 }
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Inferred {
+    claim: String,
+    basis: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Unanswered {
+    question: String,
+    searched: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WhyAnswer {
+    cited: Vec<Cited>,
+    inferred: Vec<Inferred>,
+    unanswered: Vec<Unanswered>,
+}
+
+fn validate_why_answer(value: &Value, trail: &BTreeMap<String, String>) -> Res<()> {
+    let invalid = |message| Failure::new("invalid_why_answer", message);
+    let answer: WhyAnswer = serde_json::from_value(value.clone())
+        .map_err(|err| Failure::new("invalid_why_answer", err.to_string()))?;
+    if answer.cited.is_empty() && answer.unanswered.is_empty() {
+        return Err(invalid("a why answer without a citation must record an unanswered question"));
+    }
+    for citation in answer.cited {
+        if citation.quote.trim().is_empty()
+            || !trail.get(&citation.source).is_some_and(|text| text.contains(&citation.quote))
+        {
+            return Err(invalid("why citation does not match the record trail"));
+        }
+    }
+    if answer.inferred.iter().any(|item| item.claim.trim().is_empty() || item.basis.trim().is_empty())
+        || answer.unanswered.iter().any(|item| item.question.trim().is_empty()
+            || item.searched.is_empty() || item.searched.iter().any(|source| source.trim().is_empty()))
+    {
+        return Err(invalid("empty inference or unanswered evidence"));
+    }
+    Ok(())
+}
+
+pub(crate) fn response_confidence(value: &Value, repo: &Path, store: &Path) -> Res<super::lanes::Confidence> {
+    use super::lanes::Confidence;
+    let invalid = |message| Failure::new("invalid_response", message);
+    match value.get("confidence") {
+        None => Ok(Confidence::Inferred),
+        Some(Value::String(kind)) if kind == "inferred" => Ok(Confidence::Inferred),
+        Some(Value::String(kind)) if kind == "direct" => {
+            if value["quote"].as_str().is_some_and(|quote| {
+                super::lanes::resolving_quote(quote, repo) || super::lanes::resolving_quote(quote, store)
+            }) {
+                Ok(Confidence::Direct)
+            } else {
+                Err(invalid("direct claim requires a resolving quote"))
+            }
+        }
+        Some(Value::String(kind)) if kind == "unknown" => {
+            if value["searched"].as_array().is_some_and(|sources| {
+                !sources.is_empty() && sources.iter().all(|source| source.as_str().is_some_and(|s| !s.trim().is_empty()))
+            }) {
+                Ok(Confidence::Unknown)
+            } else {
+                Err(invalid("unknown claim requires searched sources"))
+            }
+        }
+        _ => Err(invalid("invalid confidence tier")),
+    }
+}
+
+pub(crate) fn confidence_fields(properties: &mut Value) {
+    properties["confidence"] = json!({"enum":["direct","inferred","unknown"]});
+    properties["quote"] = json!({"type":"string"});
+    properties["searched"] = json!({"type":"array","items":{"type":"string"}});
+}
+
+fn failed_why(store: &Path, case: &Case, error: Failure, trail: &BTreeMap<String, String>) -> Res<Outcome> {
+    events::append_event(store, "why_unanswered", None, case.unit(), json!({
+        "confidence":"unknown","reason":error.message,"searched":trail.keys().collect::<Vec<_>>()
+    }))?;
+    failed(store, case, error)
+}
+
+#[derive(Default)]
+struct WhyTrail {
+    commits: BTreeMap<String, String>,
+    discussions: BTreeMap<String, String>,
+    sources: Vec<Value>,
+}
+
+impl WhyTrail {
+    fn citations(&self) -> BTreeMap<String, String> {
+        self.commits.iter().chain(self.discussions.iter())
+            .map(|(key, value)| (key.clone(), value.clone())).collect()
+    }
+}
+
+fn github_command(repo: &Path, argv: &[String], args: &[&str]) -> Res<Vec<u8>> {
+    let mut command = base::proc::command(argv);
+    command.current_dir(repo).env("GH_PROMPT_DISABLED", "1").args(args);
+    super::lanes::command_output(&mut command, "github")
+}
+
+fn github_available(repo: &Path) -> Res<Option<Vec<String>>> {
+    let command = match base::resolve_command("AXIOM_GH_CMD", "gh") {
+        Ok(command) => command,
+        Err(error) if error.kind == "not_installed" => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    match github_command(repo, &command, &["auth", "status"]) {
+        Ok(_) => Ok(Some(command)),
+        Err(error) if error.kind == "github" && !error.message.contains("403") => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+fn pr_numbers(commits: &BTreeMap<String, String>) -> Res<BTreeSet<u64>> {
+    static PR: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    let pattern = PR.get_or_init(|| Regex::new(r"(?m)(?:^Merge pull request #([0-9]+)\b|\(#([0-9]+)\)$)")
+        .expect("PR title pattern"));
+    commits.values().flat_map(|message| pattern.captures_iter(message)).map(|capture| {
+        capture.get(1).or_else(|| capture.get(2)).unwrap().as_str().parse::<u64>()
+            .ok().filter(|number| *number != 0)
+            .ok_or_else(|| Failure::new("invalid_pr_number", "invalid PR reference in a commit"))
+    }).collect()
+}
+
+fn thin_trail_sources(store: &Path, repo: &Path, unit: &str,
+    locations: &BTreeSet<(String, usize)>, github: Option<&[String]>) -> Res<Vec<Value>> {
+    let mut rows = Vec::new();
+    let roster = include_str!("../../engine/pstack/sources.toml");
+    for entry in roster.lines().filter_map(|line| line.strip_prefix("id = ")) {
+        let id: String = serde_json::from_str(entry).map_err(|e| Failure::new("invalid_why_sources", e.to_string()))?;
+        let result = match id.as_str() {
+            "git" => {
+                let mut command = base::proc::checked_cmd("git")?;
+                let output = super::lanes::command_output(command.current_dir(repo).args(["notes","list"]), "git")?;
+                let text = String::from_utf8(output).map_err(|err| Failure::new("git", err.to_string()))?;
+                if text.trim().is_empty() { Value::Null } else { json!(text) }
+            }
+            "github" if github.is_some() => {
+                let query = locations.iter().map(|(path, _)| path.as_str()).collect::<BTreeSet<_>>()
+                    .into_iter().collect::<Vec<_>>().join(" ");
+                let data = github_command(repo, github.unwrap(),
+                    &["pr","list","--state","all","--search",&query,"--json","number,title,body"])?;
+                let found: Vec<Value> = serde_json::from_slice(&data)
+                    .map_err(|err| Failure::new("github", err.to_string()))?;
+                if found.is_empty() { Value::Null } else { json!(found) }
+            }
+            _ => {
+                let row = json!({"source":id,"status":"skipped","reason":"no connector"});
+                events::append_event(store, "why_source", None, Some(unit), row.clone())?;
+                rows.push(row);
+                continue;
+            }
+        };
+        let row = json!({"source":id,"status":"completed","result":result});
+        events::append_event(store, "why_source", None, Some(unit), row.clone())?;
+        rows.push(row);
+    }
+    Ok(rows)
+}
+
+fn why_trail(store: &Path, repo: &Path, unit: &str) -> Res<WhyTrail> {
+    base::require_slug("unit", unit)?;
+    let Some(verdict) = orch::read_verdict(store, unit)? else { return Ok(WhyTrail::default()); };
+    let mut locations = BTreeSet::new();
+    for finding in verdict.findings {
+        let Some((file, row)) = finding.location.rsplit_once(':') else { continue; };
+        let path = Path::new(file);
+        let Ok(row) = row.parse::<usize>() else { continue; };
+        if row == 0 || path.as_os_str().is_empty()
+            || !path.components().all(|part| matches!(part, std::path::Component::Normal(_)))
+        {
+            continue;
+        }
+        locations.insert((file.to_owned(), row));
+    }
+    collect_why_trail(store, repo, unit, &locations)
+}
+
+pub(super) fn comment_why_trail(
+    store: &Path, repo: &Path, unit: &str, path: &str, line: usize,
+) -> Res<Value> {
+    let trail = collect_why_trail(store, repo, unit, &BTreeSet::from([(path.to_owned(), line)]))?;
+    Ok(json!({"commits":trail.commits,"pr_discussions":trail.discussions,"sources":trail.sources}))
+}
+
+fn collect_why_trail(
+    store: &Path, repo: &Path, unit: &str, locations: &BTreeSet<(String, usize)>,
+) -> Res<WhyTrail> {
+    let mut history = WhyTrail::default();
+    for (file, row) in locations {
+        let mut command = base::proc::checked_cmd("git")?;
+        let output = super::lanes::command_output(command.current_dir(repo)
+            .args(["log","--no-patch","--format=%H%x00%B%x00","-L",&format!("{row},{row}:{file}")]), "git")
+            .map_err(|err| Failure::new(&err.kind, format!("why trail for {file}:{row}: {}", err.message)))?;
+        let text = String::from_utf8(output).map_err(|err| Failure::new("git", err.to_string()))?;
+        let mut fields = text.split('\0');
+        while let Some(id) = fields.next().map(str::trim).filter(|id| !id.is_empty()) {
+            let message = fields.next().ok_or_else(|| Failure::new("git", "incomplete record trail"))?;
+            if !matches!(id.len(), 40 | 64) || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Err(Failure::new("git", "invalid commit ID in record trail"));
+            }
+            history.commits.insert(id.into(), message.to_owned());
+        }
+    }
+    if locations.is_empty() {
+        return Ok(history);
+    }
+    let numbers = pr_numbers(&history.commits)?;
+    let no_commit_body = history.commits.values().all(|message| message.lines().skip(1).all(|line| line.trim().is_empty()));
+    let github = if no_commit_body || !numbers.is_empty() { github_available(repo)? } else { None };
+    if let Some(argv) = &github {
+        for number in numbers {
+            let output = github_command(repo, argv, &["pr","view",&number.to_string(),"--json","number,body,comments,reviews"])?;
+            let discussion: Value = serde_json::from_slice(&output).map_err(|err| Failure::new("github", err.to_string()))?;
+            if discussion["number"].as_u64() != Some(number)
+                || !discussion["body"].is_string() || !discussion["comments"].is_array() || !discussion["reviews"].is_array()
+            {
+                return Err(Failure::new("github", "invalid or mismatched PR discussion"));
+            }
+            let mut text = discussion["body"].as_str().unwrap().to_owned();
+            for item in discussion["comments"].as_array().unwrap().iter().chain(discussion["reviews"].as_array().unwrap()) {
+                if let Some(body) = item["body"].as_str() {
+                    text.push('\n');
+                    text.push_str(body);
+                }
+            }
+            history.discussions.insert(format!("pr:{number}"), text);
+        }
+    } else if !numbers.is_empty() {
+        events::append_event(store, "why_pr_discussion", None, Some(unit),
+            json!({"status":"skipped","reason":"no connector","pull_requests":numbers}))?;
+    }
+    if no_commit_body && history.discussions.values().all(|text| text.trim().is_empty()) {
+        history.sources = thin_trail_sources(store, repo, unit, locations, github.as_deref())?;
+    }
+    Ok(history)
+}
+pub use crate::base::goal::is_reserved;
 fn cap(text: &str) -> String {
     let mut end = text.len().min(8192);
     while !text.is_char_boundary(end) {
@@ -280,15 +598,31 @@ fn excluded(path: &Path) -> bool {
             || s == "core"
     })
 }
-fn add_file(pack: &mut Vec<Evidence>, seen: &mut HashSet<PathBuf>, path: PathBuf) -> Res<()> {
-    if excluded(&path) || !path.is_file() {
+fn artifact_path(repo: &Path, store: &Path, path: &Path) -> Res<Option<PathBuf>> {
+    let canonical = match fs::canonicalize(path) {
+        Ok(canonical) => canonical,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(Failure::new("io", e.to_string())),
+    };
+    for root in [repo, store] {
+        let root = fs::canonicalize(root).map_err(|e| Failure::new("io", e.to_string()))?;
+        if canonical.starts_with(root) {
+            let metadata = fs::metadata(&canonical).map_err(|e| Failure::new("io", e.to_string()))?;
+            return Ok(metadata.is_file().then_some(canonical));
+        }
+    }
+    Ok(None)
+}
+
+fn add_file(pack: &mut Vec<Evidence>, seen: &mut HashSet<PathBuf>, repo: &Path, store: &Path, path: PathBuf) -> Res<()> {
+    if excluded(&path) {
         return Ok(());
     }
-    let canonical = fs::canonicalize(&path).map_err(|e| Failure::new("io", e.to_string()))?;
-    if excluded(&canonical) || !seen.insert(canonical) {
+    let Some(canonical) = artifact_path(repo, store, &path)? else { return Ok(()); };
+    if excluded(&canonical) || !seen.insert(canonical.clone()) {
         return Ok(());
     }
-    let bytes = fs::read(&path).map_err(|e| Failure::new("io", e.to_string()))?;
+    let bytes = fs::read(&canonical).map_err(|e| Failure::new("io", e.to_string()))?;
     pack.push(Evidence {
         id: format!("E{}", pack.len() + 1),
         path: Some(path),
@@ -316,10 +650,10 @@ pub fn evidence_for(store: &Path, repo: &Path, case: &Case) -> Res<Vec<Evidence>
                 }
                 let path = Path::new(name);
                 if path.is_absolute() {
-                    add_file(&mut pack, &mut seen, path.to_path_buf())?;
+                    add_file(&mut pack, &mut seen, repo, store, path.to_path_buf())?;
                 } else {
-                    add_file(&mut pack, &mut seen, repo.join(path))?;
-                    add_file(&mut pack, &mut seen, store.join(path))?;
+                    add_file(&mut pack, &mut seen, repo, store, repo.join(path))?;
+                    add_file(&mut pack, &mut seen, repo, store, store.join(path))?;
                 }
             }
         }
@@ -327,6 +661,8 @@ pub fn evidence_for(store: &Path, repo: &Path, case: &Case) -> Res<Vec<Evidence>
     add_file(
         &mut pack,
         &mut seen,
+        repo,
+        store,
         store.join("reports").join(format!("{unit}.verify.txt")),
     )?;
     for event in events::read_events(store, 0)?

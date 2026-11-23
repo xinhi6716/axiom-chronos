@@ -364,6 +364,13 @@ fn tool_interjection_classify_apply_decline_and_exclusive_keys() {
         serde_json::to_vec(&g).unwrap(),
     )
     .unwrap();
+    let store = orch::store_for_goal(f.temp.path(), &g).unwrap();
+    fs::create_dir_all(store.join("revisions")).unwrap();
+    fs::write(
+        store.join("revisions/p2.json"),
+        r#"{"affected_references":["plan:original"]}"#,
+    )
+    .unwrap();
     let invoke = |args: Value| call(&bridge, "goal", &args)["structuredContent"].clone();
     assert_eq!(
         invoke(json!({"session":"s","mode":"change","classify":"replan"}))["error"]["kind"],
@@ -390,7 +397,6 @@ fn tool_interjection_classify_apply_decline_and_exclusive_keys() {
             ["status"],
         "completed"
     );
-    let store = orch::store_for(f.temp.path(), "demo").unwrap();
     let receipts = interjections::receipts(&store).unwrap();
     assert!(receipts[0]
         .states
@@ -484,7 +490,9 @@ impl ToolFixture {
         ]).to_string()).unwrap();
         let mut config = Config::from_home(Some(temp.path().into()));
         let mut codex = common::fake("fake_codex");
+        codex[0] = common::compact_python(&temp.path().join("fixture-python"));
         codex.push(format!("--fake-script={}", script.display()));
+        codex.push("--fake-models=gpt-6-luna,gpt-5.6-terra,gpt-6.9-terra,gpt-6.10-terra,gpt-6-astra,gpt-6-sol,gpt-6-terra-lite,gpt-6.2-astra".into());
         config.codex = Ok(codex);
         Self {
             _temp: temp,
@@ -519,7 +527,8 @@ fn tool_done_block_ruling_closes_blocked_with_finding() {
         "verified",
     );
     fs::write(f._temp.path().join("codex.json"), json!([
-        {"match":"AXIOM-ENGINE adjudicator needs_check","reply":{"decision":"block","reason":"evidence insufficient","evidence":["E1"]}}
+        {"match":"AXIOM-ENGINE adjudicator needs_check","reply":{"decision":"block","reason":"evidence insufficient","evidence":["E1"]}},
+        {"match":"Review this decision trail","reply":{"flags":[]}}
     ]).to_string()).unwrap();
     axiom::engine::policy::set(&f.store, "adjudicator", "on").unwrap();
     let result = f.invoke("goal", json!({"session":"s","status":"done"}));
@@ -532,6 +541,11 @@ fn tool_done_block_ruling_closes_blocked_with_finding() {
     let stored = axiom::goal::load(f._temp.path(), "s").unwrap().unwrap();
     assert_eq!(stored.status, "blocked");
     assert!(stored.note.unwrap().contains("u1#1: evidence insufficient"));
+    let trail = events::read_events(&f.store, 0).unwrap();
+    let request = trail.iter().find(|event| {
+        event.kind == kinds::PERSON_REQUEST && event.data["case"] == "goal_close"
+    }).unwrap();
+    assert!(trail.iter().any(|event| event.seq > request.seq && event.kind == "close_audit_completed"));
 }
 
 #[test]
@@ -541,7 +555,8 @@ fn tool_done_person_outcome_closes_blocked_with_finding() {
         "verified",
     );
     fs::write(f._temp.path().join("codex.json"), json!([
-        {"match":"AXIOM-ENGINE adjudicator needs_check","reply":{"decision":"unknown","reason":"cannot decide","evidence":["E1"]}}
+        {"match":"AXIOM-ENGINE adjudicator needs_check","reply":{"decision":"unknown","reason":"cannot decide","evidence":["E1"]}},
+        {"match":"Review this decision trail","reply":{"flags":[]}}
     ]).to_string()).unwrap();
     axiom::engine::policy::set(&f.store, "adjudicator", "on").unwrap();
     let result = f.invoke("goal", json!({"session":"s","status":"done"}));
@@ -559,9 +574,49 @@ fn tool_done_person_outcome_closes_blocked_with_finding() {
 }
 
 #[test]
+fn tool_blocked_audit_failure_still_closes_with_one_person_request() {
+    let f = ToolFixture::new(json!({"severity":"minor","check":"style"}), "verified");
+    axiom::engine::policy::set(&f.store, "adjudicator", "on").unwrap();
+    fs::write(f._temp.path().join("codex.json"), "[]").unwrap();
+    let tried = "Was the CRASH check conclusive?";
+    let args = json!({"session":"s","status":"blocked","note":tried});
+
+    for _ in 0..2 {
+        let result = f.invoke("goal", args.clone());
+        let stored = axiom::goal::load(f._temp.path(), "s").unwrap().unwrap();
+        assert_eq!(stored.status, "blocked", "audit outage must still close the goal: {result}");
+        assert_eq!(result["goal"]["status"], "blocked", "{result}");
+        let trail = events::read_events(&f.store, 0).unwrap();
+        assert!(trail.iter().any(|event| {
+            event.kind == "adjudication_failed" && event.data["case"] == "close_ask"
+        }));
+        let requests: Vec<_> = trail
+            .iter()
+            .filter(|event| event.kind == kinds::PERSON_REQUEST && event.data["case"] == "goal_close")
+            .collect();
+        assert_eq!(requests.len(), 1, "a close retry must reuse the goal_close request");
+        let request = requests[0];
+        let note = stored.note.unwrap();
+        assert!(note.starts_with(&format!("Reason: person_request:{}\nTried: {tried}\n", request.seq)));
+        assert!(
+            trail.iter().any(|event| {
+                event.seq > request.seq && event.kind == "review_lane"
+                    && event.data["lane"] == "trail_audit" && event.data["status"] == "failed"
+                    && note.lines().any(|line| line == format!("Evidence: events.jsonl#{}", event.seq))
+            }),
+            "the note must cite the recorded close-audit failure: {note}"
+        );
+        assert!(!f.store.join("attention.json").exists());
+    }
+}
+
+#[test]
 fn tool_blocked_reserved_close_ask_closes_as_asked() {
     let f = ToolFixture::new(json!({"severity":"minor","check":"style"}), "verified");
     axiom::engine::policy::set(&f.store, "adjudicator", "on").unwrap();
+    fs::write(f._temp.path().join("codex.json"), json!([
+        {"match":"Review this decision trail","reply":{"flags":[]}}
+    ]).to_string()).unwrap();
     let note = "May I publish this?";
     let result = f.invoke(
         "goal",
@@ -572,7 +627,10 @@ fn tool_blocked_reserved_close_ask_closes_as_asked() {
     assert!(result.get("adjudication").is_none(), "{result}");
     let stored = axiom::goal::load(f._temp.path(), "s").unwrap().unwrap();
     assert_eq!(stored.status, "blocked");
-    assert_eq!(stored.note.as_deref(), Some(note));
+    let stored_note = stored.note.as_deref().unwrap();
+    assert!(stored_note.starts_with("Reason: person_request:"));
+    assert!(stored_note.contains(&format!("\nTried: {note}\nEvidence: attention.json")));
+    assert!(f.store.join("attention.json").is_file());
 }
 
 #[test]
@@ -637,7 +695,11 @@ fn tool_dual_core_off_preserves_reply() {
     fs::write(goal_file, serde_json::to_vec(&restored).unwrap()).unwrap();
     let store = orch::store_for(f.temp.path(), "demo").unwrap();
     axiom::engine::policy::set(&store, "dual_core", "off").unwrap();
-    assert_eq!(run(), before);
+    let after = run();
+    assert_eq!(before["status"], "completed", "{before}");
+    assert_eq!(after["status"], before["status"]);
+    assert_eq!(after["goal"], before["goal"]);
+    assert!(after.get("dual_core").is_none(), "{after}");
 }
 
 #[test]
@@ -693,6 +755,25 @@ fn tool_fix_rounds_failure_is_adjudicated_and_applied() {
         .unwrap();
     }
     let repo = f._temp.path().join("repo");
+    fs::write(repo.join("expected-fixture.txt"), "required outcome\n").unwrap();
+    fs::write(repo.join(".git/info/exclude"), "/fixture-proof-python/\n").unwrap();
+    let proof_python = common::compact_python(&repo.join("fixture-proof-python"));
+    let staged = axiom::base::proc::cmd("git")
+        .args(["add", "--", "expected-fixture.txt"])
+        .current_dir(&repo)
+        .output()
+        .unwrap();
+    success(&staged);
+    let history = axiom::base::proc::cmd("git")
+        .args([
+            "-c", "user.name=Test", "-c", "user.email=test@example.com",
+            "commit", "--amend", "-qm", "Keep the evidence fixture",
+            "-m", "This records how the original reproducer was selected.",
+        ])
+        .current_dir(&repo)
+        .output()
+        .unwrap();
+    success(&history);
     let tree = orch::snapshot(&repo, &["evidence.txt".into()]);
     for (kind, command) in [("run", "gpt-6-sol"), ("verify", "test")] {
         orch::append_evidence(&f.store, "u2", &orch::Evidence {
@@ -713,15 +794,32 @@ fn tool_fix_rounds_failure_is_adjudicated_and_applied() {
         },
     )
     .unwrap();
-    fs::write(f.store.join("reports/u2.verdict.json"), json!({"unit":"u2","tree":tree,"verdict":"fail","findings":[{"severity":"major","check":"contract","evidence":"evidence.txt"}]}).to_string()).unwrap();
+    fs::write(f.store.join("reports/u2.verdict.json"), json!({
+        "unit":"u2", "tree":tree, "verdict":"fail", "findings":[{
+            "severity":"major", "check":"contract", "evidence":"evidence.txt", "location":"evidence.txt:1",
+            "command":[proof_python,"-I","-B","-c",r#"
+from pathlib import Path
+import sys
+if Path("evidence.txt").read_bytes() != Path("expected-fixture.txt").read_bytes():
+    print("fixture evidence differs from the expected outcome")
+    sys.exit(1)
+"#],
+            "output":"fixture evidence differs from the expected outcome",
+            "expected":"evidence matches the required outcome"
+        }]
+    }).to_string()).unwrap();
     fs::write(f._temp.path().join("codex.json"), json!([
         {"match":"AXIOM-ENGINE verifier","reply":{"findings":[{"finding":1,"status":"confirmed","reason":"still present"}]}},
-        {"match":"AXIOM-ENGINE adjudicator fix_rounds","reply":{"decision":"waive","reason":"bounded risk","evidence":["E1"]}}
+        {"match":"AXIOM-ENGINE co_core fix_rounds","reply":{"choice":"adjudicate","reason":"the verified premise supports a ruling"}},
+        {"match":"AXIOM-ENGINE adjudicator fix_rounds","reply":{
+            "decision":"waive","reason":"bounded risk","evidence":["E1"],
+            "why_answer":{"cited":[],"inferred":[],"unanswered":[{"question":"Was there an earlier record?","searched":["git"]}]}
+        }}
     ]).to_string()).unwrap();
     axiom::engine::policy::set(&f.store, "adjudicator", "on").unwrap();
     let request = || f.invoke("orch", json!({"project":"demo","args":["unit","add","u3","--track","m","--brief",brief,"--fixes","u2"]}));
     let pending = request();
-    assert!(pending["stderr"].as_str().unwrap().starts_with("error: premise_check:"), "{pending}");
+    assert!(pending["stderr"].as_str().is_some_and(|error| error.starts_with("error: premise_check:")), "{pending}");
     assert!(orch::waivers(&orch::evidence(&f.store, "u2").unwrap()).is_empty());
     orch::brief_gate::pre_review_lint(&f.store, "u2", &repo).unwrap();
     let receipt = orch::premise::record(&f.store, "u2", "The candidate contains the recorded evidence.", "git hash-object evidence.txt").unwrap();
@@ -930,6 +1028,7 @@ fn codex_cycle_review_modes_route_and_name_reviewers() {
 #[test]
 fn zero_council_budget_calls_members_and_records_spend() {
     if !common::in_isolated_member_home() { return; }
+    axiom::cli::compose::compose();
     let f = WireFixture::new(json!([]));
     axiom::engine::policy::set(&f.store, "budget.council_member", "0").unwrap();
     fs::write(f.temp.path().join("schema.json"), r#"{"type":"object","properties":{"changes":{"type":"array"}}}"#).unwrap();

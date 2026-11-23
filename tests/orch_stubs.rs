@@ -1,4 +1,7 @@
 use axiom::{base, orch};
+mod common;
+#[path = "fixtures/candidate_review.rs"]
+mod candidate_review;
 #[path = "../src/orch/lifecycle/core/completion_fixture.rs"]
 mod proof_fixture;
 use std::{
@@ -120,19 +123,6 @@ fn combined(output: &Output) -> String {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     )
-}
-
-fn assert_stub(command: &str, output: Output) {
-    assert!(!output.status.success(), "{command} exited 0");
-    let combined = combined(&output);
-    assert!(
-        combined.contains("not_implemented"),
-        "{command} did not reach its stub: {combined}"
-    );
-    assert!(
-        !String::from_utf8_lossy(&output.stderr).contains("panicked"),
-        "{command} panicked"
-    );
 }
 
 #[test]
@@ -544,22 +534,23 @@ fn orch_premise_records_unrun_check() {
 }
 
 #[test]
-fn orch_defect_add_reaches_stub() {
+fn orch_defect_add_reports_planned_feature() {
     let cli = Cli::new();
     let store = cli.init_store();
-    assert_stub(
-        "axiom orch --store <store> defect add D01 --evidence e",
-        cli.run(&[
-            "orch",
-            "--store",
-            &store,
-            "defect",
-            "add",
-            "D01",
-            "--evidence",
-            "e",
-        ]),
-    );
+    let output = cli.run(&[
+        "orch",
+        "--store",
+        &store,
+        "defect",
+        "add",
+        "D01",
+        "--evidence",
+        "e",
+    ]);
+    assert!(!output.status.success());
+    let text = combined(&output);
+    assert!(text.contains("planned (3.1)") && text.contains("evolve-loop"), "{text}");
+    assert!(!text.contains("panicked"), "{text}");
 }
 
 #[test]
@@ -1085,9 +1076,28 @@ fn stubs_behave() {
         return;
     }
     let tmp = tempfile::tempdir().unwrap();
-    let path = tmp.path();
-    let repo = path.join("repo");
+    let home = tmp.path().join("home");
+    let wish = "w-1234567890123-abcdef";
+    let path = home.join("orchestrate/stubs").join(wish);
+    let path = path.as_path();
+    let repo = tmp.path().join("repo");
+    std::fs::create_dir_all(path).unwrap();
+    std::fs::create_dir(home.join("goals")).unwrap();
     proof_fixture::init_completion_repo(&repo);
+    candidate_review::registry(&repo);
+    let registry = repo.join("engine/registry/gates.json");
+    let mut gates: Value = serde_json::from_slice(&std::fs::read(&registry).unwrap()).unwrap();
+    gates["entries"] = json!([{
+        "id":"fixture-release","kind":"gate","scope":["lib.rs"],"asserts":"fixture release proof",
+        "value":{"release":true,"platform":"windows"},"why":"exercise release coverage",
+        "source":{"file":"lib.rs","line":1}
+    }]);
+    std::fs::write(registry, gates.to_string()).unwrap();
+    std::fs::write(repo.join("Cargo.toml"),
+        "[package]\nname='fixture'\nversion='0.1.0'\nedition='2021'\n[lib]\npath='lib.rs'\n").unwrap();
+    std::fs::write(repo.join("Cargo.lock"),
+        "version = 4\n[[package]]\nname = 'fixture'\nversion = '0.1.0'\n").unwrap();
+    std::fs::write(repo.join("lib.rs"), "").unwrap();
     let revision = proof_fixture::baseline(&repo);
     std::fs::write(path.join("modules.md"), "## m\nPURPOSE test\nPATHS .\nDEPENDS none\nCONTRACT x\nACCEPT test `echo ok`\n").unwrap();
     assert_eq!(key_for(path, "missing", &repo).unwrap_err().kind, "not_found");
@@ -1117,8 +1127,43 @@ fn stubs_behave() {
     assert!(integration_gate(path, &repo, &key.tree).is_err());
     assert!(done_gate(path, &repo).is_err());
     proof_fixture::write_full(path, &repo, base::now_iso);
-    assert!(integration_gate(path, &repo, &key.tree).is_ok());
+    let record_release_coverage = || {
+        let journal = path.join("evidence/full.jsonl");
+        let rows: String = std::fs::read_to_string(&journal).unwrap().lines().map(|line| {
+            let mut row: Value = serde_json::from_str(line).unwrap();
+            if row["platform"] == "windows" {
+                row["release_gates"] = json!(["fixture-release"]);
+            }
+            format!("{row}\n")
+        }).collect();
+        std::fs::write(journal, rows).unwrap();
+    };
+    assert!(done_gate(path, &repo).is_err_and(|error| error.message.contains("fixture-release")));
+    record_release_coverage();
+    assert!(integration_gate(path, &repo, &key.tree)
+        .is_err_and(|error| error.message.contains("missing candidate verdict")));
     assert!(done_gate(path, &repo).is_ok());
+    let git = |args: &[&str]| {
+        let output = base::proc::cmd("git").args(args).current_dir(&repo).output().unwrap();
+        assert!(output.status.success(), "{args:?}: {}", combined(&output));
+    };
+    git(&["update-ref", &format!("refs/heads/integration/{wish}"), &revision]);
+    git(&["switch", "-c", "fixture-writer"]);
+    std::fs::write(repo.join("note.txt"), "note\n").unwrap();
+    let tip = proof_fixture::baseline(&repo);
+    std::fs::write(path.join("modules.md"), "## m\nPURPOSE test\nPATHS note.txt\nDEPENDS none\nCONTRACT x\nACCEPT test `echo ok`\n").unwrap();
+    candidate_review::full_passes(path, &repo, "fixture-writer", &tip);
+    record_release_coverage();
+    let tree = orch::snapshot(&repo, &[".".into()]);
+    assert!(done_gate(path, &repo).is_ok());
+    assert!(integration_gate(path, &repo, &tree)
+        .is_err_and(|error| error.message.contains("missing candidate verdict")));
+    std::env::set_var("AXIOM_CLAUDE_CMD", candidate_review::reviewer(&home, "pass"));
+    axiom::cli::compose::compose();
+    orch::worktrees::enqueue(path, &repo, "m", "fixture-writer", &[tip]).unwrap();
+    let landed = orch::worktrees::merge_next(path, &repo).unwrap().unwrap();
+    assert_eq!(landed["state"], "merged");
+    assert!(integration_gate(path, &repo, &tree).is_ok());
     assert!(orch::brief_gate::check_brief(path, "m", "text").is_ok());
     std::fs::write(path.join("units.tsv"),
         "id\ttrack\tstate\tbranch\tpr\tsha\tbrief\nu\tm\tpending\t\t\t\t\n").unwrap();
@@ -1194,11 +1239,6 @@ fn stubs_behave() {
             assert_eq!(orch::ext::axiom(cmd, &args), None);
         }
     }
-    fn stub<T>(result: axiom::base::Res<T>) {
-        let err = result.err().expect("not_implemented error");
-        assert_eq!(err.kind, "not_implemented");
-        assert!(err.message.starts_with("not_implemented: "));
-    }
     assert!(fulltest(path, &repo, Some("invalid")).is_err());
     assert!(fulltest(path, &repo, None).is_err());
     let status_path = orch::watch::write_status(&status_store).expect("watch must write status");
@@ -1224,7 +1264,7 @@ fn stubs_behave() {
     assert_eq!(orch::decide::decide(path, &Value::Null).unwrap_err().kind, "invalid_argument");
     let premise = orch::premise::record(path, "u", "The fixture is reproducible.", "echo check").unwrap();
     assert_eq!(premise["engine_run"], false);
-    stub(orch::defect::add(path, "d", "e"));
+    assert_eq!(orch::defect::add(path, "d", "e").unwrap_err().kind, "planned_feature");
     let capture = orch::forensics::capture(path).expect("forensics must capture the store");
     assert!(
         capture.starts_with(path.join("forensics")) && capture.join("capture.json").is_file(),

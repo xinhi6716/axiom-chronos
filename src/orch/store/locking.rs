@@ -267,13 +267,23 @@ fn locked_out(message: String) -> Failure {
 /// One wait with one deadline: the other threads of this process first, then the lock file
 /// with what is left of the time.
 pub(super) fn acquire(store: &Path, force: bool, note: &mut String, wait: Duration) -> Res<StoreLock> {
-    acquire_until(store, force, note, Instant::now() + wait)
+    acquire_until(store, force, note, Instant::now() + wait, false)
 }
-fn acquire_until(store: &Path, force: bool, note: &mut String, until: Instant) -> Res<StoreLock> {
+fn acquire_until(
+    store: &Path,
+    force: bool,
+    note: &mut String,
+    until: Instant,
+    immediate: bool,
+) -> Res<StoreLock> {
     let started = Instant::now();
     let rank = base::locks::Rank::Store;
-    let deadline = rank.deadline().min(until);
-    let held = base::locks::Held::enter(rank, deadline)?;
+    let inherited_deadline = rank.deadline();
+    let wait_until = inherited_deadline.min(until);
+    let held = base::locks::Held::enter(
+        rank,
+        if immediate { inherited_deadline } else { wait_until },
+    )?;
     let key = std::fs::canonicalize(store).unwrap_or_else(|_| store.to_path_buf());
     let gate: &'static Gate = *LOCKS
         .get_or_init(|| Mutex::new(HashMap::new()))
@@ -284,7 +294,7 @@ fn acquire_until(store: &Path, force: bool, note: &mut String, until: Instant) -
     let me = Holder::me();
     let path = store.join(".orch.lock");
     let op = if me.call.is_empty() { "store_lock" } else { me.call.as_str() };
-    let threads = enter(gate, &me, &path, op, started, deadline)?;
+    let threads = enter(gate, &me, &path, op, started, wait_until)?;
     let record = me.record();
     let create = || -> std::io::Result<()> {
         let mut file = std::fs::OpenOptions::new()
@@ -302,7 +312,7 @@ fn acquire_until(store: &Path, force: bool, note: &mut String, until: Instant) -
             Err(e)
                 if cfg!(windows)
                     && e.kind() == std::io::ErrorKind::PermissionDenied
-                    && Instant::now() < deadline => {}
+                    && Instant::now() < wait_until => {}
             Err(e) => return Err(io(e)),
         }
         let raw = std::fs::read_to_string(&path).unwrap_or_default();
@@ -326,7 +336,7 @@ fn acquire_until(store: &Path, force: bool, note: &mut String, until: Instant) -
         if holder.pid == me.pid {
             return Err(locked_out(holder.timeout_detail(&path, op, started, "")));
         }
-        if Instant::now() >= deadline {
+        if Instant::now() >= wait_until {
             return Err(locked_out(holder.timeout_detail(&path, op, started, "")));
         }
         std::thread::sleep(Duration::from_millis(pause));
@@ -345,7 +355,11 @@ pub fn with_lock<T>(store: &Path, force: bool, f: impl FnOnce() -> Res<T>) -> Re
     locked(store, force, &mut String::new(), f)
 }
 pub(crate) fn with_lock_until<T>(store: &Path, deadline: Instant, f: impl FnOnce() -> Res<T>) -> Res<T> {
-    run_with_store_guard(store, acquire_until(store, false, &mut String::new(), deadline)?, f)
+    run_with_store_guard(store, acquire_until(store, false, &mut String::new(), deadline, false)?, f)
+}
+
+pub(crate) fn try_with_lock<T>(store: &Path, f: impl FnOnce() -> Res<T>) -> Res<T> {
+    run_with_store_guard(store, acquire_until(store, false, &mut String::new(), Instant::now(), true)?, f)
 }
 
 pub(crate) fn run_with_store_guard<T, G>(_store: &Path, _guard: G, f: impl FnOnce() -> Res<T>) -> Res<T> {

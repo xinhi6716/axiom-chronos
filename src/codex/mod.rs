@@ -1,4 +1,5 @@
 pub mod extreme;
+mod request_usage;
 pub mod rpc;
 pub mod run;
 pub mod slots;

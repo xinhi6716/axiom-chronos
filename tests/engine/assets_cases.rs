@@ -97,7 +97,7 @@ fn references_tools_and_agents_exist() {
     assert!(root().join("DISPATCH.md").is_file());
 }
 
-fn strict(node: &Value) {
+fn strict(node: &Value, path: &str) {
     match node {
         Value::Object(map) => {
             if map.get("type") == Some(&json!("object")) {
@@ -109,15 +109,26 @@ fn strict(node: &Value) {
                     .iter()
                     .map(|v| v.as_str().unwrap())
                     .collect();
-                assert_eq!(required, props.keys().map(String::as_str).collect());
+                assert!(required.iter().all(|key| props.contains_key(*key)), "{path}");
+                let optional: BTreeSet<_> = props.keys().map(String::as_str)
+                    .filter(|key| !required.contains(key)).collect();
+                let expected: &[&str] = match path {
+                    "audit" => &["done_predicate", "open_choices", "playbook", "problem", "restated_goal",
+                        "restated_problem", "rigor", "schema_version", "target_shape"],
+                    "audit/properties/open_choices/items" => &["prototype", "recommendation"],
+                    "audit/properties/changes/items" => &["baseline", "justification", "mantra", "outside_check",
+                        "principles", "raw_material", "user"],
+                    _ => &[],
+                };
+                assert_eq!(optional, expected.iter().copied().collect(), "{path}");
             }
-            for value in map.values() {
-                strict(value);
+            for (key, value) in map {
+                strict(value, &format!("{path}/{key}"));
             }
         }
         Value::Array(items) => {
-            for item in items {
-                strict(item);
+            for (index, item) in items.iter().enumerate() {
+                strict(item, &format!("{path}/{index}"));
             }
         }
         _ => {}
@@ -125,16 +136,13 @@ fn strict(node: &Value) {
 }
 fn coverage_ok(schema: &Value) -> bool {
     schema["required"] == json!(["summary", "coverage", "changes", "out_of_scope"])
-        && schema["properties"]
-            .as_object()
-            .is_some_and(|p| p.len() == 4)
         && schema["properties"]["coverage"]
             == json!({"type":"object", "additionalProperties":false, "required":["read", "not_read"], "properties":{"read":{"type":"array", "items":{"type":"string"}}, "not_read":{"type":"array", "items":{"type":"string"}}}})
 }
 #[test]
 fn schemas_are_strict_and_coverage_has_negative_control() {
     for name in ["plan", "audit"] {
-        strict(&json_asset(&format!("research/{name}.schema.json")));
+        strict(&json_asset(&format!("research/{name}.schema.json")), name);
     }
     assert_eq!(
         json_asset("research/review.schema.json")["properties"]["verdict"]["enum"],

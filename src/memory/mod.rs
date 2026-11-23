@@ -1,4 +1,4 @@
-pub mod lint;
+pub use crate::base::{graph_write::Record, quote as lint};
 use crate::base::{self, graph_write::TypedWrite, Failure, Res};
 use crate::orch::{covers, read_units, store_for, unit_brief};
 use regex::Regex;
@@ -59,17 +59,6 @@ pub fn query_terms(query: &str) -> Vec<String> {
     terms
 }
 
-pub struct Record {
-    pub project: String,
-    pub project_dir: String,
-    pub unit: String,
-    pub title: String,
-    pub summary: String,
-    pub body: String,
-    pub symbols: Vec<String>,
-    pub files: Vec<String>,
-    pub wish: String,
-}
 #[derive(Clone, Debug, PartialEq)]
 pub struct MemoryPriorRow {
     pub body: String,

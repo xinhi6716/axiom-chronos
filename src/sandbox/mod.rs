@@ -146,13 +146,36 @@ pub fn spawn(cmd: Command, policy: &Policy) -> Res<(SandboxChild, Guard)> {
 /// Set `[sandbox] max_input_bytes` in `config.toml` to change the 256 MiB input limit.
 /// Successful waits publish output.
 pub fn spawn_in(cmd: impl Into<LaunchCommand>, policy: &Policy, home: &Path) -> Res<(SandboxChild, Guard)> {
+    spawn_for(cmd.into(), policy, home, Confinement::OwnerOptOut)
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Confinement {
+    Required,
+    OwnerOptOut,
+}
+
+pub(crate) fn spawn_required_in(
+    cmd: impl Into<LaunchCommand>,
+    policy: &Policy,
+    home: &Path,
+) -> Res<(SandboxChild, Guard)> {
+    spawn_for(cmd.into(), policy, home, Confinement::Required)
+}
+
+fn spawn_for(
+    cmd: LaunchCommand,
+    policy: &Policy,
+    home: &Path,
+    confinement: Confinement,
+) -> Res<(SandboxChild, Guard)> {
     #[cfg(windows)]
     let support = platform::support(policy.network);
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     let support = platform::support().map(|_| ());
     #[cfg(not(any(windows, all(target_os = "linux", target_arch = "x86_64"))))]
     let support = available().map(|_| ());
-    spawn_with_probe(cmd.into(), policy, support, home)
+    spawn_with_probe(cmd, policy, support, home, confinement)
 }
 
 fn spawn_with_probe(
@@ -160,6 +183,7 @@ fn spawn_with_probe(
     policy: &Policy,
     support: Result<(), String>,
     home: &Path,
+    confinement: Confinement,
 ) -> Res<(SandboxChild, Guard)> {
     let LaunchCommand {
         command: mut cmd,
@@ -185,6 +209,7 @@ fn spawn_with_probe(
                 }
             }
         }
+        Err(reason) if matches!(confinement, Confinement::Required) => Err(unavailable(reason)),
         Err(reason) => {
             #[cfg(windows)]
             platform::validate_fallback_inputs(policy, home, private_runtime.as_deref())?;
@@ -220,6 +245,30 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn strict_launch_refuses_unavailable_even_if_opt_out_changes() {
+        let home = tempfile::tempdir().unwrap();
+        fs::write(home.path().join("config.toml"), "[sandbox]\nallow_unsandboxed=true\n").unwrap();
+        let exe = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32/cmd.exe");
+        let mut command = crate::base::proc::cmd(exe);
+        command.args(["/D", "/C", "echo ran>fake-cli-ran"]).current_dir(home.path());
+        let policy = Policy { read: vec![], write: vec![], network: false };
+        let result = spawn_with_probe(
+            command.into(), &policy, Err("strict fixture".into()), home.path(), Confinement::Required,
+        );
+        let failure = match result {
+            Ok((mut child, _guard)) => {
+                let _ = child.wait();
+                None
+            }
+            Err(err) => Some(err.kind),
+        };
+        assert_eq!(failure.as_deref(), Some("sandbox_unavailable"), "strict launch must refuse despite owner opt-out");
+        assert!(!home.path().join("sandbox/events.jsonl").exists());
+        assert!(!home.path().join("fake-cli-ran").exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn unavailable_probe_refuses_over_limit_even_with_owner_opt_out() {
         let home = tempfile::tempdir().unwrap();
         fs::write(
@@ -245,6 +294,7 @@ mod tests {
             &policy,
             Err("probe unavailable".into()),
             home.path(),
+            Confinement::OwnerOptOut,
         ) {
             Ok((mut child, _guard)) => {
                 child.wait().unwrap();
@@ -291,7 +341,9 @@ mod tests {
             network: false,
         };
         let reason = "fake unavailable mechanism";
-        let launch = spawn_with_probe(command().into(), &policy, Err(reason.into()), home.path());
+        let launch = spawn_with_probe(
+            command().into(), &policy, Err(reason.into()), home.path(), Confinement::OwnerOptOut,
+        );
         assert_eq!(
             launch.err().map(|err| err.kind).as_deref(),
             Some("sandbox_unavailable"),
@@ -303,8 +355,9 @@ mod tests {
             "[sandbox]\nallow_unsandboxed=true",
         )
         .unwrap();
-        let (mut child, guard) =
-            spawn_with_probe(command().into(), &policy, Err(reason.into()), home.path()).unwrap();
+        let (mut child, guard) = spawn_with_probe(
+            command().into(), &policy, Err(reason.into()), home.path(), Confinement::OwnerOptOut,
+        ).unwrap();
         assert_eq!(guard.opted_out_reason(), Some(reason));
         assert!(child.wait().unwrap().success());
         let mut output = String::new();

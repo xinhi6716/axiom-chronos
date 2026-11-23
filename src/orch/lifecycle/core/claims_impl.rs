@@ -21,7 +21,11 @@ impl PreparedTree {
         let text = std::str::from_utf8(&bytes).map_err(|e| Failure::new("io", e.to_string()))?;
         let brief = parse_brief(text).map_err(|e| Failure::new("invalid_argument", format!("brief {path} {e}")))?;
         let dirty = need_dirty.then(|| dirty(repo));
-        let tree = snapshot(repo, &brief.scope);
+        let tree = match &dirty {
+            Some(Ok(_)) => crate::orch::evidence::snapshots::snapshot_in_worktree(repo, &brief.scope)
+                .unwrap_or_default(),
+            _ => snapshot(repo, &brief.scope),
+        };
         Ok(Self { path, bytes, brief, tree, dirty })
     }
 
@@ -195,7 +199,9 @@ fn begin_inner<R: AsRef<Path>>(
                 ),
             ));
         }
-        if derive_state(&rows, needs_accept(store, unit)?) == "verified"
+        let needs_accept = needs_accept(store, unit)?;
+        let state = derive_state(&rows, needs_accept);
+        if state == "verified"
             && rows
                 .iter()
                 .rev()
@@ -212,7 +218,7 @@ fn begin_inner<R: AsRef<Path>>(
         }
         // A completed unit passed the check above only because it was reusable;
         // it is not checked again, so a later tree change cannot start a worker.
-        if completed || reusable(store, u, &rows, &prepared.tree, needs_accept(store, unit)?)? {
+        if completed || reusable(store, u, &rows, &prepared.tree, needs_accept)? {
             return Ok(None);
         }
         let count = rows.iter().filter(|r| r.kind == "run").count();
@@ -225,7 +231,6 @@ fn begin_inner<R: AsRef<Path>>(
                 format!("unit {unit} has reached its fix limit"),
             ));
         }
-        let state = derive_state(&rows, needs_accept(store, unit)?);
         if state != "built"
             && state != "verified"
             && brief.test_matrix.is_empty()
@@ -352,6 +357,28 @@ pub(crate) fn suspend_claim(store: &Path, unit: &str, attempt_id: &str) -> Res<(
 }
 pub fn release_claim(store: &Path, unit: &str, attempt_id: &str) -> Res<()> {
     clear_claim(store, unit, attempt_id, attempts::AttemptEnd::Interrupted, false)
+}
+
+pub(crate) fn clear_unsubmitted_claim(store: &Path, unit: &str, attempt: &str) -> Res<()> {
+    with_lock(store, false, || {
+        supervise::validate_attempt(store, unit, attempt)?;
+        let mut claims = read_claims(store)?;
+        let Some(index) = claims.iter().position(|claim| claim.unit == unit && claim.attempt == attempt) else {
+            return Ok(());
+        };
+        let cp = read_checkpoint(store, unit)?;
+        if !cp.supervised || cp.unit != unit || cp.attempt_id != attempt || cp.stage != "claimed"
+            || cp.worker_result.is_some() || cp.finished.is_some()
+        {
+            return Err(Failure::new("conflict", format!("claim for {unit} has advanced past bootstrap")));
+        }
+        claims.remove(index);
+        for claim in &mut claims {
+            claim.peers.retain(|peer| peer != attempt);
+        }
+        save_claims(store, &claims)?;
+        complete_release(store, unit, attempt, None, None)
+    })
 }
 pub(super) fn release_after_finish(store: &Path, unit: &str, attempt_id: &str) -> Res<()> {
     clear_claim(store, unit, attempt_id, attempts::AttemptEnd::Crashed, true)
@@ -498,6 +525,40 @@ impl Drop for AcceptFlightGuard {
     }
 }
 
+fn built_verify(rows: &[Evidence]) -> Option<usize> {
+    let run = rows.iter().rposition(|r| r.kind == "run")?;
+    let verify = rows.iter().rposition(|r| r.kind == "verify")?;
+    (rows[run].exit_code == 0 && verify > run && rows[verify].exit_code == 0
+        && !rows[run + 1..].iter().any(|r| r.kind == "scope" && r.exit_code != 0))
+        .then_some(verify)
+}
+
+pub(crate) fn completed_accept(
+    store: &Path, unit: &str, attempt: &str,
+) -> Res<Option<Vec<(String, String)>>> {
+    with_lock(store, false, || {
+        if super::evidence::current_attempt(store, unit)?.as_deref() != Some(attempt) {
+            return Ok(None);
+        }
+        let units = read_units(store)?;
+        let Some(trigger) = units.iter().find(|u| u.id == unit && u.superseded_by().is_none()) else {
+            return Ok(None);
+        };
+        let mut states = Vec::new();
+        for candidate in units.iter().filter(|u| u.track == trigger.track && u.superseded_by().is_none()) {
+            let rows = evidence(store, &candidate.id)?;
+            let Some(verify) = built_verify(&rows) else { return Ok(None) };
+            if !rows[verify + 1..].iter().rfind(|row| row.kind == "accept")
+                .is_some_and(|row| row.exit_code == 0)
+            {
+                return Ok(None);
+            }
+            states.push((candidate.id.clone(), derive_state(&rows, true)));
+        }
+        Ok(Some(states))
+    })
+}
+
 pub fn accept_if_ready(store: &Path, unit: &str, repo: &Path) -> Res<AutoAccept> {
     let skipped = |reason: &str, detail: String| AutoAccept::Skipped {
         reason: reason.into(),
@@ -568,22 +629,6 @@ pub fn accept_if_ready(store: &Path, unit: &str, repo: &Path) -> Res<AutoAccept>
     if !claimed.is_empty() {
         return Ok(skipped("claimed", claimed.join(", ")));
     }
-    let built_verify = |rows: &[Evidence]| -> Option<usize> {
-        let run = rows.iter().rposition(|r| r.kind == "run")?;
-        if rows[run].exit_code != 0 {
-            return None;
-        }
-        let verify = rows.iter().rposition(|r| r.kind == "verify")?;
-        if verify <= run
-            || rows[verify].exit_code != 0
-            || rows[run + 1..]
-                .iter()
-                .any(|r| r.kind == "scope" && r.exit_code != 0)
-        {
-            return None;
-        }
-        Some(verify)
-    };
     let rows = evidence(store, unit)?;
     let Some(verify) = built_verify(&rows) else {
         return Ok(skipped("not_built", String::new()));

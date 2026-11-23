@@ -1,4 +1,4 @@
-//! Deterministic checks of written claims: no model involved, no tokens spent.
+//! Deterministic checks of written claims.
 //! A quote line has the form `> "exact text" - <relative path>`; the text must
 //! appear in that file after whitespace and line-ending normalisation.
 use regex::Regex;
