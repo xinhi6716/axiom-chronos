@@ -22,7 +22,7 @@ pub(in crate::orch) fn verified_writer(
     let failure = || Failure::new("tree_changed", "the engine writer changed during VERIFY");
     if !owned(&ctx, &Ledger::open(&ctx.home)?, repo, unit)? {
         return Err(Failure::new(
-            "writer_path_conflict",
+            "ownership_conflict",
             "VERIFY must use the registered engine writer",
         ));
     }
