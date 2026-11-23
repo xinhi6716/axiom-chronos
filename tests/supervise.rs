@@ -2593,4 +2593,3 @@ fn verified_branch_lands_only_via_queue_and_stalled_candidate_alerts() {
     }
     if let Err(panic) = result { std::panic::resume_unwind(panic); }
 }
-

@@ -2661,7 +2661,7 @@ fn cli_wish(f: &mut Fixture, wish: &str) -> CliWish {
 
 fn cli_wish_with(f: &mut Fixture, wish: &str, script: &str) -> CliWish {
     let dispatcher = f.home.join("dispatcher.py");
-    fs::write(&dispatcher, PLANNING_DISPATCHER).unwrap();
+    fs::write(&dispatcher, script).unwrap();
     let flag = format!("--fake-log={}", f.home.join("dispatcher.jsonl").display());
     let python = common::compact_python(&f.home.join("fixture-python"));
     let out = f.cli()
@@ -2960,4 +2960,3 @@ if 'Candidate tree: ' in prompt:
     assert_eq!(f.git(&["merge-base", &landed, &tip]), tip);
     assert_eq!(f.git(&["show", &format!("{landed}:src/lib.rs")]), "pub fn fixture() -> u32 { 42 }");
 }
-
