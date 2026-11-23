@@ -176,8 +176,12 @@ module = "worktrees"
 today = "partial"
 state = "mechanism"
 adds_change = true
-code = ["src/orch/worktrees/push_target.rs::check_git_write", "src/engine/approvals.rs::execute", "src/hook/policy.rs::shell_reason"]
-tests = [{ fn = "tests/pstack_mechanisms.rs::agent_push_to_integration_ref_denied", first = "beta1-red" }]
+code = ["src/orch/worktrees/push_target.rs::check_git_write", "src/orch/worktrees/push_target.rs::check_session_git_write", "src/engine/approvals.rs::execute", "src/hook/pre_tool.rs::approval_push_reason", "src/hook/policy.rs::shell_reason"]
+tests = [
+  { fn = "tests/pstack_mechanisms.rs::agent_push_to_integration_ref_denied", first = "beta1-red" },
+  { fn = "tests/pstack_mechanisms.rs::push_target_checks_the_ref_git_will_update", first = "beta1-red" },
+  { fn = "tests/pstack_mechanisms.rs::managed_writer_session_identity_gates_approval_requests", first = "beta1-red" },
+]
 
 [[entry]]
 id = "PL-037"

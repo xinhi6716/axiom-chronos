@@ -106,6 +106,11 @@ pub(super) fn handle(event: &Value, home: Option<&Path>, headless: bool, session
             return deny("Only the core session may waive findings; report back instead.");
         }
     }
+    if tool == APPROVAL {
+        if let Some(reason) = approval_push_reason(event, input) {
+            return deny(&reason);
+        }
+    }
     let home = home?;
     let g = match background_goal.unwrap_or_else(|| goal::load(home, session)) {
         Ok(Some(g)) => g,
@@ -345,6 +350,23 @@ pub(super) fn handle(event: &Value, home: Option<&Path>, headless: bool, session
         }
     }
     warning.map(|line| json!({"hookSpecificOutput":{"hookEventName":"PreToolUse","additionalContext":line}}))
+}
+
+const APPROVAL: &str = "mcp__plugin_chronos_bridge__approval";
+
+fn approval_push_reason(event: &Value, input: &Value) -> Option<String> {
+    if input.get("op").and_then(Value::as_str) != Some("request") {
+        return None;
+    }
+    let action = input.get("action")?;
+    let command = action.get("command")?.as_array()?;
+    let command: Vec<String> = command.iter().map(|part| part.as_str().map(str::to_owned)).collect::<Option<_>>()?;
+    let (program, args) = command.split_first()?;
+    let cwd = Path::new(action.get("cwd").and_then(Value::as_str)?);
+    let session = event.get("cwd").and_then(Value::as_str).map(Path::new);
+    crate::orch::worktrees::check_session_git_write(session, program, args, cwd)
+        .err()
+        .map(|e| e.message)
 }
 
 fn background_dispatch_allowed(store: &Path, input: &Value) -> Result<bool, String> {

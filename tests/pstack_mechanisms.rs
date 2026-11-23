@@ -1465,6 +1465,15 @@ fn push_target_checks_the_ref_git_will_update() {
         let outcome = f.approved(&f.repo, &args);
         assert!(refused(&outcome), "git {args:?} pushes every branch, including {integration}: {outcome:?}");
     }
+    for args in [
+        &["-c", "remote.origin.push=refs/heads/*:refs/heads/integration/*", "push", "origin", "main"][..],
+        &["push", "--receive-pack=git-receive-pack", "origin", "HEAD:refs/heads/feature"][..],
+        &["push", "--recurse-submodules=on-demand", "origin", "HEAD:refs/heads/feature"][..],
+        &["push", "--mir", "origin"][..],
+    ] {
+        let outcome = f.approved(&f.repo, args);
+        assert!(refused(&outcome), "the check cannot name what git {args:?} updates: {outcome:?}");
+    }
     assert_eq!(f.remote_refs("refs/heads/integration"), "", "an all-branch push moved an integration ref");
 
     push_git(&f.repo, &["config", "push.default", "upstream"]);
@@ -1497,6 +1506,7 @@ fn push_target_checks_the_ref_git_will_update() {
     push_git(&f.repo, &["config", "--unset", "remote.origin.push"]);
 
     let base = push_git(&f.repo, &["rev-parse", "HEAD"]);
+    push_git(&f.repo, &["push", "origin", "HEAD:refs/heads/main"]);
     push_git(&f.remote, &["update-ref", &format!("refs/heads/{integration}"), &base]);
     fs::write(f.repo.join("base"), "moved").unwrap();
     push_git(&f.repo, &["commit", "-am", "moved"]);
