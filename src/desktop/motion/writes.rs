@@ -10,8 +10,6 @@ use std::time::{Duration, Instant};
 
 /// Edges from the core to a unit: core to module, module to unit.
 pub const WRITE_STEPS: usize = 2;
-/// Views that draw within this much of each other draw one moment: half a 60 Hz frame.
-const ONE_FRAME: Duration = Duration::from_millis(8);
 
 #[derive(Clone, Debug, Default)]
 pub struct Writes {
@@ -24,15 +22,19 @@ impl Global for Writes {}
 
 impl Writes {
     /// The moment the views of this frame draw: the first view to ask sets it, and the others
-    /// read the same instant, so the mesh, the row and the strip never straddle a step.
+    /// read the same instant however long the frame takes, so the mesh, the row and the strip
+    /// never straddle a step. Returns whether this call set it.
     pub fn moment(&mut self, now: Instant) -> (Instant, bool) {
         match self.moment {
-            Some(at) if now >= at && now.saturating_duration_since(at) < ONE_FRAME => (at, false),
-            _ => (*self.moment.insert(now), true),
+            Some(at) => (at, false),
+            None => (*self.moment.insert(now), true),
         }
     }
 
-    pub fn end_frame(&mut self) {}
+    /// Called by the window's root view as each frame starts, so it takes a new moment.
+    pub fn begin_frame(&mut self) {
+        self.moment = None;
+    }
 
     /// Notes which units of a session are at work; a unit that was not before is written at
     /// `now`. The first look at a session is its baseline and writes nothing. Returns how many
@@ -123,10 +125,10 @@ mod tests {
         let mut w = Writes::default();
         assert_eq!(w.moment(t0), (t0, true), "the first view of a frame sets the moment");
         assert_eq!(w.moment(t0 + Duration::from_millis(40)), (t0, false), "a later view of a slow frame reads the same moment");
-        w.end_frame();
+        w.begin_frame();
         let next = t0 + Duration::from_millis(56);
         assert_eq!(w.moment(next), (next, true), "the next frame moves on");
-        w.end_frame();
+        w.begin_frame();
         assert_eq!(w.moment(t0), (t0, true), "a frozen or earlier clock is taken as it is");
     }
 

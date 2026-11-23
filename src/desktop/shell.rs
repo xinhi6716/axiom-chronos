@@ -478,6 +478,7 @@ fn shows_underline(lit: f32) -> bool {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        cx.default_global::<motion::Writes>().begin_frame();
         let tokens = cx.tokens();
         let d = theme::density(cx);
         let chrome = chrome(settings::Store::current(cx).mode);
