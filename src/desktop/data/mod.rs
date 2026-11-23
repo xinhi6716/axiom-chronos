@@ -1,5 +1,6 @@
 #[cfg(test)]
 mod accept;
+pub mod fault_panel;
 pub mod faults;
 pub mod feed;
 pub mod io;
@@ -33,6 +34,7 @@ pub trait Source<T>: Send + 'static {
         None
     }
 }
+pub use fault_panel::FaultPanel;
 pub use feed::Feed;
 pub use outbox::{Outbox, Outcome, Ticket, TicketState};
 pub use outboxes::{approval_outbox_for, interjection_outbox_for, unit_action_outbox_for};

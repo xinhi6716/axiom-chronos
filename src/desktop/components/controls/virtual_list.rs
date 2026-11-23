@@ -120,6 +120,25 @@ impl VirtualListHandle {
         });
     }
 
+    /// The rows from `offset` whose bottom fits in `viewport`, and the height they take. When
+    /// not even the first one fits, that row alone is shown in the whole viewport.
+    pub fn whole_rows(&self, offset: f32, viewport: f32) -> (Range<usize>, f32) {
+        let n = self.heights.len();
+        let viewport = finite_pixels(viewport);
+        let offset = if offset == self.offset() {
+            self.precise_offset()
+        } else {
+            finite_pixels(offset)
+        };
+        let first = self.offsets.partition_point(|&v| v <= offset).saturating_sub(1).min(n);
+        let end = self.offsets.partition_point(|&v| v - offset <= viewport).saturating_sub(1).min(n);
+        if end > first && self.offsets[end] > offset {
+            (first..end, (self.offsets[end] - offset) as f32)
+        } else {
+            (first..(first + 1).min(n), viewport as f32)
+        }
+    }
+
     pub fn offset(&self) -> f32 {
         self.precise_offset().min(f64::from(f32::MAX)) as f32
     }
@@ -149,6 +168,7 @@ pub struct VirtualList {
     estimate_range: bool,
     bare: bool,
     row_width: Option<Pixels>,
+    whole_rows: Option<Pixels>,
 }
 impl VirtualList {
     /// Builds variable-height rows with the current entity and its context.
@@ -170,6 +190,7 @@ impl VirtualList {
             estimate_range: false,
             bare: false,
             row_width: None,
+            whole_rows: None,
         }
     }
 
@@ -187,6 +208,7 @@ impl VirtualList {
             estimate_range: true,
             bare: false,
             row_width: None,
+            whole_rows: None,
         }
     }
     pub fn row_width(mut self, width: Pixels) -> Self {
@@ -195,6 +217,12 @@ impl VirtualList {
     }
     pub fn bare(mut self) -> Self {
         self.bare = true;
+        self
+    }
+    /// Sizes the list, within `available`, to the rows that fit whole at the current scroll
+    /// position, so the bottom edge never cuts a row; a zero `available` leaves the size alone.
+    pub fn whole_rows(mut self, available: Pixels) -> Self {
+        self.whole_rows = Some(available);
         self
     }
 }
@@ -230,6 +258,14 @@ impl RenderOnce for VirtualList {
         } else {
             0..self.handle.heights.len()
         };
+        let padding = if self.bare { Pixels::ZERO } else { super::toolbar::padding() };
+        let (range, whole_rows) = match self.whole_rows.filter(|available| *available > padding * 2.) {
+            Some(available) => {
+                let (whole, height) = self.handle.whole_rows(self.handle.offset(), (available - padding * 2.).as_f32());
+                (range.start.max(whole.start)..range.end.min(whole.end), Some(px(height) + padding * 2.))
+            }
+            None => (range, None),
+        };
         let render = self.render;
         let heights = self.handle.heights.clone();
         let row_width = self.row_width;
@@ -240,12 +276,18 @@ impl RenderOnce for VirtualList {
         })
         .size_full();
         if self.bare {
-            return div().id(self.id).relative().size_full()
+            let bare = div().id(self.id).relative().size_full()
                 .child(rows.with_sizing_behavior(ListSizingBehavior::Auto))
-                .vertical_scrollbar(&state)
-                .into_any_element();
+                .vertical_scrollbar(&state);
+            return match whole_rows {
+                Some(height) => div().w_full().h(height).flex_none().child(bare).into_any_element(),
+                None => bare.into_any_element(),
+            };
         }
         let toolbar = Toolbar::new(self.id, &self.tokens).child(rows);
+        if let Some(height) = whole_rows {
+            return div().w_full().h(height).flex_none().child(toolbar.fill_parent()).into_any_element();
+        }
         if self.estimate_range {
             toolbar.into_any_element()
         } else {
@@ -272,6 +314,18 @@ mod tests {
                 "the public offset must still locate the fitting row after rounding"
             );
         }
+    }
+
+    #[test]
+    fn whole_rows_stop_at_the_last_row_that_fits() {
+        let handle = VirtualListHandle::variable(vec![36., 82., 36., 82., 36., 82.]);
+        assert_eq!(handle.whole_rows(0., 300.), (0..5, 272.));
+        assert_eq!(handle.whole_rows(0., 354.), (0..6, 354.));
+        assert_eq!(handle.whole_rows(36., 120.), (1..3, 118.));
+        assert_eq!(handle.whole_rows(50., 120.), (1..3, 104.), "a row scrolled partly out at the top stays");
+        assert_eq!(handle.whole_rows(0., 20.), (0..1, 20.), "a row taller than the viewport is shown alone");
+        assert_eq!(handle.whole_rows(0., 1000.), (0..6, 354.), "short content takes only its own height");
+        assert_eq!(VirtualListHandle::variable(vec![]).whole_rows(0., 50.), (0..0, 50.));
     }
 
     #[test]

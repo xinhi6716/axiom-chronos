@@ -134,6 +134,8 @@ impl Render for WishesView {
         let painted_scroll = self.painted_scroll.clone();
         let bounds = self.bounds.clone();
         let offset = self.list.offset();
+        let measured = viewport.get().size.height;
+        let view_id = cx.entity_id();
         if self.restore.done() && (offset - self.last_scroll).abs() > 1.0 {
             self.last_scroll = offset;
             settings::remember_view("wishes", |v| v.scroll = logic::scroll(offset), cx);
@@ -168,10 +170,11 @@ impl Render for WishesView {
                             .grid().grid_cols(1).grid_rows(1)
                             .flex_1().min_h_0().min_w_0().w_full().overflow_hidden()
                             .on_prepaint(move |rect, window, cx| {
+                                if rect.size.height != measured { window.on_next_frame(move |_, cx| cx.notify(view_id)); }
                                 viewport.set(rect); bounds.borrow_mut().clear(); painted_scroll.set(offset);
                                 if focus_pending.replace(false) { focus.focus(window, cx); }
                             })
-                            .child(self.render_list(window, cx)))))
+                            .child(self.render_list(window, cx).whole_rows(measured)))))
             });
         let make_state = self.state.clone();
         let read_state = self.state.clone();

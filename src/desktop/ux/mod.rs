@@ -197,7 +197,16 @@ impl Seams {
                 stdout: "Repository is ready".into(),
                 stderr: String::new(),
             }]))),
-            routines: None,
+            routines: Some(Arc::new(FakeRoutines::new(vec![RoutineRow {
+                id: "nightly-review".into(),
+                name: "Review the day's changes".into(),
+                enabled: true,
+                schedule: "every 60 min".into(),
+                next_run_ms: None,
+                last_run_ms: None,
+                last_outcome: None,
+                last_error: None,
+            }]))),
             paper: None, // p8:
         }
     }

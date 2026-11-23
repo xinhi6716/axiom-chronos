@@ -72,7 +72,9 @@ impl Control {
     pub(super) fn stop_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let stopping = matches!(&self.pending, Some(p) if p.kind == PendingKind::Stopping);
         let t = cx.tokens();
-        Button::new("action:dialog.control.stop", if stopping { tr(cx, T, "Stopping…") } else { tr(cx, T, "Stop") }, &t)
+        let label = if stopping { tr(cx, T, "Stopping…") } else { tr(cx, T, "Stop") };
+        let button = if self.in_dialog { Button::new("action:dialog.control.stop", label, &t) } else { Button::new("action:run.control.stop", label, &t) };
+        button
             .variant(ButtonVariant::Ghost).leading_icon(IconName::Square)
             .loading(stopping)
             .disabled(self.pending.is_some())
@@ -136,7 +138,7 @@ impl Control {
                     .gap(theme::space(d, Step::Sm))
                     .child(self.entry_box(RUNNING_ENTRY_HEIGHT, cx))
                     .child(
-                        Button::new("action:dialog.control.send", tr(cx, T, "Send"), &cx.tokens())
+                        if self.in_dialog { Button::new("action:dialog.control.send", tr(cx, T, "Send"), &cx.tokens()) } else { Button::new("action:run.control.send", tr(cx, T, "Send"), &cx.tokens()) }
                             .gold_leaf().leading_icon(IconName::ArrowUp)
                             .disabled(blank || self.pending.is_some())
                             .on_click(cx.listener(|this, _, window, cx| this.send(window, cx))),
