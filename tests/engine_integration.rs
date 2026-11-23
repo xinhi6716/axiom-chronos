@@ -2903,7 +2903,9 @@ fn cli_wish_verified_writer_lands_without_unit_set() {
     let mut f = Fixture::new();
     let registry = f.repo.join(REGISTRY);
     fs::create_dir_all(registry.parent().unwrap()).unwrap();
-    fs::write(registry, r#"{"version":1,"entries":[],"ci_suites":["git diff --check"]}"#).unwrap();
+    fs::write(registry,
+        r#"{"version":1,"includes":["tests/desktop-smoke/release-gates.json"],"entries":[],"ci_suites":["git diff --check"]}"#
+    ).unwrap();
     f.git(&["add", "."]);
     f.git(&["commit", "-qm", "fixture gates"]);
     let baseline = f.git(&["rev-parse", "HEAD"]);
@@ -2959,9 +2961,11 @@ if 'Candidate tree: ' in prompt:
         (attempts >= 2).then_some(events)
     }).unwrap_or_else(|| panic!("the supervisor must retry while FULL TEST evidence is missing: {}",
         supervisor_log()));
-    assert_eq!(retries.iter().filter(|event| event.kind == "land_blocked"
-        && event.data["tip"] == tip && event.data["kind"] == "integration_gate").count(), 1,
-        "retrying the same failure must publish one land_blocked event");
+    let failures: Vec<_> = retries.iter().filter(|event| event.kind == "land_blocked"
+        && event.data["tip"] == tip).map(|event| &event.data).collect();
+    assert_eq!(failures.iter().filter(|data| data["kind"] == "integration_gate").count(), 1,
+        "retrying the missing FULL TEST must publish one land_blocked event: {failures:?}; {}",
+        supervisor_log());
     assert_eq!(f.git(&["rev-parse", &integration]), baseline);
     proof_fixture::full_passes(&f.store, &writer.path, base::now_iso);
     let merged = wait_until(hosted_deadline(), || {
