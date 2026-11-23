@@ -46,6 +46,12 @@ pub use empty_state::EmptyState;
 mod progress;
 pub use progress::Progress;
 
+mod odometer;
+pub use odometer::Odometer;
+
+mod check_mark;
+pub use check_mark::CheckMark;
+
 mod status_dot;
 pub use status_dot::StatusDot;
 

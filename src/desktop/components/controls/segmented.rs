@@ -54,7 +54,7 @@ mod tests {
                     assert_eq!(
                         button.variant,
                         if selected == index {
-                            ButtonVariant::Primary
+                            ButtonVariant::Secondary
                         } else {
                             ButtonVariant::Ghost
                         }

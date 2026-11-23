@@ -67,3 +67,20 @@ impl Ease {
         }
     }
 }
+
+/// How much longer a toggle's knob grows at the middle of its travel, as a share of its width.
+pub const KNOB_STRETCH: f32 = 0.45;
+/// How far a sent arrow climbs before it is gone, in pixels.
+pub const FLIGHT_RISE: f32 = 14.0;
+/// How far a sent arrow drifts sideways as it climbs, in pixels.
+pub const FLIGHT_RUN: f32 = 4.0;
+/// The share of a flight spent leaving; the rest brings a fresh arrow back to rest.
+pub const FLIGHT_LEAVE: f32 = 0.55;
+/// The widest swing of an arriving notice's mark, in degrees.
+pub const SWING_DEGREES: f32 = 14.0;
+/// How many back-and-forth swings an arriving notice's mark makes as it comes to rest.
+pub const SWING_TURNS: f32 = 2.0;
+/// The share of a tick spent drawing its short leg.
+pub const TICK_SHORT_LEG: f32 = 0.38;
+/// How far a changed digit starts below its line, as a share of the line height.
+pub const DIGIT_DROP: f32 = 0.6;

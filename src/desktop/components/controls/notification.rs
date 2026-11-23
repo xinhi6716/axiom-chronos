@@ -1,11 +1,13 @@
-//! Token-coloured notifications with per-kind token durations.
+//! Token-coloured notifications with per-kind token durations. Each arrives with its bell
+//! swinging once to rest, so a new notice is noticed without a sound.
 use super::toolbar::Toolbar;
-use crate::desktop::components::tokens::{font, ButtonVariant, Tokens, TypeSize};
-use crate::desktop::motion::Dur;
+use crate::desktop::components::tokens::{font, ButtonVariant, Tokens, TypeSize, NOTICE_MARK_SIZE};
+use crate::desktop::motion::{self, swing, Beat, Driver, Dur, Pace};
 use crate::desktop::theme;
-use gpui_kit::component::{notification::Notification as KitNotification, WindowExt as _};
+use gpui_kit::component::{notification::Notification as KitNotification, Icon, IconName, Sizable as _, WindowExt as _};
 use gpui_kit::{
-    div, App, ElementId, Hsla, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window,
+    div, radians, App, ElementId, Hsla, IntoElement, ParentElement, RenderOnce, SharedString, Styled,
+    Transformation, Window,
 };
 use std::sync::atomic::{AtomicUsize, Ordering};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -65,16 +67,34 @@ impl Notification {
     }
 }
 impl Notification {
-    fn into_toolbar(self, d: theme::Density) -> Toolbar {
+    fn into_toolbar(self, d: theme::Density, angle: f32) -> Toolbar {
         let (color, size) = self.resolved_style(d);
+        let bell = Icon::new(IconName::Bell)
+            .with_size(NOTICE_MARK_SIZE)
+            .text_color(color)
+            .transform(Transformation::rotate(radians(angle)));
         Toolbar::new(self.id, &self.tokens)
             .variant(ButtonVariant::Secondary)
+            .child(bell)
             .child(div().text_color(color).text_size(size).child(self.message))
     }
 }
+/// The bell's beat starts when the notice is first drawn.
+pub(super) fn arrival(now: std::time::Instant, at_once: bool) -> Beat {
+    let mut beat = Beat::new(Pace::Swing);
+    beat.fire(now, at_once);
+    beat
+}
 impl RenderOnce for Notification {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        self.into_toolbar(theme::density(cx))
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let now = motion::now(cx);
+        let at_once = motion::lands_at_once(cx);
+        let beat = window.use_keyed_state((self.id.clone(), "bell"), cx, |_, _| arrival(now, at_once));
+        let mut driver = Driver::new(cx.reduce_motion(), cx);
+        driver.track(beat.read(cx));
+        let angle = swing(beat.read(cx).phase(driver.now(), driver.reduce()));
+        driver.finish(window);
+        self.into_toolbar(theme::density(cx), angle)
     }
 }
 fn notification_key(id: &ElementId, sequence: usize) -> ElementId {
@@ -152,7 +172,7 @@ mod tests {
                     assert_eq!(n.resolved_style(d), (color, font(d, TypeSize::Body)));
                     assert_eq!(n.duration(), duration);
                     assert_eq!(dismiss_duration(kind), kind.duration().get());
-                    assert_eq!(n.into_toolbar(d).id, ElementId::from("notice"));
+                    assert_eq!(n.into_toolbar(d, 0.).id, ElementId::from("notice"));
                 }
             }
             let id = ElementId::from("notice");
@@ -162,5 +182,33 @@ mod tests {
                 notification_key(&ElementId::from("other"), 0)
             );
         }
+    }
+}
+#[cfg(test)]
+mod bell_tests {
+    use super::*;
+    use crate::desktop::motion::{FrameAsk, Settling};
+    use std::time::Instant;
+
+    #[test]
+    fn the_bell_swings_on_arrival_and_rests_upright() {
+        let start = Instant::now();
+        let beat = arrival(start, false);
+        let mid = swing(beat.phase(start + Pace::Swing.duration() / 4, false));
+        assert!(mid.abs() > 0.0, "the bell swings as the notice arrives");
+        let end = start + Pace::Swing.duration();
+        assert_eq!(swing(beat.phase(end, false)), 0.0, "and rests upright");
+        assert!(Pace::Swing.duration() <= Pace::Swing.token().get());
+        let mut driver = Driver::at(end, false);
+        driver.track(&beat);
+        assert_eq!(driver.ask(true), FrameAsk::Idle);
+    }
+
+    #[test]
+    fn reduce_motion_keeps_the_bell_still() {
+        let start = Instant::now();
+        let beat = arrival(start, true);
+        assert_eq!(swing(beat.phase(start, false)), 0.0);
+        assert!(beat.settled(start, false));
     }
 }

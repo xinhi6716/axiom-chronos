@@ -1,0 +1,85 @@
+# Motion
+
+Chronos moves only to explain a change of state. Each movement is short, lands on a fixed end
+state, and stops asking for frames the moment it lands. All of it is built on one foundation,
+`src/desktop/motion`, and every number lives in a token file.
+
+## Tokens
+
+Durations (`motion::Dur`, the budget each motion must finish inside):
+
+| Token    | Time   |
+|----------|--------|
+| Instant  | 0 ms   |
+| Quick    | 120 ms |
+| Standard | 220 ms |
+| Gentle   | 360 ms |
+| Slow     | 600 ms |
+
+Paces (`motion::Pace`, the time a named motion actually runs). The micro-interactions are the
+last seven; each runs at or under its token, which `motion::moments::tests::
+every_moment_finishes_inside_its_token` checks.
+
+| Pace    | Runs    | Token    | Curve         | Used for                                   |
+|---------|---------|----------|---------------|--------------------------------------------|
+| Close   | 120 ms  | Quick    | ease-in       | dialogs, overlays and toasts leaving       |
+| Glow    | 160 ms  | Quick    | ease-out      | hover and selection glows                  |
+| Row     | 220 ms  | Standard | ease-out      | a row arriving in a list                   |
+| Screen  | 240 ms  | Standard | smooth        | a screen switch                            |
+| Change  | 260 ms  | Standard | ease-out      | a value or state colour changing           |
+| Open    | 300 ms  | Gentle   | soft spring   | dialogs and the palette opening            |
+| Launch  | 2400 ms | Slow     | ritual        | the launch, once                           |
+| Toggle  | 220 ms  | Standard | soft spring   | a toggle's knob crossing                   |
+| Slide   | 220 ms  | Standard | soft spring   | a tab or segment indicator sliding         |
+| Tick    | 220 ms  | Standard | ease-out      | a checklist mark drawing                   |
+| Count   | 300 ms  | Gentle   | ease-out      | a counter rolling                          |
+| Flight  | 300 ms  | Gentle   | ease-in / out | a send arrow leaving and returning         |
+| Swing   | 300 ms  | Gentle   | damped sine   | an arriving notice's mark                  |
+| Flow    | 300 ms  | Gentle   | ease-out      | a progress bar or ring advancing           |
+
+Springs (`motion::Spring`) for hover and press: SNAPPY (press), GENTLE (hover), SOFT.
+The soft spring curve passes its rest by about two percent and never bounces.
+
+Shape tokens in `motion/tokens.rs`: `KNOB_STRETCH` 0.45, `FLIGHT_RISE` 14 px, `FLIGHT_RUN` 4 px,
+`FLIGHT_LEAVE` 0.55, `SWING_DEGREES` 14, `SWING_TURNS` 2, `TICK_SHORT_LEG` 0.38,
+`DIGIT_DROP` 0.6. Component sizes (track, knob, indicator, tick) are in `components/tokens.rs`.
+
+## Rules
+
+1. **Reduce motion snaps.** Under reduce motion every moment shows its end state on the frame
+   the state changes, and asks for no frames. `motion::lands_at_once` is the single switch.
+2. **A frozen demo clock also snaps.** Demo scenes freeze the clock for captures; a motion that
+   started on a frozen clock could never finish, so state changes land at once there too.
+   Captures therefore always see settled end states.
+3. **First sight is at rest.** A control shown for the first time is drawn in its current state
+   with no motion: an item already done shows its tick, a counter shows its figure, a tab
+   indicator takes its first place directly. Only a change animates.
+4. **Interruptible.** A new target retargets from where the motion is (`Tween::set` keeps
+   position and velocity; `Count` rolls on from the figure on show). Nothing waits for an
+   animation to finish, and no input is blocked.
+5. **Settled means idle.** Each moment implements `Settling`; components read it through a
+   `Driver`, which asks for the next frame only while something moves.
+6. **The exact figure.** Counters keep their target as an exact number and only tween a 0..1
+   roll, so a settled counter always reads the true figure. Unknown usage is never rolled from
+   or to 0; it is shown as unknown.
+
+## The reference set, mapped to Chronos
+
+| Reference moment            | Chronos place                                   | Built as                     |
+|-----------------------------|-------------------------------------------------|------------------------------|
+| Stretch Toggle, Rubber Switch | every `Toggle` (settings, composer, interjection) | `Knob` in `Toggle`         |
+| Gooey Tab Bar               | every `Tabs` and `Segmented` (usage scope, unit tabs) | `Slide` indicator in `Tabs` |
+| Flow Progress, Download Ring | every `Progress` bar and ring (run summary)    | `Tween` on `Pace::Flow`      |
+| Odometer                    | usage and cost counters                         | `Count` + `wheels` in `Odometer` |
+| Checklist                   | checklist done marks                            | `Tick` in `CheckMark`        |
+| Paper Plane                 | send buttons (message to running work, Start)   | `Beat` + `FlightPose` in `Button::launches` |
+| Bell Toggle                 | every in-app notification                       | `Beat` + `swing` in `Notification` |
+| Depth Stack                 | rows arriving in lists                          | existing `Pace::Row` presence |
+
+Not adopted, with the reason:
+
+- **Swipe or hold to confirm** for destructive actions. It would change how a destructive action
+  is confirmed (a flow and a keyboard path), which this polish keeps. Destructive actions keep
+  their confirmation dialogs.
+- **Jelly Pad, Merge Drops, Card Fan, Orbit Dial, Pebble Rating, Wave Dots.** No state in
+  Chronos they would explain; decoration alone is against the first rule.

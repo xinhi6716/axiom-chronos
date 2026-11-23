@@ -1,15 +1,55 @@
-//! A controlled set of individually focusable tabs.
+//! A controlled set of individually focusable tabs. A gold indicator under the chosen tab slides
+//! to each new choice, so the eye follows the change.
 use super::{button::Button, toolbar::Toolbar};
-use crate::desktop::components::tokens::{ButtonVariant, Radius, Tokens};
-use gpui_kit::{App, ElementId, IntoElement, RenderOnce, SharedString, Window};
+use crate::desktop::components::tokens::{
+    ButtonVariant, Radius, Tokens, TAB_INDICATOR_HEIGHT,
+};
+use crate::desktop::motion::{self, Driver, Slide};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::{
+    canvas, div, px, App, Bounds, ElementId, IntoElement, ParentElement, Pixels, RenderOnce,
+    SharedString, Styled, Window,
+};
 use std::rc::Rc;
 
 type Select = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 pub(super) fn variant(selected: bool) -> ButtonVariant {
     if selected {
-        ButtonVariant::Primary
+        ButtonVariant::Secondary
     } else {
         ButtonVariant::Ghost
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Layout {
+    pub(super) slide: Slide,
+    tabs: Vec<Option<Bounds<Pixels>>>,
+    origin: Option<Bounds<Pixels>>,
+}
+
+impl Layout {
+    /// Records where a tab or the whole bar was drawn; true when it moved.
+    pub(super) fn record(&mut self, tab: Option<usize>, bounds: Bounds<Pixels>) -> bool {
+        let slot = match tab {
+            Some(index) => match self.tabs.get_mut(index) {
+                Some(slot) => slot,
+                None => return false,
+            },
+            None => &mut self.origin,
+        };
+        let moved = *slot != Some(bounds);
+        *slot = Some(bounds);
+        moved
+    }
+
+    /// Points the indicator at the selected tab once both it and the bar have been drawn.
+    pub(super) fn aim(&mut self, count: usize, selected: usize, now: std::time::Instant, at_once: bool) {
+        self.tabs.resize(count, None);
+        if let (Some(origin), Some(Some(tab))) = (self.origin, self.tabs.get(selected)) {
+            let left = (tab.origin.x - origin.origin.x).as_f32();
+            self.slide.place(left, tab.size.width.as_f32(), now, at_once);
+        }
     }
 }
 pub(super) fn selection(index: usize, item_count: usize) -> Option<usize> {
@@ -79,13 +119,63 @@ impl Tabs {
         self
     }
 }
+fn recorder(
+    layout: gpui_kit::Entity<Layout>,
+    tab: Option<usize>,
+) -> impl IntoElement {
+    canvas(
+        move |bounds, window, cx| {
+            if layout.update(cx, |layout, _| layout.record(tab, bounds)) {
+                window.request_animation_frame();
+            }
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
+}
+
 impl RenderOnce for Tabs {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let count = self.items.len();
+        let layout = window.use_keyed_state((self.id.clone(), "slide"), cx, |_, _| Layout::default());
+        let now = motion::now(cx);
+        let at_once = motion::lands_at_once(cx);
+        layout.update(cx, |layout, _| layout.aim(count, self.selected, now, at_once));
+        let mut driver = Driver::new(cx.reduce_motion(), cx);
+        driver.track(&layout.read(cx).slide);
+        let pose = (self.selected < count)
+            .then(|| layout.read(cx).slide.pose(driver.now(), driver.reduce()))
+            .flatten();
+        driver.finish(window);
         let mut toolbar = Toolbar::new(self.id.clone(), &self.tokens);
-        for index in 0..self.items.len() {
-            toolbar = toolbar.child(self.item_button(index).expect("item index is in range"));
+        for index in 0..count {
+            toolbar = toolbar.child(
+                div()
+                    .relative()
+                    .child(self.item_button(index).expect("item index is in range"))
+                    .child(recorder(layout.clone(), Some(index))),
+            );
         }
-        toolbar
+        div()
+            .relative()
+            .flex()
+            .child(toolbar)
+            .child(recorder(layout, None))
+            .when_some(pose, |this, (left, width)| {
+                this.child(
+                    div()
+                        .absolute()
+                        .bottom_0()
+                        .left(px(left))
+                        .w(px(width))
+                        .h(TAB_INDICATOR_HEIGHT)
+                        .rounded_full()
+                        .bg(self.tokens.gold),
+                )
+            })
     }
 }
 
@@ -108,7 +198,7 @@ mod tests {
                     assert_eq!(
                         button.variant,
                         if index == selected {
-                            ButtonVariant::Primary
+                            ButtonVariant::Secondary
                         } else {
                             ButtonVariant::Ghost
                         }

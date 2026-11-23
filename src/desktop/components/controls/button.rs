@@ -1,6 +1,6 @@
 //! Token-coloured, keyboard-operable button.
 use crate::desktop::components::tokens::{button_colors, radius, ButtonVariant, Radius, Tokens};
-use crate::desktop::motion::{self, Driver, Settling, Spring, SpringValue};
+use crate::desktop::motion::{self, Beat, Driver, FlightPose, Pace, Settling, Spring, SpringValue};
 use gpui_kit::base::TestTextExt as _;
 use gpui_kit::component::button::{Button as KitButton, ButtonCustomVariant, ButtonVariants as _};
 use gpui_kit::component::FocusableExt as _;
@@ -120,6 +120,12 @@ pub struct Button {
     pub(super) tooltip: Option<SharedString>,
     pub(super) children: Vec<gpui_kit::AnyElement>,
     pub(super) toggled: Option<bool>,
+    launches: bool,
+}
+
+/// Where a launching button's icon is drawn while its flight runs.
+pub(super) fn flight(beat: &Beat, now: Instant, reduce: bool) -> FlightPose {
+    FlightPose::at(beat.phase(now, reduce))
 }
 
 impl Button {
@@ -165,7 +171,13 @@ impl Button {
             tooltip: None,
             children: Vec::new(),
             toggled: None,
+            launches: false,
         }
+    }
+    /// A send button: on click its icon flies off and a fresh one settles back in its place.
+    pub fn launches(mut self) -> Self {
+        self.launches = true;
+        self
     }
     pub(super) fn icon_only(mut self, icon: gpui_kit::component::IconName) -> Self {
         self.icon = Some(icon);
@@ -319,8 +331,26 @@ impl RenderOnce for Button {
             button = button.min_w(size).min_h(size);
         }
         let has_icon = self.icon.is_some();
-        if let Some(icon) = self.icon {
-            button = button.icon(icon);
+        let mut launch = None;
+        match self.icon {
+            Some(icon) if self.launches && !self.icon_only => {
+                let beat = window.use_keyed_state((id.clone(), "flight"), cx, |_, _| Beat::new(Pace::Flight));
+                let mut driver = Driver::new(cx.reduce_motion(), cx);
+                driver.track(beat.read(cx));
+                let pose = flight(beat.read(cx), driver.now(), driver.reduce());
+                driver.finish(window);
+                button = button.child(
+                    gpui_kit::component::Icon::new(icon)
+                        .text_color(colors.foreground.opacity(pose.alpha))
+                        .transform(gpui_kit::Transformation::translate(gpui_kit::point(
+                            gpui_kit::px(pose.dx),
+                            gpui_kit::px(pose.dy),
+                        ))),
+                );
+                launch = Some(beat);
+            }
+            Some(icon) => button = button.icon(icon),
+            None => {}
         }
         if !self.icon_only {
             button = button.child(
@@ -344,7 +374,17 @@ impl RenderOnce for Button {
             button = button.child(child);
         }
         if let Some(callback) = self.on_click.filter(|_| accepts_click) {
-            button = button.on_click(move |event, window, cx| callback(event, window, cx));
+            button = button.on_click(move |event, window, cx| {
+                if let Some(beat) = &launch {
+                    let now = motion::now(cx);
+                    let at_once = motion::lands_at_once(cx);
+                    beat.update(cx, |beat, cx| {
+                        beat.fire(now, at_once);
+                        cx.notify();
+                    });
+                }
+                callback(event, window, cx)
+            });
         }
         hover_container(id, button, move |on, _, cx| {
             let now = motion::now(cx);
@@ -454,5 +494,38 @@ mod tests {
             assert!(value.settled(now));
             assert_eq!(value.value(now), 0.0);
         }
+    }
+}
+
+#[cfg(test)]
+mod flight_tests {
+    use super::*;
+    use crate::desktop::motion::FrameAsk;
+
+    #[test]
+    fn a_launch_flies_off_and_lands_back_at_rest() {
+        let t = crate::desktop::theme::night();
+        assert!(Button::new("send", "Send", &t).launches().launches);
+        let start = Instant::now();
+        let mut beat = Beat::new(Pace::Flight);
+        assert_eq!(flight(&beat, start, false), FlightPose::REST, "at rest before any click");
+        beat.fire(start, false);
+        let away = flight(&beat, start + Pace::Flight.duration().mul_f32(0.4), false);
+        assert!(away.dy < 0.0 && away.alpha < 1.0, "the icon is on its way: {away:?}");
+        let end = start + Pace::Flight.duration();
+        assert_eq!(flight(&beat, end, false), FlightPose::REST);
+        let mut driver = Driver::at(end, false);
+        driver.track(&beat);
+        assert_eq!(driver.ask(true), FrameAsk::Idle);
+        assert!(Pace::Flight.duration() <= Pace::Flight.token().get());
+    }
+
+    #[test]
+    fn reduce_motion_keeps_the_icon_home() {
+        let start = Instant::now();
+        let mut beat = Beat::new(Pace::Flight);
+        beat.fire(start, true);
+        assert_eq!(flight(&beat, start, false), FlightPose::REST);
+        assert!(beat.settled(start, false));
     }
 }
