@@ -598,6 +598,15 @@ fn run_list_first_row_clear_of_filter_and_failed_tab_one_line(cx: &mut TestAppCo
     );
 }
 
+/// A missing status is no visible chip: a quiet mark whose tooltip and accessible name say what
+/// is missing.
+fn assert_status_missing_is_a_quiet_mark(cx: &mut TestAppContext, w: AnyWindowHandle, lines: &[ux_support::CaptureLine], case: &str) {
+    let text: Vec<_> = lines.iter().filter(|l| l.path.iter().any(|id| id == "run-status-feed")).map(|l| l.text.clone()).collect();
+    assert!(text.is_empty(), "{case}: a missing status shows no stray label: {text:?}");
+    let label = cx.update_window(w, |_, w, _| w.find("run-status-feed").label().map(str::to_owned)).unwrap();
+    assert!(label.as_deref().is_some_and(|l| l.contains("status.json")), "{case}: the mark names what is missing: {label:?}");
+}
+
 #[gpui_kit::test]
 fn run_status_degrades_independently_under_file_and_backend_faults(cx: &mut TestAppContext) {
     use axiom::{
@@ -646,11 +655,11 @@ fn run_status_degrades_independently_under_file_and_backend_faults(cx: &mut Test
         s.ux.wish_ids.insert(run.session.clone(), wish.into());
         let (window, _) = ux_support::open(cx, Lang::En, s, Screen::Run);
         let capture = ux_support::capture(cx, window);
-        let expected = if case == "ready" { "Remaining: 17 units, 3 modules" } else { "status not available" };
-        assert!(
-            ux_support::shows(&capture, "run-status-feed", expected),
-            "{case}: the Run status panel must show {expected:?}"
-        );
+        if case == "ready" {
+            assert!(ux_support::shows(&capture, "run-status-feed", "Remaining: 17 units, 3 modules"), "{case}: the Run status panel shows the status");
+        } else {
+            assert_status_missing_is_a_quiet_mark(cx, window, &capture, case);
+        }
         assert!(!ux_support::shows(&capture, "run-status-feed", "The project-level decoy"));
         assert!(has(cx, window, "action:run.make-wish"), "{case}: Run actions must remain usable");
         cx.update_window(window, |_, window, _| window.remove_window()).unwrap();
@@ -698,8 +707,7 @@ fn blocked_brief_and_watch_unavailable_remain_visible_in_run_and_focus(cx: &mut 
         assert!(has(cx, w, marker), "{name}: the requested view must be open");
         assert!(ux_support::shows(&lines, "run-brief-text", "Approve the migration"),
             "{name}: the blocked Run brief must retain its AppState reason");
-        assert!(ux_support::shows(&lines, "run-status-feed", "status not available"),
-            "{name}: the Watch feed must independently report unavailable");
+        assert_status_missing_is_a_quiet_mark(cx, w, &lines, name);
     }
 }
 

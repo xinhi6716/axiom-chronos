@@ -28,11 +28,11 @@ fn five_thousand_memories_have_a_bounded_visible_range() {
 }
 
 #[test]
-fn phase_six_unavailable_note_translates_in_both_languages() {
-    let note = "Phase 6 memory and Obsidian features are unavailable";
-    assert_eq!(translate(Lang::En, T, note), note);
-    assert_eq!(translate(Lang::ZhTw, T, note), "第 6 階段的記憶與 Obsidian 功能尚未提供");
-    assert!(include_str!("../memory.rs").contains("tr(cx, T, \"Phase 6 memory and Obsidian features are unavailable\")"));
+fn the_memory_note_says_what_the_user_can_do_and_names_no_internal_phase() {
+    let internal: Vec<_> = T.iter().filter(|(en, zh)| en.contains("Phase ") || zh.contains("階段")).collect();
+    assert!(internal.is_empty(), "the Memory screen names an internal phase: {internal:?}");
+    let note = "Search, correct or delete what Chronos remembers";
+    assert_eq!(translate(Lang::ZhTw, T, note), "可搜尋、更正或刪除 Chronos 記得的事");
 }
 fn prior(body: &str) -> MemoryPrior { MemoryPrior { body: body.into(), summary: "s".into(), corrected: None, confirmed: 0.0 } }
 fn undo(id: i64, prior: &MemoryPrior) -> Undoable { Undoable::Memory { id, prior: prior.clone() } }

@@ -2,6 +2,9 @@
 use super::model::*;
 use super::i18n::Lang;
 use gpui_kit::*;
+#[path = "demo/zh_tw.rs"]
+mod zh_tw;
+pub use zh_tw::{localize, word};
 
 /// Translate only the fixed sentences written by the demo, never arbitrary summaries.
 pub fn board_sentence(text: &str, lang: Lang) -> Option<&'static str> {
