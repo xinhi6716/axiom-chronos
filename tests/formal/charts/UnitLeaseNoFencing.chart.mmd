@@ -1,0 +1,33 @@
+---
+title: "A unit's lease, from claim to done"
+---
+stateDiagram-v2
+  state "Legend" as legend {
+    lg0: Breaks StaleFinishRefused
+    lg1: Path to the StaleFinishRefused bug
+  }
+  class lg0 breaks
+  class lg1 bugPath
+  s0: Waiting for a runner
+  s1: Claimed, work not started
+  s2: Side effect running under a live lease
+  s3: Done
+  s4: Side effect running, lease lapsed
+  s5: Done (a rule is broken)
+  s6: Interrupted, waiting for a decision
+  [*] --> s0
+  s0 --> s1: a runner takes the lease [while an attempt is left]
+  s1 --> s2: the runner starts the side effect [while it owns the current lease]
+  s1 --> s0: the lease runs out [while ownership is live]
+  s2 --> s3: the runner records the result [while it holds the lease]
+  s2 --> s4: the lease runs out [while ownership is live]
+  s4 --> s5: a late result is recorded [after ownership is lost]
+  s4 --> s6: mark the step interrupted [after ownership is lost]
+  s6 --> s5: a late result is recorded [after ownership is lost]
+  classDef breaks fill:#ffecee,stroke:#e72e3b,stroke-width:2.5px,color:#cd2834
+  class s0 bugPath
+  class s1 bugPath
+  class s2 bugPath
+  class s4 bugPath
+  class s5 breaks
+  class s5 bugPath

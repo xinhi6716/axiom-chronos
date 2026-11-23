@@ -1,4 +1,5 @@
 mod common;
+mod laya_pd3;
 use axiom::{
     base::{Failure, Res},
     laya::{
@@ -148,12 +149,13 @@ fn confirmation(kind: K, hash: &str) -> Confirmation {
 fn full_chain_and_wrong_confirmation() {
     let tmp = common::temp();
     let spec = make_spec(tmp.path());
+    let hash = laya_pd3::prove(&spec.home, &tmp.path().join("pd3/model"), |hash| report(hash, vec![good(K::Needs)]));
     let fake = Fake::new(false);
     let result = pipeline::run(
         &spec,
         &fake,
-        &|_| Ok(report("hash", vec![good(K::Needs)])),
-        Some(&confirmation(K::Needs, "hash")),
+        &|_| Ok(report(&hash, vec![good(K::Needs)])),
+        Some(&confirmation(K::Needs, &hash)),
     )
     .unwrap();
     assert_eq!(
@@ -169,10 +171,11 @@ fn full_chain_and_wrong_confirmation() {
     );
     let tmp = common::temp();
     let spec = make_spec(tmp.path());
+    let hash = laya_pd3::prove(&spec.home, &tmp.path().join("pd3/model"), |hash| report(hash, vec![good(K::Needs)]));
     let result = pipeline::run(
         &spec,
         &Fake::new(false),
-        &|_| Ok(report("hash", vec![good(K::Needs)])),
+        &|_| Ok(report(&hash, vec![good(K::Needs)])),
         Some(&confirmation(K::Needs, "wrong")),
     )
     .unwrap();
@@ -220,23 +223,26 @@ fn existing_type_drift_is_rolled_back() {
     let tmp = common::temp();
     let spec = make_spec(tmp.path());
     let (t, _) = shadow::load_thresholds(None).unwrap();
+    let old = laya_pd3::prove(&spec.home, &tmp.path().join("pd3/old"), |hash| report(hash, vec![good(K::Triage)]));
     shadow::promote(
         &spec.home,
         &spec.repo,
         &[K::Triage],
-        &report("old", vec![good(K::Triage)]),
+        &report(&old, vec![good(K::Triage)]),
         &t,
-        Some(&confirmation(K::Triage, "old")),
+        Some(&confirmation(K::Triage, &old)),
         "2026-11-11",
     )
     .unwrap();
     let mut bad = good(K::Triage);
     bad.agreement = Some(0.1);
+    let metrics = vec![good(K::Needs), bad];
+    let new = laya_pd3::prove(&spec.home, &tmp.path().join("pd3/new"), |hash| report(hash, metrics.clone()));
     let result = pipeline::run(
         &spec,
         &Fake::new(false),
-        &|_| Ok(report("new", vec![good(K::Needs), bad.clone()])),
-        Some(&confirmation(K::Needs, "new")),
+        &|_| Ok(report(&new, metrics.clone())),
+        Some(&confirmation(K::Needs, &new)),
     )
     .unwrap();
     assert_eq!(
@@ -255,14 +261,16 @@ fn rollback_skips_missing_metrics_with_and_without_drift() {
         let tmp = common::temp();
         let spec = make_spec(tmp.path());
         let (thresholds, _) = shadow::load_thresholds(None).unwrap();
+        let installed = || vec![good(K::Triage), good(K::Routing)];
+        let old = laya_pd3::prove(&spec.home, &tmp.path().join("pd3/old"), |hash| report(hash, installed()));
         for kind in [K::Triage, K::Routing] {
             shadow::promote(
                 &spec.home,
                 &spec.repo,
                 &[kind],
-                &report("old", vec![good(kind)]),
+                &report(&old, installed()),
                 &thresholds,
-                Some(&confirmation(kind, "old")),
+                Some(&confirmation(kind, &old)),
                 "2026-11-11",
             )
             .unwrap();
@@ -273,11 +281,12 @@ fn rollback_skips_missing_metrics_with_and_without_drift() {
             bad.agreement = Some(0.1);
             metrics.push(bad);
         }
+        let new = laya_pd3::prove(&spec.home, &tmp.path().join("pd3/new"), |hash| report(hash, metrics.clone()));
         let result = pipeline::run(
             &spec,
             &Fake::new(false),
-            &|_| Ok(report("new", metrics.clone())),
-            Some(&confirmation(K::Needs, "new")),
+            &|_| Ok(report(&new, metrics.clone())),
+            Some(&confirmation(K::Needs, &new)),
         )
         .unwrap();
         let rollback = &result.steps[6];
@@ -325,14 +334,16 @@ fn status_text_reports_state_runtime_and_usage() {
     .unwrap();
     router::kill(&spec.home).unwrap();
     let (thresholds, _) = shadow::load_thresholds(None).unwrap();
+    let installed = || vec![good(K::Needs), good(K::Triage)];
+    let hash = laya_pd3::prove(&spec.home, &tmp.path().join("pd3/model"), |hash| report(hash, installed()));
     for kind in [K::Needs, K::Triage] {
         shadow::promote(
             &spec.home,
             &spec.repo,
             &[kind],
-            &report("hash", vec![good(kind)]),
+            &report(&hash, installed()),
             &thresholds,
-            Some(&confirmation(kind, "hash")),
+            Some(&confirmation(kind, &hash)),
             "2026-11-12",
         )
         .unwrap();
@@ -359,7 +370,7 @@ fn status_text_reports_state_runtime_and_usage() {
     );
     drop(guard);
     assert_eq!(pipeline::status_text(&spec.home).unwrap(), format!(
-        "mode: shadow\nkill: yes\nruntime: found {}\npromotion needs: laya\npromotion triage: laya\nLaya:\n  v1: tokens 12, GPU hours 1, compute units unknown\n",
+        "mode: shadow\nkill: yes\nruntime: found {}\npromotion needs: shadow candidate\npromotion triage: shadow candidate\nLaya:\n  v1: tokens 12, GPU hours 1, compute units unknown\n",
         runtime.display()
     ));
 }
@@ -544,8 +555,7 @@ fn cli_eval_uses_curated_split_and_promote_uses_current_model() {
         acceptance.metrics[&K::Needs].samples,
         expected_acceptance as u64
     );
-    ort::write_manifest(&model, "v2", "fused", "fake", "main").unwrap();
-    let current_hash = ort::sha256_file(&model.join("axiom-laya.json")).unwrap();
+    let current_hash = laya_pd3::prove(tmp.path(), &model, |hash| report(hash, vec![good(K::Needs)]));
     assert_ne!(current_hash, hash);
     shadow::save_report(tmp.path(), &report(&current_hash, vec![good(K::Needs)])).unwrap();
     let repo = tmp.path().join("repo");

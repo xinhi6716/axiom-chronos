@@ -185,10 +185,9 @@ impl Render for PlazaPage {
                 .flex_wrap()
                 .gap(theme::space(d, Step::Sm))
                 .children(room.seats.iter().map(|seat| {
-                    let budget = match (seat.spent_usd, seat.budget_usd) {
-                        (Some(s), Some(b)) => format!("${s:.2} / ${b:.2}"),
-                        _ => "—".into(),
-                    };
+                    let spend = seat
+                        .spent_usd
+                        .map_or_else(|| "—".into(), |usd| format!("${usd:.2}"));
                     let active = room.speaker == Some(seat.member);
                     div()
                         .id(("plaza-seat-slot", seat.member as usize))
@@ -200,7 +199,7 @@ impl Render for PlazaPage {
                             .border_color(if active { t.gold } else { transparent_black() })
                             .px(theme::space(d, Step::Xs))
                             .child(marked("plaza-seat", seat_label(seat.member))))
-                        .child(marked("plaza-budget", budget))
+                        .child(marked("plaza-budget", spend))
                 })),
         );
         if room.older {

@@ -1,0 +1,173 @@
+# formal-verify: upstream Pstack 0.15.42 files and their Rust ports (PB-8, SK-37, SK-52).
+# sha256 covers the raw vendored bytes. Corpus comparisons normalize line endings.
+
+[[rust_port]]
+upstream = "skills/statechart/scripts/test/chart.test.ts"
+sha256 = "1c4afc3183af502da7e5cd10498f75e5a64f66263bcc1cb7957b7fe64beb511b"
+port = "tests/statechart.rs::each_corpus_bug_path_is_the_shortest_way_to_its_rule"
+state = "ported"
+decision = "adapt"
+ported = ["each corpus bug path is the shortest way to its rule", "a chart of only the bug paths words each one with the view, asked once for each state and step", "a bug-path step that stays in one state is a loop in a flat chart only", "a label codes only the characters that Mermaid reads as syntax, so TLA+ values stay as TLC prints them", "a label with %% stays text and cannot open a Mermaid directive", "each line break in a label or a colors key is a space, so it cannot start a chart line", "a label of only white space or with a lone surrogate still has text in the chart", "NUL and C1 controls in a label are left out, since a browser draws their character references as other characters", "a label puts a word joiner inside ﬂ° and ¶ß, since Mermaid decodes a label's text a second time", "a label puts a word joiner inside marker-end=\", since Mermaid rewrites marker-end=\"url(…# in the drawn SVG", "a parent or region name with [[fork]], [[join]], or [[choice]] stays text", "a label with C4Container, C4Component, C4Dynamic, or C4Deployment keeps the chart a state diagram", "a title with < cannot open an HTML tag that rewrites the chart's quotes", "the title writes each character outside the allow list in the form Mermaid decodes in a title", "labels write the space between direction and LR, RL, TB, or BT as #32;", "a view that cannot give a chart says what to change", "a chart state with mixed groups gets no color, even when colors names undefined", "a graph of 10,000 states draws in seconds with no view"]
+not_ported = "TLA+ value parsing and TLC marks, JavaScript-specific view validation and lone surrogates. Parallel regions and deeper composite views remain pending."
+
+[[rust_port]]
+upstream = "skills/statechart/scripts/test/pipeline.test.ts"
+sha256 = "8f94f64d2dbbada012e0a912804d0355df0c1c62c2a47f71358c13a130e17681"
+port = "tests/statechart.rs::the_pipeline_turns_a_hand_built_graph_into_the_report"
+state = "ported"
+decision = "adapt"
+ported = ["the pipeline turns a hand-built graph into the out folder's files with no TLC", "a rule named NoDeadlock leaves the deadlock rule a name of its own", "a run that does not check for deadlock never names CHECK_DEADLOCK"]
+not_ported = "import-graph checks of the TypeScript files, PROPERTY verdicts and tlc*.out files (TLC-specific)"
+
+[[rust_port]]
+upstream = "skills/statechart/scripts/test/corpus/DieHard/chart.mmd"
+sha256 = "bf087b26f89f874aeea16095c32d1fc2e39aa608ed181def40246139e33f5fbb"
+port = "tests/statechart.rs::corpus_diehard_chart_and_report_match_upstream"
+state = "ported"
+golden = "tests/formal/golden/statechart/DieHard.chart.mmd"
+decision = "adopt"
+
+[[rust_port]]
+upstream = "skills/statechart/scripts/test/corpus/DieHard/report.md"
+sha256 = "a48773153c1ed2de11f92822f039769bf5f9404e85f5c8ec4d8ec387caa98b73"
+port = "tests/statechart.rs::corpus_diehard_chart_and_report_match_upstream"
+state = "ported"
+golden = "tests/formal/golden/statechart/DieHard.report.md"
+decision = "adopt"
+
+[[rust_port]]
+upstream = "skills/statechart/scripts/test/corpus/FirstRule/chart.mmd"
+sha256 = "f436148d4838a33aed76ba376ec5af1e5d3b032a1e3db1cdaf856d329066d9e1"
+port = "tests/statechart.rs::corpus_firstrule_chart_and_report_match_upstream"
+state = "ported"
+golden = "tests/formal/golden/statechart/FirstRule.chart.mmd"
+decision = "adopt"
+
+[[rust_port]]
+upstream = "skills/statechart/scripts/test/corpus/FirstRule/report.md"
+sha256 = "c8b3ea66bdeb7cffd7654580969977563d5563e8a8b2897b531cd21a00f1c98a"
+port = "tests/statechart.rs::corpus_firstrule_chart_and_report_match_upstream"
+state = "ported"
+golden = "tests/formal/golden/statechart/FirstRule.report.md"
+decision = "adopt"
+
+[[rust_port]]
+upstream = "skills/statechart/scripts/test/corpus/Counter/chart.mmd"
+sha256 = "b1a178b12f76fd9deed6d00b8f5000c6c2f18465912899b6bee27702830133c5"
+port = "tests/statechart.rs::corpus_counter_chart_matches_upstream"
+state = "ported"
+golden = "tests/formal/golden/statechart/Counter.chart.mmd"
+decision = "adopt"
+
+[[rust_port]]
+upstream = "skills/statechart/scripts/test/corpus/Counter/report.md"
+sha256 = "e813fa4b86d673937e61edf4eede7fd2c90043b3cbfe3d2fc43572af75c04ef7"
+port = "tests/statechart.rs::corpus_counter_chart_matches_upstream"
+state = "ported"
+golden = "tests/formal/golden/statechart/Counter.report.md"
+decision = "adapt"
+not_ported = "the PROPERTY lines (TLA+ temporal properties); the count line is compared"
+
+[[rust_port]]
+upstream = "skills/statechart/SKILL.md"
+sha256 = "ad52026c7d5511695399935ad43430ff1dddc637ed98e2734b1b895bbf928516"
+port = "tests/formal_models.rs::fixture_statechart_report_names_broken_rule_path"
+state = "ported"
+decision = "adapt"
+not_ported = "Run (TLC, mise, Java) and Show the chart's Pele rendering (PB-8, R13)"
+
+[[rust_port]]
+upstream = "skills/create-formal-verification-skill/SKILL.md"
+sha256 = "701ac5431a606d0ff0b4a4488e60d5899b3074a503e4287e82f023a9020ba7b5"
+port = "tests/formal_verify.rs::skill_valid_passes"
+state = "ported"
+decision = "adapt"
+
+[[rust_port]]
+upstream = "skills/maintain-formal-verification-skill/SKILL.md"
+sha256 = "7eaf05ada44eb69f521f6b2e167291b2431f9818fc892c72f8dd330e70681142"
+port = "tests/formal_models.rs::fixture_sync_move_without_rerun_refused"
+state = "ported"
+decision = "adopt"
+
+# orch-core and release own the claims seam and dependency pins. Model sync follows landed code.
+[[entry]]
+id = "SK-35"
+module = "formal-verify"
+today = "prompt only"
+state = "planned"
+pending_owner = "formal-verify"
+adds_change = true
+code = ["tests/formal/checker.rs", "tests/formal/unit_lease.rs", "tests/formal/lock_order.rs", "tests/formal/steer.rs", "src/orch/lifecycle/core/claims_leaf.rs"]
+tests = [
+  { fn = "tests/formal_models.rs::fixture_unit_lease_holds_and_broken_variants_fail", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/formal_models.rs::fixture_lock_order_follows_d1_and_broken_variants_fail", first = "beta1-red", platforms = ["windows", "linux"] },
+]
+
+[[entry]]
+id = "SK-36"
+module = "formal-verify"
+today = "absent"
+state = "mechanism"
+adds_change = true
+code = ["tests/formal/sync.rs::check_sync", "tests/formal/sync.rs::validate", "tests/formal/sync.toml"]
+tests = [
+  { fn = "tests/formal_models.rs::fixture_covered_file_changed_after_sync_fails", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/formal_models.rs::fixture_sync_move_without_rerun_refused", first = "beta1-red", platforms = ["windows", "linux"] },
+]
+
+[[entry]]
+id = "SK-37"
+module = "formal-verify"
+today = "absent"
+state = "mechanism"
+adds_change = true
+code = ["tests/formal/statechart.rs::compile", "tests/formal/statechart.rs::check_labels"]
+tests = [
+  { fn = "tests/formal_models.rs::fixture_statechart_report_names_broken_rule_path", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/formal_models.rs::fixture_statechart_labels_use_reader_words", first = "beta1-red", platforms = ["windows", "linux"] },
+]
+deviation = { reason = "PB-8 runs the checked Rust graph and emits Mermaid text and counterexample reports.", evidence = ["tests/formal/charts/UnitLeaseNoFencing.report.md"], ruling = "R13" }
+
+[[entry]]
+id = "SK-49"
+module = "formal-verify"
+today = "absent"
+state = "mechanism"
+adds_change = true
+code = ["tests/formal/sync.rs::validate", "tests/formal/sync.toml"]
+tests = [
+  { fn = "tests/formal_models.rs::fixture_resync_outcome_outside_enum_refused", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/formal_models.rs::fixture_updated_and_bug_outcome_accepted", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/formal_models.rs::fixture_updated_without_broken_variant_rerun_refused", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/formal_models.rs::fixture_property_weakened_to_pass_refused", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/formal_models.rs::fixture_resync_touching_product_code_refused", first = "beta1-red", platforms = ["windows", "linux"] },
+]
+
+[[entry]]
+id = "SK-52"
+module = "formal-verify"
+today = "absent"
+state = "mechanism"
+adds_change = true
+code = ["tests/formal/statechart.rs", "tests/formal/compound.rs", "tests/formal/known.rs"]
+tests = [
+  { fn = "tests/statechart.rs::corpus_diehard_chart_and_report_match_upstream", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/statechart.rs::corpus_firstrule_chart_and_report_match_upstream", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/statechart.rs::corpus_counter_chart_matches_upstream", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/statechart.rs::pstack_map_records_each_port_with_its_upstream_hash", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/statechart.rs::review_parent_single_entrance_preserves_child_labels", first = "beta1-red", platforms = ["windows"] },
+  { fn = "tests/statechart.rs::review_parent_multiple_entrances_keep_separate_arrows", first = "beta1-red", platforms = ["windows"] },
+  { fn = "tests/statechart.rs::review_parent_shared_exit_uses_one_arrow", first = "beta1-red", platforms = ["windows"] },
+]
+deviation = { reason = "PB-8 ports chart, pipeline and corpus assertions to Rust, including single-level parent arrows. The TLC frontend and image-render suites apply to the upstream toolchain. Parallel regions and deeper composite views remain pending.", evidence = ["tests/statechart.rs", "tests/formal/golden/statechart/Counter.report.md"], ruling = "R13" }
+
+[[entry]]
+id = "GD-54"
+module = "formal-verify"
+today = "absent"
+state = "planned"
+pending_owner = "desk-run"
+adds_change = true
+code = ["tests/formal/statechart.rs::compile", "tests/formal/charts/UnitLease.chart.mmd"]
+tests = [{ fn = "tests/formal_verify.rs::statechart_regenerated_from_model_matches_committed", first = "beta1-red", platforms = ["windows", "linux"] }]

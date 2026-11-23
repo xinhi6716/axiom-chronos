@@ -1,0 +1,17 @@
+---
+title: "A unit's lease, from claim to done"
+---
+stateDiagram-v2
+  s0: Waiting for a runner
+  s1: Claimed, work not started
+  s2: Side effect running under a live lease
+  s3: Done
+  s4: Side effect running, lease lapsed
+  s5: Interrupted, waiting for a decision
+  [*] --> s0
+  s0 --> s1: a runner takes the lease [while an attempt is left]
+  s1 --> s2: the runner starts the side effect [while it owns the current lease]
+  s1 --> s0: the lease runs out [while ownership is live]
+  s2 --> s3: the runner records the result [while it holds the lease]
+  s2 --> s4: the lease runs out [while ownership is live]
+  s4 --> s5: mark the step interrupted [after ownership is lost]

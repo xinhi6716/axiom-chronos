@@ -4,7 +4,7 @@
 
 The core recorded approval for `cadced0c` on 2026-11-21 at 06:04 (UTC+08). A cross-family Claude Opus review confirmed R1–R9. The investigation validator passed on Windows and WSL. The approval applies to engine-integration, arch-close and F8 under AM-2026-11-21-03 and AM-2026-11-21-53.
 
-The [council record](council/record.json) binds the SHA-256 digests of the [investigation](3.0.0.md) and [A20 evidence](../architecture/a20-evidence.md). It records the Round 2 structure and the separate Round 4 crate map. Digests use UTF-8 with LF for in-tree documents and answers, and the original bytes for prompts and validator logs.
+The [council record](council/record.json) binds the SHA-256 digests of the [investigation](3.0.0.md) and the [approved A20 evidence](council/a20-evidence-approved.md). The [current A20 evidence](../architecture/a20-evidence.md) records the subsequent Rust migration. The council record includes the Round 2 structure and the separate Round 4 crate map. Digests use UTF-8 with LF for in-tree documents and answers, and the original bytes for prompts and validator logs.
 
 Fable's four model names come from Claude's archived `modelUsage` receipts. The Astra, Argon and Neon names come from the Plan B seat configuration. Their archived answers have no model receipt.
 

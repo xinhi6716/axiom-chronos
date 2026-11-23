@@ -25,6 +25,12 @@ fn allowed(s: &str) -> bool {
         "unit_verified" | "unit_failed" | "review_upheld" | "review_rejected" | "adjudicated"
     )
 }
+impl Outcome {
+    pub(super) fn is_verified(&self) -> bool {
+        allowed(&self.verified_by)
+            && DecisionKind::ALL.iter().any(|k| k.labels().contains(&self.label.as_str()))
+    }
+}
 fn io(e: impl std::fmt::Display) -> Failure {
     Failure::new("io", e.to_string())
 }
@@ -74,11 +80,7 @@ impl OutcomeSource for VerifiedOutcomeSource {
                 break;
             }
             if let Ok(o) = serde_json::from_slice::<Outcome>(&line) {
-                if allowed(&o.verified_by)
-                    && DecisionKind::ALL
-                        .iter()
-                        .any(|k| k.labels().contains(&o.label.as_str()))
-                {
+                if o.is_verified() {
                     result.push(o);
                 }
             }
@@ -154,11 +156,13 @@ pub struct CurateSpec {
     pub fractions: [f64; 4],
     pub scrub: ScrubRules,
 }
+const DEFAULT_FRACTIONS: [f64; 4] = [0.6, 0.15, 0.15, 0.10];
+
 impl CurateSpec {
     pub fn new(seed: u64) -> Self {
         Self {
             seed,
-            fractions: [0.6, 0.15, 0.15, 0.10],
+            fractions: DEFAULT_FRACTIONS,
             scrub: ScrubRules::default(),
         }
     }
@@ -192,6 +196,21 @@ pub struct Curated {
 }
 fn hash(seed: u64, id: &str) -> [u8; 32] {
     Sha256::digest(format!("{seed}:{id}").as_bytes()).into()
+}
+fn split_by_hash(h: &[u8; 32], fractions: [f64; 4]) -> Split {
+    let x = u64::from_be_bytes(h[..8].try_into().unwrap()) as f64 / 18446744073709551616.0;
+    let mut cumulative = 0.0;
+    for (i, fraction) in fractions.iter().enumerate().take(3) {
+        cumulative += fraction;
+        if x < cumulative {
+            return Split::ALL[i];
+        }
+    }
+    Split::Acceptance
+}
+
+pub(super) fn acceptance_wish(wish: &str) -> bool {
+    split_by_hash(&hash(0, wish), DEFAULT_FRACTIONS) == Split::Acceptance
 }
 fn wish_hash(h: &[u8; 32]) -> String {
     h[..8].iter().map(|b| format!("{b:02x}")).collect()
@@ -248,16 +267,7 @@ pub fn curate(
             continue;
         }
         let h = hash(spec.seed, wish);
-        let x = u64::from_be_bytes(h[..8].try_into().unwrap()) as f64 / 18446744073709551616.0;
-        let mut cumulative = 0.0;
-        let mut split = Split::Acceptance;
-        for (i, fraction) in spec.fractions.iter().enumerate().take(3) {
-            cumulative += fraction;
-            if x < cumulative {
-                split = Split::ALL[i];
-                break;
-            }
-        }
+        let split = split_by_hash(&h, spec.fractions);
         let state = scrub(&r.context, &spec.scrub);
         let key = r.kind.as_str();
         let row = Row {

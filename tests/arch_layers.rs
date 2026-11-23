@@ -37,21 +37,8 @@ fn uses() -> &'static [Use] {
     static METRICS: OnceLock<Metrics> = OnceLock::new();
     let metrics = METRICS.get_or_init(|| {
         let repo = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let python = std::env::var_os("AXIOM_TEST_PYTHON")
-            .unwrap_or_else(|| if cfg!(windows) { "python" } else { "python3" }.into());
-        let output = Command::new(python)
-            .arg("-B")
-            .arg(repo.join("tools/arch/measure.py"))
-            .arg("--repo")
-            .arg(repo)
-            .output()
-            .expect("launch E2 measure.py");
-        assert!(
-            output.status.success(),
-            "E2 measure.py failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        serde_json::from_slice(&output.stdout).expect("decode E2 use occurrences")
+        let metrics = axiom::slop::edges(repo).expect("measure E2 use occurrences");
+        serde_json::from_value(metrics).expect("decode E2 use occurrences")
     });
     &metrics.uses
 }

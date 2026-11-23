@@ -237,9 +237,7 @@ pub(crate) fn checkpoint_routing(store: &Path, unit: &str, snapshot: &crate::cod
 mod claims_leaf;
 use claims_leaf::{key, lock_claims, lock_claims_op, AcceptHolder, Claim};
 fn discard_local(store: &Path, unit: &str, attempt: &str) -> Res<()> {
-    let k = key(store, unit);
-    let mut local = lock_claims()?;
-    if local.get(&k).is_some_and(|c| c.attempt_id == attempt) { local.remove(&k); }
+    lock_claims()?.remove_matching(store, unit, attempt);
     Ok(())
 }
 fn check_owner(store: &Path, unit: &str, attempt: &str) -> Res<Vec<DiskClaim>> {

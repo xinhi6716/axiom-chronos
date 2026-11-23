@@ -279,10 +279,8 @@ fn begin_inner<R: AsRef<Path>>(
         hooks::recovery_tests::crash_at_receipt(store, "opened");
         let publish = (|| {
             write_checkpoint(store, &cp)?;
-            save_claims(store, &disk)?;
             let claim = Claim { dirty: before, attempt_id: cp.attempt_id.clone(), base: cp.base_tree.clone() };
-            lock_claims()?.insert(key(store, unit), claim);
-            Ok(())
+            claims_leaf::publish_running(store, &disk, unit, claim, save_claims)
         })();
         if let Err(error) = publish {
             hooks::on_settle(store, cp.accounting_id(), attempts::AttemptEnd::Interrupted, &attempts::Usage::default())?;
@@ -354,9 +352,7 @@ pub(crate) fn suspend_claim(store: &Path, unit: &str, attempt_id: &str) -> Res<(
         write_checkpoint(store, &cp)?;
         // Empty is deliberately not a live PID (including on Unix, where PID 0 is a group).
         claim.pid.clear();
-        save_claims(store, &disk)?;
-        discard_local(store, unit, attempt_id)?;
-        Ok(())
+        claims_leaf::remove_running(store, &disk, unit, attempt_id, save_claims)
     })
 }
 pub fn release_claim(store: &Path, unit: &str, attempt_id: &str) -> Res<()> {
@@ -422,7 +418,7 @@ fn clear_claim(store: &Path, unit: &str, attempt_id: &str, settle_as: attempts::
             cp.release_end = Some(end);
             write_checkpoint(store,&cp)?;
         }
-        save_claims(store, &disk)?;
+        claims_leaf::remove_running(store, &disk, unit, attempt_id, save_claims)?;
         complete_release(store, unit, attempt_id, event_guard, verified_candidate.then_some(removed.module.as_str()))
     }); match result {
         Err(e) if verified_lock_busy(&e) && std::time::Instant::now() < deadline => {
@@ -436,7 +432,6 @@ fn complete_release(store: &Path, unit: &str, attempt_id: &str, event: Option<ba
         if scheduler::module_verified(store,module)? { guard.verified_once(module,attempt_id)?; }
     }
     drop(event);
-    discard_local(store,unit,attempt_id)?;
     match std::fs::remove_file(checkpoint_path(store,unit)) {
         Err(e) if e.kind()!=std::io::ErrorKind::NotFound => Err(Failure::new("io",e.to_string())),
         _ => Ok(()),
@@ -454,7 +449,9 @@ fn replay_release(store: &Path, cp: &Checkpoint, mut claims: Vec<DiskClaim>, gua
     }
     if let Some(i) = index {
         claims.remove(i);
-        save_claims(store, &claims)?;
+        claims_leaf::remove_running(store, &claims, &cp.unit, &cp.attempt_id, save_claims)?;
+    } else {
+        discard_local(store, &cp.unit, &cp.attempt_id)?;
     }
     complete_release(store, &cp.unit, &cp.attempt_id, Some(guard), cp.release_module.as_deref())
 }

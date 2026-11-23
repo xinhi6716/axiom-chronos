@@ -1,4 +1,5 @@
 mod common;
+mod laya_pd3;
 use axiom::laya::{
     curate::Outcome,
     infer::{Abstain, Prediction},
@@ -174,7 +175,8 @@ fn reports_and_promotion_error_order() {
     axiom::cli::compose::compose();
     let home = common::temp();
     let (t, _) = load_thresholds(None).unwrap();
-    let r = report(&t, "hash");
+    let hash = laya_pd3::prove(home.path(), &home.path().join("pd3/model"), |hash| report(&t, hash));
+    let r = report(&t, &hash);
     let path = save_report(home.path(), &r).unwrap();
     assert_eq!(
         serde_json::from_slice::<EvalReport>(&std::fs::read(path).unwrap()).unwrap(),
@@ -210,7 +212,7 @@ fn reports_and_promotion_error_order() {
             &r,
             Some(&Confirmation {
                 kind: K::Routing,
-                model_hash: "hash".into()
+                model_hash: hash.clone()
             })
         ),
         "confirmation_required"
@@ -232,7 +234,7 @@ fn reports_and_promotion_error_order() {
             &r,
             Some(&Confirmation {
                 kind: K::Needs,
-                model_hash: "hash".into()
+                model_hash: hash.clone()
             })
         ),
         "not_git_repo"
@@ -245,10 +247,11 @@ fn promotion_and_drift_survive_reload() {
     let repo = common::temp();
     init(repo.path());
     let (t, _) = load_thresholds(None).unwrap();
-    let first = report(&t, "first");
+    let first_hash = laya_pd3::prove(home.path(), &home.path().join("pd3/first"), |hash| report(&t, hash));
+    let first = report(&t, &first_hash);
     let c = Confirmation {
         kind: K::Needs,
-        model_hash: "first".into(),
+        model_hash: first_hash.clone(),
     };
     let state = promote(
         home.path(),
@@ -270,10 +273,11 @@ fn promotion_and_drift_survive_reload() {
         String::from_utf8_lossy(&branch.stdout).trim(),
         "laya/needs-2026-01-01"
     );
-    let second = report(&t, "second");
+    let second_hash = laya_pd3::prove(home.path(), &home.path().join("pd3/second"), |hash| report(&t, hash));
+    let second = report(&t, &second_hash);
     let c2 = Confirmation {
         kind: K::Needs,
-        model_hash: "second".into(),
+        model_hash: second_hash.clone(),
     };
     let state = promote(
         home.path(),
@@ -285,7 +289,7 @@ fn promotion_and_drift_survive_reload() {
         "2026-01-02",
     )
     .unwrap();
-    assert_eq!(state.types[&K::Needs].history, vec!["first"]);
+    assert_eq!(state.types[&K::Needs].history, vec![first_hash.clone()]);
     let mut recent = good();
     recent.agreement = Some(0.86);
     assert_eq!(
@@ -298,7 +302,7 @@ fn promotion_and_drift_survive_reload() {
         .unwrap()
         .unwrap();
     assert_eq!(rolled.decider, "laya");
-    assert_eq!(rolled.model_hash.as_deref(), Some("first"));
+    assert_eq!(rolled.model_hash.as_deref(), Some(first_hash.as_str()));
     assert_eq!(load_state(home.path()).unwrap().types[&K::Needs], rolled);
     recent.agreement = Some(0.9);
     recent.ece = Some(0.051);

@@ -4,13 +4,13 @@ use crate::laya::{
     curate::Outcome,
     infer::Abstain,
     router::{DecisionKind, DecisionRecord},
+    Candidate, RoutingComparison,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
-    fs::{self, OpenOptions},
-    io::Write,
+    fs,
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -180,23 +180,58 @@ pub struct EvalReport {
     pub ts_ms: i64,
 }
 pub fn save_report(home: &Path, r: &EvalReport) -> Res<PathBuf> {
-    let dir = crate::laya::laya_dir(home).join("eval");
+    save_report_with_comparison(home, r, None, None)
+}
+
+pub(super) fn save_report_with_comparison(
+    home: &Path,
+    r: &EvalReport,
+    comparison: Option<RoutingComparison>,
+    candidate: Option<&Candidate>,
+) -> Res<PathBuf> {
+    if !matches!(r.split.as_str(), "dev" | "acceptance") {
+        return Err(Failure::new("invalid_report", "evaluation split must be dev or acceptance"));
+    }
+    #[derive(Serialize)]
+    struct Report<'a> {
+        #[serde(flatten)]
+        eval: &'a EvalReport,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        routing_comparison: Option<RoutingComparison>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        candidate: Option<&'a Candidate>,
+    }
+    let candidate = candidate.filter(|_| comparison.is_some() && r.split == "acceptance");
+    let filename = candidate.map_or_else(
+        || format!("{}-{}.json", r.model_hash, r.split),
+        Candidate::filename,
+    );
+    if Path::new(&filename).file_name() != Some(filename.as_ref()) {
+        return Err(Failure::new("invalid_report", "invalid evaluation report filename"));
+    }
+    let dir = if candidate.is_some() {
+        Candidate::report_dir(home)
+    } else {
+        crate::laya::laya_dir(home).join("eval")
+    };
     fs::create_dir_all(&dir).map_err(io)?;
-    let path = dir.join(format!("{}-{}.json", r.model_hash, r.split));
-    let data = serde_json::to_vec_pretty(r).map_err(json)?;
+    let path = dir.join(filename);
+    let data = serde_json::to_vec_pretty(&Report {
+        eval: r,
+        routing_comparison: comparison,
+        candidate,
+    })
+    .map_err(json)?;
     if r.split == "acceptance" {
-        let mut f = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-            .map_err(|e| {
-                if e.kind() == std::io::ErrorKind::AlreadyExists {
-                    Failure::new("acceptance_already_scored", "acceptance already scored")
-                } else {
-                    io(e)
-                }
-            })?;
-        f.write_all(&data).map_err(io)?;
+        let _lock = crate::orch::store::lock_store(&dir)?;
+        match fs::symlink_metadata(&path) {
+            Ok(_) => {
+                return Err(Failure::new("acceptance_already_scored", "acceptance already scored"));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+            Err(e) => return Err(io(e)),
+        }
+        crate::base::atomic_write(&path, &data).map_err(io)?;
     } else {
         crate::base::atomic_write(&path, &data).map_err(io)?;
     }
@@ -295,11 +330,20 @@ pub fn promote(
             "matching confirmation required",
         ));
     }
+    let config = super::router::read_config(home)?;
+    let proven = super::require_promotion_evidence(home, &config)?;
+    if &proven.report != acceptance {
+        return Err(Failure::new("acceptance_mismatch", "promotion report differs from frozen candidate evidence"));
+    }
     let repos = crate::seams::repo_ops()?;
     let mut info = repos.check(repo, date)?;
     let dir = crate::laya::laya_dir(home);
     fs::create_dir_all(&dir).map_err(io)?;
     let _lock = crate::orch::store::lock_store(&dir)?;
+    let latest = super::require_promotion_evidence(home, &super::router::read_config(home)?)?;
+    if latest.candidate != proven.candidate || latest.report != proven.report {
+        return Err(Failure::new("acceptance_mismatch", "configured candidate changed during promotion"));
+    }
     let mut state = load_state(home)?;
     info.branch = format!("laya/{}-{date}", kind.as_str());
     repos.create_branch(&info)?;

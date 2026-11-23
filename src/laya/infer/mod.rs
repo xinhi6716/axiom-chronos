@@ -35,6 +35,10 @@ pub struct Calibration {
     pub types: BTreeMap<String, TypeCalibration>,
 }
 pub fn load_calibration(path: &Path) -> Res<Calibration> {
+    read_calibration(path).map(|(calibration, _)| calibration)
+}
+
+pub(super) fn read_calibration(path: &Path) -> Res<(Calibration, String)> {
     let invalid = |e: String| {
         Failure::new(
             "laya_calibration_invalid",
@@ -57,7 +61,7 @@ pub fn load_calibration(path: &Path) -> Res<Calibration> {
             return Err(invalid(format!("invalid calibration for {name}")));
         }
     }
-    Ok(cal)
+    Ok((cal, super::digest(&data)))
 }
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(tag = "state", rename_all = "snake_case")]
@@ -119,11 +123,15 @@ pub struct Laya {
     config: Config,
     calibration: Option<Calibration>,
     model: Model,
+    candidate: Option<super::Candidate>,
 }
 impl Laya {
     pub fn load(spec: &LoadSpec) -> Res<Self> {
-        let manifest = ort::verify_dir(&spec.model_dir)?;
-        let config_path = spec.model_dir.join("rl_agent_config.json");
+        use ort::artifacts::{CONFIG, ENCODER, HEAD, MODEL, NESTED_TOKENIZER, TOKENIZER};
+
+        let dir = &spec.model_dir;
+        let (manifest, model_hash) = ort::verify_dir_with_hash(dir)?;
+        let config_path = manifest.input(dir, CONFIG)?;
         let invalid_config = |e: String| {
             Failure::new(
                 "laya_config_invalid",
@@ -143,19 +151,24 @@ impl Laya {
         {
             return Err(invalid_config("invalid lengths or temperature".into()));
         }
-        let nested = spec.model_dir.join("tokenizer/tokenizer.json");
-        let tokenizer_path = if nested.is_file() {
-            nested
+        let tokenizer_name = if manifest.files.contains_key(NESTED_TOKENIZER) {
+            NESTED_TOKENIZER
         } else {
-            spec.model_dir.join("tokenizer.json")
+            TOKENIZER
         };
-        let tokenizer = Tokenizer::from_file(&tokenizer_path)?;
+        let tokenizer = Tokenizer::from_file(&manifest.input(dir, tokenizer_name)?)?;
         let default_cal = spec.model_dir.join("calibration.json");
         let cal_path = spec
             .calibration
             .as_deref()
             .or_else(|| default_cal.is_file().then_some(default_cal.as_path()));
-        let calibration = cal_path.map(load_calibration).transpose()?;
+        let (calibration, candidate) = match cal_path.map(read_calibration).transpose()? {
+            Some((calibration, calibration_sha256)) => (
+                Some(calibration),
+                Some(super::Candidate { model_hash, calibration_sha256 }),
+            ),
+            None => (None, None),
+        };
         if calibration
             .as_ref()
             .is_some_and(|c| c.model_version != manifest.model_version)
@@ -166,21 +179,12 @@ impl Laya {
             ));
         }
         let rt = Runtime::load(&spec.runtime)?;
-        let fused = spec.model_dir.join("model.onnx");
-        let model = if fused.is_file() {
-            Model::Fused(Session::new(&rt, &fused, spec.intra_threads)?)
+        let model = if manifest.files.contains_key(MODEL) {
+            Model::Fused(Session::new(&rt, &manifest.input(dir, MODEL)?, spec.intra_threads)?)
         } else {
-            let encoder = spec.model_dir.join("encoder.onnx");
-            let head = spec.model_dir.join("head.onnx");
-            if !encoder.is_file() || !head.is_file() {
-                return Err(Failure::new(
-                    "laya_artifact_missing",
-                    "missing fused model or split encoder/head",
-                ));
-            }
             Model::Split {
-                encoder: Session::new(&rt, &encoder, spec.intra_threads)?,
-                head: Session::new(&rt, &head, spec.intra_threads)?,
+                encoder: Session::new(&rt, &manifest.input(dir, ENCODER)?, spec.intra_threads)?,
+                head: Session::new(&rt, &manifest.input(dir, HEAD)?, spec.intra_threads)?,
             }
         };
         Ok(Self {
@@ -189,7 +193,12 @@ impl Laya {
             config,
             calibration,
             model,
+            candidate,
         })
+    }
+
+    pub(super) fn candidate(&self) -> Option<&super::Candidate> {
+        self.candidate.as_ref()
     }
 }
 
