@@ -189,13 +189,14 @@ mod bell_tests {
     use super::*;
     use crate::desktop::motion::{FrameAsk, Settling};
     use std::time::Instant;
+    const SWING_DEGREES_RAD_HALF: f32 = 0.05;
 
     #[test]
     fn the_bell_swings_on_arrival_and_rests_upright() {
         let start = Instant::now();
         let beat = arrival(start, false);
-        let mid = swing(beat.phase(start + Pace::Swing.duration() / 4, false));
-        assert!(mid.abs() > 0.0, "the bell swings as the notice arrives");
+        let mid = swing(beat.phase(start + Pace::Swing.duration() / 8, false));
+        assert!(mid.abs() > SWING_DEGREES_RAD_HALF, "the bell swings as the notice arrives: {mid}");
         let end = start + Pace::Swing.duration();
         assert_eq!(swing(beat.phase(end, false)), 0.0, "and rests upright");
         assert!(Pace::Swing.duration() <= Pace::Swing.token().get());
