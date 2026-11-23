@@ -159,6 +159,14 @@ impl Render for RunView {
         }
         let animate = run.status == RunStatus::Active && !state.reduce_motion;
         let d = theme::density(cx);
+        let watched = self.watched_modules.insert(run.session.clone(), run.modules.len());
+        if assembly::may_play(cx) && assembly::begins(watched, run.modules.len()) {
+            self.assembly = assembly::Plan::of(run, *cx.global::<Lang>()).map(|plan| assembly::Playing { session: run.session.clone(), plan, since: motion::now(cx) });
+        }
+        let launch = self.assembly.as_ref().filter(|p| p.session == run.session)
+            .and_then(|p| p.frame(motion::now(cx), motion::lands_at_once(cx)).map(|f| (p.plan.clone(), f)));
+        if launch.is_none() { self.assembly = None; }
+        driver.keep(launch.is_some());
         let now = state.ux.now_ms();
         let lang = *cx.global::<Lang>();
         let projection = state.ux.activity.get(&run.session);
@@ -265,6 +273,7 @@ impl Render for RunView {
                     .track_focus(&self.columns_focus)
                     .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                         let m = event.keystroke.modifiers;
+                        if event.keystroke.key == "escape" && this.assembly.take().is_some() { cx.notify(); cx.stop_propagation(); return; }
                         if !m.alt || m.control || m.platform { return; }
                         let key = format!("alt-{}{}", if m.shift { "shift-" } else { "" }, event.keystroke.key);
                         match key.as_str() {
@@ -277,9 +286,13 @@ impl Render for RunView {
                             _ => {}
                         }
                     }))
-                    .child(
-                    panes
-                ),
+                    .child(div().relative().size_full().child(panes)
+                        .when_some(launch, |this, (plan, frame)| {
+                            let weak = cx.weak_entity();
+                            this.child(assembly::overlay(&plan, &frame, &t, d, cx, move |_, cx| {
+                                let _ = weak.update(cx, |this, cx| { this.assembly = None; cx.notify(); });
+                            }))
+                        })),
             )
             .child(
                 div()

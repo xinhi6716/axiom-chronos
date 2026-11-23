@@ -20,9 +20,11 @@ mod accept;
 mod moments;
 mod spring;
 mod tokens;
+pub mod trail;
 pub use moments::{swing, wheels, Beat, Count, FlightPose, Knob, KnobPose, Slide, Tick};
 pub use spring::SpringValue;
-pub use tokens::{Dur, Ease, Spring, TICK_SHORT_LEG};
+pub use tokens::{Dur, Ease, Spring, TICK_SHORT_LEG, ASSEMBLY_HANDOVER, ASSEMBLY_MAX, ASSEMBLY_MIN, ASSEMBLY_REGISTER, ASSEMBLY_STEP, TRAIL_MAX, TRAIL_REST};
+pub use trail::Trail;
 use tokens::SPIN_PERIOD;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
