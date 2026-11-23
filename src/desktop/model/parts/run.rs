@@ -163,7 +163,7 @@ pub struct Usage {
 }
 
 pub fn price_known(model: &str) -> bool {
-    use crate::usage::price::{self, CallUsage, CodexUsage};
+    use crate::base::price::{self, CallUsage, CodexUsage};
     price::usd(model, &CallUsage::default()).is_some() || price::codex_usd(model, &CodexUsage::default()).is_some()
 }
 
@@ -177,7 +177,7 @@ impl Usage {
     }
 }
 
-pub use crate::evolve::digest::Verdict;
+pub use crate::base::domain::EvolveVerdict as Verdict;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct EvolveIssue { pub id: SharedString, pub title: SharedString, pub count: u64, pub cost_usd: Option<f64> }

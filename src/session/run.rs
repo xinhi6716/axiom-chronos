@@ -191,52 +191,7 @@ pub fn log_stamp(unix_secs: i64, offset_secs: i32) -> String {
         time % 60
     )
 }
-#[cfg(unix)]
-pub fn local_offset_secs(unix_secs: i64) -> i32 {
-    let t = unix_secs as libc::time_t;
-    let mut result = std::mem::MaybeUninit::<libc::tm>::uninit();
-    unsafe {
-        if libc::localtime_r(&t, result.as_mut_ptr()).is_null() {
-            0
-        } else {
-            (*result.as_ptr()).tm_gmtoff as i32
-        }
-    }
-}
-#[cfg(windows)]
-pub fn local_offset_secs(unix_secs: i64) -> i32 {
-    use windows_sys::Win32::{
-        Foundation::{FILETIME, SYSTEMTIME},
-        System::Time::{
-            FileTimeToSystemTime, SystemTimeToFileTime, SystemTimeToTzSpecificLocalTime,
-        },
-    };
-    let Some(ticks) = unix_secs
-        .checked_add(11644473600)
-        .and_then(|v| v.checked_mul(10000000))
-        .and_then(|v| u64::try_from(v).ok())
-    else {
-        return 0;
-    };
-    unsafe {
-        let file = FILETIME {
-            dwLowDateTime: ticks as u32,
-            dwHighDateTime: (ticks >> 32) as u32,
-        };
-        let mut utc: SYSTEMTIME = std::mem::zeroed();
-        let mut local: SYSTEMTIME = std::mem::zeroed();
-        let mut local_file: FILETIME = std::mem::zeroed();
-        if FileTimeToSystemTime(&file, &mut utc) == 0
-            || SystemTimeToTzSpecificLocalTime(std::ptr::null(), &utc, &mut local) == 0
-            || SystemTimeToFileTime(&local, &mut local_file) == 0
-        {
-            return 0;
-        }
-        let local_ticks =
-            (u64::from(local_file.dwHighDateTime) << 32) | u64::from(local_file.dwLowDateTime);
-        ((i128::from(local_ticks) - i128::from(ticks)) / 10000000) as i32
-    }
-}
+pub use crate::base::clock::local_offset_secs;
 
 pub fn wish_text(words: &str, creative: bool, no_architect: bool) -> String {
     if creative {

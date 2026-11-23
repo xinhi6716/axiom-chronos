@@ -111,11 +111,7 @@ fn orch_upper(store: &Path, args: &[String]) -> Option<Res<Value>> {
                     .get(i + 1)
                     .filter(|arg| !arg.starts_with("--"))
                     .ok_or_else(|| invalid("--repo requires a value"))?;
-                if args[1] == "prove" {
-                    let status = setup::prove(store, Path::new(repo))?;
-                    return Ok(serde_json::to_value(status).expect("setup proof serializes"));
-                }
-                setup::start(store, Path::new(repo))?
+                return setup::start_or_prove(store, Path::new(repo), args[1] == "prove");
             }
             Some("status") => setup::status(store)?,
             Some("keep") if !ids.is_empty() => setup::keep(store, ids)?,

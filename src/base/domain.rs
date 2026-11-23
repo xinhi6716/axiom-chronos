@@ -103,3 +103,11 @@ pub fn install(p: std::sync::Arc<dyn DomainProgram>) {
 pub fn installed() -> Vec<std::sync::Arc<dyn DomainProgram>> {
     PROGRAMS.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
+
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum EvolveVerdict {
+    Improved,
+    NotImproved,
+    Unknown,
+}

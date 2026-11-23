@@ -50,13 +50,7 @@ pub struct Comparison {
     pub current_samples: u64,
     pub difference: f64,
 }
-#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
-#[serde(rename_all = "kebab-case")]
-pub enum Verdict {
-    Improved,
-    NotImproved,
-    Unknown,
-}
+pub use crate::base::domain::EvolveVerdict as Verdict;
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct RunVerdict {
     pub run: history::RunRecord,

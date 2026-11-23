@@ -158,7 +158,7 @@ pub fn clock(local_secs: i64) -> String {
 }
 
 pub fn local_clock_at(secs: i64) -> String {
-    clock(secs + i64::from(crate::session::local_offset_secs(secs)))
+    clock(secs + i64::from(crate::base::clock::local_offset_secs(secs)))
 }
 
 pub fn now_clock() -> SharedString {

@@ -260,6 +260,13 @@ pub fn prove(store: &Path, repo: &Path) -> Res<StepStatus> {
     verification::start(&store, &repo, default_timeout(), &Instant::now, true)
 }
 
+pub(crate) fn start_or_prove(store: &Path, repo: &Path, proof_only: bool) -> Res<serde_json::Value> {
+    Ok(if proof_only {
+        serde_json::to_value(prove(store, repo)?).expect("setup proof serializes")
+    } else {
+        serde_json::to_value(start(store, repo)?).expect("setup statuses serialize")
+    })
+}
 fn setup_paths(store: &Path, repo: &Path) -> Res<(PathBuf, PathBuf)> {
     let repo = fs::canonicalize(repo).map_err(failure)?;
     let store = resolved_path(store)?;
