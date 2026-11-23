@@ -393,14 +393,20 @@ fn service_waits_for_space_then_resumes() {
 #[test]
 fn service_crash_releases_lock_and_preserves_resume() {
     let x = Setup::new();
+    let fake_pid = x.temp.path().join("fake-claude.pid");
+    let mut claude = common::fake("fake_claude");
+    let script = claude.pop().unwrap();
+    claude.extend([
+        "-c".into(),
+        "import os,runpy,sys; open(sys.argv[1],'w').write(str(os.getpid())); sys.argv=sys.argv[2:]; runpy.run_path(sys.argv[0],run_name='__main__')".into(),
+        fake_pid.to_string_lossy().into_owned(),
+        script,
+    ]);
     let mut child = ChildGuard(
         std::process::Command::new(env!("CARGO_BIN_EXE_axiom"))
             .args(["serve", "--no-tray"])
             .env("AXIOM_HOME", &x.home)
-            .env(
-                "AXIOM_CLAUDE_CMD",
-                serde_json::to_string(&common::fake("fake_claude")).unwrap(),
-            )
+            .env("AXIOM_CLAUDE_CMD", serde_json::to_string(&claude).unwrap())
             .spawn()
             .unwrap(),
     );
@@ -422,4 +428,9 @@ fn service_crash_releases_lock_and_preserves_resume() {
     assert!(service::lock::acquire(&other).is_ok());
     let c = client_ok!(x.home, Client::connect(&x.home));
     finish(s, &c);
+    let pid: u32 = std::fs::read_to_string(&fake_pid).unwrap().trim().parse().unwrap();
+    assert!(
+        !axiom::base::proc::pid_alive(pid),
+        "fake Claude child {pid} outlived the crashed service"
+    );
 }
