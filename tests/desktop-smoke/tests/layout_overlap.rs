@@ -246,6 +246,12 @@ fn named_cuts(window: &gpui_kit::Window, height: u32, row: &mut Seen, card: &mut
     found
 }
 
+/// Where the named card and the graph area sit, to tell a settled overview from one that moves.
+fn overview_layout(window: &gpui_kit::Window) -> Vec<Rect> {
+    window.elements().iter().filter(|e| e.visible() && [NAMED_CARD_ID, GRAPH_AREA].iter().any(|id| e.path().last() == Some(&ElementId::Name((*id).into()))))
+        .map(|e| Rect::of(e.bounds())).collect()
+}
+
 #[gpui_kit::test]
 fn the_last_module_row_and_the_working_now_card_are_whole_or_absent_at_every_fold(cx: &mut TestAppContext) {
     let (mut row, mut card, mut failures) = (Seen::default(), Seen::default(), Vec::new());
@@ -253,6 +259,10 @@ fn the_last_module_row_and_the_working_now_card_are_whole_or_absent_at_every_fol
         let existing = cx.windows();
         let window = open_run(cx, 1100., height as f32, 1.0);
         failures.extend(cx.update_window(window, |_, window, _| named_cuts(window, height, &mut row, &mut card)).expect("inspect"));
+        let before = cx.update_window(window, |_, window, _| overview_layout(window)).expect("layout");
+        frame(cx, window);
+        let after = cx.update_window(window, |_, window, _| overview_layout(window)).expect("layout");
+        if before != after { failures.push(format!("1100x{height}: the overview has not settled: {before:?} then {after:?}")); }
         for window in cx.windows().into_iter().filter(|w| !existing.contains(w)) {
             cx.update_window(window, |_, window, _| window.remove_window()).expect("close window");
         }

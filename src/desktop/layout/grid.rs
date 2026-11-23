@@ -72,16 +72,28 @@ pub fn span(index: usize, n: u8, child: impl IntoElement) -> impl IntoElement {
 /// shows `available` pixels. `items` are (top, bottom) relative to the region's top, after
 /// scrolling. When no item fits whole, the region keeps its full height and scrolls.
 pub fn whole_items_height(items: &[(f32, f32)], available: f32) -> f32 {
-    const SLACK: f32 = 0.5;
-    if !available.is_finite() || available <= 0.0 {
-        return 0.0;
+    if !available.is_finite() || available <= 0.0 { return 0.0; }
+    match whole_fit(items, available) {
+        Some(fit) if fit > 0.0 => fit,
+        _ => available,
     }
+}
+
+/// Like `whole_items_height`, but an item the region can only show part of is never shown: when
+/// no item fits whole, the region shows nothing.
+pub fn whole_items_only(items: &[(f32, f32)], available: f32) -> f32 {
+    if !available.is_finite() || available <= 0.0 { return 0.0; }
+    whole_fit(items, available).unwrap_or(available)
+}
+
+/// The height ending on the last whole item when the bottom edge would cut one, else `None`.
+fn whole_fit(items: &[(f32, f32)], available: f32) -> Option<f32> {
+    const SLACK: f32 = 0.5;
     let fit = items.iter()
         .filter(|(top, bottom)| top.is_finite() && bottom.is_finite() && *bottom <= available + SLACK && *bottom > 0.0)
         .map(|(_, bottom)| bottom.min(available))
         .fold(0.0_f32, f32::max);
-    let cut = items.iter().any(|(top, bottom)| *top < available - SLACK && *bottom > available + SLACK);
-    if cut && fit > 0.0 { fit } else { available }
+    items.iter().any(|(top, bottom)| *top < available - SLACK && *bottom > available + SLACK).then_some(fit)
 }
 
 #[cfg(test)]

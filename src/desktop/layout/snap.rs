@@ -3,7 +3,7 @@
 //! Each frame records where the items and the region were painted; the next render clips the
 //! region to the last whole item of that record. The record does not depend on the clip, so the
 //! height settles after one frame, and a frame is asked for only when the record moves.
-use super::grid::whole_items_height;
+use super::grid::{whole_items_height, whole_items_only};
 use gpui_kit::{App, Bounds, Pixels, Window};
 use std::{cell::{Cell, RefCell}, rc::Rc};
 
@@ -12,6 +12,7 @@ struct Record {
     items: RefCell<Vec<(f32, f32)>>,
     previous: RefCell<Vec<(f32, f32)>>,
     region: Cell<(f32, f32)>,
+    whole_only: bool,
 }
 
 /// Shared between a view and the prepaint callbacks of its region and items.
@@ -21,7 +22,7 @@ pub struct Snap(Rc<Record>);
 impl Snap {
     /// A region that shows an item whole or not at all, even when one item is taller than it.
     pub fn whole_or_absent() -> Self {
-        Self::default()
+        Self(Rc::new(Record { whole_only: true, ..Record::default() }))
     }
 
     /// Starts a frame and returns the height the region shows: the last whole item of the
@@ -32,7 +33,7 @@ impl Snap {
         let (top, available) = self.0.region.get();
         (available > 0.0).then(|| {
             let relative: Vec<(f32, f32)> = self.0.previous.borrow().iter().map(|(a, b)| (a - top, b - top)).collect();
-            whole_items_height(&relative, available)
+            if self.0.whole_only { whole_items_only(&relative, available) } else { whole_items_height(&relative, available) }
         })
     }
 
