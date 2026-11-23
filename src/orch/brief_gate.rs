@@ -10,7 +10,7 @@ use std::{
 };
 
 pub fn routed_store(store: &Path) -> Res<bool> {
-    let text = match std::fs::read_to_string(store.join("modules.md")) {
+    let text = match crate::base::read_view::read_to_string(store.join("modules.md")) {
         Ok(text) => text,
         Err(e)
             if matches!(
@@ -60,7 +60,7 @@ pub fn for_attempt(
             .into_iter()
             .find(|u| u.id == unit)
             .map(|u| u.track);
-        let map = std::fs::read_to_string(store.join("modules.md")).unwrap_or_default();
+        let map = crate::base::read_view::read_to_string(store.join("modules.md")).unwrap_or_default();
         parse_map(&map)
             .ok()
             .and_then(|m| {
@@ -149,7 +149,7 @@ fn check_input(store: &Path, text: &str) -> Res<()> {
 pub fn check_brief(store: &Path, module: &str, text: &str) -> Res<()> {
     check_input(store, text)?;
     let map_path = store.join("modules.md");
-    let map_text = match std::fs::read_to_string(&map_path) {
+    let map_text = match crate::base::read_view::read_to_string(&map_path) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(Failure::new("io", format!("{}: {e}", map_path.display()))),
@@ -467,7 +467,7 @@ fn pre_review_lint_candidate(
         .find(|row| row.id == unit)
         .ok_or_else(|| Failure::new("not_found", format!("unit {unit} not found")))?
         .track;
-    let module = match std::fs::read_to_string(map_path) {
+    let module = match crate::base::read_view::read_to_string(map_path) {
         Ok(text) => parse_map(&text)
             .map_err(|e| Failure::new("invalid_argument", e))?
             .modules

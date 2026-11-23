@@ -36,6 +36,7 @@ pub fn run_with_lint(
     n: &dyn super::hooks::Neighbours,
     lint: UnitLint,
 ) -> Res<()> {
+    let _direct = crate::base::read_view::suspend();
     pool::run(store, repo, n, lint)
 }
 pub fn status(store: &Path) -> Res<Value> {

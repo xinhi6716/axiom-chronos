@@ -307,7 +307,7 @@ pub fn base_snapshot(repo: &Path, scope: &[String]) -> String {
 fn map(store: &Path) -> Res<super::Map> {
     #[cfg(test)]
     read_count::map();
-    let text = std::fs::read_to_string(store.join("modules.md")).map_err(io)?;
+    let text = crate::base::read_view::read_to_string(store.join("modules.md")).map_err(io)?;
     parse_map(&text).map_err(invalid)
 }
 pub fn needs_accept(store: &Path, unit: &str) -> Res<bool> {

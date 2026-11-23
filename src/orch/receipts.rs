@@ -152,7 +152,7 @@ pub(crate) use crate::base::parse_timestamp;
 
 fn accept_tracks(store: &Path) -> Res<HashSet<String>> {
     let path = store.join("modules.md");
-    match fs::read_to_string(&path) {
+    match crate::base::read_view::read_to_string(&path) {
         Ok(text) => {
             #[cfg(test)]
             super::evidence::read_count::map();

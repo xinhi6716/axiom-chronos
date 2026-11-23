@@ -66,7 +66,7 @@ fn require_pilot(home: &Path, goal: Option<&goal::Goal>, cwd: &Path) -> Res<()> 
         .into_iter()
         .find(|u| u.id == "pilot" && u.state == "verified")
         .ok_or_else(missing)?;
-    let map = orch::parse_map(&fs::read_to_string(store.join("modules.md")).map_err(io)?)
+    let map = orch::parse_map(&crate::base::read_view::read_to_string(store.join("modules.md")).map_err(io)?)
         .map_err(|s| Failure::new("invalid_argument", s))?;
     let module = map
         .modules

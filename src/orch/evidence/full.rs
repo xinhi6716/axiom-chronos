@@ -186,7 +186,7 @@ fn suite_plan(repo: &Path, platform: &str) -> Res<(Vec<String>, Vec<String>)> {
 }
 
 fn validate_coverage(store: &Path, suites: &[String], required: &[String]) -> Res<()> {
-    let map = fs::read_to_string(store.join("modules.md")).map_err(io)?;
+    let map = crate::base::read_view::read_to_string(store.join("modules.md")).map_err(io)?;
     let full = super::super::parse_map(&map)
         .map_err(invalid)?
         .full_test

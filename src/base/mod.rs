@@ -17,6 +17,7 @@ pub mod price;
 pub(crate) mod metering;
 pub mod proc;
 pub mod quote;
+pub mod read_view;
 pub mod schema;
 #[derive(Serialize, Debug, Clone, PartialEq)]
 pub struct Failure {
@@ -361,6 +362,7 @@ pub fn unique() -> String {
         .collect()
 }
 pub fn atomic_write(path: &Path, contents: &[u8]) -> std::io::Result<()> {
+    read_view::forget(path);
     let parent = path.parent().unwrap_or(Path::new("."));
     let name = path
         .file_name()

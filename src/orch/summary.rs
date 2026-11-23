@@ -494,7 +494,7 @@ pub(crate) fn cycle_ready(root: &Path) -> Res<Vec<String>> {
         .map(|u| u.track.clone()).collect();
     ready.extend(tracks);
     if root.join("modules.md").is_file() {
-        let text = std::fs::read_to_string(root.join("modules.md"))
+        let text = crate::base::read_view::read_to_string(root.join("modules.md"))
             .map_err(|e| Failure::new("io", e.to_string()))?;
         let map = crate::orch::parse_map(&text).map_err(|e| Failure::new("invalid_argument", e))?;
         let claimed = crate::orch::lifecycle::scheduler::claimed_modules(root)?;

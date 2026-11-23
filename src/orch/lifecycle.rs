@@ -421,7 +421,7 @@ impl<'a> Scan<'a> {
             #[cfg(test)]
             read_count::map();
             let text =
-                std::fs::read_to_string(&path).map_err(|e| Failure::new("io", e.to_string()))?;
+                crate::base::read_view::read_to_string(&path).map_err(|e| Failure::new("io", e.to_string()))?;
             Some(parse_map(&text).map_err(|e| Failure::new("invalid_argument", e))?)
         } else {
             None
