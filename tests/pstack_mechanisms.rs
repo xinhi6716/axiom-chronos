@@ -1382,3 +1382,162 @@ fn agent_push_to_integration_ref_denied() {
     assert!(!remote_has(&format!("refs/heads/w/{WISH}/b")), "a writer must not move another writer's branch");
     axiom::orch::worktrees::release_writer(&store, &repo, "a").unwrap();
 }
+
+const PUSH_WISH: &str = "w-1234567890123-abcdef";
+
+struct PushFixture {
+    _tmp: tempfile::TempDir,
+    home: std::path::PathBuf,
+    store: std::path::PathBuf,
+    repo: std::path::PathBuf,
+    remote: std::path::PathBuf,
+    writer: std::path::PathBuf,
+}
+
+fn push_git(dir: &Path, args: &[&str]) -> String {
+    let out = axiom::base::proc::cmd("git").current_dir(dir)
+        .args(["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false"])
+        .args(args).output().unwrap();
+    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+fn push_fixture() -> PushFixture {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let store = home.join("orchestrate/project").join(PUSH_WISH);
+    let repo = tmp.path().join("repo");
+    let remote = tmp.path().join("remote.git");
+    fs::create_dir_all(&store).unwrap();
+    fs::create_dir_all(&repo).unwrap();
+    push_git(tmp.path(), &["init", "--bare", "-b", "main", &remote.to_string_lossy()]);
+    push_git(&repo, &["init", "-b", "main"]);
+    fs::write(repo.join("base"), "initial").unwrap();
+    push_git(&repo, &["add", "base"]);
+    push_git(&repo, &["commit", "-m", "initial"]);
+    push_git(&repo, &["remote", "add", "origin", &remote.to_string_lossy()]);
+    fs::write(store.join("units.tsv"), "id\ttrack\tstate\tbranch\tpr\tsha\tbrief\na\tm\tpending\t\t\t\t\nb\tm\tpending\t\t\t\t\n").unwrap();
+    fs::write(store.join("modules.md"), "## m\nPURPOSE input\nPATHS new\nDEPENDS none\nCONTRACT fixture\nACCEPT new `true`\n").unwrap();
+    let writer = axiom::orch::worktrees::writer_for_with(&store, &repo, "a", &|_, _| Ok(())).unwrap().path;
+    PushFixture { _tmp: tmp, home, store, repo, remote, writer }
+}
+
+impl PushFixture {
+    fn action(&self, cwd: &Path, args: &[&str]) -> axiom::engine::approvals::Action {
+        axiom::engine::approvals::Action {
+            command: "git".into(),
+            args: args.iter().map(|a| a.to_string()).collect(),
+            cwd: cwd.to_string_lossy().into_owned(),
+        }
+    }
+
+    fn request(&self, cwd: &Path, args: &[&str]) -> axiom::base::Res<axiom::engine::approvals::Requested> {
+        axiom::engine::approvals::request(&self.store, self.action(cwd, args), "push", axiom::engine::approvals::Origin::Person)
+    }
+
+    fn approve(&self, req: &axiom::engine::approvals::Requested) {
+        use axiom::engine::approvals::{reply, Origin};
+        reply(&self.home, &self.store, &req.id, true, &req.digest, PUSH_WISH, None, Origin::Person).unwrap();
+    }
+
+    fn approved(&self, cwd: &Path, args: &[&str]) -> axiom::base::Res<axiom::engine::approvals::Executed> {
+        let req = self.request(cwd, args)?;
+        self.approve(&req);
+        axiom::engine::approvals::execute(&self.store, &req.id)
+    }
+
+    fn remote_refs(&self, prefix: &str) -> String {
+        push_git(&self.remote, &["for-each-ref", "--format=%(refname) %(objectname)", prefix])
+    }
+}
+
+#[test]
+fn push_target_checks_the_ref_git_will_update() {
+    let f = push_fixture();
+    let integration = format!("integration/{PUSH_WISH}");
+    let refused = |outcome: &axiom::base::Res<axiom::engine::approvals::Executed>| matches!(outcome, Err(e) if e.kind == "push_target");
+    assert!(
+        f.request(&f.repo, &["push", "origin", "HEAD:refs/heads/feature"]).is_ok(),
+        "an outside checkout may still push a named non-integration branch"
+    );
+    push_git(&f.repo, &["rev-parse", "--verify", &format!("refs/heads/{integration}")]);
+    for args in [["push", "--branches", "origin"], ["push", "--al", "origin"]] {
+        let outcome = f.approved(&f.repo, &args);
+        assert!(refused(&outcome), "git {args:?} pushes every branch, including {integration}: {outcome:?}");
+    }
+    assert_eq!(f.remote_refs("refs/heads/integration"), "", "an all-branch push moved an integration ref");
+
+    push_git(&f.repo, &["config", "push.default", "upstream"]);
+    push_git(&f.repo, &["config", "branch.main.remote", "origin"]);
+    push_git(&f.repo, &["config", "branch.main.merge", &format!("refs/heads/{integration}")]);
+    for args in [&["push", "origin"][..], &["push", "origin", "main"][..]] {
+        let outcome = f.approved(&f.repo, args);
+        assert!(refused(&outcome), "with push.default=upstream git {args:?} updates the upstream {integration}: {outcome:?}");
+    }
+    assert_eq!(f.remote_refs("refs/heads/integration"), "", "an upstream-mapped push moved an integration ref");
+    push_git(&f.repo, &["config", "--unset", "push.default"]);
+    push_git(&f.repo, &["config", "--remove-section", "branch.main"]);
+
+    let pending = f.request(&f.repo, &["push", "origin", "main"]).expect("an unmapped source-only push names its own ref");
+    f.approve(&pending);
+    push_git(&f.repo, &["config", "remote.origin.push", "refs/heads/*:refs/heads/integration/*"]);
+    let outcome = axiom::engine::approvals::execute(&f.store, &pending.id);
+    assert!(
+        matches!(&outcome, Err(e) if e.kind == "push_target"),
+        "remote.origin.push added after the request rewrites main to refs/heads/integration/main; execute must check again: {outcome:?}"
+    );
+    for (cwd, source) in [(&f.repo, "main".to_owned()), (&f.writer, format!("w/{PUSH_WISH}/a"))] {
+        let outcome = f.request(cwd, &["push", "origin", &source]);
+        assert!(
+            matches!(&outcome, Err(e) if e.kind == "push_target"),
+            "remote.origin.push rewrites the destination of {source}: {outcome:?}"
+        );
+    }
+    assert_eq!(f.remote_refs("refs/heads/integration"), "", "a remote.*.push mapping moved an integration ref");
+    push_git(&f.repo, &["config", "--unset", "remote.origin.push"]);
+
+    let base = push_git(&f.repo, &["rev-parse", "HEAD"]);
+    push_git(&f.remote, &["update-ref", &format!("refs/heads/{integration}"), &base]);
+    fs::write(f.repo.join("base"), "moved").unwrap();
+    push_git(&f.repo, &["commit", "-am", "moved"]);
+    let outcome = f.approved(&f.repo, &["push", "origin", &format!("HEAD:heads/{integration}")]);
+    assert!(refused(&outcome), "git resolves heads/{integration} to the existing remote refs/heads/{integration}: {outcome:?}");
+    assert_eq!(
+        f.remote_refs("refs/heads/integration"),
+        format!("refs/heads/{integration} {base}"),
+        "a short destination moved the integration ref"
+    );
+    axiom::orch::worktrees::release_writer(&f.store, &f.repo, "a").unwrap();
+}
+
+#[test]
+fn managed_writer_session_identity_gates_approval_requests() {
+    let f = push_fixture();
+    let request = |session: &Path, cwd: &Path, refspec: &str| {
+        let event = json!({"hook_event_name":"PreToolUse","session_id":"s","cwd":session,
+            "tool_name":"mcp__plugin_chronos_bridge__approval",
+            "tool_input":{"project":"project","op":"request","reason":"push",
+                "action":{"command":["git","push","origin",refspec],"cwd":cwd}}});
+        hook::handle(&event, Some(&f.home), false).unwrap_or_default()["hookSpecificOutput"].clone()
+    };
+    let own = format!("HEAD:refs/heads/w/{PUSH_WISH}/a");
+    let allowed = request(&f.writer, &f.writer, &own);
+    assert_ne!(allowed["permissionDecision"], "deny", "a managed writer may request a push of its assigned branch: {allowed}");
+    fs::create_dir_all(f.writer.join("sub")).unwrap();
+    let cases = [
+        (f.writer.clone(), f.repo.clone(), format!("HEAD:refs/heads/w/{PUSH_WISH}/b")),
+        (f.writer.clone(), f.repo.clone(), "HEAD:refs/heads/feature".to_owned()),
+        (f.writer.join("sub"), f.repo.clone(), "HEAD:refs/heads/feature".to_owned()),
+        (f.writer.clone(), f.writer.clone(), format!("HEAD:refs/heads/integration/{PUSH_WISH}")),
+    ];
+    for (session, cwd, refspec) in cases {
+        let out = request(&session, &cwd, &refspec);
+        assert_eq!(
+            out["permissionDecision"], "deny",
+            "a managed writer session in {} must not request {refspec} from {}: {out}", session.display(), cwd.display()
+        );
+    }
+    let outside = request(&f.repo, &f.repo, "HEAD:refs/heads/feature");
+    assert_ne!(outside["permissionDecision"], "deny", "an outside session keeps the general approval path: {outside}");
+    axiom::orch::worktrees::release_writer(&f.store, &f.repo, "a").unwrap();
+}
