@@ -41,6 +41,9 @@ pub(crate) fn ensure_checkout(
     home: &Path, store: &Path, source: Option<&str>, next: &mut Goal, include_main_checkout: bool,
 ) -> Res<()> {
     let Some(cwd) = source.map(Path::new) else {
+        if include_main_checkout {
+            return Err(io_error("new_task has no project directory"));
+        }
         return Ok(());
     };
     match fs::metadata(cwd) {
@@ -52,11 +55,14 @@ pub(crate) fn ensure_checkout(
         Ok(_) => {}
     }
     let cwd = fs::canonicalize(cwd).map_err(io_error)?;
-    let root = match worktree_root(&cwd)? {
-        Some(root) => root,
-        None if include_main_checkout && worktree::common_dir(&cwd)?.is_some() => &cwd,
-        None => return Ok(()),
+    let root = if include_main_checkout {
+        &cwd
+    } else {
+        let Some(root) = worktree_root(&cwd)? else { return Ok(()) };
+        root
     };
+    let source_repo = worktree::common_dir(root)?
+        .ok_or_else(|| Failure::new("git", "new_task source is not a Git checkout"))?;
     let checkout = normalize(&store.join("worktree"));
     let checkout_path = checkout
         .to_str()
@@ -70,10 +76,7 @@ pub(crate) fn ensure_checkout(
     if !exists {
         git(root, &["worktree", "add", "--detach", "--", checkout_path, "HEAD"])?;
     }
-    let same_repo = worktree::common_dir(root)?
-        .zip(worktree::common_dir(&checkout)?)
-        .is_some_and(|(a, b)| normalize(&a) == normalize(&b));
-    if !same_repo || worktree_root(&checkout)? != Some(checkout.as_path()) {
+    if worktree::common_dir(&checkout)?.as_ref() != Some(&source_repo) {
         return Err(Failure::new(
             "git",
             "new_task checkout is not a linked worktree of the original repository",
@@ -89,7 +92,7 @@ pub(crate) fn ensure_checkout(
         wish: next.wish_id.clone(),
     };
     worktree::register_engine(home, &checkout, &owner)?
-        .ok_or_else(|| Failure::new("git", "new_task checkout disappeared"))?;
+        .ok_or_else(|| Failure::new("git", "new_task checkout is not a linked worktree root"))?;
     next.cwd = Some(checkout_path.into());
     Ok(())
 }

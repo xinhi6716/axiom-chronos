@@ -144,8 +144,6 @@ pub fn classify(home: &Path, session: &str, kind: &str) -> Res<Goal> {
 }
 
 pub(crate) fn classify_supervised_task(home: &Path, store: &Path, session: &str, id: &str) -> Res<()> {
-    let _lock = lock(home)?;
-    let _store_lock = orch::lock_store(store)?;
     if let Some(next) = goal::committed_switch(home, session, store)? {
         let applied = events::read_events(store, 0)?.iter().any(|event| {
             event.kind == "interjection_applied" && event.data["id"] == id
@@ -154,11 +152,6 @@ pub(crate) fn classify_supervised_task(home: &Path, store: &Path, session: &str,
         if applied {
             return Ok(());
         }
-    }
-    let current = goal::load(home, session)?
-        .ok_or_else(|| invalid("new_task has no active session"))?;
-    if orch::store_for_goal(home, &current)? != store {
-        return Err(Failure::new("stale_interjection", "new_task belongs to a previous wish"));
     }
     switch_task(home, session, store, Some(id)).map(|_| ())
 }
@@ -169,7 +162,7 @@ fn switch_task(home: &Path, session: &str, store: &Path, supervised_id: Option<&
             return Err(invalid("new_task session changed while taking the store lock"));
         }
         record_switch(store, id, next)
-    }), supervised_id)
+    }), supervised_id.map(|id| (store, id)))
 }
 
 fn output_lint(prompt: &str) -> Option<&'static str> {
