@@ -70,7 +70,7 @@ pub fn generate(root: &Path) -> Fixture {
     fs::write(&amendment, AMENDMENT).unwrap();
     let new_brief = store.join("briefs/u150.md");
     fs::write(&new_brief, format!(
-        "GOAL Register the next fixture unit.\nSCOPE src/m0/\nVERIFY cargo test --test u150\nSERVES A01\nCONTRACT USAGE fn fixture()\nAMENDMENT {AMENDMENT}\nTEST_MATRIX\n  primary | new | src/m0/u150.rs::fixture | fixture runs | cargo test --test u150\nCONTEXT\n  GRAPH_PACKET unavailable\n  PATHS src/m0/\n  FILE_MAP src/m0/\n"
+        "GOAL Register the next fixture unit.\nSCOPE src/m0/u029.rs\nVERIFY cargo test --test u029\nSERVES A01\nCONTRACT USAGE fn fixture()\nAMENDMENT {AMENDMENT}\nTEST_MATRIX\n  primary | new | src/m0/u029.rs::fixture | fixture runs | cargo test --test u029\nCONTEXT\n  GRAPH_PACKET unavailable\n  PATHS src/m0/\n  FILE_MAP src/m0/\n"
     )).unwrap();
     Fixture { store, repo, amendment, new_brief, revision }
 }

@@ -396,18 +396,21 @@ fn commands_read_events_and_map_at_most_once_on_150_units() {
         }
         assert_eq!(
             names.len(),
-            41,
+            43,
             "each read fixture must run the full command workload"
         );
     }
-    assert_eq!(reads.len(), 41);
+    assert_eq!(reads.len(), 43);
     for (name, [baseline, with_map, with_events]) in reads {
         let map = i128::from(with_map) - i128::from(baseline);
         let events = i128::from(with_events) - i128::from(baseline);
-        let needs_map = matches!(name.as_str(), "ready" | "map" | "module-context");
+        let needs_map = matches!(
+            name.as_str(),
+            "ready" | "map" | "module-context" | "bridge selfcheck"
+        );
         let needs_events = matches!(
             name.as_str(),
-            "activity start" | "activity finish" | "schedule next"
+            "activity start" | "activity finish" | "schedule next" | "bridge review astra"
         );
         writeln_read_counts(&name, map, events);
         for (file, delta, required) in [
@@ -438,17 +441,7 @@ fn run_read_budget_variant(root: &Path, file: &str, padding_len: usize) {
     axiom::cli::compose::compose();
     let padding = " ".repeat(padding_len);
     for args in commands(&fixture) {
-        if !file.is_empty() {
-            let path = fixture.store.join(file);
-            let mut contents = fs::read_to_string(&path).unwrap().replace(&padding, "");
-            let offset = if file == "modules.md" {
-                contents.len()
-            } else {
-                contents.find('\n').unwrap()
-            };
-            contents.insert_str(offset, &padding);
-            fs::write(path, contents).unwrap();
-        }
+        pad_store_file(&fixture.store, file, &padding);
         let label = label(&args);
         let args = args.into_iter().map(str::to_owned).collect::<Vec<_>>();
         let before = process_read_bytes();
@@ -459,6 +452,154 @@ fn run_read_budget_variant(root: &Path, file: &str, padding_len: usize) {
             json!([label, bytes, result.exit_code, result.stderr.trim()])
         );
     }
+    bridge_read_budget(&fixture.store, &fixture.repo, file, &padding);
+}
+
+#[cfg(windows)]
+fn pad_store_file(store: &Path, file: &str, padding: &str) {
+    if file.is_empty() {
+        return;
+    }
+    let path = store.join(file);
+    let mut contents = fs::read_to_string(&path).unwrap().replace(padding, "");
+    let offset = if file == "modules.md" {
+        contents.len()
+    } else {
+        contents.find('\n').unwrap()
+    };
+    contents.insert_str(offset, padding);
+    fs::write(path, contents).unwrap();
+}
+
+/// Builds u002 to a verified unit with one TEST_MATRIX row and no self-check, then measures
+/// the two Bridge `orch` calls that run outside `orch::run`: the self-check re-run and the
+/// Astra review.
+#[cfg(windows)]
+fn bridge_read_budget(store: &Path, repo: &Path, file: &str, padding: &str) {
+    use axiom::bridge::{call, Bridge, Config};
+    let dir = repo.join("src/m0/u002");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("state"), "base").unwrap();
+    fs::write(
+        dir.join("probe.py"),
+        "import pathlib, unittest\nclass Probe(unittest.TestCase):\n    def test_value(self):\n        self.assertEqual(pathlib.Path(__file__).with_name('state').read_text(), 'fixed')\nunittest.main(verbosity=2)\n",
+    )
+    .unwrap();
+    for args in [
+        vec!["add", "src/m0/u002"],
+        vec!["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "u002 probe"],
+    ] {
+        assert!(base::proc::cmd("git").args(args).current_dir(repo).status().unwrap().success());
+    }
+    let command = format!("\"{}\" src/m0/u002/probe.py", common::python());
+    fs::write(
+        store.join("briefs/u002.md"),
+        format!(
+            "GOAL update u002\nSCOPE src/m0/u002/\nVERIFY echo ok\nCONTRACT check state\nTEST_MATRIX\na | behaviour | src/m0/u002/probe.py::test_value | observe state | {command}\nCONTEXT\nFAKE_SELFCHECK {}\nFAKE_REVIEW {}\n",
+            json!({"status":"pass","changed":false,"fixed":0,"findings":[]}),
+            json!({"verdict":"pass","findings":[]}),
+        ),
+    )
+    .unwrap();
+    for args in [&["schedule", "claim", "m0"][..], &["unit", "supersede", "u150", "--by", "u029"]] {
+        let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+        let out = orch::run(store, &args, true, false);
+        assert_eq!(out.exit_code, 0, "{args:?}: {}", out.stderr);
+    }
+    let attempt = match orch::begin_unit(store, "u002", "sol", repo, false).unwrap() {
+        orch::Begin::Run { attempt_id, .. } => attempt_id,
+        orch::Begin::Reused => panic!("u002 must start a fresh attempt"),
+    };
+    {
+        use axiom::codex::routing::{write_snapshot, Effort, Risk, RoutingSnapshot, Rule, Tier};
+        write_snapshot(
+            store,
+            &RoutingSnapshot {
+                unit: "u002".into(),
+                attempt_id: attempt.clone(),
+                role: "worker".into(),
+                tier: Some(Tier::Sol),
+                effort: Some(Effort::High),
+                risk: Some(Risk::Standard),
+                model: "gpt-6.2-sol".into(),
+                rule: Rule::Brief,
+                reason: "read budget fixture".into(),
+                settings_version: None,
+            },
+        )
+        .unwrap();
+    }
+    orch::record_red(store, "u002", &attempt, repo).unwrap();
+    let base_tree = orch::snapshot(repo, &["src/m0/u002/".into()]);
+    fs::write(dir.join("state"), "fixed").unwrap();
+    orch::append_evidence(
+        store,
+        "u002",
+        &orch::Evidence {
+            kind: "run".into(),
+            command: "gpt-6.2-sol".into(),
+            exit_code: 0,
+            commit: base_tree,
+            ts: base::now_iso(),
+        },
+    )
+    .unwrap();
+    orch::release_claim(store, "u002", &attempt).unwrap();
+    let verified = orch::record_verify(store, "u002", repo).unwrap();
+    assert_eq!(verified.exit_code, 0);
+    let tree = orch::snapshot(repo, &["src/m0/u002/".into()]);
+    let revision = String::from_utf8(
+        base::proc::cmd("git").args(["rev-parse", "HEAD"]).current_dir(repo).output().unwrap().stdout,
+    )
+    .unwrap();
+    orch::proof::record(
+        store,
+        "u002",
+        &json!({
+            "v":1, "unit":"u002", "attempt_id":attempt, "tree":tree,
+            "e01_revision":{"status":"PASS","commit":revision.trim()},
+            "e02_repro":{"status":"NOT_RUN"},
+            "e03_run":[
+                {"kind":"types","status":"PASS","command":"echo types","exit":0},
+                {"kind":"lint","status":"PASS","command":"axiom lint --code","exit":0},
+                {"kind":"matrix","status":"PASS","command":command,"exit":0}
+            ],
+            "e04_proof":{"kind":"log","status":"PASS","artifact":"reports/u002.verify.txt"},
+            "e05_limits":{"status":"PASS","not_run":[]}
+        }),
+    )
+    .unwrap();
+    orch::proof::gate(store, "u002").unwrap();
+    assert_eq!(
+        orch::selfcheck_state(store, "u002").unwrap(),
+        orch::SelfCheckState::Missing
+    );
+    let mut codex = common::fake("fake_codex");
+    codex.push("--fake-models=gpt-6.2-sol,gpt-6.2-astra".into());
+    let home = store.parent().unwrap().parent().unwrap();
+    let bridge = Bridge::new(Config {
+        data_home: Some(home.into()),
+        codex: Ok(codex),
+        wsl: None,
+        on_windows: false,
+    });
+    let repo_arg = repo.to_str().unwrap();
+    let measure = |label: &str, args: Value| {
+        pad_store_file(store, file, padding);
+        let before = process_read_bytes();
+        let reply = call(&bridge, "orch", &json!({"project":"cost","args":args}))["structuredContent"].clone();
+        let bytes = process_read_bytes().checked_sub(before).unwrap();
+        let exit = i32::from(reply["status"] != "completed");
+        let error = if exit == 0 { String::new() } else { reply.to_string() };
+        println!("A11_READ {}", json!([label, bytes, exit, error]));
+    };
+    measure("bridge selfcheck", json!(["selfcheck", "u002", "--repo", repo_arg]));
+    axiom::engine::policy::set(store, "reviewer", "astra-max").unwrap();
+    orch::review_pack(store, "u002", repo).unwrap();
+    measure(
+        "bridge review astra",
+        json!(["review", "u002", "--repo", repo_arg, "--reviewer", "engine-astra:"]),
+    );
 }
 
 #[cfg(windows)]
