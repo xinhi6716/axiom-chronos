@@ -98,20 +98,6 @@ resolution = "manual_runner"
 runner = "release step (cargo test --locked --offline --manifest-path tests/desktop-smoke/Cargo.toml --test isolation -- --ignored --test-threads=1); evidence: accept-gate full evidence"
 
 [[ignore]]
-file = "tests/desktop-smoke/tests/keyboard.rs"
-test = "settings_budget_input_updates_the_store_and_shows_inline_validation"
-reason = "shell migration to current settings page ids pending; desk-shell re-enables this test"
-owner = "desk-shell"
-resolution = "remove"
-
-[[ignore]]
-file = "tests/desktop-smoke/tests/keyboard.rs"
-test = "settings_codex_limit_validates_inline"
-reason = "shell migration to current settings page ids pending; desk-shell re-enables this test"
-owner = "desk-shell"
-resolution = "remove"
-
-[[ignore]]
 file = "tests/desktop-smoke/tests/layout_matrix.rs"
 test = "mini::focus_checklist"
 reason = "mini view migration pending; desk-gates re-enables this layout matrix test"
@@ -298,69 +284,6 @@ reason = "regenerates tracked tests/desktop-smoke/captures/before/ baselines on 
 owner = "arch-ignores"
 resolution = "manual_runner"
 runner = "Windows captures-final fixture preparation on an approved disposable checkout. Run cargo test --locked --offline --manifest-path tests/desktop-smoke/Cargo.toml --test ux_before -- --ignored --exact a0_record_before. Retain the reviewed diff of tests/desktop-smoke/captures/before/."
-
-[[ignore]]
-file = "tests/desktop-smoke/tests/ux_detail.rs"
-test = "approvals_are_idempotent_and_require_fresh_review"
-reason = "run page approval receipt clipping fix pending; desk-run re-enables this test"
-owner = "desk-run"
-resolution = "remove"
-
-[[ignore]]
-file = "tests/desktop-smoke/tests/ux_lists.rs"
-test = "read_controls_and_new_attention"
-reason = "shell migration wishes list keyboard focus fix pending; desk-shell re-enables this test"
-owner = "desk-shell"
-resolution = "remove"
-
-[[ignore]]
-file = "tests/desktop-smoke/tests/ux_shell.rs"
-test = "extreme_strip_settings_and_persistence"
-reason = "shell migration to current settings page ids pending; desk-shell re-enables this test"
-owner = "desk-shell"
-resolution = "remove"
-
-[[ignore]]
-file = "tests/desktop-smoke/tests/walk.rs"
-test = "ctrl_z_undoes_a_correction"
-reason = "shell migration to current memory editor ids pending; desk-shell re-enables this test"
-owner = "desk-shell"
-resolution = "remove"
-
-[[ignore]]
-file = "tests/desktop-smoke/tests/walk.rs"
-test = "menu_target_is_resolved_by_id_after_a_reorder_unit"
-reason = "council graph Shift+F10 PopupMenu unit menu fix pending; desk-shell re-enables this test"
-owner = "desk-shell"
-resolution = "remove"
-
-[[ignore]]
-file = "tests/desktop-smoke/tests/walk.rs"
-test = "saved_selection_missing_falls_back_wishes"
-reason = "shell migration wishes list keyboard focus fix pending; desk-shell re-enables this test"
-owner = "desk-shell"
-resolution = "remove"
-
-[[ignore]]
-file = "tests/desktop-smoke/tests/walk.rs"
-test = "saved_selection_restores_without_a_panic_wishes"
-reason = "shell migration wishes list keyboard focus fix pending; desk-shell re-enables this test"
-owner = "desk-shell"
-resolution = "remove"
-
-[[ignore]]
-file = "tests/desktop-smoke/tests/walk.rs"
-test = "shift_f10_menu_on_a_unit"
-reason = "council graph Shift+F10 PopupMenu unit menu fix pending; desk-shell re-enables this test"
-owner = "desk-shell"
-resolution = "remove"
-
-[[ignore]]
-file = "tests/desktop-smoke/tests/walk.rs"
-test = "shift_f10_menu_on_a_wish"
-reason = "shell migration wishes list keyboard focus fix pending; desk-shell re-enables this test"
-owner = "desk-shell"
-resolution = "remove"
 
 [[group_skip]]
 file = "tests/desktop_architecture.rs"
@@ -688,3 +611,11 @@ reason = "subprocess for the self-check VERIFY fixture"
 owner = "proof-receipts"
 resolution = "manual_runner"
 runner = "invoked as a child subprocess by tests/self_check.rs via --ignored --exact quality_evidence_for_verify; evidence: tests/self_check.rs passing run"
+
+[[ignore]]
+file = "src/desktop/ux/real/paper_accept.rs"
+test = "configured_opener_child"
+reason = "fake PDF opener process; runs only when open_pdf_uses_configured_opener launches it as AXIOM_OPEN_CMD"
+owner = "research-fixes"
+resolution = "manual_runner"
+runner = "invoked as a child process by src/desktop/ux/real/paper_accept.rs::open_pdf_uses_configured_opener via --exact --ignored; evidence: that test's passing run"
