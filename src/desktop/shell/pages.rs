@@ -76,8 +76,20 @@ impl Shell {
             })
     }
 
-    /// Esc ends the Run view's launch before anything else, wherever focus sits in the window.
-    pub(super) fn skip_run_launch(&mut self, cx: &mut Context<Self>) {
+    /// Esc ends the Run view's launch before anything else sees the key, wherever focus sits in
+    /// the window, even on an element the launch keeps from being drawn.
+    pub(super) fn esc_ends_the_launch(window: &Window, cx: &mut Context<Self>) -> Subscription {
+        let shell = cx.weak_entity();
+        let own = window.window_handle();
+        cx.intercept_keystrokes(move |event, window, cx| {
+            let k = &event.keystroke;
+            if k.key == "escape" && !k.modifiers.modified() && window.window_handle() == own {
+                let _ = shell.update(cx, |this, cx| this.skip_run_launch(cx));
+            }
+        })
+    }
+
+    fn skip_run_launch(&mut self, cx: &mut Context<Self>) {
         if self.shown == Screen::Run && self.state.read(cx).ux.page.is_none() {
             self.run.update(cx, |run, cx| run.skip_launch(cx));
         }

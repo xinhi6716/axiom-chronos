@@ -50,7 +50,7 @@ pub use settings::Store;
 #[doc(hidden)]
 pub use mini::{observe_next_placement_for_test as observe_next_mini_placement_for_test, PlacementCompletion as MiniPlacementCompletion};
 pub use shell::Shell;
-pub use motion::{Drawn, ASSEMBLY_MAX};
+pub use motion::{writes::span as write_span, Drawn, ASSEMBLY_MAX, ASSEMBLY_MIN};
 pub use live::connect_service;
 use std::time::Duration;
 

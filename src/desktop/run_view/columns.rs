@@ -298,7 +298,9 @@ impl Render for RunView {
                             _ => {}
                         }
                     }))
-                    .child(div().relative().size_full().child(panes)
+                    .child(div().relative().size_full()
+                        .when(!launch.as_ref().is_some_and(|(_, f)| assembly::covers(f)), |this| this
+                            .child(div().id("run-panes").test_support().size_full().child(panes)))
                         .when_some(launch, |this, (plan, frame)| {
                             let weak = cx.weak_entity();
                             let stars = self.mesh.clone().downcast::<crate::desktop::mesh::Mesh>().ok().and_then(|mesh| mesh.read(cx).stars(&run.session));

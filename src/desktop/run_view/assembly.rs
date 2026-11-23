@@ -14,6 +14,7 @@ use crate::desktop::ornament;
 use crate::desktop::theme::{self, Density, Step, Tokens, TypeSize, STAMP_GOLD};
 use crate::desktop::ux::launch::LaunchFacts;
 use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use std::f32::consts::{PI, TAU};
 use std::time::{Duration, Instant};
@@ -143,6 +144,18 @@ pub fn frame(plan: &Plan, elapsed: Duration) -> Option<Frame> {
     })
 }
 
+/// How much of the roster (counters, strip and module list) still shows: whole until the
+/// constellation starts to settle, gone by the hand-over, which draws only the veil and the field.
+pub fn roster(f: &Frame) -> f32 {
+    1.0 - f.settle
+}
+
+/// Whether the launch still hides the Run view whole, so the Run panes need not be drawn beneath
+/// it. The mesh keeps the card positions of its last draw, so the stars still land on its cards.
+pub fn covers(f: &Frame) -> bool {
+    f.fade == 0.0
+}
+
 fn scatter(module: usize, spark: usize) -> (f32, f32) {
     let seed = (module as u32).wrapping_mul(2_654_435_761) ^ (spark as u32).wrapping_mul(40_503);
     let a = (seed % 1000) as f32 / 1000.0;
@@ -241,8 +254,9 @@ pub fn overlay(plan: &Plan, f: &Frame, stars: Option<Stars>, t: &Tokens, d: Dens
         })));
     let on_skip = std::rc::Rc::new(on_skip);
     let skip = on_skip.clone();
+    let shown = roster(f);
     let cells = (0..n).map(|i| div().flex_1().h(px(CELL_HEIGHT)).bg(if i < f.registered { STAMP_GOLD } else { t.border }));
-    let rows = plan.entries.iter().take(f.registered).enumerate().map(|(i, e)| {
+    let rows = plan.entries.iter().take(if shown > 0.0 { f.registered } else { 0 }).enumerate().map(|(i, e)| {
         h_row(d).id(("run-assembly-module", i)).test_support()
             .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().text_color(t.text).child(e.name.clone()))
             .child(tag(e.owner.clone(), t, d))
@@ -256,16 +270,17 @@ pub fn overlay(plan: &Plan, f: &Frame, stars: Option<Stars>, t: &Tokens, d: Dens
         .p(theme::space(d, Step::Xl)).gap(theme::space(d, Step::Lg))
         .on_mouse_down(MouseButton::Left, move |_, window, cx| { cx.stop_propagation(); on_skip(window, cx); })
         .child(div().flex().flex_row().items_end().gap(theme::space(d, Step::Xxl))
-            .child(counter("Modules", format!("{}/{}", f.registered, n), t, d, cx))
-            .child(counter("Units", format!("{}/{}", f.units, total_units), t, d, cx))
-            .child(counter("Workers", f.workers.map_or_else(|| "—".to_owned(), |w| w.to_string()), t, d, cx))
+            .when(shown > 0.0, |row| row
+                .child(counter("Modules", format!("{}/{}", f.registered, n), t, d, cx).opacity(shown))
+                .child(counter("Units", format!("{}/{}", f.units, total_units), t, d, cx).opacity(shown))
+                .child(counter("Workers", f.workers.map_or_else(|| "—".to_owned(), |w| w.to_string()), t, d, cx).opacity(shown)))
             .child(div().flex_1())
             .child(crate::desktop::components::Button::new("run-assembly-skip", i18n::tr(cx, T, "Skip"), t)
                 .variant(crate::desktop::components::ButtonVariant::Ghost)
                 .on_click(move |_, window, cx| skip(window, cx))))
-        .child(div().flex().flex_row().w_full().gap(px(CELL_GAP)).children(cells))
+        .child(div().flex().flex_row().w_full().h(px(CELL_HEIGHT)).gap(px(CELL_GAP)).opacity(shown).when(shown > 0.0, |strip| strip.children(cells)))
         .child(div().flex().flex_row().flex_1().min_h_0().gap(theme::space(d, Step::Lg))
-            .child(div().flex().flex_col().flex_none().w(px(LIST_WIDTH)).gap(theme::space(d, Step::Xs)).overflow_hidden().children(rows)))
+            .child(div().flex().flex_col().flex_none().w(px(LIST_WIDTH)).gap(theme::space(d, Step::Xs)).overflow_hidden().opacity(shown).children(rows)))
 }
 
 fn h_row(d: Density) -> Div {
@@ -389,6 +404,19 @@ mod tests {
         assert_eq!(star_at(2, n, field.0, field.1, 1.0, None), ring(2, n, field.0, field.1), "no card: it stays and fades");
         assert_eq!(frame(&p, total), None, "over at its duration: the Run view itself");
         assert!(frame(&p, total.mul_f32(0.99)).unwrap().fade > 0.9, "it fades into the Run view");
+    }
+
+    #[test]
+    fn the_roster_fades_as_the_constellation_settles_and_the_veil_alone_hands_over() {
+        let p = plan();
+        let total = p.duration();
+        let early = frame(&p, total.mul_f32(0.3)).unwrap();
+        assert_eq!((roster(&early), covers(&early)), (1.0, true), "the roster shows whole and the Run view is hidden");
+        let settling = frame(&p, total.mul_f32((ASSEMBLY_REGISTER + 1.0 - ASSEMBLY_HANDOVER) / 2.0)).unwrap();
+        assert!(roster(&settling) > 0.0 && roster(&settling) < 1.0, "it fades as the stars move: {}", roster(&settling));
+        let handing = frame(&p, total.mul_f32(1.0 - ASSEMBLY_HANDOVER / 2.0)).unwrap();
+        assert_eq!(roster(&handing), 0.0, "gone by the hand-over");
+        assert!(!covers(&handing), "the Run view shows through as the veil lifts");
     }
 
     #[test]

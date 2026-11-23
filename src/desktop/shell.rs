@@ -622,9 +622,6 @@ impl Render for Shell {
             .key_context("ChronosShell")
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::escape_page))
-            .capture_action(cx.listener(|this, _: &gpui_kit::component::input::Escape, _, cx| this.skip_run_launch(cx)))
-            .capture_action(cx.listener(|this, _: &crate::desktop::components::keys::Cancel, _, cx| this.skip_run_launch(cx)))
-            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| if event.keystroke.key == "escape" { this.skip_run_launch(cx) }))
             .capture_any_mouse_down(cx.listener(|this, _, _, cx| {
                 this.skip_launch(cx);
             }))

@@ -397,9 +397,29 @@ const CLAIMS_HEADER: &str = "unit\tattempt\tscope\tstarted\tmodule\twish\tpid\tp
 const LAUNCH_SPAN: Duration = Duration::from_millis(5000);
 /// A write's traversal and its glow's fade (motion::writes::span) end inside this.
 const WRITE_SPAN: Duration = Duration::from_millis(2000);
-/// Fewer frames than this inside a window means the animation did not play there.
-const MIN_LAUNCH_FRAMES: usize = 60;
-const MIN_WRITE_FRAMES: usize = 20;
+/// Fewer frames than this per second of a motion's own duration means it did not really play.
+const MIN_PLAYED_FPS: f64 = 20.0;
+/// The frames that drew a motion cover its duration to within this.
+const COVER_SLACK: Duration = Duration::from_millis(100);
+
+/// Whether the frames that drew a motion show it played through its `duration`: enough frames,
+/// from its start to its end, and no longer.
+pub fn plays_through(raw: &[Value], duration: Duration) -> Result<(), String> {
+    let need = (duration.as_secs_f64() * MIN_PLAYED_FPS).ceil() as usize;
+    if raw.len() < need.max(2) {
+        return Err(format!("{} frames drew it, fewer than {need} over its {duration:?}: it did not play", raw.len()));
+    }
+    let at = |v: &Value| v["start_us"].as_u64().unwrap_or(0);
+    let first_end = at(&raw[0]).saturating_add(raw[0]["cost_us"].as_u64().unwrap_or(0));
+    let drawn = Duration::from_micros(at(&raw[raw.len() - 1]).saturating_sub(first_end));
+    if drawn + COVER_SLACK < duration {
+        return Err(format!("drawn over {drawn:?} of its {duration:?}: it was cut short"));
+    }
+    if drawn > duration + COVER_SLACK {
+        return Err(format!("drawn over {drawn:?}, longer than its {duration:?}"));
+    }
+    Ok(())
+}
 
 fn claim(unit: &str, module: &str, pid: u32) -> String {
     format!("{unit}\ta-{unit}\tsrc/{module}/\t2026-11-24T00:00:00.000Z\t{module}\t{WISH}\t{pid}\t\n")
@@ -431,6 +451,8 @@ fn frames_between(log: &Log, from_us: u64, span: Duration) -> Vec<Value> {
     log.frames.iter().filter(|f| f["start_us"].as_u64().is_some_and(|s| s >= from_us && s <= to_us)).cloned().collect()
 }
 
+/// The scenario's three modules register well inside ASSEMBLY_MIN, so its launch plays exactly
+/// that long; a write plays `write_span`.
 /// Frame time while the wish launch and a write's graph traversal actually play in the real app,
 /// each sampled from the first frame that drew it to the last (the app tags those frames) and
 /// held to the frame budget of the release gates.
@@ -466,17 +488,12 @@ pub fn motion() -> Vec<Value> {
         println!("control (the same Run view before the claim, nothing launched; not gated): {}", results::measurement("frame", "run", "control", &rel, &costs, None, &matrix.budgets));
     }
     let launched = played(&log, "launch", launch.saturating_sub(1_000_000));
-    let after_launch = launched.last().and_then(|f| f["start_us"].as_u64()).map_or(wrote, |s| s + 1);
-    let windows = [("launch", launch, launched, LAUNCH_SPAN, MIN_LAUNCH_FRAMES), ("traversal", wrote, played(&log, "write", after_launch), WRITE_SPAN, MIN_WRITE_FRAMES)];
-    for (scenario, from, raw, span, least) in windows {
-        if raw.len() < least {
-            failures.push(format!("{scenario}: {} frames drew it, fewer than {least}: it did not play", raw.len()));
-            continue;
-        }
-        let first = raw[0]["start_us"].as_u64().unwrap();
-        let last = raw[raw.len() - 1]["start_us"].as_u64().unwrap();
-        if last.saturating_sub(first) > span.as_micros() as u64 {
-            failures.push(format!("{scenario}: drawn for {} ms, longer than its {span:?}", (last - first) / 1000));
+    let after_launch = launched.last().and_then(|f| f["start_us"].as_u64()).map_or(0, |s| s + 1).max(wrote.saturating_sub(250_000));
+    let windows = [("launch", launch, launched, axiom::desktop::ASSEMBLY_MIN), ("traversal", wrote, played(&log, "write", after_launch), axiom::desktop::write_span())];
+    for (scenario, from, raw, duration) in windows {
+        if let Err(e) = plays_through(&raw, duration) {
+            failures.push(format!("{scenario}: {e}"));
+            if raw.is_empty() { continue; }
         }
         let values: Vec<f64> = raw.iter().map(|v| v["cost_us"].as_f64().unwrap() / 1000.0).collect();
         let rel = results::write_raw(home.path(), "final", &format!("{scenario}.jsonl"), &raw);

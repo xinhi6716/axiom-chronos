@@ -85,6 +85,17 @@ mod harness {
         assert!(scenarios::played(&log, "launch", 1_200_000).len() < 71, "frames before `after` are left out");
     }
     #[test]
+    fn a_motion_plays_through_only_with_enough_frames_over_its_whole_duration() {
+        let frames = |n: u64, step_us: u64| -> Vec<serde_json::Value> {
+            (0..n).map(|i| json!({"start_us": 1_000_000 + i * step_us, "cost_us": 1, "interval_us": step_us})).collect()
+        };
+        let second = Duration::from_secs(1);
+        assert!(scenarios::plays_through(&frames(31, 33_333), second).is_ok(), "30 fps through the whole second");
+        assert!(scenarios::plays_through(&frames(15, 70_000), second).unwrap_err().contains("did not play"), "too few frames");
+        assert!(scenarios::plays_through(&frames(25, 20_000), second).unwrap_err().contains("cut short"), "half the second");
+        assert!(scenarios::plays_through(&frames(61, 33_333), second).unwrap_err().contains("longer"), "two seconds of a one-second motion");
+    }
+    #[test]
     fn a_malformed_motion_tag_on_a_frame_is_rejected() {
         assert!(scenarios::parse("{\"t\":\"frame\",\"start_us\":1,\"cost_us\":1,\"interval_us\":1,\"motions\":\"launch\"}
 ", false).is_err());

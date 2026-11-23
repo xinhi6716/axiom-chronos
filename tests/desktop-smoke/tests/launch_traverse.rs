@@ -127,9 +127,11 @@ fn esc_ends_the_launch_from_the_replay_button(cx: &mut TestAppContext) {
     cx.update_window(window, |_, window, cx| window.click("action:run.play-launch", cx)).unwrap();
     frame(cx, window);
     assert!(shown(cx, window, "run-assembly"), "the replay plays");
+    assert!(!shown(cx, window, "run-panes"), "the Run panes are not drawn under the opaque launch");
     cx.update_window(window, |_, window, cx| window.press("escape", cx)).unwrap();
     frame(cx, window);
     assert!(!shown(cx, window, "run-assembly"), "Esc ends it with focus on the replay button");
+    assert!(shown(cx, window, "run-panes"), "the Run view is drawn again");
 }
 
 #[gpui_kit::test]
@@ -192,9 +194,10 @@ fn the_constellation_lands_on_the_mesh_cards_at_their_zoom(cx: &mut TestAppConte
     let (window, _) = open(cx, false, |_| {});
     cx.update_window(window, |_, window, cx| window.click("mesh-zoom-in", cx)).unwrap();
     for _ in 0..3 { frame(cx, window); }
+    let cards = numbered(cx, window, "mesh-module-node");
+    assert!(!cards.is_empty(), "the mesh draws its module cards before the launch");
     cx.update_window(window, |_, window, cx| window.click("action:run.play-launch", cx)).unwrap();
     frame(cx, window);
-    let cards = numbered(cx, window, "mesh-module-node");
     let landings = numbered(cx, window, "run-assembly-landing");
     assert!(!landings.is_empty(), "the launch knows where the mesh draws its modules");
     for (i, landing) in &landings {
@@ -203,6 +206,10 @@ fn the_constellation_lands_on_the_mesh_cards_at_their_zoom(cx: &mut TestAppConte
         assert!((f32::from(lc.x) - f32::from(cc.x)).abs() <= 1.0 && (f32::from(lc.y) - f32::from(cc.y)).abs() <= 1.0,
             "module {i} lands at {lc:?}, its card is at {cc:?}");
     }
+    cx.update_window(window, |_, window, cx| window.click("run-assembly-skip", cx)).unwrap();
+    frame(cx, window);
+    let back: Vec<_> = numbered(cx, window, "mesh-module-node").into_iter().map(|(i, b)| (i, b.center())).collect();
+    assert_eq!(back, cards.iter().map(|(i, b)| (*i, b.center())).collect::<Vec<_>>(), "the cards come back where the stars landed");
 }
 
 /// Starts work on a unit, not at work now, whose checklist row is on screen; returns its title.
