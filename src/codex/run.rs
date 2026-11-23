@@ -139,7 +139,7 @@ impl AppServer {
         stop: Option<&AtomicBool>,
         env: &[(String, String)],
         writable_roots: &[PathBuf],
-        next: &mut dyn FnMut(&Value) -> Res<Option<String>>,
+        next: &mut dyn FnMut(Option<&Value>) -> Res<Option<String>>,
     ) -> Res<Value> {
         self.run_internal(
             req,
@@ -187,7 +187,7 @@ impl AppServer {
         read_access: Option<(&[PathBuf], &[PathBuf])>,
         store: Option<&Path>,
         slots_root: Option<&Path>,
-        mut next: Option<&mut dyn FnMut(&Value) -> Res<Option<String>>>,
+        mut next: Option<&mut dyn FnMut(Option<&Value>) -> Res<Option<String>>>,
     ) -> Res<Value> {
         base::require_directory(&req.cwd)?;
         if !SANDBOXES.contains(&req.sandbox.as_str())
@@ -358,6 +358,9 @@ impl AppServer {
             .and_then(Value::as_str)
             .ok_or_else(|| with_wait(self.protocol_failure("thread/start: missing thread id")))?
             .to_owned();
+        if let Some(next) = next.as_deref_mut() {
+            next(None)?;
+        }
         let events = self.subscribe(&thread_id);
         let mut input = req.brief.clone();
         let mut usage = Vec::new();
@@ -695,7 +698,7 @@ impl AppServer {
             usage.push(last_usage);
             if report["status"] == "completed" && !cancelled() {
                 if let Some(next) = next.as_deref_mut() {
-                    match next(&report) {
+                    match next(Some(&report)) {
                         Ok(Some(text)) => {
                             input = text;
                             continue;
