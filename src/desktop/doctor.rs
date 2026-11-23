@@ -405,7 +405,7 @@ impl DoctorView {
                         .child(dollars.to_owned()).child(tokens))
             }))
             .child(preference_row(&t, d, tr(cx, T, "Maximum council rounds"), None,
-                TextField::new(("council-budget", logic::ROUNDS_INDEX), &self.budget_inputs[0], &t)))
+                div().w(super::components::SETTINGS_FIELD_WIDTH).child(TextField::new(("council-budget", logic::ROUNDS_INDEX), &self.budget_inputs[0], &t))))
             .child(div().text_size(theme::font(d,TypeSize::Caption)).text_color(t.muted).child(tr(cx,T,"Saved for the next wish. Advanced research stays off until you turn it on.")))
             .when_some(error,|this,error|this.child(div().id("council-budget-error").text_size(theme::font(d,TypeSize::Caption)).text_color(t.fail).child(error.clone().test_text(error)).test_support()))
     }
@@ -428,7 +428,7 @@ impl DoctorView {
             }).test_text(tr(cx, T, "Storage…")))))
             // ux: end
             .child(preference_row(&t, d, tr(cx, T, "Codex parallel limit"), None,
-                TextField::new("codex-parallel-limit", &self.codex_limit, &t)))
+                div().w(super::components::SETTINGS_FIELD_WIDTH).child(TextField::new("codex-parallel-limit", &self.codex_limit, &t))))
             .when_some(limit_error, |this, error| this.child(div().id("codex-parallel-error").text_size(theme::font(d, TypeSize::Caption)).text_color(t.fail).child(error.clone().test_text(error)).test_support()))
             .child(preference_row(&t, d, tr(cx, T, "Language"), None,
                 h_flex().id("language").children(languages.map(|(id, label, choice)| {

@@ -230,3 +230,5 @@ pub const TICK_GLYPH: f32 = 0.62;
 pub const NOTICE_MARK_SIZE: Pixels = px(14.);
 pub const TRAILING_MAX_SHARE: f32 = 0.6;
 pub const ROW_LABEL_SHARE: f32 = 0.45;
+/// A short value field at the right end of a settings row.
+pub const SETTINGS_FIELD_WIDTH: Pixels = px(160.);
