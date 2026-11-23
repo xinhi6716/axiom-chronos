@@ -37,7 +37,7 @@ impl HostedSupervisor {
             if !stopping {
                 let checkout = next.cwd.as_deref().map(Path::new)
                     .ok_or_else(|| failure("new_task has no project directory"))?;
-                prepare_store(&next_store, true)?;
+                prepare_store(&next_store)?;
                 RealSupervisor.start_configured(&next_store, checkout, &self.bin)?;
             }
             *store = next_store;
@@ -98,7 +98,7 @@ pub(super) fn start(
         }
         (id, orch::store_for_goal(home, &g)?)
     };
-    prepare_store(&store, hosted)?;
+    prepare_store(&store)?;
     if resume.is_some() && !text.starts_with(CONTINUE_TAG) {
         steer(home, &id, &store, text, hosted)?;
     }
@@ -116,36 +116,10 @@ pub(super) fn resume_store(home: &Path, id: &str, project: &Path) -> Res<Option<
     Ok(Some(store))
 }
 
-fn prepare_store(store: &Path, hosted: bool) -> Res<()> {
+fn prepare_store(store: &Path) -> Res<()> {
     let init = orch::run(store, &["init".into()], false, false);
     if init.exit_code != 0 {
         return Err(base::Failure::new("wish_store", init.stderr));
     }
-    if hosted {
-        request_plan(store)?;
-    }
-    Ok(())
-}
-
-fn request_plan(store: &Path) -> Res<()> {
-    let _lock = orch::lock_store(store)?;
-    for artifact in ["astra/plan-final.md", "modules.md"] {
-        if store.join(artifact).try_exists().map_err(failure)? {
-            return Ok(());
-        }
-    }
-    let id = "plan/start";
-    let result = orch::events::append_if(store, "core_decision_pending", None, None, json!({
-        "id": id, "phase": "plan", "message": "Produce the ruled plan for this wish. Return action plan and the complete plan."
-    }), |rows| {
-        if rows.iter().any(|row| row.kind == "core_decision_pending" && row.data["id"] == id) {
-            return Err(base::Failure::new("already_pending", "startup plan was requested"));
-        }
-        Ok(())
-    });
-    match result {
-        Ok(_) => Ok(()),
-        Err(error) if error.kind == "already_pending" => Ok(()),
-        Err(error) => Err(error),
-    }
+    orch::supervise::planning::request_plan(store)
 }

@@ -289,14 +289,21 @@ pub(super) fn dispatch(
         Ok(model) => model,
         Err(error) => return blocked(error),
     };
-    let mut actions = vec!["plan", "map"];
-    if t.detail["interjection"].is_string() && t.detail["session"].is_string() {
-        actions.push("new_task");
-    }
+    let (actions, action_text, content_text) = if t.role == "architect" {
+        (vec!["brief"], "Use brief for the module's unit brief", "Complete unit brief text for brief")
+    } else {
+        let mut actions = vec!["plan", "map"];
+        if t.detail["interjection"].is_string() && t.detail["session"].is_string() {
+            actions.push("new_task");
+        }
+        (actions,
+            "Use plan for a ruled plan, map for a module map (SERVES uses saved plan item IDs), or new_task for an owner request that starts a separate wish",
+            "Complete ruled plan Markdown for plan or modules.md Markdown for map")
+    };
     let schema = json!({"type":"object","properties":{
         "decision":{"type":"string"}, "reason":{"type":"string"},
-        "action":{"type":"string","enum":actions,"description":"Use plan for a ruled plan, map for a module map (SERVES uses saved plan item IDs), or new_task for an owner request that starts a separate wish"},
-        "content":{"type":"string","description":"Complete ruled plan Markdown for plan or modules.md Markdown for map"}
+        "action":{"type":"string","enum":actions,"description":action_text},
+        "content":{"type":"string","description":content_text}
     },"required":["decision","reason"],"additionalProperties":false});
     let request = seams::ClaudeRequest {
         command: match base::resolve_command("AXIOM_CLAUDE_CMD", "claude") {
@@ -388,6 +395,13 @@ pub(super) fn dispatch(
 }
 
 fn apply_result(store: &Path, home: &Path, ticket: &Ticket, row: &Value) -> Res<()> {
+    if ticket.role == "architect" {
+        let module = ticket.detail["module"].as_str().unwrap_or_default();
+        return match super::planning::apply_brief(store, module, &row["answer"]) {
+            Ok(()) => ticket.record(store, "DONE", "applied", Value::Null),
+            Err(e) => ticket.record(store, "NOT_APPLIED", &e.kind, json!(e.message)),
+        };
+    }
     if row["answer"]["action"] == "new_task" {
         let (session, interjection) = (ticket.detail["session"].as_str(), ticket.detail["interjection"].as_str());
         let answer = &row["answer"];

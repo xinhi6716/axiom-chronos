@@ -174,7 +174,8 @@ fn apply_planning(store: &Path, row: &Value, action: PlanningAction) -> Res<()> 
             if !matches!(map.modules.as_slice(), [module]
                 if matches!(module.paths.as_slice(), [path] if !path.ends_with('/')))
             {
-                return Err(Failure::new("arena_required", "map requires a validated active map arena"));
+                let active = crate::seams::arena_record::active(store, base::arena::MAP_SUBJECT)?;
+                base::arena::require_map(active.as_ref())?;
             }
             (store.join("modules.md"), text)
         }

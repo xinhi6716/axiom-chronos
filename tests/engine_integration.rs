@@ -728,11 +728,12 @@ print(json.dumps({"type":"result","subtype":"success","is_error":False,
     .unwrap();
     let entered = f.home.join("decision-calls.jsonl");
     let flag = format!("--fake-log={}", entered.display());
+    let python = common::compact_python(&f.home.join("fixture-python"));
     let start = |phase| {
         let mut cli = f.orch();
         cli.env(
             "AXIOM_CLAUDE_CMD",
-            json!([common::python(), "-I", script, phase, flag]).to_string(),
+            json!([python, "-I", script, phase, flag]).to_string(),
         );
         f.start_supervisor(1, cli)
     };
@@ -836,8 +837,10 @@ elif request.get('phase') == 'map':
                          f'SERVES {serves}\n\n')}
 elif request.get('role') == 'architect':
     answer = {'decision':'fixture brief', 'reason':'fixture briefing', 'action':'brief',
-              'content':('GOAL Change the fixture function.\nRISK trivial\nSCOPE src/lib.rs\nVERIFY echo verified\n'
-                         'CONTRACT fn fixture()\nSERVES Cli17 Cli29\nCONTEXT\nKeep the fixture callable.\n')}
+              'content':('GOAL Change the fixture function.\nRISK trivial\nSCOPE src/lib.rs\nVERIFY cargo test --test lib\n'
+                         'SERVES Cli17 Cli29\nCONTRACT fn fixture()\nTEST_MATRIX\n'
+                         '  core | behaviour | src/lib.rs::fixture | fixture stays callable | cargo test --test lib\n'
+                         'CONTEXT\n  PATHS src/lib.rs\n  FILE_MAP src/lib.rs\n  GRAPH_PACKET unavailable\n')}
 print(json.dumps({'type':'result', 'subtype':'success', 'is_error':False,
     'result':json.dumps(answer)}))
 "#;
