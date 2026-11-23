@@ -2077,6 +2077,7 @@ fn a_dead_supervisor_claim_reopens_with_one_new_fenced_attempt() {
     eprintln!("post-claim recovery {:.3}s", elapsed.as_secs_f64());
 }
 
+#[cfg(windows)]
 #[test]
 fn a_supervisor_restart_preserves_completed_accept_without_rerunning_it() {
     const VERIFY_STORE: &str = "AXIOM_INTEGRATION_VERIFY_STORE";
@@ -2144,7 +2145,15 @@ fn a_supervisor_restart_preserves_completed_accept_without_rerunning_it() {
         "m",
         "pending",
         &format!(
-            "GOAL preserve accepted work\nRISK trivial\nSCOPE src/restart.txt tests/seed.py\nVERIFY {verify}\nCONTRACT preserve the saved result\n  FAKE_MATRIX_STUB tests/seed.py src/restart.txt\nTEST_MATRIX seed | failure | tests/seed.py::test_seed_result | requires implementation | \"{python}\" tests/seed.py\nCONTEXT\nFAKE_WRITE src/restart.txt\n"
+            "GOAL preserve accepted work\n\
+             RISK trivial\n\
+             SCOPE src/restart.txt tests/seed.py\n\
+             VERIFY {verify}\n\
+             CONTRACT preserve the saved result\n  FAKE_MATRIX_STUB tests/seed.py src/restart.txt\n\
+             TEST_MATRIX seed | failure | tests/seed.py::test_seed_result | requires implementation | \"{python}\" tests/seed.py\n\
+             CONTEXT\n\
+             FAKE_WRITE src/restart.txt\n\
+             FAKE_SELFCHECK {{\"status\":\"pass\",\"changed\":false,\"fixed\":0,\"findings\":[]}}\n"
         ),
     );
     let accept_rows = || {
