@@ -444,9 +444,11 @@ pub fn motion() -> Vec<Value> {
     let mut out = Vec::new();
     let mut failures = Vec::new();
     let control = frames_between(&log, launch.saturating_sub(2_500_000), Duration::from_millis(2000));
-    let mut costs: Vec<f64> = control.iter().map(|v| v["cost_us"].as_f64().unwrap() / 1000.0).collect();
-    costs.sort_by(f64::total_cmp);
-    println!("control: the Run view before the claim, nothing launched: {} frames, costs {:?}", costs.len(), costs.iter().rev().take(8).collect::<Vec<_>>());
+    if !control.is_empty() {
+        let costs: Vec<f64> = control.iter().map(|v| v["cost_us"].as_f64().unwrap() / 1000.0).collect();
+        let rel = results::write_raw(home.path(), "final", "control.jsonl", &control);
+        println!("control (the same Run view before the claim, nothing launched; not gated): {}", results::measurement("frame", "run", "control", &rel, &costs, None, &matrix.budgets));
+    }
     for (scenario, from, span, least) in [("launch", launch, LAUNCH_SPAN, MIN_LAUNCH_FRAMES), ("traversal", wrote, WRITE_SPAN, MIN_WRITE_FRAMES)] {
         let raw = frames_between(&log, from, span);
         if raw.len() < least {
