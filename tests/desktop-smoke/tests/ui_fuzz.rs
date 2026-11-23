@@ -17,7 +17,7 @@ const KEYS: [&str; 20] = [
 const WITHOUT_STORM: [(&str, &str); 1] =
     [("dialog.close", "its confirm action ends the process by design, so a storm there cannot test survival")];
 
-const PINNED: [Input; 3] = [Input::Key("Enter"); 3];
+const PINNED: [Input; 3] = [Input::Click { x: 358, y: 617 }, Input::Click { x: 879, y: 271 }, Input::Wheel(-360)];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Input {
@@ -35,8 +35,37 @@ fn views() -> Vec<&'static str> {
         .collect()
 }
 
-fn view_storm(_seed: u64, _view: &str, _width: u32, _height: u32) -> Vec<Input> {
-    Vec::new()
+struct SplitMix(u64);
+
+impl SplitMix {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+    fn below(&mut self, bound: u32) -> u32 {
+        (self.next() % u64::from(bound.max(1))) as u32
+    }
+}
+
+fn view_seed(seed: u64, view: &str) -> u64 {
+    view.bytes().fold(0xCBF2_9CE4_8422_2325, |hash, byte| (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01B3)) ^ seed
+}
+
+fn view_storm(seed: u64, view: &str, width: u32, height: u32) -> Vec<Input> {
+    let mut rng = SplitMix(view_seed(seed, view));
+    (0..EVENTS_PER_VIEW)
+        .map(|_| match rng.below(10) {
+            0..=4 => Input::Click { x: rng.below(width) as i32, y: rng.below(height) as i32 },
+            5 | 6 => {
+                let notches = rng.below(3) as i16 + 1;
+                Input::Wheel(if rng.below(2) == 0 { notches * 120 } else { notches * -120 })
+            }
+            _ => Input::Key(KEYS[rng.below(KEYS.len() as u32) as usize]),
+        })
+        .collect()
 }
 
 fn storm(seed: u64, views: &[&'static str], width: u32, height: u32) -> Vec<(&'static str, Vec<Input>)> {
@@ -132,7 +161,7 @@ fn client_size(shot: &str) -> (u32, u32) {
 
 #[cfg(windows)]
 #[test]
-#[ignore]
+#[ignore = "launches isolated real Chronos instances and posts a seeded input storm to every view"]
 fn seeded_storm_keeps_app_alive() {
     for name in ["AXIOM_CLAUDE_CMD", "AXIOM_AGY_CMD", "AXIOM_CODEX_CMD"] {
         assert!(std::env::var_os(name).is_some(), "{name} must point at a fake member; a storm may press send");
