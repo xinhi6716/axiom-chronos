@@ -574,6 +574,39 @@ fn tool_done_person_outcome_closes_blocked_with_finding() {
 }
 
 #[test]
+fn tool_blocked_audit_failure_still_closes_with_one_person_request() {
+    let f = ToolFixture::new(json!({"severity":"minor","check":"style"}), "verified");
+    axiom::engine::policy::set(&f.store, "adjudicator", "on").unwrap();
+    fs::write(f._temp.path().join("codex.json"), "[]").unwrap();
+    let tried = "Was the CRASH check conclusive?";
+    let args = json!({"session":"s","status":"blocked","note":tried});
+
+    for _ in 0..2 {
+        let result = f.invoke("goal", args.clone());
+        let stored = axiom::goal::load(f._temp.path(), "s").unwrap().unwrap();
+        assert_eq!(stored.status, "blocked", "audit outage must still close the goal: {result}");
+        assert_eq!(result["goal"]["status"], "blocked", "{result}");
+        let trail = events::read_events(&f.store, 0).unwrap();
+        assert!(trail.iter().any(|event| {
+            event.kind == "adjudication_failed" && event.data["case"] == "close_ask"
+        }));
+        let requests: Vec<_> = trail.iter().filter(|event| {
+            event.kind == kinds::PERSON_REQUEST && event.data["case"] == "goal_close"
+        }).collect();
+        assert_eq!(requests.len(), 1, "a close retry must reuse the goal_close request");
+        let request = requests[0];
+        let note = stored.note.unwrap();
+        assert!(note.starts_with(&format!("Reason: person_request:{}\nTried: {tried}\n", request.seq)));
+        assert!(trail.iter().any(|event| {
+            event.seq > request.seq && event.kind == "review_lane"
+                && event.data["lane"] == "trail_audit" && event.data["status"] == "failed"
+                && note.contains(&format!("\nEvidence: events.jsonl#{}", event.seq))
+        }), "the note must cite the recorded close-audit failure: {note}");
+        assert!(!f.store.join("attention.json").exists());
+    }
+}
+
+#[test]
 fn tool_blocked_reserved_close_ask_closes_as_asked() {
     let f = ToolFixture::new(json!({"severity":"minor","check":"style"}), "verified");
     axiom::engine::policy::set(&f.store, "adjudicator", "on").unwrap();
