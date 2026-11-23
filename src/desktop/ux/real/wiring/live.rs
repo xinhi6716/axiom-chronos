@@ -38,6 +38,7 @@ mod board;
 mod board_state;
 mod commands;
 mod feed;
+mod launch_facts;
 mod mapping;
 mod models;
 mod publication;

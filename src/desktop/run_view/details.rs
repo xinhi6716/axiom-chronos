@@ -257,8 +257,9 @@ impl RunView {
                         .tooltip(tr(cx, assembly::T, "Replays the start of this wish: its modules registering one by one."))
                         .on_click(cx.listener(|this, _, _, cx| {
                             let lang = *cx.global::<Lang>();
-                            let Some(run) = this.state.read(cx).run() else { return };
-                            this.assembly = assembly::Plan::of(run, lang).map(|plan| assembly::Playing { session: run.session.clone(), plan, since: motion::now(cx) });
+                            let state = this.state.read(cx);
+                            let Some(run) = state.run() else { return };
+                            this.assembly = assembly::Plan::of(run, state.ux.launches.facts(&run.session), lang).map(|plan| assembly::Playing { session: run.session.clone(), plan, since: motion::now(cx) });
                             cx.notify();
                         })))))
             .child(

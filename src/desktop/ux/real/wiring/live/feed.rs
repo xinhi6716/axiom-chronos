@@ -36,6 +36,7 @@ pub(super) struct Row {
     usage: Option<UsageSession>,
     wish_id: Option<String>,
     amendments: Option<Vec<String>>,
+    launch: Option<ux::launch::Seen>,
 }
 
 #[derive(Default)]
@@ -108,6 +109,7 @@ impl Log {
 pub(super) struct Feed {
     projections: HashMap<String, Projection>,
     logs: HashMap<PathBuf, Log>,
+    maps: super::launch_facts::MapCache,
 }
 
 impl Feed {
@@ -138,11 +140,15 @@ impl Feed {
         let mut rows = Vec::new();
         let source = OrchActivitySource;
         let mut paths = HashSet::new();
+        let mut stores = HashSet::new();
         for wish in &snapshot.wishes {
             let session = &wish.session;
             let mut activity = Vec::new();
             let mut council_view = None;
+            let mut launch = None;
             if let Some(store) = &wish.store {
+                stores.insert(store.clone());
+                let first = !self.projections.contains_key(session);
                 let projection = self.projections.entry(session.clone()).or_default();
                 // The upstream reader loads the file at once; bound that read on this thread.
                 if std::fs::metadata(store.join("events.jsonl"))
@@ -154,6 +160,11 @@ impl Feed {
                         activity = events;
                     }
                 }
+                launch = Some(ux::launch::Seen {
+                    facts: self.maps.facts(store),
+                    claimed: activity.iter().any(|e| e.kind == crate::base::events::MODULE_CLAIMED),
+                    first,
+                });
                 council_view = council::read_council(&store.join("astra"));
             }
             let mut notices = Vec::new();
@@ -216,9 +227,11 @@ impl Feed {
                 }),
                 wish_id: Some(id.to_owned()),
                 amendments: Some(wish.goal.amendments.clone()),
+                launch,
             });
         }
         self.logs.retain(|path, _| paths.contains(path));
+        self.maps.retain(&stores);
         for (session, h) in hosted
             .iter()
             .filter(|(s, _)| !snapshot.wishes.iter().any(|w| &w.session == *s))
@@ -231,6 +244,7 @@ impl Feed {
                 usage: None,
                 wish_id: None,
                 amendments: None,
+                launch: None,
             });
         }
         rows
@@ -296,6 +310,7 @@ mod tests {
             usage: None,
             wish_id: None,
             amendments: None,
+            launch: None,
         };
         let mut ux = ux::UxState::default();
         apply(&mut ux, vec![row(vec![event(1, 100), event(2, 200)])]);
@@ -334,6 +349,9 @@ pub(super) fn apply(ux: &mut ux::UxState, rows: Vec<Row>) {
                 amendments.into_iter().map(Into::into).collect(),
             );
         }
+        if let Some(seen) = row.launch {
+            ux.launches.observe(key.clone(), seen);
+        }
         if let Some(usage) = row.usage {
             if let Some(old) = ux.usage_sessions.iter_mut().find(|u| u.session == key) {
                 *old = usage;
@@ -362,6 +380,7 @@ pub(super) fn rename(ux: &mut ux::UxState, renames: &[(String, String)]) {
         if let Some(value) = ux.amendments.remove(old.as_str()) {
             ux.amendments.entry(new_key.clone()).or_insert(value);
         }
+        ux.launches.rename(old, &new_key);
         for usage in &mut ux.usage_sessions {
             if usage.session.as_ref() == old {
                 usage.session = new_key.clone();

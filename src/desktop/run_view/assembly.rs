@@ -1,16 +1,18 @@
-//! The wish launch. Once the architect's module map is fixed and work begins, the wish's real
-//! modules register one by one with their owner and kind, the counters tick, a segmented strip
-//! fills, and warm particles gather into a constellation for each module before settling where the
-//! mesh draws its modules and handing over to the live Run view.
+//! The wish launch. Once the architect's module map is accepted and work begins, the wish's real
+//! modules register one by one with the owner and kind the map gives them, the counters tick, a
+//! segmented strip fills, and warm particles gather into a constellation for each module before
+//! settling onto the very cards the Run mesh draws, and handing over to the live Run view.
 //!
-//! It plays once per wish start and can be replayed on a running wish. A click, the Skip button or
-//! Esc ends it at once; under reduced motion or a frozen clock it never plays, so captures and tests
-//! always see the Run view itself.
+//! It plays once per wish start (see `ux::launch`) and can be replayed on a running wish. A click,
+//! the Skip button or Esc ends it at once; under reduced motion or a frozen clock it never plays,
+//! so captures and tests always see the Run view itself.
 use crate::desktop::i18n::{self, Lang, Table};
-use crate::desktop::model::{Run, UnitState};
+use crate::desktop::mesh::Stars;
+use crate::desktop::model::Run;
 use crate::desktop::motion::{self, ease_out, lerp, seg, smooth, ASSEMBLY_HANDOVER, ASSEMBLY_MAX, ASSEMBLY_MIN, ASSEMBLY_REGISTER, ASSEMBLY_STEP};
 use crate::desktop::ornament;
 use crate::desktop::theme::{self, Density, Step, Tokens, TypeSize, STAMP_GOLD};
+use crate::desktop::ux::launch::LaunchFacts;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::*;
 use std::f32::consts::{PI, TAU};
@@ -21,8 +23,12 @@ pub(super) const T: Table = &[
     ("Units", "單元"),
     ("Workers", "工作者"),
     ("Skip", "略過"),
-    ("{} units", "{} 個單元"),
-    ("1 unit", "1 個單元"),
+    ("Owner {}", "擁有者 {}"),
+    ("Kind {}", "類型 {}"),
+    ("Owner not set", "未設擁有者"),
+    ("Kind not set", "未設類型"),
+    ("Owner unknown", "擁有者不明"),
+    ("Kind unknown", "類型不明"),
     ("Starting the wish", "願望啟動"),
     ("Play the launch", "重播啟動"),
     ("Replays the start of this wish: its modules registering one by one.", "重播這個願望的啟動：模組逐一登記。"),
@@ -36,10 +42,6 @@ const SPARKS: usize = 7;
 const RING: f32 = 0.3;
 /// How far a module's particles sit from its star, in pixels.
 const CLUSTER: f32 = 9.0;
-/// Where the mesh draws its core and its column of modules, as shares of the field.
-const CORE_AT: (f32, f32) = (0.3, 0.5);
-const COLUMN_AT: f32 = 0.64;
-const COLUMN_SPAN: (f32, f32) = (0.14, 0.86);
 const SPARK_SIDE: f32 = 3.0;
 const STAR_SIDE: f32 = 6.0;
 const LIST_WIDTH: f32 = 240.0;
@@ -52,9 +54,11 @@ const LINE_ALPHA: f32 = 0.45;
 #[derive(Clone, Debug, PartialEq)]
 pub struct Entry {
     pub name: SharedString,
-    /// The plan goals the module delivers, or a dash when it serves none.
+    /// The index of the module in the run, where the mesh draws it.
+    pub index: usize,
+    /// The map's SHARED_OWNER, or a phrase that says it is not set or not known.
     pub owner: SharedString,
-    /// How many units the module is built from.
+    /// The map's KIND, or a phrase that says it is not set or not known.
     pub kind: SharedString,
     pub units: usize,
 }
@@ -63,32 +67,36 @@ pub struct Entry {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Plan {
     pub entries: Vec<Entry>,
-    pub workers: usize,
+    /// Distinct workers holding a claim, or `None` when that is not known.
+    pub workers: Option<usize>,
 }
 
 impl Plan {
     /// The launch for a run, or `None` when its module map is not fixed yet.
-    pub fn of(run: &Run, lang: Lang) -> Option<Self> {
+    pub fn of(run: &Run, facts: Option<&LaunchFacts>, lang: Lang) -> Option<Self> {
         if run.modules.is_empty() {
             return None;
         }
+        let tr = |key: &'static str| i18n::translate(lang, T, key);
         let entries = run.modules.iter().enumerate().map(|(index, module)| {
-            let owners: Vec<&str> = run.goals.iter().filter(|g| g.modules.contains(&index)).map(|g| g.id.as_ref()).collect();
-            let units = module.units.len();
-            let kind = if units == 1 {
-                i18n::translate(lang, T, "1 unit").to_owned()
-            } else {
-                i18n::fill(i18n::translate(lang, T, "{} units"), &[&units.to_string()])
+            let known = facts.and_then(|f| f.modules.as_ref()).is_some();
+            let map = facts.and_then(|f| f.module(&module.id));
+            let field = |value: Option<&SharedString>, set: &'static str, unset: &'static str, unknown: &'static str| -> SharedString {
+                match value {
+                    Some(v) => i18n::fill(tr(set), &[v.as_ref()]).into(),
+                    None if known => tr(unset).into(),
+                    None => tr(unknown).into(),
+                }
             };
             Entry {
                 name: module.id.clone(),
-                owner: if owners.is_empty() { "—".into() } else { owners.join(" ").into() },
-                kind: kind.into(),
-                units,
+                index,
+                owner: field(map.and_then(|m| m.owner.as_ref()), "Owner {}", "Owner not set", "Owner unknown"),
+                kind: field(map.and_then(|m| m.kind.as_ref()), "Kind {}", "Kind not set", "Kind unknown"),
+                units: module.units.len(),
             }
         }).collect();
-        let workers = run.units.iter().filter(|u| u.state == UnitState::Running).count();
-        Some(Self { entries, workers })
+        Some(Self { entries, workers: facts.and_then(|f| f.workers) })
     }
 
     pub fn duration(&self) -> Duration {
@@ -106,7 +114,7 @@ impl Plan {
 pub struct Frame {
     pub registered: usize,
     pub units: usize,
-    pub workers: usize,
+    pub workers: Option<usize>,
     /// How far each module's particles have gathered into its star, 0..1.
     pub gather: Vec<f32>,
     /// How far the constellation has moved to the mesh's layout, 0..1.
@@ -128,16 +136,11 @@ pub fn frame(plan: &Plan, elapsed: Duration) -> Option<Frame> {
     Some(Frame {
         registered,
         units,
-        workers: (plan.workers as f32 * share).round() as usize,
+        workers: plan.workers.map(|w| (w as f32 * share).round() as usize),
         gather: (0..plan.entries.len()).map(|i| { let at = plan.registers_at(i); ease_out(seg(p, at, at + GATHER)) }).collect(),
         settle: smooth(seg(p, ASSEMBLY_REGISTER, 1.0 - ASSEMBLY_HANDOVER)),
         fade: seg(p, 1.0 - ASSEMBLY_HANDOVER, 1.0),
     })
-}
-
-/// Whether a wish has just started: it was watched with no module map, and now has one.
-pub fn begins(watched_modules: Option<usize>, modules: usize) -> bool {
-    watched_modules == Some(0) && modules > 0
 }
 
 fn scatter(module: usize, spark: usize) -> (f32, f32) {
@@ -147,57 +150,68 @@ fn scatter(module: usize, spark: usize) -> (f32, f32) {
     (0.06 + 0.88 * a, 0.08 + 0.84 * b)
 }
 
-/// Where module `index` of `n` shines in the constellation, and where the mesh draws it.
-fn star(index: usize, n: usize, w: f32, h: f32) -> ((f32, f32), (f32, f32)) {
+/// Where module `index` of `n` shines in the constellation of a `w` by `h` field.
+fn ring(index: usize, n: usize, w: f32, h: f32) -> (f32, f32) {
     let angle = index as f32 / n.max(1) as f32 * TAU - PI / 2.0;
     let r = RING * w.min(h);
-    let ring = (w / 2.0 + r * angle.cos(), h / 2.0 + r * angle.sin());
-    let k = if n > 1 { index as f32 / (n - 1) as f32 } else { 0.5 };
-    let column = (w * COLUMN_AT, h * lerp(COLUMN_SPAN.0, COLUMN_SPAN.1, k));
-    (ring, column)
+    (w / 2.0 + r * angle.cos(), h / 2.0 + r * angle.sin())
+}
+
+/// Where a module's star is: on its ring, moving to `land` (the mesh card) as the launch settles.
+/// With no card to land on it stays on its ring and fades with the launch.
+pub fn star_at(index: usize, n: usize, w: f32, h: f32, settle: f32, land: Option<(f32, f32)>) -> (f32, f32) {
+    let from = ring(index, n, w, h);
+    land.map_or(from, |to| (lerp(from.0, to.0, settle), lerp(from.1, to.1, settle)))
 }
 
 /// Where spark `spark` of module `index` is drawn in a `w` by `h` field.
-pub fn spark_at(index: usize, spark: usize, n: usize, w: f32, h: f32, gather: f32, settle: f32) -> (f32, f32) {
+pub fn spark_at(index: usize, spark: usize, n: usize, (w, h): (f32, f32), gather: f32, settle: f32, land: Option<(f32, f32)>) -> (f32, f32) {
     let (sx, sy) = scatter(index, spark);
-    let (ring, column) = star(index, n, w, h);
+    let home = star_at(index, n, w, h, settle, land);
     let angle = spark as f32 / SPARKS as f32 * TAU;
-    let home = (lerp(ring.0, column.0, settle), lerp(ring.1, column.1, settle));
-    let near = (home.0 + CLUSTER * (1.0 - settle) * angle.cos(), home.1 + CLUSTER * (1.0 - settle) * angle.sin());
+    let spread = CLUSTER * if land.is_some() { 1.0 - settle } else { 1.0 };
+    let near = (home.0 + spread * angle.cos(), home.1 + spread * angle.sin());
     (lerp(sx * w, near.0, gather), lerp(sy * h, near.1, gather))
 }
 
-fn paint_field(window: &mut Window, bounds: Bounds<Pixels>, f: &Frame, n: usize, warm: [Hsla; 2], line: Hsla) {
+/// The landing points of the modules and of the core, in the field's own pixels.
+fn landing(plan: &Plan, stars: Option<&Stars>, origin: (f32, f32)) -> (Vec<Option<(f32, f32)>>, Option<(f32, f32)>) {
+    let local = |(x, y): (f32, f32)| (x - origin.0, y - origin.1);
+    let modules = plan.entries.iter().map(|e| stars.and_then(|s| s.module(e.index)).map(local)).collect();
+    (modules, stars.map(|s| local(s.core)))
+}
+
+fn paint_field(window: &mut Window, bounds: Bounds<Pixels>, plan: &Plan, f: &Frame, stars: Option<&Stars>, warm: [Hsla; 2], line: Hsla) {
     let (ox, oy, w, h) = (f32::from(bounds.origin.x), f32::from(bounds.origin.y), f32::from(bounds.size.width), f32::from(bounds.size.height));
+    let n = plan.entries.len();
+    let (lands, core) = landing(plan, stars, (ox, oy));
     let square = |window: &mut Window, (x, y): (f32, f32), side: f32, color: Hsla| {
         let b = Bounds { origin: point(px(ox + x - side / 2.0), px(oy + y - side / 2.0)), size: size(px(side), px(side)) };
         window.paint_quad(fill(b, color));
     };
-    let core = (w * CORE_AT.0, h * CORE_AT.1);
-    let stars: Vec<(f32, f32)> = (0..f.registered).map(|i| {
-        let (ring, column) = star(i, n, w, h);
-        (lerp(ring.0, column.0, f.settle), lerp(ring.1, column.1, f.settle))
-    }).collect();
-    for pair in stars.windows(2) {
+    let stroke = |window: &mut Window, a: (f32, f32), b: (f32, f32), color: Hsla| {
         let mut path = PathBuilder::stroke(px(1.0));
-        path.move_to(point(px(ox + pair[0].0), px(oy + pair[0].1)));
-        path.line_to(point(px(ox + pair[1].0), px(oy + pair[1].1)));
-        if let Ok(path) = path.build() { window.paint_path(path, line.opacity(LINE_ALPHA * (1.0 - f.settle))); }
+        path.move_to(point(px(ox + a.0), px(oy + a.1)));
+        path.line_to(point(px(ox + b.0), px(oy + b.1)));
+        if let Ok(path) = path.build() { window.paint_path(path, color); }
+    };
+    let stars_now: Vec<(f32, f32)> = (0..f.registered).map(|i| star_at(i, n, w, h, f.settle, lands[i])).collect();
+    for pair in stars_now.windows(2) {
+        stroke(window, pair[0], pair[1], line.opacity(LINE_ALPHA * (1.0 - f.settle)));
     }
-    for s in &stars {
-        let mut path = PathBuilder::stroke(px(1.0));
-        path.move_to(point(px(ox + core.0), px(oy + core.1)));
-        path.line_to(point(px(ox + s.0), px(oy + s.1)));
-        if let Ok(path) = path.build() { window.paint_path(path, line.opacity(LINE_ALPHA * f.settle)); }
+    if let Some(core) = core {
+        for s in &stars_now {
+            stroke(window, core, *s, line.opacity(LINE_ALPHA * f.settle));
+        }
     }
     for (i, gather) in f.gather.iter().enumerate() {
         let color = warm[i % 2];
         for spark in 0..SPARKS {
-            let at = spark_at(i, spark, n, w, h, *gather, f.settle);
+            let at = spark_at(i, spark, n, (w, h), *gather, f.settle, lands[i]);
             square(window, at, SPARK_SIDE, color.opacity(lerp(0.35, 0.9, *gather)));
         }
         if i < f.registered {
-            square(window, stars[i], STAR_SIDE, STAMP_GOLD.opacity(*gather));
+            square(window, stars_now[i], STAR_SIDE, STAMP_GOLD.opacity(*gather));
         }
     }
 }
@@ -214,12 +228,17 @@ fn tag(text: SharedString, t: &Tokens, d: Density) -> Div {
 }
 
 /// The launch drawn over the Run columns; `on_skip` ends it.
-pub fn overlay(plan: &Plan, f: &Frame, t: &Tokens, d: Density, cx: &App, on_skip: impl Fn(&mut Window, &mut App) + 'static) -> impl IntoElement {
+pub fn overlay(plan: &Plan, f: &Frame, stars: Option<Stars>, t: &Tokens, d: Density, cx: &App, on_skip: impl Fn(&mut Window, &mut App) + 'static) -> impl IntoElement {
     let n = plan.entries.len();
     let total_units: usize = plan.entries.iter().map(|e| e.units).sum();
     let warm = [STAMP_GOLD, t.review];
     let line = t.orbit;
     let field = f.clone();
+    let field_plan = plan.clone();
+    let landings = stars.iter().flat_map(|s| plan.entries.iter().filter_map(move |e| s.module(e.index).map(|at| (e.index, at)))).map(|(i, (x, y))| {
+        anchored().position(point(px(x - STAR_SIDE / 2.0), px(y - STAR_SIDE / 2.0)))
+            .child(div().id(("run-assembly-landing", i)).test_support().size(px(STAR_SIDE)))
+    }).collect::<Vec<_>>();
     let on_skip = std::rc::Rc::new(on_skip);
     let skip = on_skip.clone();
     let cells = (0..n).map(|i| div().flex_1().h(px(CELL_HEIGHT)).bg(if i < f.registered { STAMP_GOLD } else { t.border }));
@@ -229,22 +248,24 @@ pub fn overlay(plan: &Plan, f: &Frame, t: &Tokens, d: Density, cx: &App, on_skip
             .child(tag(e.owner.clone(), t, d))
             .child(tag(e.kind.clone(), t, d))
     });
+    let field_layer = canvas(|_, _, _| (), move |bounds, _, window, _| paint_field(window, bounds, &field_plan, &field, stars.as_ref(), warm, line)).absolute().inset_0();
     div().id("run-assembly").test_support().absolute().inset_0().flex().flex_col()
         .bg(t.canvas.opacity(VEIL)).opacity(1.0 - f.fade)
+        .child(field_layer)
+        .children(landings)
         .p(theme::space(d, Step::Xl)).gap(theme::space(d, Step::Lg))
         .on_mouse_down(MouseButton::Left, move |_, window, cx| { cx.stop_propagation(); on_skip(window, cx); })
         .child(div().flex().flex_row().items_end().gap(theme::space(d, Step::Xxl))
             .child(counter("Modules", format!("{}/{}", f.registered, n), t, d, cx))
             .child(counter("Units", format!("{}/{}", f.units, total_units), t, d, cx))
-            .child(counter("Workers", f.workers.to_string(), t, d, cx))
+            .child(counter("Workers", f.workers.map_or_else(|| "—".to_owned(), |w| w.to_string()), t, d, cx))
             .child(div().flex_1())
             .child(crate::desktop::components::Button::new("run-assembly-skip", i18n::tr(cx, T, "Skip"), t)
                 .variant(crate::desktop::components::ButtonVariant::Ghost)
                 .on_click(move |_, window, cx| skip(window, cx))))
         .child(div().flex().flex_row().w_full().gap(px(CELL_GAP)).children(cells))
         .child(div().flex().flex_row().flex_1().min_h_0().gap(theme::space(d, Step::Lg))
-            .child(div().flex().flex_col().flex_none().w(px(LIST_WIDTH)).gap(theme::space(d, Step::Xs)).overflow_hidden().children(rows))
-            .child(canvas(|_, _, _| (), move |bounds, _, window, _| paint_field(window, bounds, &field, n, warm, line)).flex_1().h_full()))
+            .child(div().flex().flex_col().flex_none().w(px(LIST_WIDTH)).gap(theme::space(d, Step::Xs)).overflow_hidden().children(rows)))
 }
 
 fn h_row(d: Density) -> Div {
@@ -277,28 +298,48 @@ mod tests {
     use super::*;
     use std::prelude::v1::test;
     use crate::desktop::demo;
+    use crate::desktop::ux::launch::ModuleFacts;
+
+    fn run() -> Run {
+        let state = demo::state();
+        state.runs.iter().find(|r| !r.modules.is_empty()).expect("a demo run with modules").clone()
+    }
+
+    fn facts(run: &Run) -> LaunchFacts {
+        let mut modules: Vec<ModuleFacts> = run.modules.iter().map(|m| ModuleFacts { id: m.id.clone(), kind: None, owner: None }).collect();
+        modules[0].kind = Some("scaffold".into());
+        modules[1].owner = Some(run.modules[0].id.clone());
+        LaunchFacts { modules: Some(modules), workers: Some(3) }
+    }
 
     fn plan() -> Plan {
-        let state = demo::state();
-        let run = state.runs.iter().find(|r| !r.modules.is_empty()).expect("a demo run with modules");
-        Plan::of(run, Lang::En).expect("a fixed module map")
+        let run = run();
+        Plan::of(&run, Some(&facts(&run)), Lang::En).expect("a fixed module map")
     }
 
     #[test]
-    fn the_launch_lists_the_wish_s_real_modules_with_owner_and_kind() {
-        let state = demo::state();
-        let run = state.runs.iter().find(|r| !r.modules.is_empty()).unwrap();
-        let p = Plan::of(run, Lang::En).unwrap();
+    fn the_launch_lists_the_wish_s_real_modules_with_the_map_s_owner_and_kind() {
+        let run = run();
+        let p = Plan::of(&run, Some(&facts(&run)), Lang::En).unwrap();
         assert_eq!(p.entries.len(), run.modules.len());
-        for (entry, module) in p.entries.iter().zip(&run.modules) {
+        for (i, (entry, module)) in p.entries.iter().zip(&run.modules).enumerate() {
             assert_eq!(entry.name, module.id);
+            assert_eq!(entry.index, i);
             assert_eq!(entry.units, module.units.len());
         }
-        assert!(p.entries.iter().any(|e| e.owner.starts_with('G')), "owners are the plan's goals");
+        assert_eq!(p.entries[0].kind.as_ref(), "Kind scaffold", "the map's KIND");
+        assert_eq!(p.entries[1].owner.as_ref(), format!("Owner {}", run.modules[0].id), "the map's SHARED_OWNER");
+        assert_eq!(p.entries[1].kind.as_ref(), "Kind not set", "a field the map leaves out says so");
+        assert_eq!(p.entries[0].owner.as_ref(), "Owner not set");
+        assert!(p.entries.iter().all(|e| !e.owner.starts_with('G')), "plan goals are not owners");
+        assert_eq!(p.workers, Some(3), "workers come from the claims, not from running units");
+        let unknown = Plan::of(&run, None, Lang::En).unwrap();
+        assert!(unknown.entries.iter().all(|e| e.owner.as_ref() == "Owner unknown" && e.kind.as_ref() == "Kind unknown"));
+        assert_eq!(unknown.workers, None, "unknown workers are not zero");
         let mut empty = run.clone();
         empty.modules.clear();
-        assert_eq!(Plan::of(&empty, Lang::En), None, "no module map, no launch");
-        assert!(Plan::of(run, Lang::ZhTw).unwrap().entries.iter().all(|e| e.kind.contains("單元")));
+        assert_eq!(Plan::of(&empty, None, Lang::En), None, "no module map, no launch");
+        assert_eq!(Plan::of(&run, None, Lang::ZhTw).unwrap().entries[0].kind.as_ref(), "類型不明");
     }
 
     #[test]
@@ -319,30 +360,35 @@ mod tests {
         assert_eq!(late.workers, p.workers);
         assert!(late.gather.iter().all(|g| *g == 1.0), "every constellation has gathered");
         assert!(frame(&p, total.mul_f32(0.1)).unwrap().registered < p.entries.len());
+        let blind = Plan { workers: None, ..p };
+        assert_eq!(frame(&blind, total.mul_f32(0.9)).unwrap().workers, None);
     }
 
     #[test]
-    fn the_constellation_settles_on_the_mesh_column_and_the_launch_ends_in_the_run_view() {
+    fn the_constellation_settles_on_the_mesh_cards_and_the_launch_ends_in_the_run_view() {
         let p = plan();
         let n = p.entries.len();
         let total = p.duration();
         let early = frame(&p, Duration::ZERO).unwrap();
         assert_eq!(early.settle, 0.0);
         assert_eq!(early.fade, 0.0);
-        let (w, h) = (600.0, 400.0);
-        let settled = spark_at(0, 3, n, w, h, 1.0, 1.0);
-        let column = star(0, n, w, h).1;
-        assert!((settled.0 - column.0).abs() < 0.01 && (settled.1 - column.1).abs() < 0.01, "sparks land on the module's place");
+        let field = (600.0, 400.0);
+        let origin = (300.0, 120.0);
+        let stars = Stars { core: (340.0, 320.0), modules: vec![(0, (512.5, 161.0)), (1, (512.5, 205.0))] };
+        let (lands, core) = landing(&p, Some(&stars), origin);
+        assert_eq!(lands[0], Some((212.5, 41.0)), "window pixels of the card, in the field's own pixels");
+        assert_eq!(core, Some((40.0, 200.0)));
+        assert_eq!(lands[2], None, "a module the mesh did not draw has nowhere to land");
+        let settled = frame(&p, total.mul_f32(1.0 - ASSEMBLY_HANDOVER)).unwrap();
+        assert_eq!(settled.settle, 1.0, "settled before the hand-over");
+        for spark in 0..SPARKS {
+            let at = spark_at(0, spark, n, field, 1.0, settled.settle, lands[0]);
+            assert!((at.0 - 212.5).abs() < 0.01 && (at.1 - 41.0).abs() < 0.01, "spark {spark} ends on the card: {at:?}");
+        }
+        assert_eq!(star_at(1, n, field.0, field.1, 1.0, lands[1]), (212.5, 85.0));
+        assert_eq!(star_at(2, n, field.0, field.1, 1.0, None), ring(2, n, field.0, field.1), "no card: it stays and fades");
         assert_eq!(frame(&p, total), None, "over at its duration: the Run view itself");
         assert!(frame(&p, total.mul_f32(0.99)).unwrap().fade > 0.9, "it fades into the Run view");
-    }
-
-    #[test]
-    fn a_launch_begins_only_when_a_watched_wish_gets_its_module_map() {
-        assert!(begins(Some(0), 5));
-        assert!(!begins(None, 5), "a wish first seen with its map does not replay by itself");
-        assert!(!begins(Some(5), 5));
-        assert!(!begins(Some(0), 0));
     }
 
     #[test]

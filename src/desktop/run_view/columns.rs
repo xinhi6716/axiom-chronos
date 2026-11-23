@@ -112,6 +112,14 @@ impl RunView {
         }
     }
 
+    /// Esc ends a playing launch first, wherever focus sits in the Run view.
+    fn skip_launch(&mut self, cx: &mut Context<Self>) {
+        if self.assembly.take().is_some() {
+            cx.stop_propagation();
+            cx.notify();
+        }
+    }
+
     fn columns_available(&self, window: &Window) -> f32 {
         let measured = self.columns_width.get();
         if measured.is_finite() && measured > 0. { measured } else { f32::from(window.viewport_size().width) }
@@ -159,9 +167,9 @@ impl Render for RunView {
         }
         let animate = run.status == RunStatus::Active && !state.reduce_motion;
         let d = theme::density(cx);
-        let watched = self.watched_modules.insert(run.session.clone(), run.modules.len());
-        if assembly::may_play(cx) && assembly::begins(watched, run.modules.len()) {
-            self.assembly = assembly::Plan::of(run, *cx.global::<Lang>()).map(|plan| assembly::Playing { session: run.session.clone(), plan, since: motion::now(cx) });
+        if state.ux.launches.is_due(&run.session) && self.played.insert(run.session.clone()) && assembly::may_play(cx) {
+            self.assembly = assembly::Plan::of(run, state.ux.launches.facts(&run.session), *cx.global::<Lang>())
+                .map(|plan| assembly::Playing { session: run.session.clone(), plan, since: motion::now(cx) });
         }
         let launch = self.assembly.as_ref().filter(|p| p.session == run.session)
             .and_then(|p| p.frame(motion::now(cx), motion::lands_at_once(cx)).map(|f| (p.plan.clone(), f)));
@@ -249,6 +257,9 @@ impl Render for RunView {
         };
         let result = v_flex()
             .size_full()
+            .capture_action(cx.listener(|this, _: &gpui_kit::component::input::Escape, _, cx| this.skip_launch(cx)))
+            .capture_action(cx.listener(|this, _: &crate::desktop::components::keys::Cancel, _, cx| this.skip_launch(cx)))
+            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| if event.keystroke.key == "escape" { this.skip_launch(cx) }))
             .child(self.overview_status(run, status_text, heights.brief, cx))
             .when_some(match panel_state { PanelView::Error { message, keep_content: true } => Some(message), _ => None }, |this, message| this.child(self.retry_note(message, cx)))
             .when_some(self.first_day_card(cx), |this, card| {
@@ -273,7 +284,6 @@ impl Render for RunView {
                     .track_focus(&self.columns_focus)
                     .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                         let m = event.keystroke.modifiers;
-                        if event.keystroke.key == "escape" && this.assembly.take().is_some() { cx.notify(); cx.stop_propagation(); return; }
                         if !m.alt || m.control || m.platform { return; }
                         let key = format!("alt-{}{}", if m.shift { "shift-" } else { "" }, event.keystroke.key);
                         match key.as_str() {
@@ -289,7 +299,8 @@ impl Render for RunView {
                     .child(div().relative().size_full().child(panes)
                         .when_some(launch, |this, (plan, frame)| {
                             let weak = cx.weak_entity();
-                            this.child(assembly::overlay(&plan, &frame, &t, d, cx, move |_, cx| {
+                            let stars = self.mesh.clone().downcast::<crate::desktop::mesh::Mesh>().ok().and_then(|mesh| mesh.read(cx).stars(&run.session));
+                            this.child(assembly::overlay(&plan, &frame, stars, &t, d, cx, move |_, cx| {
                                 let _ = weak.update(cx, |this, cx| { this.assembly = None; cx.notify(); });
                             }))
                         })),

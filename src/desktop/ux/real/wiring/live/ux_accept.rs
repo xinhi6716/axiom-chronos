@@ -363,3 +363,36 @@ fn hosted_notices_include_sessions_with_and_without_a_wish() {
         .iter()
         .all(|s| s.session.as_ref() != "early"));
 }
+
+#[test]
+fn the_first_module_claim_seen_by_a_disk_poll_makes_the_launch_due_with_the_map_s_facts() {
+    let (mut rig, mut state) = setup();
+    let home = rig._dir.path();
+    goal(home, "s1");
+    log(home, "s1", "100000", true, &[]);
+    let store = home.join("orchestrate/proj").join(WISH);
+    let event = |seq: u64, kind: &str, module: &str| json!({"seq":seq,"ts":"2026-01-01T00:00:00Z","ts_ms":1000 + seq,"kind":kind,"wish":WISH,"module":module,"unit":null,"data":{"activity":"a","actor":"core","phase":"brief"}}).to_string();
+    write(&store.join("events.jsonl"), &format!("{}\n", event(1, "activity_start", "astra")));
+    poll(&mut rig, &mut state);
+    assert!(!state.ux.launches.is_due("s1"), "still planning: no module claimed");
+    write(&store.join("modules.md"), "## core\nPURPOSE the core\nKIND scaffold\nPATHS src/core/\nDEPENDS none\nCONTRACT c\nACCEPT test, `cargo test`\n");
+    write(&store.join("claims.tsv"), "unit\tattempt\tscope\tstarted\tmodule\twish\tpid\tpeers\nu1\ta1\tsrc\t1\tcore\tw\t7\t\n");
+    write(&store.join("events.jsonl"), &format!("{}\n{}\n", event(1, "activity_start", "astra"), event(2, "module_claimed", "core")));
+    poll(&mut rig, &mut state);
+    assert!(state.ux.launches.is_due("s1"), "the map is accepted and work begins");
+    let facts = state.ux.launches.facts("s1").expect("facts read with the claim");
+    assert_eq!(facts.module("core").and_then(|m| m.kind.as_deref()), Some("scaffold"));
+    assert_eq!(facts.workers, Some(1));
+}
+
+#[test]
+fn a_wish_first_read_while_already_at_work_is_not_due() {
+    let (mut rig, mut state) = setup();
+    let home = rig._dir.path();
+    goal(home, "s1");
+    log(home, "s1", "100000", true, &[]);
+    let store = home.join("orchestrate/proj").join(WISH);
+    write(&store.join("events.jsonl"), &format!("{}\n", json!({"seq":1,"ts":"2026-01-01T00:00:00Z","ts_ms":1,"kind":"module_claimed","wish":WISH,"module":"core","unit":null,"data":{}})));
+    poll(&mut rig, &mut state);
+    assert!(!state.ux.launches.is_due("s1"), "it began before the app watched it; the replay stays on offer");
+}
