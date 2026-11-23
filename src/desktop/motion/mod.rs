@@ -22,7 +22,7 @@ mod spring;
 mod tokens;
 pub use moments::{swing, wheels, Beat, Count, FlightPose, Knob, KnobPose, Slide, Tick};
 pub use spring::SpringValue;
-pub use tokens::{Dur, Ease, Spring};
+pub use tokens::{Dur, Ease, Spring, TICK_SHORT_LEG};
 use tokens::SPIN_PERIOD;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

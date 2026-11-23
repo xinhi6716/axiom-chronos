@@ -219,7 +219,7 @@ pub const SWITCH_TRACK_HEIGHT: Pixels = px(16.);
 pub const SWITCH_KNOB: Pixels = px(12.);
 pub const SWITCH_INSET: Pixels = px(2.);
 pub const TAB_INDICATOR_HEIGHT: Pixels = px(2.);
-pub const TICK_STROKE: Pixels = px(1.6);
+pub const TICK_STROKE: Pixels = px(1.2);
+/// The check glyph's size inside a drawing mark, as a share of the mark.
+pub const TICK_GLYPH: f32 = 0.62;
 pub const NOTICE_MARK_SIZE: Pixels = px(14.);
-/// The tick's corner and ends inside its mark, as shares of the mark's size.
-pub const TICK_POINTS: [(f32, f32); 3] = [(0.28, 0.52), (0.44, 0.67), (0.73, 0.36)];

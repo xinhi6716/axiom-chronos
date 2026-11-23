@@ -14,7 +14,7 @@ const CASES: [(&str, &str, &str, &str); 14] = [
     ("settings", "live", "en", "dark"),
     ("settings", "live", "zh-TW", "light"),
     ("dialog.composer", "live", "en", "dark"),
-    ("dialog.close", "action", "en", "dark"),
+    ("dialog.control", "live", "en", "dark"),
     ("focus.checklist", "live", "en", "dark"),
     ("mini", "live", "en", "dark"),
     ("session", "live", "en", "dark"),

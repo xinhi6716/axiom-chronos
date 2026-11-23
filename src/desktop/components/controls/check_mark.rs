@@ -1,38 +1,22 @@
-//! A checklist's done mark: a ring whose tick draws itself, short leg then long leg, when an item
-//! becomes done. Until then it shows the item's own mark.
-use crate::desktop::components::tokens::{TICK_POINTS, TICK_STROKE};
-use crate::desktop::motion::{self, lerp, Driver, Tick};
+//! A checklist's done mark. When an item becomes done a ring appears and its check draws itself
+//! from left to right; once drawn, the item's own done mark takes its place. Until the item is
+//! done, the item's own mark is shown.
+use crate::desktop::components::tokens::{TICK_GLYPH, TICK_STROKE};
+use crate::desktop::motion::{self, lerp, Driver, Tick, TICK_SHORT_LEG};
+use gpui_kit::component::{Icon, IconName, Sizable as _};
 use gpui_kit::{
-    canvas, div, point, px, AnyElement, App, Bounds, ElementId, Hsla, IntoElement, ParentElement,
-    PathBuilder, Pixels, Point, RenderOnce, Styled, Window,
+    div, px, relative, AnyElement, App, ElementId, Hsla, IntoElement, ParentElement, RenderOnce,
+    Styled, Window,
 };
 
-/// The tick's stroke inside a mark of `size`, as drawn so far: the corner first, then the far end.
-pub(super) fn tick_points(legs: (f32, f32), size: f32) -> Vec<(f32, f32)> {
-    let [a, b, c] = TICK_POINTS.map(|(x, y)| (x * size, y * size));
+/// How much of the check is revealed, 0..1, from how far its two legs are drawn.
+/// The short leg ends at the check's corner, which sits at the short leg's share of its width.
+pub(super) fn wipe(legs: (f32, f32)) -> f32 {
     let (short, long) = (legs.0.clamp(0., 1.), legs.1.clamp(0., 1.));
-    if short <= 0. {
-        return Vec::new();
-    }
-    let along = |from: (f32, f32), to: (f32, f32), k: f32| (lerp(from.0, to.0, k), lerp(from.1, to.1, k));
-    let mut points = vec![a, along(a, b, short)];
     if long > 0. {
-        points.push(along(b, c, long));
-    }
-    points
-}
-
-fn paint(bounds: Bounds<Pixels>, points: &[(f32, f32)], color: Hsla, window: &mut Window) {
-    let at = |(x, y): (f32, f32)| -> Point<Pixels> { bounds.origin + point(px(x), px(y)) };
-    let mut path = PathBuilder::stroke(TICK_STROKE);
-    let mut points = points.iter().copied();
-    let Some(first) = points.next() else { return };
-    path.move_to(at(first));
-    for p in points {
-        path.line_to(at(p));
-    }
-    if let Ok(path) = path.build() {
-        window.paint_path(path, color);
+        lerp(TICK_SHORT_LEG, 1., long)
+    } else {
+        lerp(0., TICK_SHORT_LEG, short)
     }
 }
 
@@ -42,18 +26,18 @@ pub struct CheckMark {
     done: bool,
     size: f32,
     color: Hsla,
-    otherwise: AnyElement,
+    shown: AnyElement,
 }
 
 impl CheckMark {
-    /// `otherwise` is the mark shown while the item is not done.
-    pub fn new(id: impl Into<ElementId>, done: bool, size: f32, color: Hsla, otherwise: impl IntoElement) -> Self {
+    /// `shown` is the item's own mark, drawn whenever the check is not mid-way through drawing.
+    pub fn new(id: impl Into<ElementId>, done: bool, size: f32, color: Hsla, shown: impl IntoElement) -> Self {
         Self {
             id: id.into(),
             done,
             size,
             color,
-            otherwise: otherwise.into_any_element(),
+            shown: shown.into_any_element(),
         }
     }
 }
@@ -69,17 +53,27 @@ impl RenderOnce for CheckMark {
         driver.track(tick.read(cx));
         let legs = tick.read(cx).legs(driver.now(), driver.reduce());
         driver.finish(window);
-        if !done {
-            return self.otherwise;
+        if !done || legs == (1., 1.) {
+            return self.shown;
         }
-        let (size, color) = (self.size, self.color);
-        let points = tick_points(legs, size);
+        let glyph = px(self.size * TICK_GLYPH);
         div()
-            .size(px(size))
+            .size(px(self.size))
+            .flex()
+            .items_center()
+            .justify_center()
             .rounded_full()
             .border(TICK_STROKE)
-            .border_color(color)
-            .child(canvas(|_, _, _| (), move |bounds, _, window, _| paint(bounds, &points, color, window)).size_full())
+            .border_color(self.color)
+            .child(
+                div().size(glyph).child(
+                    div().h_full().w(relative(wipe(legs))).overflow_hidden().child(
+                        Icon::new(IconName::Check)
+                            .with_size(glyph)
+                            .text_color(self.color),
+                    ),
+                ),
+            )
             .into_any_element()
     }
 }
@@ -91,33 +85,34 @@ mod tests {
     use std::time::Instant;
 
     #[test]
-    fn the_tick_draws_in_order_and_rests_whole() {
+    fn the_check_reveals_left_to_right_and_rests_whole() {
         let start = Instant::now();
-        let size = 20.;
-        let whole = tick_points((1., 1.), size);
-        assert_eq!(whole.len(), 3);
-        assert_eq!(whole[2], (TICK_POINTS[2].0 * size, TICK_POINTS[2].1 * size));
         let mut tick = Tick::new(false);
         tick.set(true, start, false);
-        assert!(tick_points(tick.legs(start, false), size).is_empty(), "nothing drawn at the start");
-        let mid = tick_points(tick.legs(start + Pace::Tick.duration().mul_f32(0.6), false), size);
-        assert_eq!(mid.len(), 3, "the long leg has begun");
-        assert_ne!(mid[2], whole[2], "but has not reached its end");
+        assert_eq!(wipe(tick.legs(start, false)), 0., "nothing drawn at the start");
+        let mut last = 0.;
+        for i in 1..=10 {
+            let w = wipe(tick.legs(start + Pace::Tick.duration().mul_f32(i as f32 / 10.), false));
+            assert!(w >= last, "the check only grows: {w} after {last}");
+            last = w;
+        }
+        let mid = wipe(tick.legs(start + Pace::Tick.duration().mul_f32(0.6), false));
+        assert!(mid > 0. && mid < 1., "part way at 60%: {mid}");
         let end = start + Pace::Tick.duration();
-        assert_eq!(tick_points(tick.legs(end, false), size), whole);
+        assert_eq!(tick.legs(end, false), (1., 1.), "fully drawn, so the item's own mark shows");
+        assert_eq!(wipe((1., 1.)), 1.);
         let mut driver = Driver::at(end, false);
         driver.track(&tick);
         assert_eq!(driver.ask(true), FrameAsk::Idle);
     }
 
     #[test]
-    fn reduce_motion_and_first_sight_show_the_whole_tick() {
+    fn reduce_motion_and_first_sight_show_the_done_mark() {
         let start = Instant::now();
-        let whole = tick_points((1., 1.), 16.);
-        assert_eq!(tick_points(Tick::new(true).legs(start, false), 16.), whole);
+        assert_eq!(Tick::new(true).legs(start, false), (1., 1.));
         let mut tick = Tick::new(false);
         tick.set(true, start, true);
-        assert_eq!(tick_points(tick.legs(start, false), 16.), whole);
+        assert_eq!(tick.legs(start, false), (1., 1.));
         assert!(tick.settled(start, false));
     }
 }
