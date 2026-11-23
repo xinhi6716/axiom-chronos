@@ -2254,24 +2254,12 @@
       "owner_files": {
         "arch-live": [
           "src/desktop/ux/real/wiring/live.rs"
-        ],
-        "desk-gates": [
-          "src/desktop/model.rs"
         ]
       },
       "owners": [
-        "arch-live",
-        "desk-gates"
+        "arch-live"
       ],
       "rows": [
-        {
-          "file": "src/desktop/model.rs",
-          "from": "desktop",
-          "owner": "desk-gates",
-          "test_only": false,
-          "to": "evolve",
-          "uses": 1
-        },
         {
           "file": "src/desktop/ux/real/wiring/live.rs",
           "from": "desktop",
@@ -3072,7 +3060,6 @@
         "desk-gates": [
           "src/desktop/model/facade/usage.rs",
           "src/desktop/model/facade/usage_accept.rs",
-          "src/desktop/model/facade/work.rs",
           "src/desktop/model/facade/work_accept.rs"
         ],
         "desk-panels": [
@@ -3106,14 +3093,6 @@
           "from": "desktop",
           "owner": "desk-gates",
           "test_only": true,
-          "to": "session",
-          "uses": 1
-        },
-        {
-          "file": "src/desktop/model/facade/work.rs",
-          "from": "desktop",
-          "owner": "desk-gates",
-          "test_only": false,
           "to": "session",
           "uses": 1
         },
@@ -3288,7 +3267,7 @@
           "owner": "desk-gates",
           "test_only": false,
           "to": "usage",
-          "uses": 8
+          "uses": 1
         },
         {
           "file": "src/desktop/model/accept.rs",
