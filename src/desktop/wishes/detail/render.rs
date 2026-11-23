@@ -142,7 +142,7 @@ impl Detail {
         let unit = &run.units[index];
         let detail = format!("{} · {}", unit.id, attempts_text(unit.attempts, cx));
         let title = plain_text::plain(cx, &unit.title);
-        let tip = title.original.unwrap_or_else(|| title.shown.clone());
+        let tip = format!("{}\n{detail}", title.original.unwrap_or_else(|| title.shown.clone()));
         div().id(("unit-row-tooltip", index)).w_full().tooltip(tooltip_of(tip)).child(
             ListItem::new(("unit-row", index), title.shown, &t)
                 .leading(Icon::new(("detail-unit-icon", index), unit_icon(unit.state), &t).size(Step::Md).color(state_icon_color(unit.state)))

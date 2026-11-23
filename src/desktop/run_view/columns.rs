@@ -22,6 +22,7 @@ use gpui_kit::component::ElementExt as _;
 pub(super) const CHECKLIST_WIDTH: f32 = 300.0;
 pub(super) const CHECKLIST_RANGE: std::ops::Range<f32> = 240.0..480.0;
 pub(super) const GRAPH_MIN: f32 = 320.0;
+pub(super) const CONTENT_MIN_HEIGHT: f32 = 280.0;
 pub(super) const DETAILS_WIDTH: f32 = 380.0;
 pub(super) const DETAILS_RANGE: std::ops::Range<f32> = 300.0..560.0;
 
@@ -111,10 +112,19 @@ impl RunView {
         }
     }
 
+    fn columns_available(&self, window: &Window) -> f32 {
+        let measured = self.columns_width.get();
+        if measured.is_finite() && measured > 0. { measured } else { f32::from(window.viewport_size().width) }
+    }
+
     fn overview_status(&self, run: &Run, text: status::PanelText, height: Pixels, cx: &App) -> impl IntoElement {
         h_flex().flex_none().w_full().h(height).overflow_hidden()
             .child(div().flex_1().min_w_0().h_full().child(self.brief(run, cx)))
-            .child(div().flex_1().min_w_0().h_full().overflow_y_scrollbar().child(status::panel(text, cx)))
+            .map(|this| if text.unavailable.is_some() {
+                this.child(div().flex_none().max_w(relative(AUXILIARY_MAX_SHARE)).h_full().child(status::panel(text, cx)))
+            } else {
+                this.child(div().flex_1().min_w_0().h_full().overflow_y_scrollbar().child(status::panel(text, cx)))
+            })
     }
 }
 
@@ -176,7 +186,8 @@ impl Render for RunView {
             driver.finish(window);
             return result;
         }
-        let available = f32::from(window.viewport_size().width);
+        let window_width = f32::from(window.viewport_size().width);
+        let available = self.columns_available(window);
         if !self.restored && (!available.is_finite() || available <= 0.) {
             driver.finish(window);
             return div().size_full().into_any_element();
@@ -187,7 +198,7 @@ impl Render for RunView {
         let details = self.details_column(run, &state.selection, cx).into_any_element();
         let checklist = column(self.todo.clone()).bg(t.surface).into_any_element();
         let split = split(available, widths);
-        let arrangement = layout::split::arrange(layout::Breakpoint::of(available), &split);
+        let arrangement = layout::split::arrange(layout::Breakpoint::of(window_width), &split);
         let (checklist, graph, details) = match arrangement {
             layout::split::Arrangement::Side if run.modules.is_empty() => {
                 (self.with_overview(checklist, run, &state.selection, &mut driver, cx), graph, details)
@@ -246,6 +257,10 @@ impl Render for RunView {
                     .when_some(heartbeat, |this, pulse| this.child(activity::heartbeat(pulse, now, lang, &t, d)))))))
             .child(
                 div().flex_1().min_h_0().w_full()
+                    .on_prepaint({ let measured = self.columns_width.clone(); move |bounds, window, _| {
+                        let width = f32::from(bounds.size.width);
+                        if measured.replace(width) != width { window.request_animation_frame(); }
+                    } })
                     .key_context("RunColumns")
                     .track_focus(&self.columns_focus)
                     .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
@@ -254,7 +269,7 @@ impl Render for RunView {
                         let key = format!("alt-{}{}", if m.shift { "shift-" } else { "" }, event.keystroke.key);
                         match key.as_str() {
                             "alt-left" | "alt-right" | "alt-shift-left" | "alt-shift-right" | "alt-0" => {
-                                let available = f32::from(window.viewport_size().width);
+                                let available = this.columns_available(window);
                                 let current = this.current_widths(available, cx);
                                 if let Some(next) = step_widths(current, &key, available) { this.remember_widths(next, cx); cx.notify(); }
                                 cx.stop_propagation();

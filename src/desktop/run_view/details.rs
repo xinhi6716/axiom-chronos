@@ -5,6 +5,7 @@ const ONE_LINE_CHARS: usize = 400;
 const TOOLTIP_CHARS: usize = 600;
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, IconName, Sizable as _, WindowExt as _};
 use gpui_kit::component::ElementExt as _;
+use gpui_kit::base::TestSupportExt as _;
 
 impl RunView {
     pub(super) fn with_overview(&self, content: AnyElement, run: &Run, selection: &Selection, driver: &mut motion::Driver, cx: &Context<Self>) -> AnyElement {
@@ -88,10 +89,11 @@ impl RunView {
                 let height = f32::from(bounds.size.height);
                 if measured_height.replace(height) != height { window.request_animation_frame(); }
             })
-            .when_some(board, |this, (layout, board)| this.child(div().id("overview-board").flex_none().w_full().max_h(px(layout.max_height)).min_h(px(layout.min_height)).when(layout.mode == BoardMode::Card, |this| this.p(theme::space(d, Step::Sm))).child(board)))
-            .when(!live_cards.is_empty(), |this| this.child(div().id("run-live-cards").flex_none().w_full().max_h(relative(AUXILIARY_MAX_SHARE)).overflow_y_scrollbar()
-                .child(v_flex().w_full().p(theme::space(d, Step::Sm)).gap(theme::space(d, Step::Sm)).children(live_cards))))
-            .child(div().flex_1().min_h_0().w_full().overflow_hidden().child(content))
+            .child(v_flex().id("run-overview").test_support().flex_initial().min_h_0().w_full().overflow_y_scrollbar()
+                .when_some(board, |this, (layout, board)| this.child(div().id("overview-board").flex_none().w_full().max_h(px(layout.max_height)).min_h(px(layout.min_height)).when(layout.mode == BoardMode::Card, |this| this.p(theme::space(d, Step::Sm))).child(board)))
+                .when(!live_cards.is_empty(), |this| this.child(div().id("run-live-cards").flex_none().w_full()
+                    .child(v_flex().w_full().p(theme::space(d, Step::Sm)).gap(theme::space(d, Step::Sm)).children(live_cards)))))
+            .child(div().flex_1().min_h(px(columns::CONTENT_MIN_HEIGHT)).w_full().overflow_hidden().child(content))
             .into_any_element()
     }
 

@@ -98,9 +98,15 @@ pub(super) fn panel(text: PanelText, cx: &gpui_kit::App) -> gpui_kit::AnyElement
     use gpui_kit::{base::{TestSupportExt as _, TestTextExt as _}, component::v_flex, *};
     let t = cx.tokens();
     let d = theme::density(cx);
-    let lines: Vec<_> = if let Some(message) = text.unavailable { vec![message] } else {
-        text.running.into_iter().chain(text.stuck).chain([text.remaining]).chain(text.eta).chain([text.summary]).collect()
-    };
+    if let Some(message) = text.unavailable {
+        return gpui_kit::component::h_flex().id("run-status-feed").test_support().size_full().min_w_0()
+            .justify_end().px(theme::space(d, Step::Lg)).gap(theme::space(d, Step::Xs))
+            .text_size(theme::font(d, TypeSize::Caption)).text_color(t.muted)
+            .child(super::run_icon(gpui_kit::component::IconName::Info, Step::Md, t.muted, &t))
+            .child(div().min_w_0().truncate().child(message.clone().test_text(message)))
+            .into_any_element();
+    }
+    let lines: Vec<_> = text.running.into_iter().chain(text.stuck).chain([text.remaining]).chain(text.eta).chain([text.summary]).collect();
     Panel::new("run.status", &PanelState::Ready).content(move |_, _| {
         v_flex().id("run-status-feed").test_support().w_full().min_w_0()
             .p(theme::space(d, Step::Sm)).gap(theme::space(d, Step::Xs))

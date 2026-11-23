@@ -1,13 +1,13 @@
 //! Selectable token-styled row.
 use super::button::{hover_container, interaction_style, Interaction};
-use crate::desktop::components::tokens::{button_colors, radius, ButtonVariant, Radius, Tokens};
+use crate::desktop::components::tokens::{button_colors, radius, ButtonVariant, Radius, Tokens, TRAILING_MAX_SHARE};
 use crate::desktop::motion::{self, Driver};
 use gpui_kit::component::button::{Button as KitButton, ButtonCustomVariant, ButtonVariants as _};
 use gpui_kit::component::list::ListItem as KitListItem;
 use gpui_kit::base::TestTextExt as _;
 use gpui_kit::component::{Disableable as _, FocusableExt as _};
 use gpui_kit::{
-    AnyElement, App, ClickEvent, ElementId, FocusHandle, InteractiveElement, IntoElement,
+    div, relative, AnyElement, App, ClickEvent, ElementId, FocusHandle, InteractiveElement, IntoElement,
     MouseButton, ParentElement, Pixels, RenderOnce, SharedString, Styled, Window,
 };
 use std::rc::Rc;
@@ -199,10 +199,10 @@ impl RenderOnce for ListItem {
         }
         button = match self.content {
             Some((height, content)) => button.h(height).child(content),
-            None => button.child(self.label.clone().test_text(self.label)),
+            None => button.child(div().flex_1().min_w_0().truncate().child(self.label.clone().test_text(self.label))),
         };
         if let Some(v) = self.trailing {
-            button = button.child(v);
+            button = button.child(div().flex_none().min_w_0().max_w(relative(TRAILING_MAX_SHARE)).truncate().child(v));
         }
         if let Some(tooltip) = self.tooltip {
             button = button.tooltip(tooltip);
