@@ -12,6 +12,11 @@ const SCALES: [f32; 3] = [1.0, 1.5, 2.0];
 const COLUMNS: [&str; 4] = ["run.checklist", "run-graph-column", "run.details", "run-pane"];
 /// Labels drawn over the graph, and the graph's own controls, that must never cover each other.
 const GRAPH_LAYERS: [&str; 4] = ["mesh-caption", "research-emblem", "dual-core", "mesh-view-controls"];
+/// Regions whose bottom edge must end on whole rows, cards and lines: the columns, and the
+/// overview cards above the graph, which scroll inside their own region.
+const REGIONS: [&str; 5] = ["run.checklist", "run-graph-column", "run.details", "run-pane", "run-overview"];
+/// Cards that sit whole in the overview region or not at all.
+const CARDS: [&str; 2] = ["overview-board", "run-live-card"];
 /// Fewer observed texts than this means the check saw an empty or unrendered view.
 const MIN_TEXTS: usize = 3;
 /// Rounding slack for fractional layout at non-integer DPI scales.
@@ -44,6 +49,22 @@ fn sideways_clips(columns: &[(&str, Rect)], texts: &[(Vec<ElementId>, String, Re
             let column_id = ElementId::Name((*id).into());
             if path.contains(&column_id) && !column.spans_x_of(rect) {
                 found.push(format!("{id}: {text:?} at x {:.0}..{:.0} outside {:.0}..{:.0}", rect.x, rect.right(), column.x, column.right()));
+            }
+        }
+    }
+    found
+}
+
+/// A text or card is cut at the bottom when it starts inside a region and runs past its bottom
+/// edge: a row half under the bar below, a button whose lower half is gone.
+fn bottom_cuts(regions: &[(&str, Rect)], shown: &[(Vec<ElementId>, String, Rect)]) -> Vec<String> {
+    let mut found = Vec::new();
+    for (path, text, rect) in shown {
+        if rect.h <= 0. { continue; }
+        for (id, region) in regions {
+            let region_id = ElementId::Name((*id).into());
+            if path.contains(&region_id) && rect.y + SLACK < region.bottom() && rect.bottom() > region.bottom() + SLACK {
+                found.push(format!("{id}: {text:?} at y {:.0}..{:.0} cut by the bottom edge at {:.0}", rect.y, rect.bottom(), region.bottom()));
             }
         }
     }
@@ -105,6 +126,20 @@ fn inspect(cx: &mut TestAppContext, window: AnyWindowHandle) -> Vec<String> {
         let observed = shown.iter().filter(|(path, _, _)| columns.iter().any(|(id, _)| path.contains(&ElementId::Name((*id).into())))).count();
         if observed < MIN_TEXTS { failures.push(format!("only {observed} texts observed in the Run columns")); }
         failures.extend(sideways_clips(&columns, &shown));
+        let regions: Vec<(&str, Rect)> = REGIONS.iter().filter_map(|id| {
+            window.elements().into_iter().find(|e| e.path().last() == Some(&ElementId::Name((*id).into())) && e.visible())
+                .map(|e| (*id, Rect::of(e.bounds())))
+        }).collect();
+        failures.extend(bottom_cuts(&regions, &shown));
+        let cards: Vec<(Vec<ElementId>, String, Rect)> = window.elements().into_iter()
+            .filter(|e| e.visible() && e.path().last().is_some_and(|last| CARDS.iter().any(|card| match last {
+                ElementId::Name(name) => name.as_ref() == *card,
+                ElementId::NamedInteger(name, _) => name.as_ref() == *card,
+                _ => false,
+            })))
+            .map(|e| (e.path().to_vec(), format!("{:?}", e.path().last()), Rect::of(e.bounds())))
+            .collect();
+        failures.extend(bottom_cuts(&regions, &cards));
         let layers: Vec<(&str, Rect)> = GRAPH_LAYERS.iter().filter_map(|id| {
             window.elements().into_iter().find(|e| e.path().last() == Some(&ElementId::Name((*id).into())) && e.visible())
                 .map(|e| (*id, Rect::of(e.bounds())))
@@ -168,6 +203,14 @@ mod rules {
     fn a_text_below_the_fold_of_a_scrolling_column_is_not_sideways_clipping() {
         let columns = [("run.checklist", r(0., 200., 300., 400.))];
         assert!(sideways_clips(&columns, &[(path("run.checklist"), "Check citations".into(), r(10., 590., 200., 20.))]).is_empty());
+    }
+    #[test]
+    fn a_row_half_under_the_bottom_edge_is_cut_and_a_whole_or_hidden_row_is_not() {
+        let regions = [("run.checklist", r(0., 200., 300., 400.))];
+        assert_eq!(bottom_cuts(&regions, &[(path("run.checklist"), "Check citations".into(), r(10., 590., 200., 20.))]).len(), 1);
+        assert!(bottom_cuts(&regions, &[(path("run.checklist"), "whole".into(), r(10., 570., 200., 20.))]).is_empty());
+        assert!(bottom_cuts(&regions, &[(path("run.checklist"), "below".into(), r(10., 610., 200., 20.))]).is_empty());
+        assert!(bottom_cuts(&regions, &[(path("run.details"), "elsewhere".into(), r(10., 590., 200., 20.))]).is_empty());
     }
     #[test]
     fn overlapping_layers_are_reported_and_touching_ones_are_not() {
