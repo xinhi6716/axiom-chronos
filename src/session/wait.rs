@@ -618,7 +618,8 @@ print(json.dumps({'type': 'result', 'is_error': False}), flush=True)
             }
             if text.contains("batch finished; resuming") {
                 if let Some(config) = self.activate_on_batch.take() {
-                    goal::set_status(&config.home, SESSION, "blocked", Some("test")).unwrap();
+                    let goal = goal::interrupt(&config.home, SESSION, "test interruption").unwrap();
+                    assert_eq!(goal.unwrap().status, "blocked");
                 }
             }
             Ok(bytes.len())

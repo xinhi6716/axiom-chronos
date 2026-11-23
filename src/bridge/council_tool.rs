@@ -418,6 +418,7 @@ mod tests {
 
     #[test]
     fn program_is_offered_and_requires_brief() {
+        crate::cli::compose::compose();
         assert!(descriptor()["inputSchema"]["properties"]["action"]["enum"]
             .as_array()
             .unwrap()

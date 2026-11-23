@@ -29,6 +29,7 @@ struct Fixture {
 
 impl Fixture {
     fn new(limit: Option<&str>) -> Self {
+        axiom::cli::compose::compose();
         let temp = common::temp();
         let repo = temp.path().join("repo");
         let store = orch::store_for(temp.path(), "demo").unwrap();
