@@ -172,7 +172,6 @@ impl RenderOnce for Tabs {
                         .left(px(left))
                         .w(px(width))
                         .h(TAB_INDICATOR_HEIGHT)
-                        .rounded_full()
                         .bg(self.tokens.gold),
                 )
             })

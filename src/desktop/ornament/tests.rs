@@ -69,6 +69,8 @@ fn typography_respects_latin_chinese_and_mixed_text() {
     assert_eq!(tracked("Alpha 12"), "Alpha 12");
     assert_eq!(tracked("中文標題"), "中\u{200a}文\u{200a}標\u{200a}題");
     assert_eq!(tracked("中文A測試2"), "中\u{200a}文A測\u{200a}試2");
+    assert_eq!(tracked_latin("ALPHA 12"), "A\u{200a}L\u{200a}P\u{200a}H\u{200a}A 1\u{200a}2", "Latin headings take wide tracking");
+    assert_eq!(tracked_latin("中文A測試"), "中\u{200a}文A測\u{200a}試", "mixed text tracks only within a script");
     assert_eq!(title_family("Alpha"), "Constantia");
     assert_eq!(title_family("中文"), "Microsoft JhengHei");
     assert_eq!(title_family("Alpha 中"), "Microsoft JhengHei");
@@ -275,15 +277,32 @@ fn the_frame_insets_its_second_hairline_three_pixels_and_studs_its_corners() {
 }
 
 #[test]
-fn the_divider_leaves_room_around_its_central_diamond() {
-    let g = divider_geometry(300.0, 13.0, 16.0);
-    assert_eq!(g.center, (150.0, 6.5));
-    assert_eq!(
-        g.lines,
-        vec![(16.0, 150.0 - DIVIDER_GAP), (150.0 + DIVIDER_GAP, 284.0)]
-    );
-    assert!(DIVIDER_GAP > g.half, "the lines must not touch the diamond");
-    assert!(divider_geometry(20.0, 13.0, 4.0).lines.is_empty());
+fn the_divider_is_a_two_row_checkerboard_of_whole_cells() {
+    let g = checker_geometry(300.0, DIVIDER_H, 16.0);
+    let columns = ((300.0 - 32.0) / CHECKER_CELL).floor() as usize;
+    assert_eq!(g.cells.len(), columns, "half of the cells of two rows are painted");
+    let rows: std::collections::BTreeSet<i32> = g.cells.iter().map(|c| c.1 as i32).collect();
+    assert_eq!(rows.len(), 2, "two rows");
+    for &(x, y, side) in &g.cells {
+        assert_eq!(side, CHECKER_CELL);
+        assert!(x >= 16.0 && x + side <= 284.0 && y >= 0.0 && y + side <= DIVIDER_H, "cell inside the margins");
+        let (column, row) = (((x - g.cells[0].0) / side).round() as i32, ((y - g.cells[0].1) / side).round() as i32);
+        assert_eq!((column + row) % 2, 0, "cells alternate like a checkerboard");
+    }
+    let top: Vec<f32> = g.cells.iter().filter(|c| c.1 == g.cells[0].1).map(|c| c.0).collect();
+    let bottom: Vec<f32> = g.cells.iter().filter(|c| c.1 != g.cells[0].1).map(|c| c.0).collect();
+    assert!(top.iter().all(|x| !bottom.contains(x)), "the rows are offset by one cell");
+    assert!(checker_geometry(6.0, DIVIDER_H, 0.0).cells.is_empty(), "no room, no cells");
+    assert!(checker_geometry(f32::NAN, DIVIDER_H, 0.0).cells.is_empty());
+}
+
+#[test]
+fn the_divider_ink_is_structure_not_text() {
+    for t in crate::desktop::theme::both() {
+        let ink = checker_ink(&t);
+        assert_ne!(ink, t.gold, "gold is kept for the stamp");
+        assert_ne!(ink, t.text);
+    }
 }
 
 #[test]

@@ -139,7 +139,6 @@ pub(crate) mod ornament_tokens {
     pub const BACKDROP_DARK_ALPHA: f32 = 0.16;
     pub const BACKDROP_LIGHT_ALPHA: f32 = 0.12;
     pub const DIVIDER_LINE_HEIGHT: Pixels = px(1.0);
-    pub const DIVIDER_STROKE: Pixels = px(1.2);
     pub const DIAMETER_FACTOR: f32 = 2.0;
     pub const RUNNING_ALPHA: f32 = 0.95;
     pub const RUNNING_ALPHA_RANGE: f32 = 0.45;
@@ -160,9 +159,12 @@ pub(crate) mod ornament_tokens {
     pub const HOURGLASS_BAR_RIGHT: f32 = 0.78;
 }
 
-pub const RADIUS: Pixels = px(6.);
-pub const RADIUS_CARD: Pixels = px(10.);
-pub const RADIUS_SMALL: Pixels = px(2.);
+/// Controls and buttons: right angles, softened by a hair (PB-61, Vienna Secession).
+pub const RADIUS: Pixels = px(2.);
+/// Large panels and cards.
+pub const RADIUS_CARD: Pixels = px(2.);
+/// Tags and seals: square.
+pub const RADIUS_SMALL: Pixels = px(0.);
 pub const TARGET_MIN: Pixels = px(28.);
 pub const READ_WIDTH: Pixels = px(720.);
 pub const WIDE_BREAKPOINT: Pixels = px(1400.);
@@ -229,39 +231,46 @@ const MODULE_HUES: [u32; 10] = [
     0x53947c, 0xbc7379, 0x6589bc, 0x907dbc, 0xb67948, 0x9a8644, 0x47929b, 0xb96f9a, 0x7c8f4c, 0x76889c,
 ];
 
-// Sampled from the Chronos portrait: navy night, ivory robes, old gold.
+// Vienna Secession at night: ink ground, paper type, gold kept for the stamp.
 const DARK: Tokens = Tokens {
-    canvas: hex(0x0c1826),
-    surface: hex(0x122233),
-    raised: hex(0x1a2e42),
-    border: hex(0x2b4154),
-    text: hex(0xf6ead2),
-    muted: hex(0xb3b6b4),
-    gold: hex(0xdcc28a),
+    canvas: INK,
+    surface: hex(0x1a1917),
+    raised: hex(0x23211e),
+    border: hex(0x3b3731),
+    text: PAPER,
+    muted: hex(0xb0a99c),
+    gold: STAMP_GOLD,
     ok: hex(0x7cc4a4),
     run: hex(0x8fb8de),
     review: hex(0xe0a458),
     fail: hex(0xe58a76),
-    idle: hex(0x75879c),
-    orbit: hex(0x4a5a66),
+    idle: hex(0x7d776c),
+    orbit: hex(0x4a453d),
 };
 
-// The same order drawn as a star chart: parchment and navy ink.
+// The same order printed by day: paper ground and ink type; gold deepens to stay readable as ink.
 const LIGHT: Tokens = Tokens {
-    canvas: hex(0xf6ecd8),
-    surface: hex(0xfbf5e8),
-    raised: hex(0xfffcf4),
-    border: hex(0xdccfb4),
-    text: hex(0x142838),
-    muted: hex(0x5b5548),
-    gold: hex(0x7f5f26),
+    canvas: PAPER,
+    surface: hex(0xf7f4ec),
+    raised: hex(0xfcfbf7),
+    border: hex(0xd3cbbb),
+    text: INK,
+    muted: hex(0x5c564b),
+    gold: hex(0x7a5a14),
     ok: hex(0x2c7259),
     run: hex(0x2f5f8f),
     review: hex(0x96590f),
     fail: hex(0xad3d2b),
     idle: hex(0x8a8270),
-    orbit: hex(0xc9bda2),
+    orbit: hex(0xc8bfae),
 };
+
+/// The ink of the Secession print: the dark ground and the light theme's type.
+pub const INK: Hsla = hex(0x121110);
+/// The paper of the Secession print: the light ground and the dark theme's type.
+pub const PAPER: Hsla = hex(0xf2ede2);
+/// The stamp gold, kept for the primary action, the active nav mark, seals and the chosen step.
+pub const STAMP_GOLD: Hsla = hex(0xc99a2e);
 
 const fn hex(rgb: u32) -> Hsla {
     // Const conversion from sRGB to HSLA, because `gpui::rgb` is not const.
@@ -316,18 +325,14 @@ impl Tokens {
         mix(self.muted, self.gold, lit)
     }
 
+    /// The stamp: a flat gold field with ink type in both themes.
     pub fn gold_leaf(&self, press: Press) -> GoldLeaf {
         let (top, bottom) = match press {
-            Press::Normal => (0.20, 0.0),
-            Press::Hover => (0.30, 0.10),
-            Press::Pressed => (0.0, 0.08),
+            Press::Normal => (mix(STAMP_GOLD, PAPER, 0.08), STAMP_GOLD),
+            Press::Hover => (mix(STAMP_GOLD, PAPER, 0.16), mix(STAMP_GOLD, PAPER, 0.08)),
+            Press::Pressed => (mix(STAMP_GOLD, INK, 0.10), STAMP_GOLD),
         };
-        GoldLeaf {
-            top: mix(self.gold, self.text, top),
-            bottom: mix(self.gold, self.text, bottom),
-            highlight: mix(self.gold, self.text, 0.4),
-            label: if self.surface.l < 0.5 { self.canvas } else { self.surface },
-        }
+        GoldLeaf { top, bottom, highlight: mix(STAMP_GOLD, PAPER, 0.35), label: INK }
     }
 
     pub fn unit(&self, state: UnitState) -> Hsla {
@@ -490,7 +495,7 @@ pub fn apply(mode: impl Into<ThemeMode>, window: Option<&mut Window>, cx: &mut A
 #[cfg(test)]
 mod tests {
     // Named imports: a glob would bring in gpui's own `test` macro.
-    use super::{hex, linear_color_stop, linear_gradient, mix, module_color, primary_tokens, Hsla, Press, Rgba, DARK, LIGHT, MODULE_HUES};
+    use super::{hex, linear_color_stop, linear_gradient, mix, module_color, primary_tokens, Hsla, Press, Rgba, DARK, INK, LIGHT, MODULE_HUES, STAMP_GOLD};
 
     fn luminance(c: Hsla) -> f32 {
         let c = Rgba::from(c);
@@ -533,39 +538,34 @@ mod tests {
     }
 
     #[test]
-    fn primary_tokens_match_gold_leaf_and_expected_colours() {
-        let expected = [
-            [
-                Hsla { h: 0.113695, s: 0.544304, l: 0.721176, a: 1.0 },
-                Hsla { h: 0.113553, s: 0.549849, l: 0.740392, a: 1.0 },
-                Hsla { h: 0.113772, s: 0.541329, l: 0.709647, a: 1.0 },
-            ],
-            [
-                Hsla { h: 0.108279, s: 0.490070, l: 0.306078, a: 1.0 },
-                Hsla { h: 0.110417, s: 0.434783, l: 0.288627, a: 1.0 },
-                Hsla { h: 0.107302, s: 0.520317, l: 0.316549, a: 1.0 },
-            ],
-        ];
-        for (t, expected) in [DARK, LIGHT].into_iter().zip(expected) {
+    fn primary_tokens_are_the_stamp_gold_in_both_themes() {
+        for t in [DARK, LIGHT] {
             let primary = primary_tokens(&t);
             let tokens = [primary.normal, primary.hover, primary.pressed];
-            for ((token, press), expected) in tokens.into_iter()
-                .zip([Press::Normal, Press::Hover, Press::Pressed]).zip(expected)
-            {
+            for (token, press) in tokens.into_iter().zip([Press::Normal, Press::Hover, Press::Pressed]) {
                 let leaf = t.gold_leaf(press);
                 assert_eq!(token.color, mix(leaf.top, leaf.bottom, 0.5));
-                for (actual, expected) in [token.color.h, token.color.s, token.color.l, token.color.a]
-                    .into_iter().zip([expected.h, expected.s, expected.l, expected.a])
-                {
-                    assert!((actual - expected).abs() <= 0.005, "{press:?}: {actual} != {expected}");
-                }
+                assert!((token.color.h - STAMP_GOLD.h).abs() <= 0.01, "{press:?} stays gold: {:?}", token.color);
+                assert!((token.color.l - STAMP_GOLD.l).abs() <= 0.06, "{press:?} stays near the stamp: {:?}", token.color);
                 assert_eq!(token.background, linear_gradient(180.0,
                     linear_color_stop(leaf.top, 0.0), linear_color_stop(leaf.bottom, 1.0)));
             }
+            assert_eq!(t.gold_leaf(Press::Normal).bottom, STAMP_GOLD, "the stamp rests on #C99A2E");
             assert_ne!(primary.normal.color, primary.hover.color);
             assert_ne!(primary.hover.color, primary.pressed.color);
-            assert_eq!(primary.foreground, t.gold_leaf(Press::Normal).label);
+            assert_eq!(primary.foreground, INK);
         }
+    }
+
+    #[test]
+    fn the_secession_palette_is_ink_paper_and_stamp_gold() {
+        let rgb = |c: Hsla| { let c = Rgba::from(c); [c.r, c.g, c.b].map(|v| (v * 255.0).round() as u8) };
+        assert_eq!(rgb(DARK.canvas), [0x12, 0x11, 0x10], "dark ground is ink");
+        assert_eq!(rgb(DARK.text), [0xf2, 0xed, 0xe2], "dark type is paper");
+        assert_eq!(rgb(DARK.gold), [0xc9, 0x9a, 0x2e], "gold is the stamp");
+        assert_eq!(rgb(LIGHT.canvas), [0xf2, 0xed, 0xe2], "light ground is paper");
+        assert_eq!(rgb(LIGHT.text), [0x12, 0x11, 0x10], "light type is ink");
+        assert_eq!(rgb(STAMP_GOLD), [0xc9, 0x9a, 0x2e]);
     }
 
     #[test]

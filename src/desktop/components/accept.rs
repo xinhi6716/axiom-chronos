@@ -25,7 +25,8 @@ fn wishes_tokens_preserve_values() {
 #[test]
 fn radii_are_ordered() {
     use super::tokens::{radius, Radius::*};
-    assert!(radius(Sm) < radius(Md) && radius(Md) < radius(Lg) && radius(Lg) < radius(Pill));
+    assert!(radius(Sm) <= radius(Md) && radius(Md) <= radius(Lg) && radius(Lg) < radius(Pill));
+    assert!(radius(Lg) <= gpui_kit::px(2.), "Secession right angles: panels keep at most 2 px (PB-61 round 3)");
 }
 
 #[test]

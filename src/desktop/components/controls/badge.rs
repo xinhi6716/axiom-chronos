@@ -41,7 +41,7 @@ impl RenderOnce for Badge {
         div()
             .id(self.id)
             .tab_stop(tab_stop)
-            .rounded(radius(Radius::Pill))
+            .rounded(radius(Radius::Sm))
             .px(space(Density::Comfortable, Step::Sm))
             .bg(colors.background)
             .text_color(colors.foreground)

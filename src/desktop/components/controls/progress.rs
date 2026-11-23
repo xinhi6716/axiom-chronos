@@ -80,10 +80,9 @@ impl RenderOnce for Progress {
             Shape::Bar => div()
                 .w_full()
                 .h(PROGRESS_HEIGHT)
-                .rounded_full()
                 .overflow_hidden()
                 .bg(t.border)
-                .child(div().w(relative(fraction(value))).h_full().bg(t.gold))
+                .child(div().w(relative(fraction(value))).h_full().bg(t.text))
                 .into_any_element(),
             Shape::Ring => canvas(
                 move |bounds, _, _| bounds,

@@ -53,10 +53,11 @@ static ICON: &[u8] = include_bytes!("../../assets/chronos.ico");
 pub const FRAME_INSET: f32 = 3.0;
 /// Half the diagonal of a corner stud.
 pub const STUD: f32 = 2.0;
-/// Half the diagonal of the divider's central diamond, and the gap the lines leave around it.
-const DIVIDER_DIAMOND: f32 = 4.5;
-const DIVIDER_GAP: f32 = 9.0;
-pub const DIVIDER_H: f32 = 13.0;
+/// The side of one checkerboard cell of the divider.
+pub const CHECKER_CELL: f32 = 4.0;
+/// How far the divider's cells lean from the orbit line toward the muted type.
+const CHECKER_INK: f32 = 0.35;
+pub const DIVIDER_H: f32 = 12.0;
 
 /// Seconds per breath for everything that moves: within the 1.5 to 3 s the design allows.
 pub const BREATH_SECONDS: f32 = 2.4;
@@ -206,7 +207,7 @@ fn paint_frame(window: &mut Window, bounds: Bounds<Pixels>, line: Hsla, inner: H
     let g = frame_geometry(Box2::of(bounds));
     window.paint_quad(outline(g.outer.bounds(), line, BorderStyle::Solid).corner_radii(RADIUS_CARD));
     if let Some(box2) = g.inner {
-        window.paint_quad(outline(box2.bounds(), inner, BorderStyle::Solid).corner_radii(RADIUS_CARD - px(FRAME_INSET)));
+        window.paint_quad(outline(box2.bounds(), inner, BorderStyle::Solid).corner_radii((RADIUS_CARD - px(FRAME_INSET)).max(px(0.))));
     }
     for center in g.studs {
         diamond(window, center, STUD, stud);
@@ -227,52 +228,49 @@ pub fn frame(t: &Tokens, line: Hsla, fill: Hsla) -> Div {
     )
 }
 
-/// The measured divider: two hairlines with a small diamond between them.
+/// The Secession divider: two rows of square cells in a checkerboard, as the 1900s print borders.
 #[derive(Clone, Debug, PartialEq)]
-pub struct DividerGeometry {
-    /// The hairlines as horizontal spans; empty when there is no room for them.
-    pub lines: Vec<(f32, f32)>,
-    pub center: (f32, f32),
-    pub half: f32,
+pub struct CheckerGeometry {
+    /// Each painted cell as (x, y, side), in the divider's own coordinates.
+    pub cells: Vec<(f32, f32, f32)>,
 }
 
-pub fn divider_geometry(width: f32, height: f32, margin: f32) -> DividerGeometry {
-    let center = (width / 2.0, height / 2.0);
-    let lines = [(margin, center.0 - DIVIDER_GAP), (center.0 + DIVIDER_GAP, width - margin)]
-        .into_iter()
-        .filter(|(a, b)| b - a >= 2.0)
+/// Whole cells only, centred across `width` between the margins, so both ends finish on a cell.
+pub fn checker_geometry(width: f32, height: f32, margin: f32) -> CheckerGeometry {
+    let room = width - margin * 2.0;
+    if !(room.is_finite() && height.is_finite()) || room < CHECKER_CELL * 2.0 || height < CHECKER_CELL * 2.0 {
+        return CheckerGeometry { cells: Vec::new() };
+    }
+    let columns = (room / CHECKER_CELL).floor() as usize;
+    let left = margin + (room - columns as f32 * CHECKER_CELL) / 2.0;
+    let top = ((height - CHECKER_CELL * 2.0) / 2.0).floor();
+    let cells = (0..2)
+        .flat_map(|row| (0..columns).filter(move |column| (column + row) % 2 == 0).map(move |column| (row, column)))
+        .map(|(row, column)| (left + column as f32 * CHECKER_CELL, top + row as f32 * CHECKER_CELL, CHECKER_CELL))
         .collect();
-    DividerGeometry { lines, center, half: DIVIDER_DIAMOND }
+    CheckerGeometry { cells }
 }
 
-fn paint_divider(window: &mut Window, bounds: Bounds<Pixels>, line: Hsla, gold: Hsla, margin: f32) {
+fn paint_divider(window: &mut Window, bounds: Bounds<Pixels>, ink: Hsla, margin: f32) {
     let o = Box2::of(bounds);
-    let g = divider_geometry(o.w, o.h, margin);
-    let y = (o.y + g.center.1).floor();
-    for (a, b) in &g.lines {
-        let bar = Bounds { origin: point(px(o.x + a), px(y)), size: size(px(b - a), ot::DIVIDER_LINE_HEIGHT) };
-        window.paint_quad(fill(bar, line));
+    for (x, y, side) in checker_geometry(o.w, o.h, margin).cells {
+        let cell = Bounds { origin: point(px((o.x + x).floor()), px((o.y + y).floor())), size: size(px(side), px(side)) };
+        window.paint_quad(fill(cell, ink));
     }
-    let (cx, cy) = (o.x + g.center.0, y + 0.5);
-    let mut b = PathBuilder::stroke(ot::DIVIDER_STROKE);
-    b.move_to(point(px(cx), px(cy - g.half)));
-    b.line_to(point(px(cx + g.half), px(cy)));
-    b.line_to(point(px(cx), px(cy + g.half)));
-    b.line_to(point(px(cx - g.half), px(cy)));
-    b.close();
-    if let Ok(path) = b.build() {
-        window.paint_path(path, gold);
-    }
-    diamond(window, (cx, cy), 1.4, gold);
 }
 
-/// A measured divider across the available width, leaving `margin` at each end.
+/// The checkerboard divider across the available width, leaving `margin` at each end.
 pub fn divider(t: &Tokens, margin: f32) -> impl IntoElement {
-    let (line, gold) = (t.orbit, t.gold);
-    canvas(|_, _, _| (), move |bounds, _, window, _| paint_divider(window, bounds, line, gold, margin))
+    let ink = checker_ink(t);
+    canvas(|_, _, _| (), move |bounds, _, window, _| paint_divider(window, bounds, ink, margin))
         .w_full()
         .h(px(DIVIDER_H))
         .flex_none()
+}
+
+/// The divider's cells: structure drawn in the type colour, quiet enough never to read as text.
+pub fn checker_ink(t: &Tokens) -> Hsla {
+    crate::desktop::motion::mix(t.orbit, t.muted, CHECKER_INK)
 }
 
 fn arc(cx: f32, cy: f32, r: f32, from_deg: f32, to_deg: f32, steps: usize) -> Vec<Point<Pixels>> {
@@ -506,13 +504,26 @@ pub fn section_caps(text: &str) -> String {
 }
 
 pub fn tracked(text: &str) -> String {
+    spaced(text, false)
+}
+
+/// A Secession heading: wide tracking for Latin letters and figures as well as for CJK.
+/// gpui has no letter spacing, so the tracking is a hair space between neighbouring glyphs.
+pub fn tracked_latin(text: &str) -> String {
+    spaced(text, true)
+}
+
+fn spaced(text: &str, latin: bool) -> String {
     let mut out = String::new();
-    let mut previous_cjk = false;
+    let mut previous: Option<char> = None;
     for c in text.chars() {
-        let cjk = is_cjk(c);
-        if previous_cjk && cjk { out.push('\u{200a}'); }
+        if let Some(p) = previous {
+            let both_cjk = is_cjk(p) && is_cjk(c);
+            let both_latin = latin && p.is_ascii_alphanumeric() && c.is_ascii_alphanumeric();
+            if both_cjk || both_latin { out.push('\u{200a}'); }
+        }
         out.push(c);
-        previous_cjk = cjk;
+        previous = Some(c);
     }
     out
 }

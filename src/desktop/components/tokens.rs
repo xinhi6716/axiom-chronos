@@ -73,9 +73,9 @@ pub enum Radius {
 
 pub fn radius(value: Radius) -> Pixels {
     px(match value {
-        Radius::Sm => 2.,
-        Radius::Md => 6.,
-        Radius::Lg => 10.,
+        Radius::Sm => 0.,
+        Radius::Md => 2.,
+        Radius::Lg => 2.,
         Radius::Pill => 999.,
     })
 }

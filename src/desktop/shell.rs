@@ -89,7 +89,7 @@ const SEARCH_HEIGHT: f32 = 26.0;
 const SEARCH_ICON_SIZE: f32 = 13.0;
 const STRIP_DIVIDER_HEIGHT: f32 = 12.0;
 const STRIP_DOT_SIZE: f32 = 6.0;
-const RAIL_WIDTH: f32 = 80.0;
+pub(crate) const RAIL_WIDTH: f32 = 80.0;
 const RAIL_DIVIDER_WIDTH: f32 = 60.0;
 const VISIBLE: f32 = 1.0;
 

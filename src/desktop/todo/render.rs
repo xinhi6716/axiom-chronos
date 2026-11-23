@@ -234,6 +234,7 @@ impl Todo {
             .when(arrival < 1.0, |this| this.relative().left(px(arrival_offset)).opacity(arrival))
             .child(item)
             .on_prepaint(move |bounds, _, _| { row_bounds.borrow_mut().insert(key, bounds); })
+            .on_prepaint(self.snap.marker())
             .into_any_element()
     }
 
@@ -305,7 +306,6 @@ impl Todo {
                     .w_full()
                     .h(px(PROGRESS_TRACK_HEIGHT))
                     .gap(theme::space(d, Step::Xs))
-                    .rounded_full()
                     .bg(t.border)
                     .children(segment(verified, t.ok))
                     .children(segment(review, t.review))
@@ -339,6 +339,10 @@ impl Todo {
         let handle = self.scroll.clone();
         let show_jump = !self.follow && self.target_visible(self.scroll_pos()) == Some(false);
         self.row_bounds.borrow_mut().clear();
+        let pad = f32::from(theme::space(d, Step::Xs));
+        let shown = self.snap.begin();
+        let full = self.viewport.get().1;
+        let snap = self.snap.clone();
         div()
             .id("todo-list")
             .relative()
@@ -350,11 +354,16 @@ impl Todo {
             .on_key_down(cx.listener(Self::on_key))
             .on_action(cx.listener(Self::open_cursor_menu))
             .child(
-                div().size_full().py(theme::space(d, Step::Xs)).child(
-                    VirtualList::for_entity("todo-rows", self.scroll.clone(), &t, cx.entity(), |this, index, window, cx| {
-                        this.render_row(index, window, cx)
-                    }).bare(),
-                ),
+                div().w_full().overflow_hidden()
+                    .map(|this| match shown.filter(|_| full > pad * 2.0) {
+                        Some(shown) => this.h(px(shown + pad)),
+                        None => this.size_full(),
+                    })
+                    .child(div().w_full().map(|this| if full > pad * 2.0 { this.h(px(full)) } else { this.h_full() }).py(px(pad)).child(
+                        VirtualList::for_entity("todo-rows", self.scroll.clone(), &t, cx.entity(), |this, index, window, cx| {
+                            this.render_row(index, window, cx)
+                        }).bare(),
+                    )),
             )
             .when(show_jump, |this| {
                 this.child(
@@ -364,6 +373,7 @@ impl Todo {
                 )
             })
             .on_prepaint(move |bounds, window, _| {
+                snap.region(f32::from(bounds.origin.y) + pad, f32::from(bounds.size.height) - pad * 2.0, window);
                 list_bounds.set(bounds);
                 painted.set(handle.offset());
                 let size = (f32::from(bounds.size.width), f32::from(bounds.size.height));

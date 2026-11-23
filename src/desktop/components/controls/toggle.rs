@@ -2,7 +2,7 @@
 //! mid-way, so the change reads as a physical flip.
 use super::button::Button;
 use crate::desktop::components::tokens::{
-    ButtonVariant, Radius, Tokens, SWITCH_INSET, SWITCH_KNOB, SWITCH_TRACK_HEIGHT,
+    radius, ButtonVariant, Radius, Tokens, SWITCH_INSET, SWITCH_KNOB, SWITCH_TRACK_HEIGHT,
     SWITCH_TRACK_WIDTH,
 };
 use crate::desktop::motion::{self, Driver, Knob, KnobPose};
@@ -36,7 +36,7 @@ fn switch(pose: KnobPose, t: &Tokens) -> impl IntoElement {
         .flex_none()
         .w(SWITCH_TRACK_WIDTH)
         .h(SWITCH_TRACK_HEIGHT)
-        .rounded_full()
+        .rounded(radius(Radius::Sm))
         .bg(track_color(pose.at, t))
         .child(
             div()
@@ -45,7 +45,7 @@ fn switch(pose: KnobPose, t: &Tokens) -> impl IntoElement {
                 .left(left)
                 .w(width)
                 .h(SWITCH_KNOB)
-                .rounded_full()
+                .rounded(radius(Radius::Sm))
                 .bg(motion::mix(t.muted, t.canvas, pose.at.clamp(0., 1.))),
         )
 }
@@ -64,7 +64,7 @@ pub struct Toggle {
 impl Toggle {
     pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>, tokens: &Tokens) -> Self {
         Self {
-            button: Button::new(id, label, tokens).rounded(Radius::Pill),
+            button: Button::new(id, label, tokens).rounded(Radius::Md),
             checked: false,
             bare: false,
             on_change: None,
@@ -147,7 +147,7 @@ mod tests {
                 assert_eq!(button.id, ElementId::from("toggle"));
                 assert_eq!(button.variant, ButtonVariant::Secondary, "the switch, not the fill, shows the state");
                 assert_eq!(button.toggled, Some(checked));
-                assert_eq!(button.rounded, Radius::Pill);
+                assert_eq!(button.rounded, Radius::Md, "controls keep right angles");
                 assert_eq!(next_value(checked), !checked);
             }
         }

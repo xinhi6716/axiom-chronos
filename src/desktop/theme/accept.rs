@@ -56,12 +56,12 @@ fn scales() {
     assert_eq!(Density::default(), Density::Comfortable);
     assert_eq!(columns_for(px(1399.)), 1);
     assert_eq!(columns_for(px(1400.)), 2);
-    assert_eq!(RADIUS, px(6.), "controls round at 6 px (PB-61)");
-    assert!(RADIUS_CARD >= px(8.) && RADIUS_CARD <= px(10.), "cards and tiles round at 8-10 px (PB-61)");
-    assert!(RADIUS < RADIUS_CARD);
+    assert!(RADIUS <= px(2.), "controls, tags and buttons keep right angles, 0-2 px (PB-61 round 3)");
+    assert!(RADIUS_CARD <= px(2.), "large panels keep at most 2 px (PB-61 round 3)");
+    assert!(RADIUS_SMALL <= RADIUS);
     assert_eq!(crate::desktop::components::radius(crate::desktop::components::Radius::Md), RADIUS);
     assert_eq!(crate::desktop::components::radius(crate::desktop::components::Radius::Lg), RADIUS_CARD);
-    assert_eq!(RADIUS_SMALL, px(2.));
+    assert!(crate::desktop::components::radius(crate::desktop::components::Radius::Sm) <= px(2.));
     assert_eq!(TARGET_MIN, px(28.));
     assert_eq!(READ_WIDTH, px(720.));
     assert_eq!(WIDE_BREAKPOINT, px(1400.));
