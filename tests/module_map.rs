@@ -766,3 +766,40 @@ fn single_file_wish_exemption_recorded() {
     let out = call(store, &["map"], false);
     assert!(out.exit_code != 0 && out.stderr.contains("arena_required"), "{out:?}");
 }
+
+fn typed_map(store: &Path, repo: &Path, ticket: &str, text: &str) -> axiom::base::Res<()> {
+    use axiom::orch::events::append_event;
+    use serde_json::json;
+    let row = json!({"id":ticket,"role":"core","unit":null,"repo":repo,
+        "answer":{"decision":"two-module map","reason":"fixture mapping","action":"map","content":text}});
+    append_event(store, "core_decision_pending", None, None, json!({"id":ticket,"phase":"map"})).unwrap();
+    append_event(store, "supervisor_decision", None, None,
+        json!({"id":ticket,"role":"core","status":"STARTED"})).unwrap();
+    append_event(store, "supervisor_decision", None, None,
+        json!({"id":ticket,"role":"core","status":"RESULT","detail":{"row":row}})).unwrap();
+    axiom::orch::decide::decide(store, &row)
+}
+
+#[test]
+fn supervised_typed_map_uses_the_active_map_arena() {
+    axiom::cli::compose::compose();
+    let temp = tempfile::tempdir().unwrap();
+    let store = temp.path().join("store");
+    let repo = temp.path().join("repo");
+    std::fs::create_dir_all(&store).unwrap();
+    std::fs::create_dir_all(repo.join("src")).unwrap();
+    std::fs::write(repo.join("src/a.rs"), "").unwrap();
+    std::fs::write(repo.join("src/b.rs"), "").unwrap();
+    init(&store);
+    write(&store, "astra/plan-final.md", "# Candidate plan\n");
+    let text = section("a", "src/a.rs", "none", "", "echo ok")
+        + &section("b", "src/b.rs", "a", "", "echo ok");
+    let refused = typed_map(&store, &repo, "map/first", &text);
+    assert!(refused.as_ref().is_err_and(|error| error.kind == "arena_required"),
+        "a multi-module supervised map without an arena must be refused by name: {refused:?}");
+    assert!(!store.join("modules.md").exists());
+    close_map(&store, "map", "claude-fable-5-2", "opus");
+    let accepted = typed_map(&store, &repo, "map/second", &text);
+    assert!(accepted.is_ok(), "the closed, current map arena must admit the supervised map: {accepted:?}");
+    assert_eq!(std::fs::read_to_string(store.join("modules.md")).unwrap(), text);
+}
