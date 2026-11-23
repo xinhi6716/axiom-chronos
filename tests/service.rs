@@ -77,10 +77,10 @@ impl Setup {
         tray_calls: Arc<Mutex<Vec<String>>>,
         desktop_calls: Arc<Mutex<Vec<String>>>,
         login_calls: Arc<Mutex<Vec<String>>>,
-    ) -> service::RunningService {
+    ) -> Service {
         let home = self.home.clone();
         let bin = self.temp.path().join("axiom");
-        Server::start(ServerOptions {
+        Service(Some(Server::start(ServerOptions {
             home: self.home.clone(),
             config: Arc::new(move || session::Config {
                 claude: Ok(common::fake("fake_claude")),
@@ -93,12 +93,12 @@ impl Setup {
             login: Box::new(login::Recording::new(login_calls)),
             login_launch: launch,
         })
-        .unwrap()
+        .unwrap()))
     }
     fn start(
         &self,
     ) -> (
-        service::RunningService,
+        Service,
         Client,
         Arc<Mutex<Vec<String>>>,
         Arc<Mutex<Vec<String>>>,
@@ -156,13 +156,48 @@ fn running(c: &Client) -> service::Snapshot {
 struct ChildGuard(std::process::Child);
 impl Drop for ChildGuard {
     fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+        axiom::base::proc::kill_tree(&mut self.0);
     }
 }
-fn finish(s: service::RunningService, c: &Client) {
+/// The hosted fake Claude of a service that is killed outright; Windows does not end a child
+/// with its parent, so the test ends it on every path through the pid the fake wrote.
+struct OrphanGuard(PathBuf);
+impl OrphanGuard {
+    fn pid(&self) -> Option<u32> {
+        std::fs::read_to_string(&self.0).ok()?.trim().parse().ok()
+    }
+    fn reap(&self) -> axiom::base::Res<()> {
+        match self.pid().filter(|&pid| axiom::base::proc::pid_alive(pid)) {
+            Some(pid) => axiom::base::proc::kill_pid_tree(pid),
+            None => Ok(()),
+        }
+    }
+}
+impl Drop for OrphanGuard {
+    fn drop(&mut self) {
+        let _ = self.reap();
+    }
+}
+/// An in-process service that, when a test fails before `finish`, still stops its hosted fake
+/// Claude and joins, so no child outlives the test binary.
+struct Service(Option<service::RunningService>);
+impl std::ops::Deref for Service {
+    type Target = service::RunningService;
+    fn deref(&self) -> &service::RunningService {
+        self.0.as_ref().unwrap()
+    }
+}
+impl Drop for Service {
+    fn drop(&mut self) {
+        if let Some(s) = self.0.take() {
+            let _ = s.quit(true);
+            s.wait();
+        }
+    }
+}
+fn finish(mut s: Service, c: &Client) {
     client_ok!(c.home(), c.quit(true));
-    assert_eq!(s.wait(), 0);
+    assert_eq!(s.0.take().unwrap().wait(), 0);
 }
 fn check_storage_policy(home: &std::path::Path) -> std::io::Result<()> {
     let data = std::fs::read(home.join("storage/policy.json"))?;
@@ -394,6 +429,7 @@ fn service_waits_for_space_then_resumes() {
 fn service_crash_releases_lock_and_preserves_resume() {
     let x = Setup::new();
     let fake_pid = x.temp.path().join("fake-claude.pid");
+    let orphan = OrphanGuard(fake_pid.clone());
     let mut claude = common::fake("fake_claude");
     let script = claude.pop().unwrap();
     claude.extend([
@@ -428,9 +464,14 @@ fn service_crash_releases_lock_and_preserves_resume() {
     assert!(service::lock::acquire(&other).is_ok());
     let c = client_ok!(x.home, Client::connect(&x.home));
     finish(s, &c);
-    let pid: u32 = std::fs::read_to_string(&fake_pid).unwrap().trim().parse().unwrap();
-    assert!(
-        !axiom::base::proc::pid_alive(pid),
-        "fake Claude child {pid} outlived the crashed service"
-    );
+    let pid = orphan.pid().expect("the fake Claude wrote its pid");
+    orphan.reap().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while axiom::base::proc::pid_alive(pid) {
+        assert!(
+            Instant::now() < deadline,
+            "fake Claude child {pid} outlived the crashed service"
+        );
+        std::thread::sleep(Duration::from_millis(30));
+    }
 }
