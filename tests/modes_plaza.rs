@@ -15,7 +15,7 @@ use axiom::{
     },
 };
 use serde_json::json;
-use std::{cell::RefCell, collections::BTreeMap, fs};
+use std::{cell::RefCell, fs};
 use tempfile::TempDir;
 
 struct Fake {
@@ -107,41 +107,45 @@ fn route(members: &[Member]) -> Route {
         calls: RefCell::new(0),
     }
 }
-fn setup(calls: u32) -> (TempDir, plaza::Room) {
-    let budgets = Budgets(
-        Member::ALL
-            .into_iter()
-            .map(|m| {
-                (
-                    m,
-                    Budget {
-                        max_calls: calls,
-                        max_usd: None,
-                    },
-                )
-            })
-            .collect::<BTreeMap<_, _>>(),
-    );
-    setup_with_budgets(budgets)
-}
-fn setup_with_budgets(budgets: Budgets) -> (TempDir, plaza::Room) {
+fn setup() -> (TempDir, plaza::Room) {
     let tmp = tempfile::tempdir().unwrap();
-    let room = plaza::open(tmp.path(), Some(tmp.path()), &[], budgets).unwrap();
+    let room = plaza::open(tmp.path(), Some(tmp.path()), &[], Budgets::default()).unwrap();
     (tmp, room)
 }
-#[test]
-fn routing_mentions_resume_and_budgets() {
-    let (tmp, room) = setup(5);
-    let tools = ReadOnly::new(Some(tmp.path()), tmp.path());
-    let provider = Fake::new();
-    let router = route(&[Member::Opus, Member::Astra, Member::Fable]);
-    let budgets_path = tmp
-        .path()
+fn session_dir(room: &plaza::Room) -> std::path::PathBuf {
+    room.home
         .join("modes")
         .join("sessions")
         .join(&room.session.id)
-        .join("budgets.json");
-    let before = fs::read(&budgets_path).unwrap();
+}
+fn setup_legacy(budgets: Budgets) -> (TempDir, plaza::Room) {
+    let (tmp, room) = setup();
+    fs::write(
+        session_dir(&room).join("budgets.json"),
+        serde_json::to_vec(&budgets).unwrap(),
+    )
+    .unwrap();
+    (tmp, room)
+}
+fn setup_with_call_budget(max_calls: u32) -> (TempDir, plaza::Room) {
+    setup_legacy(Budgets(
+        [(
+            Member::Opus,
+            Budget {
+                max_calls,
+                max_usd: None,
+            },
+        )]
+        .into_iter()
+        .collect(),
+    ))
+}
+#[test]
+fn routing_mentions_resume_and_spend() {
+    let (tmp, room) = setup();
+    let tools = ReadOnly::new(Some(tmp.path()), tmp.path());
+    let provider = Fake::new();
+    let router = route(&[Member::Opus, Member::Astra, Member::Fable]);
     let result = room
         .post("hello", None, &router, &provider, &tools)
         .unwrap();
@@ -203,7 +207,7 @@ fn routing_mentions_resume_and_budgets() {
         vec!["fable", "opus"]
     );
     assert_eq!(*router.calls.borrow(), 1);
-    assert_eq!(fs::read(&budgets_path).unwrap(), before);
+    assert!(!session_dir(&room).join("budgets.json").exists());
     assert_eq!(
         runs::session_runs(tmp.path(), &room.session.id)
             .unwrap()
@@ -212,14 +216,9 @@ fn routing_mentions_resume_and_budgets() {
     );
     let resumed = plaza::resume(tmp.path(), &room.session.id).unwrap();
     assert_eq!(resumed.run.id, room.run.id);
-    assert_eq!(
-        access::spend(tmp.path(), &room.session.id).unwrap()[&Member::Opus].unpriced_calls,
-        2
-    );
-    assert_eq!(
-        access::spend(tmp.path(), &room.session.id).unwrap()[&Member::Opus].usd,
-        0.0
-    );
+    let spend = access::spend(tmp.path(), &room.session.id).unwrap();
+    assert_eq!(spend[&Member::Opus].calls, 2);
+    assert_eq!(spend[&Member::Opus].unpriced_calls, 2);
     assert_eq!(
         Transcript::open(tmp.path(), &resumed.session.id)
             .unwrap()
@@ -255,7 +254,7 @@ fn router_validation_and_mentions() {
 }
 #[test]
 fn round_debate_vote_and_read_only() {
-    let (tmp, room) = setup(10);
+    let (tmp, room) = setup();
     let tools = ReadOnly::new(Some(tmp.path()), tmp.path());
     let provider = Fake::new();
     assert_eq!(
@@ -304,13 +303,6 @@ fn round_debate_vote_and_read_only() {
         .kind,
         "invalid_argument"
     );
-    let path = tmp
-        .path()
-        .join("modes")
-        .join("sessions")
-        .join(&room.session.id)
-        .join("budgets.json");
-    let before = fs::read(&path).unwrap();
     let options = vec!["yes".into(), "no".into()];
     let vote = room
         .vote(
@@ -329,7 +321,6 @@ fn round_debate_vote_and_read_only() {
     assert!(asks[7..].iter().all(|a| a.tools.is_empty()));
     drop(asks);
     assert!(room.vote("t1", "x", &options[..1], &[], &provider).is_err());
-    assert_eq!(fs::read(path).unwrap(), before);
     assert_eq!(
         runs::session_runs(tmp.path(), &room.session.id)
             .unwrap()
@@ -366,21 +357,27 @@ fn round_debate_vote_and_read_only() {
         .all(|a| a.tools == access::grant()));
 }
 #[test]
-fn budget_prevents_calls_and_persists_spend() {
-    let (tmp, room) = setup(0);
+fn legacy_room_keeps_replying_past_the_call_budget() {
+    let (tmp, room) = setup_with_call_budget(20);
     let tools = ReadOnly::new(None, tmp.path());
     let provider = Fake::new();
+    for _ in 0..20 {
+        room.post("@opus", None, &route(&[]), &provider, &tools)
+            .unwrap();
+    }
+    let room = plaza::resume(tmp.path(), &room.session.id).unwrap();
     let result = room
         .post("@opus", None, &route(&[]), &provider, &tools)
         .unwrap();
-    assert!(provider.asks.borrow().is_empty());
-    assert_eq!(result.skipped.len(), 1);
-    assert_eq!(result.skipped[0].0, Member::Opus);
-    assert!(plaza::resume(tmp.path(), &room.session.id).is_ok());
+    assert_eq!(result.replies.len(), 1, "legacy Plaza must reply on call 21");
+    assert_eq!(provider.asks.borrow().len(), 21);
+    let spend = access::spend(tmp.path(), &room.session.id).unwrap();
+    assert_eq!(spend[&Member::Opus].calls, 21);
+    assert_eq!(spend[&Member::Opus].unpriced_calls, 21);
 }
 #[test]
-fn each_tool_round_is_budgeted_and_refusal_is_returned() {
-    let (tmp, room) = setup(1);
+fn tool_continuation_is_metered_past_the_legacy_call_budget() {
+    let (tmp, room) = setup_with_call_budget(1);
     let tools = ReadOnly::new(Some(tmp.path()), tmp.path());
     let provider = Fake {
         asks: RefCell::new(vec![]),
@@ -389,33 +386,22 @@ fn each_tool_round_is_budgeted_and_refusal_is_returned() {
     let outcome = room
         .post("@opus", None, &route(&[]), &provider, &tools)
         .unwrap();
-    assert_eq!(provider.asks.borrow().len(), 1);
-    assert_eq!(outcome.skipped[0].0, Member::Opus);
-    assert!(outcome.replies.is_empty());
-    let spend = access::spend(tmp.path(), &room.session.id).unwrap();
-    assert_eq!(spend[&Member::Opus].calls, 1);
-    assert_eq!(spend[&Member::Opus].unpriced_calls, 1);
-
-    let (tmp, room) = setup(3);
-    let tools = ReadOnly::new(Some(tmp.path()), tmp.path());
-    let provider = Fake {
-        asks: RefCell::new(vec![]),
-        write: true,
-    };
-    room.post("@opus", None, &route(&[]), &provider, &tools)
-        .unwrap();
     let asks = provider.asks.borrow();
-    assert_eq!(asks.len(), 2);
-    assert!(asks[1].context.contains("refused tool write_file"));
     assert_eq!(
-        access::spend(tmp.path(), &room.session.id).unwrap()[&Member::Opus].calls,
-        2
+        asks.len(),
+        2,
+        "legacy Plaza must finish a member's tool continuation"
     );
+    assert!(asks[1].context.contains("refused tool write_file"));
+    assert_eq!(outcome.replies[0].text, "yes");
+    let spend = access::spend(tmp.path(), &room.session.id).unwrap();
+    assert_eq!(spend[&Member::Opus].calls, 2);
+    assert_eq!(spend[&Member::Opus].unpriced_calls, 2);
 }
 
 #[test]
 fn post_rejects_four_router_picks_before_asking_members() {
-    let (tmp, room) = setup(5);
+    let (tmp, room) = setup();
     let tools = ReadOnly::new(Some(tmp.path()), tmp.path());
     let provider = Fake::new();
     let error = room
@@ -428,7 +414,7 @@ fn post_rejects_four_router_picks_before_asking_members() {
 
 #[test]
 fn granted_tool_result_is_returned_and_turn_is_capped() {
-    let (tmp, room) = setup(10);
+    let (tmp, room) = setup();
     fs::write(tmp.path().join("source.txt"), "unique file contents").unwrap();
     let tools = ReadOnly::new(Some(tmp.path()), tmp.path());
     let provider = ToolProvider {
@@ -480,53 +466,71 @@ fn granted_tool_result_is_returned_and_turn_is_capped() {
 }
 
 #[test]
-fn priced_and_absent_member_budgets_prevent_further_asks() {
+fn legacy_room_keeps_replying_past_the_price_budget_and_meters_each_member() {
     let budgets = Budgets(
         [(
             Member::Opus,
             Budget {
-                max_calls: 10,
-                max_usd: Some(0.5),
+                max_calls: 20,
+                max_usd: Some(5.0),
             },
         )]
         .into_iter()
         .collect(),
     );
-    let (tmp, room) = setup_with_budgets(budgets);
+    let (tmp, room) = setup_legacy(budgets);
     fs::write(tmp.path().join("source.txt"), "contents").unwrap();
     let tools = ReadOnly::new(Some(tmp.path()), tmp.path());
     let provider = ToolProvider {
         asks: RefCell::new(vec![]),
-        always: true,
-        cost: Some(0.25),
+        always: false,
+        cost: Some(2.0),
     };
+    for _ in 0..2 {
+        room.post("@opus", None, &route(&[]), &provider, &tools)
+            .unwrap();
+    }
+    let room = plaza::resume(tmp.path(), &room.session.id).unwrap();
     let outcome = room
-        .post("@opus @astra", None, &route(&[]), &provider, &tools)
-        .unwrap();
-    assert_eq!(provider.asks.borrow().len(), 2);
-    assert!(provider
-        .asks
-        .borrow()
-        .iter()
-        .all(|a| a.member == Member::Opus));
-    assert_eq!(
-        outcome.skipped.iter().map(|s| s.0).collect::<Vec<_>>(),
-        vec![Member::Opus, Member::Astra]
-    );
-    let spend = access::spend(tmp.path(), &room.session.id).unwrap();
-    assert_eq!(spend[&Member::Opus].calls, 2);
-    assert_eq!(spend[&Member::Opus].usd, 0.5);
-    assert_eq!(spend[&Member::Opus].unpriced_calls, 0);
-    assert!(!spend.contains_key(&Member::Astra));
-    let later = room
         .post("@opus", None, &route(&[]), &provider, &tools)
         .unwrap();
-    assert_eq!(later.skipped[0].0, Member::Opus);
-    assert_eq!(provider.asks.borrow().len(), 2);
+    assert_eq!(
+        outcome.replies.len(),
+        1,
+        "legacy Plaza must reply after spending $6"
+    );
+    let outcome = room
+        .post("@astra", None, &route(&[]), &provider, &tools)
+        .unwrap();
+    assert_eq!(
+        outcome.replies.len(),
+        1,
+        "a member absent from the legacy budget must still reply"
+    );
+    let spend = access::spend(tmp.path(), &room.session.id).unwrap();
+    assert_eq!(spend[&Member::Opus].calls, 4);
+    assert_eq!(spend[&Member::Opus].usd, 8.0);
+    assert_eq!(spend[&Member::Opus].unpriced_calls, 0);
+    assert_eq!(spend[&Member::Astra].calls, 1);
+    assert_eq!(spend[&Member::Astra].usd, 2.0);
+
+    let spend_path = session_dir(&room).join("spend.json");
+    fs::write(&spend_path, b"invalid spend").unwrap();
+    let error = room
+        .post("@astra", None, &route(&[]), &provider, &tools)
+        .err()
+        .unwrap();
+    assert_eq!(error.kind, "io");
+    assert_eq!(
+        provider.asks.borrow().len(),
+        5,
+        "unreadable spend must fail before the provider call"
+    );
+    assert_eq!(fs::read(spend_path).unwrap(), b"invalid spend");
 }
 
 #[test]
-fn zero_budget_members_are_skipped_in_round_debate_and_vote() {
+fn legacy_zero_budget_members_join_round_debate_and_vote() {
     let budgets = Budgets(
         Member::ALL
             .into_iter()
@@ -541,7 +545,7 @@ fn zero_budget_members_are_skipped_in_round_debate_and_vote() {
             })
             .collect(),
     );
-    let (tmp, room) = setup_with_budgets(budgets);
+    let (tmp, room) = setup_legacy(budgets);
     let tools = ReadOnly::new(Some(tmp.path()), tmp.path());
     let provider = Fake::new();
     let round = room
@@ -555,7 +559,8 @@ fn zero_budget_members_are_skipped_in_round_debate_and_vote() {
         .unwrap();
     assert_eq!(
         round.iter().map(|m| m.author.as_str()).collect::<Vec<_>>(),
-        vec!["astra"]
+        vec!["opus", "astra"],
+        "every requested member must join the round despite legacy budgets"
     );
     let debate = room
         .debate(
@@ -570,7 +575,7 @@ fn zero_budget_members_are_skipped_in_round_debate_and_vote() {
         .unwrap();
     assert_eq!(
         debate.iter().map(|m| m.author.as_str()).collect::<Vec<_>>(),
-        vec!["astra", "fable"]
+        vec!["opus", "astra", "fable"]
     );
     let vote = room
         .vote(
@@ -581,17 +586,18 @@ fn zero_budget_members_are_skipped_in_round_debate_and_vote() {
             &provider,
         )
         .unwrap();
-    assert_eq!(vote.ballots, vec![(Member::Astra, "no".into())]);
-    assert!(provider
-        .asks
-        .borrow()
-        .iter()
-        .all(|a| a.member != Member::Opus));
+    assert_eq!(
+        vote.ballots,
+        vec![(Member::Opus, "yes".into()), (Member::Astra, "no".into())]
+    );
+    let spend = access::spend(tmp.path(), &room.session.id).unwrap();
+    assert_eq!(spend[&Member::Opus].calls, 3);
+    assert_eq!(spend[&Member::Opus].unpriced_calls, 3);
 }
 
 #[test]
 fn vote_ignores_tool_requests() {
-    let (tmp, room) = setup(2);
+    let (tmp, room) = setup();
     fs::write(tmp.path().join("keep"), "original").unwrap();
     let provider = Fake {
         asks: RefCell::new(vec![]),
