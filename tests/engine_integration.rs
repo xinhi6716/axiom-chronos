@@ -946,6 +946,7 @@ fn briefs_follow_the_saved_map(f: &Fixture, map: &orch::Map) {
 fn architect_roster(home: &Path, runners: &[&str]) {
     let models = json!({"version":1,"models":{"core":{"planning":"opus"},
         "arena_runners":runners,"architect_runners":runners,"cross_judge_pool":[]}});
+    fs::create_dir_all(home.join("settings")).unwrap();
     base::atomic_write(&home.join("settings/models.json"), models.to_string().as_bytes()).unwrap();
 }
 
@@ -962,7 +963,7 @@ fn cli_wish_maps_through_the_map_arena_and_dispatches_every_module() {
         "a multi-module map must pass through the supervisor's closed map arena without owner input: {mapped:?}");
     let map = orch::parse_map(&fs::read_to_string(f.store.join("modules.md")).unwrap()).unwrap();
     let ids: Vec<_> = map.modules.iter().map(|module| module.id.as_str()).collect();
-    assert_eq!(ids, ["fixture-core", "fixture-extra"]);
+    assert_eq!(ids, ["fixture-core", "fixture-extra"], "the supervisor must map from the arena base, not a one-module answer");
     let closed: Value = serde_json::from_slice(&fs::read(f.store.join("arena/map/closed.json")).unwrap()).unwrap();
     let models: Vec<_> = closed["candidates"].as_array().unwrap().iter()
         .map(|arm| arm["seat"]["model"].as_str().unwrap_or_default()).collect();
@@ -1001,7 +1002,7 @@ fn saved_plan_and_map(f: &mut Fixture) {
 fn supervise_briefs(f: &Fixture, hold: bool) -> FixtureChild {
     let dispatcher = f.home.join("dispatcher.py");
     fs::write(&dispatcher, PLANNING_DISPATCHER).unwrap();
-    let python = common::compact_python(&f.home.join("fixture-python"));
+    let python = common::compact_python(&f.home.join(if hold { "fixture-python-hold" } else { "fixture-python" }));
     let mut command = vec![json!(python), json!("-I"), json!(dispatcher),
         json!(format!("--fake-log={}", f.home.join("dispatcher.jsonl").display()))];
     if hold {
