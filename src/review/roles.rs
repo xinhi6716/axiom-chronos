@@ -211,7 +211,7 @@ impl<'a> Review<'a> {
     fn run_astra(&self, judge: &AppServer, home: Option<&Path>) -> Res<Option<Value>> {
         let stage = policy::effective_models(home, self.store)?.models.reviewer;
         budgets::check(self.store, Role::Reviewer, "review")?;
-        let model = judge.resolve_model(&stage.tier)?;
+        let model = judge.resolve_default_model(&stage.tier)?;
         let report = judge.run(&RunRequest {
             model: model.clone(),
             effort: Some(stage.effort),

@@ -1,0 +1,25 @@
+[[entry]]
+id = "SK-09"
+module = "race-dispatch"
+state = "planned"
+release = "3.1"
+ruling = "PB-51"
+code = ["src/orch/lifecycle/scheduler.rs","src/orch/supervise/mod.rs","src/orch/report.rs"]
+tests = [
+  { fn = "tests/unit_dag.rs::twenty_wide_dag_returns_twenty_ready", first = "beta1-red" },
+  { fn = "tests/unit_dag.rs::race_rule_declared_before_spawn_is_applied", first = "beta1-red" },
+  { fn = "tests/supervise.rs::result_without_tree_respawned_once_then_gap", first = "beta1-red" },
+  { fn = "tests/accept_gate.rs::report_lists_gaps_and_declared_race_rule", first = "beta1-red" },
+]
+
+[[entry]]
+id = "GD-26"
+module = "race-dispatch"
+state = "planned"
+release = "3.1"
+ruling = "PB-51"
+code = ["src/orch/lifecycle/scheduler.rs","src/orch/supervise/mod.rs"]
+tests = [
+  { fn = "tests/unit_dag.rs::twenty_wide_dag_returns_twenty_ready", first = "beta1-red" },
+  { fn = "tests/supervise.rs::eight_ready_units_start_within_target", first = "beta1-red" },
+]

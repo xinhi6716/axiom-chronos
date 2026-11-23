@@ -5,6 +5,7 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+pub mod arena;
 pub(crate) mod clock;
 pub mod domain;
 pub mod events;
@@ -555,3 +556,5 @@ pub(crate) fn comma(n: u64) -> String {
     }
     x
 }
+
+pub mod verify;

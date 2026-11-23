@@ -45,6 +45,8 @@ pub(crate) fn install_unit_services() {
                 _ => models.build,
             })
         },
+        run_map_arena: crate::engine::arena::supervised::run_map,
+        close_map_arena: crate::engine::arena::supervised::close_map,
         model_settings_version: |home, store| {
             policy::effective_models(Some(home), store).map(|settings| settings.version)
         },

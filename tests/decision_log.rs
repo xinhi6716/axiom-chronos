@@ -80,3 +80,24 @@ fn principle_not_in_session_packet_refused() {
     let result = decide(dir.path(), &row);
     assert_eq!(result.exit_code, 0, "the matching leaf and digest must authorize the citation: {result:?}");
 }
+
+#[test]
+fn decide_once_appends_one_row_under_concurrent_calls() {
+    let store = tempfile::tempdir().unwrap();
+    let row = serde_json::json!({
+        "phase":"map", "decision":"choose a", "why":"fixture", "evidence":"arena/map/closed.json",
+        "result":"accepted"
+    });
+    let start = std::sync::Barrier::new(2);
+    let inserted = std::thread::scope(|scope| {
+        let decide = || {
+            start.wait();
+            axiom::orch::decide::decide_once(store.path(), &row).unwrap()
+        };
+        let first = scope.spawn(decide);
+        let second = scope.spawn(decide);
+        [first.join().unwrap(), second.join().unwrap()]
+    });
+    assert_ne!(inserted[0], inserted[1], "only one writer should append");
+    assert_eq!(std::fs::read_to_string(store.path().join("decisions.tsv")).unwrap().lines().count(), 2);
+}

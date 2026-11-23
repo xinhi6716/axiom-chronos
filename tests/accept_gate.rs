@@ -1,4 +1,6 @@
 mod common;
+#[path = "common/arena.rs"]
+mod arena_fixture;
 
 #[allow(dead_code)]
 #[path = "../src/orch/lifecycle/core/completion_fixture.rs"]
@@ -573,6 +575,7 @@ fn close_report_has_attention_items_with_row_pointers() {
     let home = tempfile::tempdir().unwrap();
     let store = report_store(home.path());
     fs::write(store.join("attention.json"), json!({"reviewed_by":"gpt-6-astra","core_model":"claude-opus","flags":[{"row":"d-17","why":"manual waiver"}]}).to_string()).unwrap();
+    axiom::install_arena_records().unwrap();
     let text = orch::digest(&store, home.path(), None).unwrap();
     assert!(
         text.starts_with("## Attention") && text.contains("d-17") && text.contains("manual waiver"),
@@ -585,6 +588,7 @@ fn close_report_lists_rollback_points() {
     let home = tempfile::tempdir().unwrap();
     let store = report_store(home.path());
     fs::write(store.join("merge-queue.jsonl"), "{\"module\":\"m\",\"state\":\"merged\",\"pre_ref\":\"exact-parent\"}\n{\"module\":\"n\",\"state\":\"red\",\"pre_ref\":\"failed-parent\"}\n").unwrap();
+    axiom::install_arena_records().unwrap();
     let text = orch::digest(&store, home.path(), None).unwrap();
     assert!(
         text.contains("exact-parent") && !text.contains("failed-parent"),
@@ -598,6 +602,7 @@ fn report_preserves_receipt_limits_and_every_not_run() {
     let store = report_store(home.path());
     let r = json!({"v":1,"unit":"u","attempt_id":"1-a","tree":"tree:x","e01_revision":{"status":"PASS","commit":"rev"},"e02_repro":{"status":"NOT_RUN"},"e03_run":[{"status":"PASS","command":"verify","exit":0}],"e04_proof":{"status":"NOT_RUN","kind":"journey"},"e05_limits":{"status":"PASS","not_run":[{"check":"frame","reason":"not installed","missing_tool":"capture-x"},{"check":"heap","reason":"host unavailable","missing_tool":"heap-y"}]}});
     fs::write(store.join("evidence/proof.jsonl"), r.to_string()).unwrap();
+    axiom::install_arena_records().unwrap();
     let text = orch::digest(&store, home.path(), None).unwrap();
     assert!(
         [
@@ -758,6 +763,7 @@ fn report_rejects_a_same_family_close_audit() {
         json!({"reviewed_by":"gpt-6-astra","core_model":"gpt-6-sol","flags":[]}).to_string(),
     )
     .unwrap();
+    axiom::install_arena_records().unwrap();
     assert!(
         orch::digest(&store, home.path(), None).is_err_and(|e| e.kind == "invalid_close_audit"),
         "an audit by the core family cannot stand in for independent review"
@@ -1324,6 +1330,7 @@ fn report_opens_with_restated_goal() {
         json!({"restated_goal": "Harden accept-gate verification"}).to_string(),
     )
     .unwrap();
+    axiom::install_arena_records().unwrap();
     let text = orch::digest(&store, home.path(), None).unwrap();
     let goal_pos = text.find("Goal: Harden accept-gate verification");
     let units_pos = text.find("units:");
@@ -1516,6 +1523,7 @@ fn catching_test_and_cleared_items_listed_in_report() {
         .to_string(),
     )
     .unwrap();
+    axiom::install_arena_records().unwrap();
     let text = orch::digest(&store, home.path(), None).unwrap();
     assert!(
         text.contains("tests/accept_gate.rs::parser_boundary")
@@ -3393,6 +3401,7 @@ print(json.dumps(row))
         goal["playbook"] = json!("bug-fix");
         goal["reply"] = json!({"proof":"Fix the parser","unverified":"unseen unit is verified"});
         fs::write(goal_path, goal.to_string()).unwrap();
+        axiom::install_arena_records().unwrap();
         orch::digest(store, work, None).unwrap()
     }
 
@@ -3637,4 +3646,46 @@ print(json.dumps(row))
             },
         );
     }
+}
+
+#[test]
+fn report_states_skipped_judge_and_excludes_other_scope() {
+    axiom::install_arena_records().unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let store = temp.path();
+    let repo = tempfile::tempdir().unwrap();
+    fs::write(store.join("units.tsv"),
+        "id\ttrack\tstate\tbranch\tpr\tsha\tbrief\nfirst\ta\tpending\t\t\t\t\nother\tb\tpending\t\t\t\t\n").unwrap();
+    let seats = [("opus", "First design"), ("claude-fable-5-2", "Second design")];
+    let no_pool = arena_fixture::closed_arena(store, "first", "first", "design", &seats, &["opus"]);
+    assert!(no_pool.status.success(), "{}", String::from_utf8_lossy(&no_pool.stderr));
+    let refusal = arena_fixture::closed_arena(store, "other", "other", "design", &seats, &["gemini-4-neon-high"]);
+    assert!(refusal.status.success(), "{}", String::from_utf8_lossy(&refusal.stderr));
+
+    let whole = orch::digest(store, repo.path(), None).unwrap();
+    assert!(whole.contains("skipped: no eligible cross-vendor judge"), "{whole}");
+    assert!(whole.contains("skipped after provider failures: gemini-4-neon-high:"), "{whole}");
+    let filtered = orch::digest(store, repo.path(), Some("a")).unwrap();
+    assert!(filtered.contains("Arena first") && !filtered.contains("Arena other"), "{filtered}");
+}
+
+#[test]
+fn prototype_decision_reported_with_artifact_hash() {
+    axiom::install_arena_records().unwrap();
+    let store = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    let brief = store.path().join("trial.brief");
+    fs::write(&brief, "GOAL prototype fixture\nKIND prototype\nSCOPE prototype.txt\nVERIFY echo ok\n").unwrap();
+    fs::write(store.path().join("units.tsv"), format!(
+        "id\ttrack\tstate\tbranch\tpr\tsha\tbrief\ntrial\tm\tpending\t\t\t\t{}\n", brief.display()
+    )).unwrap();
+    let captured = arena_fixture::closed_arena(store.path(), "trial", "trial", "prototype",
+        &[("opus", "first"), ("claude-fable-5-2", "second")], &[]);
+    assert!(captured.status.success(), "{}", String::from_utf8_lossy(&captured.stderr));
+    let digest = orch::digest(store.path(), repo.path(), Some("m")).unwrap();
+    let hash = axiom::base::sha256_hex(b"fixture observation");
+    assert!(digest.contains(&format!("keep the observed interaction (observation.txt sha256 {hash})")), "{digest}");
+    fs::write(&brief, "GOAL revised prototype\nKIND prototype\nSCOPE prototype.txt\nVERIFY echo ok\n").unwrap();
+    let digest = orch::digest(store.path(), repo.path(), Some("m")).unwrap();
+    assert!(digest.contains("parked: prototype trial has no closed current decision"), "{digest}");
 }

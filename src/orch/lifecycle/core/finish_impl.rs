@@ -374,12 +374,16 @@ fn finish_body(
                 .map_err(|e| Failure::new("io", e.to_string()))?;
             let lane = super::evidence::unit_lane(store, unit, repo)?;
             verify_env.extend(lane.iter().flat_map(|l| l.env()));
-            let verify_result = base::proc::run_shell_env(
+            let verify_result = if proof_inputs::surface_required(&brief) {
+                proof_inputs::run_journey(store, unit, repo, &brief)
+            } else {
+                base::proc::run_shell_env(
                 &brief.verify,
                 repo,
                 Duration::from_secs(1800),
                 &verify_env,
-            );
+                )
+            };
             drop(lane);
             drop(lease);
             drop(verify_cleanup);
@@ -455,7 +459,15 @@ fn finish_body(
         base::atomic_write(&md, final_md.as_bytes())
             .map_err(|e| Failure::new("io", e.to_string()))
     })?;
-    let state = update_unit_state(store, unit)?;
+    let mut state = update_unit_state(store, unit)?;
+    if verify_exit == Some(125) && proof_inputs::surface_required(&brief) {
+        if let Err(error) = crate::orch::proof::block_missing_journey(store, unit, attempt_id) {
+            if error.kind != "blocked_missing_check" {
+                return Err(error);
+            }
+            state = error.kind;
+        }
+    }
     let finished = Finished {
         state,
         verify_exit,

@@ -62,7 +62,12 @@ fn find(
             Item::Fn(f)
                 if rest.is_empty()
                     && f.sig.ident == first
-                    && f.attrs.iter().any(|a| a.path().is_ident("test")) =>
+                    && f.attrs.iter().any(|a| {
+                        let path = a.path();
+                        path.is_ident("test") || (path.segments.len() == 2
+                            && path.segments[0].ident == "gpui_kit"
+                            && path.segments[1].ident == "test")
+                    }) =>
             {
                 let span = f.span();
                 let start = span.start().line;

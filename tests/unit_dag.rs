@@ -642,6 +642,9 @@ fn codex_slots_depend_on_base_instead_of_council() {
 
 #[test]
 fn riskiest_unknown_first_among_equal_critical_path() {
+    axiom::install_arena_records().unwrap();
+    #[path = "common/arena.rs"]
+    mod arena_fixture;
     let f = Fixture::new(&[("m", "src/", "none"), ("n", "lib/", "none")]);
     let map_path = f.store.join("modules.md");
     let map = fs::read_to_string(&map_path).unwrap().replace(
@@ -650,6 +653,9 @@ fn riskiest_unknown_first_among_equal_critical_path() {
     fs::write(map_path, format!("{map}ROUTING\n  default astra/xhigh prior_failure retry\n")).unwrap();
     f.unit("ordinary", "m", "src/plain", "");
     f.unit("explore", "m", "src/new", "RISK trivial\n");
+    let arena = arena_fixture::closed_arena(&f.store, "explore", "explore", "design",
+        &[("opus", "alternative one"), ("claude-fable-5-2", "alternative two")], &[]);
+    assert!(arena.status.success(), "closed explore arena: {arena:?}");
     f.unit("retry", "n", "lib/retry", "");
     f.unit("root", "m", "src/root", "");
     f.unit("leaf", "m", "src/leaf", "DEPENDS root\n");

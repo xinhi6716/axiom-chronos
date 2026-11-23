@@ -26,7 +26,7 @@ fn codex_call(
     effort: &str,
 ) -> Res<Value> {
     budgets::check(store, c.role, c.case)?;
-    let model = codex.resolve_model(family)?;
+    let model = codex.resolve_default_model(family)?;
     let req = RunRequest {
         model: model.clone(),
         effort: Some(effort.into()),
@@ -72,7 +72,7 @@ pub fn astra_max(codex: &AppServer, store: &Path, c: &EngineCall) -> Res<Value> 
     codex_call(codex, store, c, "astra", "max")
 }
 pub fn codex_low(codex: &AppServer, store: &Path, c: &EngineCall) -> Res<Value> {
-    codex_call(codex, store, c, "terra", "low")
+    codex_call(codex, store, c, "sol", "low")
 }
 fn claude_quick_with(
     store: &Path,
@@ -175,7 +175,7 @@ mod tests {
         )
         .unwrap();
         let mut command = fake("fake_codex", &script, &log);
-        command.push("--fake-models=gpt-6-astra,gpt-6.2-sol".into());
+        command.push("--fake-models=gpt-6.2-astra,gpt-6.2-sol".into());
         let server = AppServer::new(command).with_slots_home(p.join("slots"));
         let c = EngineCall {
             role: Role::Verifier,
@@ -214,8 +214,8 @@ mod tests {
             .filter(|e| e.kind == kinds::ROLE_SPEND)
             .collect();
         assert_eq!(spends.len(), 2);
-        assert_eq!(spends[0].data["model"], "gpt-6-astra");
-        assert_eq!(spends[1].data["model"], "gpt-6.2-sol");
+        assert_eq!(spends[0].data["model"], crate::base::models::ASTRA);
+        assert_eq!(spends[1].data["model"], crate::base::models::SOL);
         assert!(spends[1].data["usd"].as_f64().is_some_and(|usd| {
             (usd - (400.0 * 2.0 + 800.0 * 0.10 + 40.0 * 10.0) / 1_000_000.0).abs() < 1e-12
         }), "a measured Sol call must have its exact USD charge");

@@ -179,12 +179,12 @@ pub(crate) fn adjudicate_from(
         Case::FixRounds { unit } => Some(orch::premise::require_standing_receipt(store, unit, Some(repo))?),
         _ => None,
     };
-    let why = match case {
-        Case::FixRounds { unit } => match why_trail(store, repo, unit) {
+    let why = match &premise {
+        Some(premise) => match why_trail(store, repo, &premise.unit) {
             Ok(trail) => trail,
             Err(error) => return failed(store, case, error),
         },
-        _ => WhyTrail::default(),
+        None => WhyTrail::default(),
     };
     let trail = why.citations();
     let mut pack = format!(

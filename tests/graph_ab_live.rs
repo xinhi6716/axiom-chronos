@@ -1,6 +1,7 @@
 mod common;
 
 use axiom::{
+    base::proc::cmd,
     graph::{
         self,
         measure::{self, AbReport, ClaudeUsage, RunUsage},
@@ -14,7 +15,6 @@ use std::{
     fs,
     io::Write,
     path::{Path, PathBuf},
-    process::Command,
 };
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
@@ -36,15 +36,18 @@ fn copy_dir(src: &Path, dst: &Path) -> Result<()> {
 }
 
 fn session_usage(argv: &[String], prompt: &str, repo: &Path, home: &Path) -> Result<RunUsage> {
-    let output = Command::new(&argv[0])
+    let output = cmd(&argv[0])
         .args(&argv[1..])
         .args(["--output-format", "json", prompt])
         .current_dir(repo)
         .output()?;
+    if !output.status.success() {
+        return Ok(RunUsage::default());
+    }
     let session = serde_json::from_slice::<serde_json::Value>(&output.stdout)
         .ok()
         .and_then(|v| v["session_id"].as_str().map(str::to_owned));
-    let mut locations = Locations::from_env().unwrap();
+    let mut locations = Locations::from_env()?;
     locations.home = home.to_path_buf();
     // Only accept a transcript in this fresh working directory.
     let project = locations
@@ -259,7 +262,7 @@ fn live_graph_ab() -> Result<()> {
     let out = std::env::var_os("AXIOM_AB_OUT")
         .map(PathBuf::from)
         .unwrap_or_else(|| common::repo_root().join("target/graph-ab"));
-    run_ab(
+    let report = run_ab(
         std::env::var("AXIOM_AB_CLAUDE").ok(),
         &out,
         AbOptions {
@@ -269,6 +272,9 @@ fn live_graph_ab() -> Result<()> {
             marker: std::env::var_os("AXIOM_AB_MARKER").map(PathBuf::from),
         },
     )?;
+    if report.status != "measured" {
+        return Err(format!("Graph A/B status is {}. See report.json and report.md in {}", report.status, out.display()).into());
+    }
     Ok(())
 }
 
@@ -423,6 +429,61 @@ fn failed_sessions_never_measure_zero_usage() -> Result<()> {
             }
         }
     }
+    Ok(())
+}
+
+fn run_evidence_command(out: &Path, script: &str, scenario: Option<&str>) -> Result<std::process::Output> {
+    let argv = serde_json::to_string(&[common::python(), "-c".into(), script.into()])?;
+    let mut command = cmd(std::env::current_exe()?);
+    common::set_home(&mut command, out)
+        .args(["--ignored", "--exact", "live_graph_ab"])
+        .env("CLAUDE_CONFIG_DIR", out)
+        .env("AXIOM_AB_CLAUDE", argv)
+        .env("AXIOM_AB_OUT", out)
+        .env_remove("AXIOM_AB_RUNS")
+        .env_remove("AXIOM_AB_SCENARIOS")
+        .env_remove("AXIOM_AB_MARKER")
+        .env_remove("AXIOM_AB_PROGRESS");
+    if let Some(scenario) = scenario {
+        command.env("AXIOM_AB_SCENARIOS", scenario);
+    }
+    Ok(command.output()?)
+}
+
+#[test]
+fn evidence_command_fails_when_sessions_do_not_measure() -> Result<()> {
+    let out = tempfile::tempdir()?;
+    let output = run_evidence_command(out.path(), "raise SystemExit(1)", None)?;
+    let report: serde_json::Value = serde_json::from_slice(&fs::read(out.path().join("report.json"))?)?;
+    assert_eq!(report["status"], "not_measured");
+    assert!(fs::read_to_string(out.path().join("report.md"))?.contains("Not measured"));
+    assert!(!output.status.success(), "the Graph A/B evidence command must exit nonzero after writing diagnostics for an unmeasured run");
+    Ok(())
+}
+
+#[test]
+fn failed_sessions_cannot_measure_with_a_partial_transcript() -> Result<()> {
+    let out = tempfile::tempdir()?;
+    let fake = r#"
+import json
+import os
+from pathlib import Path
+key = "".join(c if c.isascii() and c.isalnum() else "-" for c in os.getcwd())
+session = "11111111-2222-3333-4444-555555555555"
+project = Path(os.environ["CLAUDE_CONFIG_DIR"]) / "projects" / key
+project.mkdir(parents=True, exist_ok=True)
+entry = {"type": "assistant", "timestamp": "2026-01-01T00:00:00Z", "message": {
+    "id": "message", "model": "claude-opus-5-5", "usage": {
+        "input_tokens": 12, "cache_creation_input_tokens": 8,
+        "cache_read_input_tokens": 2, "output_tokens": 7}}}
+(project / (session + ".jsonl")).write_text(json.dumps(entry) + "\n", encoding="utf-8")
+print(json.dumps({"session_id": session}))
+raise SystemExit(1)
+"#;
+    run_evidence_command(out.path(), fake, Some("s01"))?;
+    let report: serde_json::Value = serde_json::from_slice(&fs::read(out.path().join("report.json"))?)?;
+    assert!(report["scenarios"][0]["a_median"].is_null() && report["scenarios"][0]["b_median"].is_null(),
+        "failed provider sessions must remain unmeasured even when a transcript contains usage: {report}");
     Ok(())
 }
 

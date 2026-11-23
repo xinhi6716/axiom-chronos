@@ -1,5 +1,12 @@
 use super::*;
 
+type GenerationOffer = fn(&Path) -> crate::base::Res<Option<String>>;
+static GENERATION_OFFER: std::sync::OnceLock<GenerationOffer> = std::sync::OnceLock::new();
+
+pub(crate) fn install_generation_offer(offer: GenerationOffer) {
+    let _ = GENERATION_OFFER.set(offer);
+}
+
 #[derive(Serialize, Clone, Debug, PartialEq, Eq)]
 pub struct MapProblem {
     pub module: Option<String>,
@@ -87,7 +94,7 @@ pub fn lint_map_for_os(
         }
     }
     let names = [
-        "DOC", "DEPENDS_REASON", "YOU_SEE", "VERIFY_LIVE", "VERIFY_PERF", "SURFACE", "KIND",
+        "DOC", "DEPENDS_REASON", "YOU_SEE", "VERIFY_LIVE", "VERIFY_PERF", "SURFACE", "SURFACE_ACCEPT", "KIND",
         "PURPOSE",
         "PATHS",
         "DEPENDS",
@@ -213,6 +220,9 @@ pub fn lint_map_for_os(
             });
             if !a.trim().is_empty() && (first.is_empty() || command.is_empty()) {
                 add("parse", format!("module {id}: missing ACCEPT"));
+            }
+            if let Err(message) = module_surface(f, &command) {
+                add("surface_accept_required", message);
             }
             for message in env_problems("ACCEPT", &command) {
                 add("accept_env", message);
@@ -347,14 +357,35 @@ pub fn lint_map_for_os(
             }
         }
     }
-    // Keep the documented invariant even for an unusual syntax case not covered above.
     if problems.is_empty() {
-        if let Err(message) = parse_map(text) {
-            problems.push(MapProblem {
-                module: None,
-                kind: "parse".into(),
-                message,
-            });
+        match parse_map(text) {
+            Err(message) => problems.push(MapProblem { module: None, kind: "parse".into(), message }),
+            Ok(map) if map.modules.iter().any(|module| module.surface.is_some()
+                && module.kind.as_deref() != Some("investigation"))
+                && !map.modules.iter().any(|module| module.paths.iter()
+                    .any(|path| normalized(path).trim_end_matches('/') == ".axiom/verify")) =>
+            {
+                let result = repo.ok_or_else(|| crate::base::Failure::new(
+                    "verify_generation_module_missing", "surface maps require --repo to discover the verification harness",
+                )).and_then(|repo| {
+                    let offer = GENERATION_OFFER.get().ok_or_else(|| crate::base::Failure::new(
+                        "seam_not_installed", "install verification generation during CLI composition",
+                    ))?;
+                    offer(repo)
+                });
+                match result {
+                    Ok(Some(block)) => problems.push(MapProblem {
+                        module: None,
+                        kind: "verify_generation_module_missing".into(),
+                        message: block,
+                    }),
+                    Err(error) => problems.push(MapProblem {
+                        module: None, kind: error.kind, message: error.message,
+                    }),
+                    Ok(None) => (),
+                }
+            }
+            Ok(_) => (),
         }
     }
     problems

@@ -119,11 +119,16 @@ fn exercise_windowless_supervisor() {
     let spec: serde_json::Value =
         serde_json::from_str(include_str!("../verify-chronos/driver.json")).unwrap();
     let fake_image = std::env::var_os("ComSpec").expect("cmd.exe path for the batch fixture");
+    let built = serde_json::json!({"reason":"compiler-artifact","target":{"name":"chronos","kind":["bin"]},
+        "executable":fake_image.to_str().unwrap()});
+    let cargo = run.path().join("fake-cargo.cmd");
+    fs::write(&cargo, format!("@echo off\r\necho {built}\r\n")).unwrap();
     let verify_stage = |stage: &str| {
         let argv = spec["commands"][stage].as_array().unwrap();
         axiom::base::proc::cmd(tool())
+            .current_dir(run.path())
             .env("AXIOM_VERIFY_OUT", run.path()).env("AXIOM_VERIFY_FEATURE", "mini")
-            .env("DESK_DRIVE_EXE", &fake_image)
+            .env_remove("DESK_DRIVE_EXE").env("CARGO", &cargo)
             .args(argv.iter().skip(1).map(|arg| arg.as_str().unwrap())).output().unwrap()
     };
     let drive_without_mini = verify_stage("drive");
@@ -587,4 +592,51 @@ fn proving_run_keeps_evidence_after_cleanup() {
     let png = names.iter().find(|n| n.ends_with(".png")).unwrap_or_else(|| panic!("the screenshot must survive cleanup: {names:?} after {shot}"));
     assert!(std::fs::metadata(evidence.join(png)).unwrap().len() > 1000, "the evidence screenshot must be a real image");
     assert!(!app.session.join("home").exists(), "the scratch home is removed");
+}
+
+#[cfg(windows)]
+#[test]
+fn verify_context_runs_only_the_candidate_trees_own_build() {
+    let temp = tempfile::tempdir().unwrap();
+    let candidate = temp.path().join("candidate");
+    let run = temp.path().join("run");
+    let target = temp.path().join("target");
+    std::fs::create_dir_all(candidate.join("src")).unwrap();
+    std::fs::create_dir_all(candidate.join("target/release")).unwrap();
+    std::fs::create_dir_all(&run).unwrap();
+    let stale = candidate.join("target/release/chronos.exe");
+    std::fs::copy(tool(), &stale).unwrap();
+    let manifest = "[package]\nname = \"candidate\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n\n[features]\napp = []\n";
+    std::fs::write(candidate.join("Cargo.toml"), manifest).unwrap();
+    std::fs::write(candidate.join("Cargo.lock"), "version = 4\n\n[[package]]\nname = \"candidate\"\nversion = \"0.1.0\"\n").unwrap();
+    std::fs::write(candidate.join("src/lib.rs"), "").unwrap();
+    let doctor = |named: Option<&std::path::Path>| {
+        let mut command = axiom::base::proc::cmd(tool());
+        command.current_dir(&candidate)
+            .env("AXIOM_VERIFY_OUT", &run)
+            .env("AXIOM_VERIFY_FEATURE", "usage")
+            .env("CARGO_TARGET_DIR", &target)
+            .env_remove("DESK_DRIVE_DIR")
+            .args(["--verify-context", "health", "doctor"]);
+        match named {
+            Some(path) => command.env("DESK_DRIVE_EXE", path),
+            None => command.env_remove("DESK_DRIVE_EXE"),
+        };
+        let output = command.output().unwrap();
+        (output.status.success(), String::from_utf8_lossy(&output.stderr).into_owned())
+    };
+    let (ok, error) = doctor(Some(&stale));
+    assert!(!ok && error.contains("DESK_DRIVE_EXE"),
+        "verification must refuse a Chronos build named outside the candidate tree: {error}");
+    let (ok, error) = doctor(None);
+    assert!(!ok && error.contains("candidate build") && error.contains("chronos"),
+        "a candidate tree that cannot build Chronos must fail before any stale build runs: {error}");
+    std::fs::write(candidate.join("Cargo.toml"),
+        format!("{manifest}\n[[bin]]\nname = \"chronos\"\npath = \"src/main.rs\"\n")).unwrap();
+    std::fs::write(candidate.join("src/main.rs"), "fn main() {}\n").unwrap();
+    let (ok, error) = doctor(None);
+    assert!(!ok && error.contains("no desk-drive session"),
+        "once the candidate builds, verification must reach the session check: {error}");
+    assert!(target.join("release/chronos.exe").is_file(),
+        "the driver must build Chronos from the candidate tree into the configured target");
 }

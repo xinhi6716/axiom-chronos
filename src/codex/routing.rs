@@ -54,7 +54,7 @@ pub fn resolve_attempt(
         )
     };
     let (tier, effort, risk, rule, reason) = if let Some(f) = fix {
-        (Some(f.tier), Some(f.effort), None, f.rule, f.reason)
+        (Some(f.tier), Some(f.effort), brief_risk, f.rule, f.reason)
     } else if let Some(line) = map_line {
         let risk = serde_json::from_value(serde_json::Value::String(line.risk))
             .map_err(|e| invalid(format!("{e}")))?;
@@ -141,10 +141,7 @@ pub fn resolve_attempt(
     let settings_version = settings_version()?;
     let model = match explicit_model {
         Some(m) => m.to_owned(),
-        None => {
-            let name = format!("{:?}", tier.unwrap()).to_lowercase();
-            server.resolve_model(&name)?
-        }
+        None => server.resolve_default_model(&format!("{:?}", tier.unwrap()).to_lowercase())?,
     };
     check_floor(tier, &model)?;
     let snapshot = RoutingSnapshot {
@@ -281,15 +278,13 @@ pub fn check_rubric(r: &Routing) -> Result<(), String> {
     Ok(())
 }
 pub fn rubric(risk: Risk) -> Routing {
-    let (tier, effort) = match risk {
-        Risk::Trivial => (Tier::Terra, Effort::Medium),
-        Risk::Standard => (Tier::Sol, Effort::High),
-        Risk::Novel => (Tier::Astra, Effort::Xhigh),
-        _ => (Tier::Sol, Effort::Xhigh),
+    let effort = match risk {
+        Risk::Trivial | Risk::Standard => Effort::High,
+        _ => Effort::Xhigh,
     };
     let name = serde_json::to_value(risk).unwrap();
     Routing {
-        tier,
+        tier: Tier::Sol,
         effort,
         risk: Some(risk),
         reason: format!("rubric {}", name.as_str().unwrap()),

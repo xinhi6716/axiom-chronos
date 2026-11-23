@@ -1,3 +1,4 @@
+use crate::base::verify::Surface;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::Path;
@@ -10,6 +11,12 @@ pub struct Brief {
     pub scope: Vec<String>,
     pub verify: String,
     pub context: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surface: Option<Surface>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verify_feature: Option<String>,
     pub effort: Option<String>,
     pub tier: Option<String>,
     #[serde(default)]
@@ -98,6 +105,10 @@ pub struct Module {
     pub contract: String,
     pub accept_file: String,
     pub accept_command: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surface: Option<Surface>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surface_accept: Option<SurfaceAccept>,
     /// Plan item ids this module delivers (`SERVES`); empty in maps written before the field existed.
     #[serde(default)]
     pub serves: Vec<String>,
@@ -106,6 +117,11 @@ pub struct Module {
     #[serde(default)]
     pub shared_owner: Option<String>,
 }
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SurfaceAccept {
+    pub argv: Vec<String>,
+}
+
 pub use crate::codex::routing::RouteLine;
 
 /// A plan item the map records as not built: `OUT OF SCOPE <id> <reason>`.
@@ -199,7 +215,10 @@ fn is_valid_setting(line: &str) -> bool {
         || valid("TIER", &["luna"])
         || valid("RISK", &RISKS)
 }
-const SECTION_FIELDS: [&str; 16] = [
+const SECTION_FIELDS: [&str; 19] = [
+    "SURFACE",
+    "VERIFY_FEATURE",
+    "KIND",
     "GOAL",
     "SCOPE",
     "VERIFY",
@@ -373,12 +392,31 @@ pub fn parse_brief(text: &str) -> Result<Brief, String> {
             "has {stray:?} outside the lines between GOAL and CONTEXT"
         ));
     }
+    let setting = |key: &str| {
+        let mut found = body.lines().take_while(|line| !is_field(line, "CONTEXT"))
+            .filter(|line| is_field(line, key)).map(|line| line[key.len()..].trim());
+        let value = found.next();
+        if found.next().is_some() || value == Some("") {
+            return Err(format!("give {key} once with a value"));
+        }
+        Ok(value)
+    };
+    let surface = setting("SURFACE")?.map(str::parse).transpose()?;
+    let verify_feature = setting("VERIFY_FEATURE")?.map(str::to_owned);
+    if let Some(feature) = &verify_feature {
+        crate::base::require_slug("verification feature", feature).map_err(|error| error.message)?;
+    }
     Ok(Brief {
+        surface,
+        verify_feature,
         depends,
         goal: f["GOAL"].clone(),
         scope,
         verify: f["VERIFY"].clone(),
         context: f.get("CONTEXT").cloned(),
+        decision: body.lines().take_while(|line| !is_field(line, "CONTEXT"))
+            .find_map(|line| is_field(line, "DECISION").then(|| line["DECISION".len()..].trim()))
+            .filter(|value| !value.is_empty()).map(str::to_owned),
         effort,
         tier,
         risk,
@@ -387,6 +425,13 @@ pub fn parse_brief(text: &str) -> Result<Brief, String> {
         test_matrix,
     })
 }
+pub fn unit_kind(brief: &Brief) -> Option<&str> {
+    brief.text.lines()
+        .skip_while(|line| !is_field(line, "GOAL"))
+        .take_while(|line| !is_field(line, "CONTEXT"))
+        .find_map(|line| is_field(line, "KIND").then(|| line["KIND".len()..].trim()))
+}
+
 fn normalized(s: &str) -> String {
     let s = s.replace('\\', "/");
     s.trim_start_matches("./").to_string()
@@ -519,6 +564,29 @@ fn routing_lines(value: Option<&String>) -> Result<Vec<RouteLine>, (&'static str
     }
     Ok(routes)
 }
+fn module_surface(
+    fields: &HashMap<String, String>,
+    accept: &str,
+) -> Result<(Option<Surface>, Option<SurfaceAccept>), String> {
+    let surface: Option<Surface> = fields.get("SURFACE").map(|value| value.parse()).transpose()?;
+    match (surface, fields.get("SURFACE_ACCEPT")) {
+        (None, None) => Ok((None, None)),
+        (None, Some(_)) => Err("SURFACE_ACCEPT requires SURFACE".into()),
+        (Some(surface), driver) => {
+            let refusal = || format!("{} SURFACE requires a SURFACE_ACCEPT command executed by ACCEPT", surface.as_str());
+            let driver = driver.ok_or_else(refusal)?;
+            let command = backtick(driver).unwrap_or_else(|| driver.clone());
+            let steps = super::brief_gate::portable_steps(&command).map_err(|_| refusal())?;
+            let [argv] = steps.as_slice() else { return Err(refusal()); };
+            let accept_steps = super::brief_gate::portable_steps(accept).map_err(|_| refusal())?;
+            if !accept_steps.contains(argv) {
+                return Err(refusal());
+            }
+            Ok((Some(surface), Some(SurfaceAccept { argv: argv.clone() })))
+        }
+    }
+}
+
 pub fn parse_map(text: &str) -> Result<Map, String> {
     let mut preamble = String::new();
     let mut sections: Vec<(String, String)> = Vec::new();
@@ -573,6 +641,8 @@ pub fn parse_map(text: &str) -> Result<Map, String> {
             &[
                 "PURPOSE",
                 "KIND",
+                "SURFACE",
+                "SURFACE_ACCEPT",
                 "PATHS",
                 "DEPENDS",
                 "CONTRACT",
@@ -655,7 +725,11 @@ pub fn parse_map(text: &str) -> Result<Map, String> {
         }
         let routing = routing_lines(f.get("ROUTING"))
             .map_err(|(kind, msg)| format!("module {id}: {kind}: {msg}"))?;
+        let (surface, surface_accept) = module_surface(&f, &command)
+            .map_err(|error| format!("module {id}: {error}"))?;
         modules.push(Module {
+            surface,
+            surface_accept,
             routing,
             id,
             kind: f.get("KIND").filter(|kind| !kind.is_empty()).cloned(),

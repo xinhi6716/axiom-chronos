@@ -1,3 +1,6 @@
+#[path = "common/arena.rs"]
+mod arena_fixture;
+
 mod common;
 #[allow(dead_code)]
 #[path = "../src/orch/lifecycle/core/completion_fixture.rs"]
@@ -102,6 +105,11 @@ subprocess.run([sys.argv[2], '--exact', 'completion_fixture::seed_verify_quality
         let f = Self { temp, repo, store, project, bridge: Bridge::new(config), revision };
         let init = f.orch(json!(["init"]));
         assert_eq!(init["exit_code"], 0, "init: {init}");
+        let merged = "## a\nPURPOSE A\nPATHS src/a.rs\nDEPENDS none\nCONTRACT A\nACCEPT tests/a.rs `cargo test --test a`\n";
+        let split = format!("{merged}## b\nPURPOSE B\nPATHS src/b.rs\nDEPENDS a\nCONTRACT B\nACCEPT tests/b.rs `cargo test --test b`\n");
+        let closed = arena_fixture::closed_arena(&f.store, "map", "map", "map",
+            &[("claude-fable-5-2", merged), ("opus", &split)], &[]);
+        assert!(closed.status.success(), "{}", String::from_utf8_lossy(&closed.stderr));
         let result = f.orch(json!(["map", "--repo", f.repo]));
         assert_eq!(result["exit_code"], 0, "map: {result}");
         f

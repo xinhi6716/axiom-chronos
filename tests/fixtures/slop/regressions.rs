@@ -77,7 +77,7 @@ fn s04_checks_nested_conditional_ignores() {
     repo.write(
         "engine/arch/ignored.toml",
         concat!(
-            "[[ignore]]\nfile = \"tests/example.rs\"\ntest = \"checked\"\n",
+            "version = 1\n[[ignore]]\nfile = \"tests/example.rs\"\ntest = \"checked\"\n",
             "reason = \"manual\"\nowner = \"release\"\n",
             "resolution = \"manual_runner\"\nrunner = \"release fixture\"\n",
         ),

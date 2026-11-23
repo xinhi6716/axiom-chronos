@@ -8,7 +8,7 @@ state = "mechanism"
 adds_change = true
 code = ["src/orch/evidence/full.rs::integration_gate"]
 tests = [
-  { fn = "tests/accept_gate.rs::am122_integration_requires_windows_evidence_on_the_candidate", first = "95cceeb5", platforms = ["windows"] },
+  { fn = "tests/accept_gate.rs::am122_integration_requires_windows_evidence_on_the_candidate", first = "beta1-red", red_commit = "95cceeb5", platforms = ["windows"] },
 ]
 
 [[entry]]
@@ -21,7 +21,7 @@ code = ["src/orch/evidence/full.rs::done_gate"]
 tests = [
   { fn = "tests/goal.rs::done_requires_verified_units_and_current_evidence", first = "pre-existing", platforms = ["windows", "linux"] },
   { fn = "tests/accept_gate.rs::done_gate_refuses_ignored_release_gate", first = "beta1-red", platforms = ["windows", "linux"] },
-  { fn = "tests/stage_gate.rs::am122_goal_and_hook_complete_with_only_windows_evidence", first = "95cceeb5", platforms = ["windows"] },
+  { fn = "tests/stage_gate.rs::am122_goal_and_hook_complete_with_only_windows_evidence", first = "beta1-red", red_commit = "95cceeb5", platforms = ["windows"] },
 ]
 
 [[entry]]
@@ -34,8 +34,8 @@ code = ["src/orch/validation.rs::run_once_checked", "src/orch/evidence/full.rs::
 tests = [
   { fn = "tests/accept_gate.rs::infra_retry_once_then_reclassified", first = "beta1-red", platforms = ["windows", "linux"] },
   { fn = "tests/accept_gate.rs::failure_outside_diff_is_stale_base", first = "beta1-red", platforms = ["windows", "linux"] },
-  { fn = "tests/accept_gate.rs::am122_cli_accept_keeps_different_infra_failures", first = "95cceeb5", platforms = ["windows"] },
-  { fn = "tests/accept_gate.rs::am122_fulltest_keeps_different_infra_failures", first = "95cceeb5", platforms = ["windows"] },
+  { fn = "tests/accept_gate.rs::am122_cli_accept_keeps_different_infra_failures", first = "beta1-red", red_commit = "95cceeb5", platforms = ["windows"] },
+  { fn = "tests/accept_gate.rs::am122_fulltest_keeps_different_infra_failures", first = "beta1-red", red_commit = "95cceeb5", platforms = ["windows"] },
 ]
 
 [[entry]]
@@ -107,12 +107,12 @@ code = [
   "src/orch/evidence/snapshots.rs::PublicationFence",
 ]
 tests = [
-  { fn = "tests/accept_gate.rs::am122_integration_requires_windows_evidence_on_the_candidate", first = "95cceeb5", platforms = ["windows"] },
-  { fn = "tests/accept_gate.rs::am122_accept_refuses_verify_during_its_command", first = "95cceeb5", platforms = ["windows"] },
-  { fn = "tests/accept_gate.rs::am122_accept_refuses_changed_clean_filter_outside_paths", first = "95cceeb5", platforms = ["windows"] },
-  { fn = "tests/accept_gate.rs::am125_accept_publishes_with_unchanged_clean_filter", first = "98c47d22", platforms = ["windows"] },
-  { fn = "tests/accept_gate.rs::am110_ci_red_is_terminal_even_without_full_evidence", first = "5e36b949", platforms = ["windows"] },
-  { fn = "tests/accept_gate.rs::am110_ci_unknown_exit_keeps_merge_retryable", first = "5e36b949", platforms = ["windows"] },
+  { fn = "tests/accept_gate.rs::am122_integration_requires_windows_evidence_on_the_candidate", first = "beta1-red", red_commit = "95cceeb5", platforms = ["windows"] },
+  { fn = "tests/accept_gate.rs::am122_accept_refuses_verify_during_its_command", first = "beta1-red", red_commit = "95cceeb5", platforms = ["windows"] },
+  { fn = "tests/accept_gate.rs::am122_accept_refuses_changed_clean_filter_outside_paths", first = "beta1-red", red_commit = "95cceeb5", platforms = ["windows"] },
+  { fn = "tests/accept_gate.rs::am125_accept_publishes_with_unchanged_clean_filter", first = "beta1-red", red_commit = "98c47d22", platforms = ["windows"] },
+  { fn = "tests/accept_gate.rs::am110_ci_red_is_terminal_even_without_full_evidence", first = "beta1-red", red_commit = "5e36b949", platforms = ["windows"] },
+  { fn = "tests/accept_gate.rs::am110_ci_unknown_exit_keeps_merge_retryable", first = "beta1-red", red_commit = "5e36b949", platforms = ["windows"] },
 ]
 
 [[entry]]
@@ -137,6 +137,8 @@ tests = [
   { fn = "tests/accept_gate.rs::rebase_only_change_reuses_verdict_on_identical_key", first = "beta1-red", platforms = ["windows", "linux"] },
   { fn = "tests/finding_verification.rs::blocker_without_evidence_rejected", first = "beta1-red", platforms = ["windows", "linux"] },
 ]
+owner = "accept-gate + pstack-gates"
+remaining = "Wire the required pre-close independent verification."
 
 [[entry]]
 id = "PL-017"
@@ -193,7 +195,7 @@ adds_change = true
 code = ["src/orch/evidence/gates.rs::break_is_tolerated", "src/orch/evidence/full.rs::done_gate"]
 tests = [
   { fn = "tests/accept_gate.rs::declared_break_tolerated_until_owner_verified_then_refused", first = "beta1-red", platforms = ["windows", "linux"] },
-  { fn = "tests/accept_gate.rs::am122_integration_requires_windows_evidence_on_the_candidate", first = "95cceeb5", platforms = ["windows"] },
+  { fn = "tests/accept_gate.rs::am122_integration_requires_windows_evidence_on_the_candidate", first = "beta1-red", red_commit = "95cceeb5", platforms = ["windows"] },
 ]
 
 [[entry]]
@@ -277,9 +279,9 @@ adds_change = true
 code = ["src/orch/evidence/full.rs::integration_gate", "src/orch/evidence/full.rs::suite_plan"]
 tests = [
   { fn = "tests/accept_gate.rs::integration_gate_refuses_pass_on_different_tree", first = "beta1-red", platforms = ["windows", "linux"] },
-  { fn = "tests/accept_gate.rs::am125_merge_fulltest_excludes_f8_even_if_declared", first = "98c47d22", platforms = ["windows"] },
-  { fn = "tests/accept_gate.rs::am125_f8_fulltest_runs_the_declared_release_suite", first = "98c47d22", platforms = ["windows"] },
-  { fn = "tests/accept_gate.rs::am125_release_stage_changes_registry_coverage_and_execution", first = "f5ec673c", platforms = ["windows"] },
+  { fn = "tests/accept_gate.rs::am125_merge_fulltest_excludes_f8_even_if_declared", first = "beta1-red", red_commit = "98c47d22", platforms = ["windows"] },
+  { fn = "tests/accept_gate.rs::am125_f8_fulltest_runs_the_declared_release_suite", first = "beta1-red", red_commit = "98c47d22", platforms = ["windows"] },
+  { fn = "tests/accept_gate.rs::am125_release_stage_changes_registry_coverage_and_execution", first = "beta1-red", red_commit = "f5ec673c", platforms = ["windows"] },
 ]
 
 [[entry]]
@@ -303,8 +305,8 @@ adds_change = true
 code = ["src/orch/evidence/full.rs::integration_gate", "src/orch/worktrees/queue.rs::review_candidate", "src/review/candidate.rs::review"]
 tests = [
   { fn = "tests/accept_gate.rs::verdict_on_other_tree_does_not_authorize_merge", first = "beta1-red", platforms = ["windows", "linux"] },
-  { fn = "tests/writer_worktrees.rs::real_merge_lands_a_building_candidate_and_rejects_a_broken_one", first = "ebdd4a02", platforms = ["windows"] },
-  { fn = "tests/writer_worktrees.rs::real_merge_refuses_a_busy_lane_and_stays_runnable", first = "ebdd4a02", platforms = ["windows"] },
+  { fn = "tests/writer_worktrees.rs::real_merge_lands_a_building_candidate_and_rejects_a_broken_one", first = "beta1-red", red_commit = "ebdd4a02", platforms = ["windows"] },
+  { fn = "tests/writer_worktrees.rs::real_merge_refuses_a_busy_lane_and_stays_runnable", first = "beta1-red", red_commit = "ebdd4a02", platforms = ["windows"] },
 ]
 
 [[entry]]

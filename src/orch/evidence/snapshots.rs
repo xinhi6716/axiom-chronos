@@ -97,7 +97,7 @@ fn require_worktree(repo: &Path) -> Res<()> {
     Ok(())
 }
 
-pub(super) fn required_snapshot(repo: &Path, scope: &[String]) -> Res<String> {
+pub(in crate::orch) fn required_snapshot(repo: &Path, scope: &[String]) -> Res<String> {
     require_worktree(repo)?;
     snapshot_in_worktree(repo, scope)
 }

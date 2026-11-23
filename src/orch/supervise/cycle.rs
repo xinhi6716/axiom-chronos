@@ -20,6 +20,8 @@ pub(crate) struct Services {
     pub classify_new_task: fn(&Path, &Path, &str, &str) -> Res<()>,
     pub model_settings_version: fn(&Path, &Path) -> Res<String>,
     pub worker_price: fn(&str, u64, u64, u64) -> Option<f64>,
+    pub run_map_arena: fn(&Path) -> Res<Value>,
+    pub close_map_arena: fn(&Path, &Path, &str, &Value) -> Res<()>,
 }
 
 static SERVICES: OnceLock<Services> = OnceLock::new();

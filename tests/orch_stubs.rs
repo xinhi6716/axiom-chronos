@@ -383,7 +383,7 @@ fn ext_signatures() {
     require(
         "src/orch/ext.rs",
         &[
-            "pub fn orch(cmd:&str, args:&[String])->Option<i32>",
+            "pub fn orch(store:&Path, cmd:&str, args:&[String])->Option<i32>",
             "pub fn axiom(cmd:&str, args:&[String])->Option<i32>",
         ],
     );
@@ -551,6 +551,21 @@ fn orch_defect_add_reports_planned_feature() {
     let text = combined(&output);
     assert!(text.contains("planned (3.1)") && text.contains("evolve-loop"), "{text}");
     assert!(!text.contains("panicked"), "{text}");
+}
+
+#[test]
+fn orch_defect_add_refuses_planned_evolve_loop() {
+    let cli = Cli::new();
+    let store = cli.init_store();
+    let result = cli.run(&[
+        "orch", "--store", &store, "defect", "add", "D01", "--evidence", "e",
+    ]);
+    let error = String::from_utf8_lossy(&result.stderr);
+    assert!(
+        !result.status.success() && error.contains("orch defect add is planned (3.1) by evolve-loop"),
+        "defect add must report the planned feature: {result:?}"
+    );
+    assert!(!combined(&result).contains("panicked"), "{result:?}");
 }
 
 #[test]
@@ -867,7 +882,7 @@ fn compile_time_table() {
     let _: fn(&Path) -> Res<PathBuf> = axiom::orch::forensics::capture;
     let _: fn(&Path) -> Res<Value> = axiom::orch::pause::pause;
     let _: fn(&Path) -> Res<Value> = axiom::orch::pause::resume;
-    let _: fn(&str, &[String]) -> Option<i32> = axiom::orch::ext::orch;
+    let _: fn(&Path, &str, &[String]) -> Option<i32> = axiom::orch::ext::orch;
     let _: fn(&str, &[String]) -> Option<i32> = axiom::orch::ext::axiom;
     let _: fn(&Path, &str, &Value) -> Res<()> = axiom::orch::proof::record;
     let _: fn(&Path, &str) -> Res<()> = axiom::orch::proof::gate;
@@ -1235,7 +1250,7 @@ fn stubs_behave() {
     );
     for cmd in ["", "status", "unknown", "lint", "supervise"] {
         for args in [vec![], vec!["anything".into()]] {
-            assert_eq!(orch::ext::orch(cmd, &args), None);
+            assert_eq!(orch::ext::orch(Path::new("."), cmd, &args), None);
             assert_eq!(orch::ext::axiom(cmd, &args), None);
         }
     }
@@ -1264,7 +1279,9 @@ fn stubs_behave() {
     assert_eq!(orch::decide::decide(path, &Value::Null).unwrap_err().kind, "invalid_argument");
     let premise = orch::premise::record(path, "u", "The fixture is reproducible.", "echo check").unwrap();
     assert_eq!(premise["engine_run"], false);
-    assert_eq!(orch::defect::add(path, "d", "e").unwrap_err().kind, "planned_feature");
+    let refusal = orch::defect::add(path, "d", "e").unwrap_err();
+    assert_eq!(refusal.kind, "planned_feature");
+    assert!(refusal.message.contains("orch defect add is planned (3.1) by evolve-loop"));
     let capture = orch::forensics::capture(path).expect("forensics must capture the store");
     assert!(
         capture.starts_with(path.join("forensics")) && capture.join("capture.json").is_file(),
@@ -1500,7 +1517,7 @@ fn unit_and_module_ids_are_distinct_types() {
 #[test]
 fn matrix_rows_marks_every_row_new() {
     use axiom::{orch::{brief_gate, parse::{Brief, MatrixRow}}, seams::contracts::RowKind};
-    let mut brief = Brief { depends: vec![], goal: String::new(), scope: vec![], verify: String::new(), context: None, effort: None, tier: None, risk: None, text: String::new(), contract: vec![], test_matrix: vec![] };
+    let mut brief = Brief { depends: vec![], goal: String::new(), scope: vec![], verify: String::new(), context: None, decision: None, surface: None, verify_feature: None, effort: None, tier: None, risk: None, text: String::new(), contract: vec![], test_matrix: vec![] };
     assert!(brief_gate::matrix_rows(&brief).is_empty());
     for (index, class) in ["behaviour", "edge", "failure"].into_iter().enumerate() {
         brief.test_matrix.push(MatrixRow { id: format!("r{index}"), kind: class.parse().unwrap(), file: format!("tests/{index}.rs"), case: format!("case_{index}"), assertion: format!("assertion {index}"), command: format!("echo {index}") });

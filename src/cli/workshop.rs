@@ -180,7 +180,7 @@ mod tests {
             let role = LazyBackend { codex: true, home: home.clone() };
             let result = role.call(&ModelCall {
                 provider: Provider::Codex,
-                model: "gpt-6-astra".into(),
+                model: crate::base::models::ASTRA.into(),
                 prompt: "fixture packet".into(),
                 timeout_s: 15,
                 cwd: home.clone(),

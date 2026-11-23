@@ -1,14 +1,4 @@
 [[entry]]
-id = "PM-30"
-module = "core-session"
-today = "partial"
-state = "planned"
-owner = "supervise"
-adds_change = true
-code = ["src/session/decision.rs::run_pending"]
-tests = [{ fn = "tests/core_packet.rs::three_triggers_start_fresh_session_with_packet", first = "beta1-red" }]
-
-[[entry]]
 id = "PL-093"
 module = "core-session"
 today = "mechanism"
@@ -17,7 +7,7 @@ adds_change = true
 code = ["src/orch/packet.rs::packet"]
 tests = [
   { fn = "tests/core_packet.rs::packet_at_most_4000_tokens_on_150_unit_store", first = "beta1-red" },
-  { fn = "tests/core_packet.rs::cli_packet_reserves_open_gates_and_rulings_before_inlining_wish", first = "3302b4c6" },
+  { fn = "tests/core_packet.rs::cli_packet_reserves_open_gates_and_rulings_before_inlining_wish", first = "beta1-red", red_commit = "3302b4c6" },
 ]
 
 [[entry]]
@@ -50,9 +40,10 @@ adds_change = true
 code = ["src/session/recall.rs::sweep", "src/orch/packet.rs::module_tag"]
 tests = [
   { fn = "tests/core_packet.rs::named_target_packet_runs_source_sweep_and_lists_skips", first = "beta1-red" },
-  { fn = "tests/core_packet.rs::named_target_uses_shipped_roster_and_probes_github", first = "b612714d" },
+  { fn = "tests/core_packet.rs::named_target_uses_shipped_roster_and_probes_github", first = "beta1-red", red_commit = "b612714d" },
   { fn = "tests/core_packet.rs::waiting_tags_follow_live_dependencies_and_claims", first = "beta1-red" },
 ]
+remaining = "Keep planned under AM-2026-11-21-18."
 
 [[entry]]
 id = "GD-22"
@@ -73,8 +64,8 @@ adds_change = true
 code = ["src/base/mod.rs::estimate_context_tokens", "src/orch/packet.rs::build"]
 tests = [
   { fn = "tests/core_packet.rs::packet_at_most_4000_tokens_on_150_unit_store", first = "beta1-red" },
-  { fn = "tests/core_packet.rs::figure_it_out_packet_includes_the_complete_vendored_principles_section", first = "f54814e4" },
-  { fn = "tests/core_packet.rs::packet_uses_the_shipped_registry_budget", first = "4e235536" },
+  { fn = "tests/core_packet.rs::figure_it_out_packet_includes_the_complete_vendored_principles_section", first = "beta1-red", red_commit = "f54814e4" },
+  { fn = "tests/core_packet.rs::packet_uses_the_shipped_registry_budget", first = "beta1-red", red_commit = "4e235536" },
 ]
 
 [[entry]]
@@ -95,7 +86,7 @@ adds_change = true
 code = ["src/orch/packet.rs::build"]
 tests = [
   { fn = "tests/core_packet.rs::packet_names_pending_decision", first = "beta1-red" },
-  { fn = "tests/core_packet.rs::packet_names_a_live_supervisor_ticket", first = "4e235536" },
+  { fn = "tests/core_packet.rs::packet_names_a_live_supervisor_ticket", first = "beta1-red", red_commit = "4e235536" },
 ]
 
 [[entry]]
@@ -107,9 +98,9 @@ adds_change = false
 code = ["src/orch/packet.rs::build", "src/orch/packet.rs::module_tag", "src/orch/packet.rs::matches_checkout", "src/session/decision.rs::prepare_packet"]
 tests = [
   { fn = "tests/core_packet.rs::packet_cross_checks_latest_evidence", first = "beta1-red" },
-  { fn = "tests/core_packet.rs::mapped_module_without_accept_keeps_dependents_waiting", first = "605ba544" },
-  { fn = "tests/core_packet.rs::packet_rechecks_durable_review_when_unit_write_was_interrupted", first = "4b54a50b" },
-  { fn = "tests/core_packet.rs::cli_packet_rechecks_verified_evidence_in_the_wish_checkout", first = "3302b4c6" },
+  { fn = "tests/core_packet.rs::mapped_module_without_accept_keeps_dependents_waiting", first = "beta1-red", red_commit = "605ba544" },
+  { fn = "tests/core_packet.rs::packet_rechecks_durable_review_when_unit_write_was_interrupted", first = "beta1-red", red_commit = "4b54a50b" },
+  { fn = "tests/core_packet.rs::cli_packet_rechecks_verified_evidence_in_the_wish_checkout", first = "beta1-red", red_commit = "3302b4c6" },
 ]
 
 [[entry]]
@@ -130,11 +121,11 @@ adds_change = true
 code = ["src/hook/events.rs::handle", "src/engine/interjections.rs::classify", "src/goal/new_task.rs::switch_task", "src/goal/new_task.rs::check_pending", "src/goal/new_task.rs::ensure_checkout", "src/session/run/drive.rs::drive_inner"]
 tests = [
   { fn = "tests/interjection_receipts.rs::new_task_opens_separate_goal_and_store", first = "beta1-red" },
-  { fn = "tests/interjection_receipts.rs::new_task_retries_receipt_io_and_concurrent_requests_without_a_second_wish", first = "605ba544" },
-  { fn = "tests/interjection_receipts.rs::new_task_replays_each_persisted_prefix_before_publishing", first = "d783efee" },
-  { fn = "tests/session.rs::switched_wish_resumes_with_its_own_linked_worktree", first = "4b54a50b" },
-  { fn = "tests/session.rs::live_new_task_moves_the_first_followup_to_the_new_checkout", first = "3302b4c6" },
-  { fn = "tests/session.rs::background_result_before_new_task_preserves_unfinished_turn_usage", first = "f74f5dae" },
+  { fn = "tests/interjection_receipts.rs::new_task_retries_receipt_io_and_concurrent_requests_without_a_second_wish", first = "beta1-red", red_commit = "605ba544" },
+  { fn = "tests/interjection_receipts.rs::new_task_replays_each_persisted_prefix_before_publishing", first = "beta1-red", red_commit = "d783efee" },
+  { fn = "tests/session.rs::switched_wish_resumes_with_its_own_linked_worktree", first = "beta1-red", red_commit = "4b54a50b" },
+  { fn = "tests/session.rs::live_new_task_moves_the_first_followup_to_the_new_checkout", first = "beta1-red", red_commit = "3302b4c6" },
+  { fn = "tests/session.rs::background_result_before_new_task_preserves_unfinished_turn_usage", first = "beta1-red", red_commit = "f74f5dae" },
 ]
 
 [[entry]]
@@ -160,11 +151,11 @@ tests = [{ fn = "tests/interjection_receipts.rs::principle_name_interjection_req
 id = "PM-24"
 module = "core-session"
 today = "partial"
-state = "deviation"
+state = "planned"
 adds_change = false
 code = ["src/engine/interjections.rs::decline"]
 tests = [{ fn = "tests/interjection_receipts.rs::decline_and_replan_requirements", first = "pre-existing" }]
-deviation = { reason = "The decline reason is checked; candor and tone have no mechanical predicate.", evidence = ["src/engine/interjections.rs"], ruling = "R13" }
+remaining = "The decline reason is checked. The R13 proposal for candor and tone needs a core ruling before it can be counted as a deviation."
 
 [[entry]]
 id = "PL-113"
@@ -176,16 +167,6 @@ code = ["src/goal/mod.rs::route", "src/orch/packet.rs::build"]
 tests = [{ fn = "tests/core_packet.rs::resume_records_verdict", first = "beta1-red" }]
 
 [[entry]]
-id = "GD-21"
-module = "core-session"
-today = "prompt only"
-state = "planned"
-owner = "supervise"
-adds_change = true
-code = ["src/session/recall.rs::collect"]
-tests = [{ fn = "tests/core_packet.rs::packet_includes_project_digest", first = "beta1-red" }]
-
-[[entry]]
 id = "GD-82"
 module = "core-session"
 today = "mechanism"
@@ -195,6 +176,6 @@ adds_change = true
 code = ["src/engine/interjections.rs::classify", "src/session/decision.rs::prepare_packet", "src/session/run/output.rs::lint_requested_output"]
 tests = [
   { fn = "tests/core_packet.rs::applied_principle_loads_leaf_in_decision_packet", first = "beta1-red" },
-  { fn = "tests/interjection_receipts.rs::applied_named_principle_attests_the_vendored_leaf", first = "aac542db" },
-  { fn = "tests/session.rs::applied_unslop_lints_only_the_next_owner_output", first = "aac542db" },
+  { fn = "tests/interjection_receipts.rs::applied_named_principle_attests_the_vendored_leaf", first = "beta1-red", red_commit = "aac542db" },
+  { fn = "tests/session.rs::applied_unslop_lints_only_the_next_owner_output", first = "beta1-red", red_commit = "aac542db" },
 ]

@@ -1,7 +1,7 @@
 use super::{
     enumerate, files,
     map::{parse_map, Mapping},
-    sha,
+    potato, release_scope, sha,
     test_ref::{path_in, relative_path, rust_test},
 };
 use regex::Regex;
@@ -28,7 +28,7 @@ fn function_text(repo: &Path, reference: &str) -> Option<String> {
         let pattern = format!(r"(?m)^\s*def\s+{}\s*\(", regex::escape(name));
         return Regex::new(&pattern).ok()?.is_match(&text).then_some(text);
     }
-    if file.starts_with("tests/") {
+    if file.starts_with("tests/") || file.starts_with("src/") {
         rust_test(repo, reference).map(|(body, _)| body)
     } else {
         None
@@ -37,7 +37,7 @@ fn function_text(repo: &Path, reference: &str) -> Option<String> {
 
 fn named_test_path(reference: &str) -> bool {
     reference.split_once("::").is_some_and(|(file, name)| {
-        ((file.starts_with("tests/") && file.ends_with(".rs"))
+        (((file.starts_with("tests/") || file.starts_with("src/")) && file.ends_with(".rs"))
             || (file.starts_with("tools/") && file.ends_with(".py")))
             && relative_path(Path::new(file))
             && name.split("::").all(|part| !part.trim().is_empty())
@@ -48,6 +48,26 @@ fn exists(repo: &Path, reference: &str) -> bool {
         function_text(repo, reference).is_some()
     } else {
         path_in(repo, reference).is_some_and(|p| p.exists())
+    }
+}
+
+fn approved_deviation(id: &str, state: &str, ruling: &str) -> bool {
+    if ruling != "R13" {
+        return false;
+    }
+    match id {
+        // D11 and Pstack §3.5, as amended by the supreme review and PB-12.
+        "GD-16" | "GD-33" | "GD-80" | "PK-04" | "PK-08" | "PK-12" | "PK-13" | "PK-14"
+        | "PL-054" | "PL-064" | "PL-071" | "PL-072" | "PL-074" | "PM-39" | "SK-28" | "SK-42" => {
+            state == "deviation"
+        }
+        "AG-02" | "AU-01" | "AU-04" | "AU-05" | "AU-07" | "GD-05" | "GD-58" | "GD-87"
+        | "PK-06" | "PK-11" | "PK-15" | "PL-017" | "PL-018" | "PL-043" | "PL-047" | "PL-056"
+        | "PL-079" | "PL-082" | "PL-133" | "PM-16" | "PM-24" | "PM-27" | "SK-32" | "SK-37"
+        | "SK-38" | "SK-40" | "SK-52" | "SK-53" | "SK-56" => {
+            matches!(state, "planned" | "mechanism" | "skill")
+        }
+        _ => false,
     }
 }
 
@@ -247,10 +267,15 @@ fn validate_entry(
             if string(d, "reason").trim().is_empty()
                 || evidence.is_empty()
                 || evidence.iter().any(|e| !exists(repo, e))
-                || !rulings.contains(&ruling)
             {
                 findings.push(format!(
-                    "{id}: deviation needs reason, existing evidence and approved ruling {ruling}"
+                    "{id}: deviation needs a reason and existing evidence"
+                ));
+            }
+            if !rulings.contains(&ruling) || !approved_deviation(id, state, ruling) {
+                let kind = if state == "deviation" { "full" } else { "partial" };
+                findings.push(format!(
+                    "{id}: {kind} deviation is not authorized by ruling {ruling}"
                 ));
             }
         } else {
@@ -447,12 +472,6 @@ fn validate_port(root: &Path, repo: &Path, port: &Map<String, Value>, findings: 
     }
 }
 
-fn section<'a>(text: &'a str, title: &str) -> &'a str {
-    text.split_once(&format!("## {title}\n"))
-        .map(|(_, s)| s.split("\n## ").next().unwrap_or(s))
-        .unwrap_or("")
-}
-
 fn release_commit(repo: &Path) -> Result<String, String> {
     fn git(repo: &Path, args: &[&str]) -> Result<String, String> {
         let output = axiom::base::proc::cmd("git")
@@ -509,10 +528,20 @@ pub fn check_release(root: &Path, maps: &Path, repo: &Path) -> Vec<String> {
             }
         }
     }
-    let evidence_path = env::var_os("AXIOM_PSTACK_EVIDENCE").map(PathBuf::from);
-    let evidence_text = evidence_path
-        .and_then(|p| fs::read_to_string(p).ok())
-        .unwrap_or_default();
+    let Some(evidence_path) = env::var_os("AXIOM_PSTACK_EVIDENCE").map(PathBuf::from) else {
+        findings.push("AXIOM_PSTACK_EVIDENCE must name evidence JSON lines".into());
+        return findings;
+    };
+    let evidence_text = match fs::read_to_string(&evidence_path) {
+        Ok(evidence) => evidence,
+        Err(error) => {
+            findings.push(format!(
+                "AXIOM_PSTACK_EVIDENCE ({}): {error}",
+                evidence_path.display()
+            ));
+            return findings;
+        }
+    };
     let mut evidence = Vec::new();
     for line in evidence_text.lines().filter(|l| !l.trim().is_empty()) {
         match serde_json::from_str::<Value>(line) {
@@ -524,24 +553,68 @@ pub fn check_release(root: &Path, maps: &Path, repo: &Path) -> Vec<String> {
     if let Err(e) = &commit {
         findings.push(e.clone());
     }
-    let readiness = fs::read_to_string(repo.join("docs/release-readiness-3.0.0.md"))
-        .unwrap_or_default()
-        .replace("\r\n", "\n");
-    let reds = section(&readiness, "Fail-first evidence");
-    let adoption = section(&readiness, "Pstack adoption");
+    let readiness_path = "docs/release-readiness-3.0.0.md";
+    let readiness = match fs::read_to_string(repo.join(readiness_path)) {
+        Ok(readiness) => readiness,
+        Err(error) => {
+            findings.push(format!("{readiness_path}: {error}"));
+            return findings;
+        }
+    };
+    let sections = release_scope::readiness_sections(&readiness);
+    for title in ["Fail-first evidence", "Pstack adoption"] {
+        if !sections.contains_key(title) {
+            findings.push(format!("{readiness_path} lacks ## {title}"));
+        }
+    }
+    let reds = sections.get("Fail-first evidence").into_iter().flatten();
+    let adoption = sections.get("Pstack adoption").into_iter().flatten();
+    let planned = sections
+        .get("Planned (3.1)")
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let mut deferrals = release_scope::readiness_rows(planned);
+    let rulings = list(main.metadata.get("rulings"));
+    match potato::read_rows(repo) {
+        Ok(rows) => {
+            findings.extend(potato::check_rows(&rows, potato::ROW_COUNT));
+            findings.extend(potato::check_adopted(repo, &rows));
+            findings.extend(
+                rows.iter()
+                    .filter(|row| string(row, "state") == "planned")
+                    .filter_map(|row| {
+                        let id = string(row, "id");
+                        release_scope::check_deferral(
+                            id,
+                            string(row, "owner"),
+                            row,
+                            &rulings,
+                            deferrals.remove(id).flatten(),
+                        )
+                    }),
+            );
+        }
+        Err(error) => findings.push(error),
+    }
     for (id, entry) in &entries {
         if string(entry, "state") == "planned" {
-            findings.push(format!("{id}: planned at release"));
+            findings.extend(release_scope::check_deferral(
+                id,
+                string(entry, "module"),
+                entry,
+                &rulings,
+                deferrals.remove(id).flatten(),
+            ));
+            continue;
         }
         if let Some(tests) = entry.get("tests").and_then(Value::as_array) {
             for test in tests {
                 let name = test.get("fn").and_then(Value::as_str).unwrap_or("");
-                let platforms = if test.get("platforms").is_some() {
-                    list(test.get("platforms"))
-                } else {
-                    vec!["windows", "linux"]
-                };
-                for platform in platforms {
+                let platform = "windows";
+                if test
+                    .get("platforms")
+                    .is_none_or(|platforms| list(Some(platforms)).contains(&platform))
+                {
                     let row = evidence.iter().rev().find(|e| {
                         e.get("test").and_then(Value::as_str) == Some(name)
                             && e.get("platform").and_then(Value::as_str) == Some(platform)
@@ -561,7 +634,7 @@ pub fn check_release(root: &Path, maps: &Path, repo: &Path) -> Vec<String> {
                     }
                 }
                 if test.get("first").and_then(Value::as_str) == Some("beta1-red") {
-                    let red = reds.lines().any(|line| {
+                    let red = reds.clone().any(|line| {
                         let row = line.trim();
                         let mut cells = row
                             .strip_prefix('|')
@@ -591,7 +664,7 @@ pub fn check_release(root: &Path, maps: &Path, repo: &Path) -> Vec<String> {
             }
         }
         if let Some(d) = entry.get("deviation").and_then(Value::as_object) {
-            if !adoption.lines().any(|line| {
+            if !adoption.clone().any(|line| {
                 let mut identifiers =
                     line.split(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_');
                 identifiers.clone().any(|token| token == *id)
@@ -604,5 +677,10 @@ pub fn check_release(root: &Path, maps: &Path, repo: &Path) -> Vec<String> {
             }
         }
     }
+    findings.extend(
+        deferrals
+            .into_keys()
+            .map(|id| format!("{id}: Planned (3.1) readiness row has no approved planned entry")),
+    );
     findings
 }

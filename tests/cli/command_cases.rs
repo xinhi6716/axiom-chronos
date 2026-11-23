@@ -8,7 +8,7 @@ use std::{
 };
 fn command(home: &std::path::Path) -> Command {
     let mut c = Command::new(env!("CARGO_BIN_EXE_axiom"));
-    c.env("AXIOM_HOME", home).env_remove("AXIOM_DATA_HOME").env_remove("CLAUDE_PLUGIN_DATA");
+    c.current_dir(home).env("AXIOM_HOME", home).env_remove("AXIOM_DATA_HOME").env_remove("CLAUDE_PLUGIN_DATA");
     c.env_remove("ORCH_STORE");
     c
 }
@@ -302,7 +302,7 @@ fn orch_and_memory() {
     assert_eq!(v["entries"].as_array().unwrap().len(), 1);
     let bad = t.path().join("file");
     std::fs::write(&bad, "x").unwrap();
-    let o = command(&bad).args(["memory", "get", "1"]).output().unwrap();
+    let o = command(&bad).current_dir(t.path()).args(["memory", "get", "1"]).output().unwrap();
     assert_eq!(o.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&o.stderr).starts_with("axiom: "));
 }

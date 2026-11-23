@@ -7,6 +7,8 @@ use crate::{
         Routine, RoutineStatus, Schedule,
     },
 };
+#[cfg(feature = "app")]
+use std::path::Path;
 use std::path::PathBuf;
 
 pub(crate) struct RoutineView {
@@ -88,6 +90,11 @@ impl RoutineControls {
             triggers: existing.map(|r| r.triggers).unwrap_or_default(),
         })
     }
+    #[cfg(feature = "app")]
+    pub(crate) fn register_maintain_verify(&self, store: &Path, repo: &Path, owner_enabled: bool) -> Res<()> {
+        Store::open(&self.home)?.register_maintain_verify(store, repo, owner_enabled, self.scheduler.clock.now_ms())
+    }
+
     pub(crate) fn set_enabled(&self, id: &str, on: bool) -> Res<()> {
         Store::open(&self.home)?.set_enabled(id, on)
     }

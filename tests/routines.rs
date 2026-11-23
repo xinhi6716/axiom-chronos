@@ -527,3 +527,25 @@ fn concurrent_ticks_claim_once() {
     assert_eq!(launcher.launched().len(), 2);
     assert_eq!(store.state().unwrap().log.len(), 2);
 }
+
+#[test]
+fn maintain_verify_registration_is_daily_idempotent_and_off_by_default() {
+    let home = temporary_home();
+    let store = Store::open(home.path()).unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    let wish_store = tempfile::tempdir().unwrap();
+    assert!(axiom::base::proc::cmd("git").args(["init", "-q"]).current_dir(repo.path())
+        .status().unwrap().success());
+    store.register_maintain_verify(wish_store.path(), repo.path(), false, 10).unwrap();
+    let before = store.routines().unwrap();
+    assert_eq!(before.len(), 1);
+    assert_eq!(before[0].id, "maintain-verify");
+    assert!(!before[0].enabled);
+    assert_eq!(before[0].schedule.as_ref().unwrap().every_minutes, 1_440);
+    store.register_maintain_verify(wish_store.path(), repo.path(), true, 20).unwrap();
+    store.register_maintain_verify(wish_store.path(), repo.path(), false, 30).unwrap();
+    let after = store.routines().unwrap();
+    assert_eq!(after.len(), 1);
+    assert!(after[0].enabled);
+    assert_eq!(after[0].schedule.as_ref().unwrap().start_ms, 10);
+}

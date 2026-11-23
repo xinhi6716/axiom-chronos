@@ -291,7 +291,7 @@ pub fn run(
     let codex = codex.confined(Box::new(move |argv, args| {
         crate::seams::launch_codex(argv, args, &scope)
     }));
-    let model = codex.resolve_model(&settings.tier)?;
+    let model = codex.resolve_default_model(&settings.tier)?;
     let schema = json!({"title":"axiom.self_check.v1","type":"object","additionalProperties":false,"required":["status","changed","fixed","findings"],"properties":{"status":{"type":"string","enum":["pass","fail"]},"changed":{"type":"boolean"},"fixed":{"type":"integer","minimum":0},"findings":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["kind","reference","detail","fixed"],"properties":{"kind":{"type":"string","enum":["untested","vacuous_check","contract_mismatch"]},"reference":{"type":"string"},"detail":{"type":"string"},"fixed":{"type":"boolean"}}}}}});
     let req = RunRequest {
         model: model.clone(),

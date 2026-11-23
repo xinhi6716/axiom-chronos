@@ -194,6 +194,7 @@ pub(super) struct IgnoreRegistry(Vec<BTreeMap<String, String>>);
 impl IgnoreRegistry {
     pub fn parse(text: &str) -> Res<Self> {
         let mut registry = Self::default();
+        let mut has_version = false;
         for (index, raw) in text.lines().enumerate() {
             let line = raw.trim();
             let invalid = || {
@@ -205,7 +206,14 @@ impl IgnoreRegistry {
                     ),
                 )
             };
-            if line.is_empty() || line.starts_with('#') || line == "version = 1" {
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            if !has_version {
+                if line != "version = 1" {
+                    return Err(invalid());
+                }
+                has_version = true;
                 continue;
             }
             if matches!(
@@ -221,6 +229,9 @@ impl IgnoreRegistry {
             if row.insert(key.trim().to_owned(), value).is_some() {
                 return Err(invalid());
             }
+        }
+        if !has_version {
+            return Err(error("slop_ignore_registry", "engine/arch/ignored.toml requires version = 1"));
         }
         for row in &registry.0 {
             let resolution = row.get("resolution").map(String::as_str);

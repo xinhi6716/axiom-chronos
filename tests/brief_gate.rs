@@ -701,6 +701,28 @@ fn complete_brief(contract: &str) -> String {
 }
 
 #[test]
+fn race_briefs_never_register() {
+    let store = tempfile::tempdir().unwrap();
+    let root = store.path();
+    assert_eq!(axiom::orch::run(root, &["init".into()], false, false).exit_code, 0);
+    let before = fs::read(root.join("units.tsv")).unwrap();
+    let file = root.join("race.brief");
+    for directive in ["RACE first_pass 1", "RACE_ARM sol high"] {
+        fs::write(&file, format!("{BASIC}{directive}\n")).unwrap();
+        let args = ["unit", "add", "racer", "--track", "component", "--brief", file.to_str().unwrap()]
+            .map(str::to_owned);
+        let result = axiom::orch::run(root, &args, false, true);
+        assert!(
+            result.exit_code != 0
+                && result.stderr.contains("RACE dispatch is planned (3.1) by race-dispatch"),
+            "{directive} must be refused with the planned feature reason: {result:?}"
+        );
+        assert!(!result.stderr.contains("panicked"), "{result:?}");
+        assert_eq!(fs::read(root.join("units.tsv")).unwrap(), before, "a race brief must never register");
+    }
+}
+
+#[test]
 fn brief_without_restated_wish_goal_refused() {
     let store = tempfile::tempdir().unwrap();
     let p = store.path();
@@ -914,4 +936,28 @@ fn accept_and_full_test_require_portable_commands() {
             "portable command chain must pass"
         );
     }
+}
+
+#[test]
+fn prototype_brief_without_decision_refused() {
+    let store = tempfile::tempdir().unwrap();
+    let text = format!("{BASIC}KIND prototype\n");
+    let result = brief_gate::check_brief(store.path(), "component", &text);
+    assert!(matches!(&result, Err(error) if error.kind == "prototype_decision_required"),
+        "prototype requires DECISION even without modules.md: {result:?}");
+}
+
+#[test]
+fn prototype_scope_outside_scratch_refused() {
+    let store = tempfile::tempdir().unwrap();
+    let scratch = axiom::base::arena::scratch_root(store.path()).unwrap();
+    let check = |scope: &std::path::Path| {
+        let text = format!("GOAL prototype\nKIND prototype\nSCOPE {}\nVERIFY echo ok\nDECISION pick using the result\n", scope.display());
+        brief_gate::check_brief(store.path(), "component", &text)
+    };
+    let result = check(&store.path().join("outside"));
+    assert!(matches!(&result, Err(error) if error.kind == "prototype_scope"),
+        "prototype scope must be confined to scratch: {result:?}");
+    assert!(check(&scratch.join("candidate/../..")).is_err(), "scope cannot escape through parent components");
+    assert!(check(&scratch.join("candidate")).is_ok(), "scratch scope is accepted");
 }

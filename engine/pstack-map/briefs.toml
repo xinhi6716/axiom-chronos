@@ -1,9 +1,3 @@
-[[rust_port]]
-upstream = "skills/poteto-mode/scripts/check-plan.test.ts"
-sha256 = "1a4b2e110f63acae98a86b1cd43dd5a8dfed0dfed4a3215cd9e96794f6f7ec72"
-port = "tests/module_map.rs::check_plan_markdown_port"
-state = "ported"
-
 [[entry]]
 id = "PL-085"
 module = "briefs"
@@ -11,7 +5,7 @@ today = "partial"
 state = "mechanism"
 adds_change = true
 code = ["src/orch/brief_gate.rs::pre_review_lint", "src/orch/hooks.rs::require_review_ready"]
-tests = [{ fn = "tests/brief_gate.rs::diff_outside_paths_yields_scope_finding", first = "beta1-red" }, { fn = "tests/brief_gate.rs::review_pack_command_rejects_lint_before_publishing", first = "757c755f" }]
+tests = [{ fn = "tests/brief_gate.rs::diff_outside_paths_yields_scope_finding", first = "beta1-red" }, { fn = "tests/brief_gate.rs::review_pack_command_rejects_lint_before_publishing", first = "beta1-red", red_commit = "757c755f" }]
 
 [[entry]]
 id = "PM-27"
@@ -31,10 +25,10 @@ adds_change = true
 code = ["src/orch/premise.rs::record", "src/orch/premise.rs::route", "src/engine/adjudicator.rs::adjudicate", "src/engine/adjudicator.rs::apply", "src/bridge/tools.rs::dual"]
 tests = [
     { fn = "tests/fix_units.rs::third_fix_requires_engine_run_premise_check", first = "beta1-red" },
-    { fn = "tests/fix_units.rs::fix_rounds_adjudication_requires_current_standing_premise", first = "915b7ef0" },
-    { fn = "tests/fix_units.rs::fix_rounds_bridge::bridge_fix_rounds_requires_current_premise_before_dual_dispatch", first = "37f4423a" },
-    { fn = "tests/fix_units.rs::fix_rounds_bridge::bridge_fix_rounds_waiver_requires_current_premise_before_dual_dispatch", first = "37f4423a" },
-    { fn = "tests/fix_units.rs::fix_rounds_bridge::bridge_fix_rounds_waiver_rejects_candidate_changed_during_dispatch", first = "104e9df4" },
+    { fn = "tests/fix_units.rs::fix_rounds_adjudication_requires_current_standing_premise", first = "beta1-red", red_commit = "915b7ef0" },
+    { fn = "tests/fix_units.rs::fix_rounds_bridge::bridge_fix_rounds_requires_current_premise_before_dual_dispatch", first = "beta1-red", red_commit = "37f4423a" },
+    { fn = "tests/fix_units.rs::fix_rounds_bridge::bridge_fix_rounds_waiver_requires_current_premise_before_dual_dispatch", first = "beta1-red", red_commit = "37f4423a" },
+    { fn = "tests/fix_units.rs::fix_rounds_bridge::bridge_fix_rounds_waiver_rejects_candidate_changed_during_dispatch", first = "beta1-red", red_commit = "104e9df4" },
 ]
 
 [[entry]]
@@ -233,7 +227,11 @@ today = "partial"
 state = "planned"
 adds_change = true
 code = ["src/orch/premise.rs"]
-tests = [{ fn = "tests/fix_units.rs::fix_brief_without_root_cause_refused", first = "beta1-red" }]
+tests = [
+  { fn = "tests/fix_units.rs::fix_brief_without_root_cause_refused", first = "beta1-red" },
+]
+owner = "briefs + pstack-gates"
+remaining = "Carry the root-cause requirement into the composed fix workflow."
 
 [[entry]]
 id = "PR-09"
@@ -241,8 +239,8 @@ module = "briefs"
 today = "partial"
 state = "planned"
 adds_change = true
-code = ["src/orch/findings.rs"]
-tests = [{ fn = "tests/module_map.rs::cross_module_contract_without_scaffold_refused", first = "beta1-red" }]
+code = ["src/orch/findings.rs", "src/orch/dag.rs::prerequisites"]
+tests = [{ fn = "tests/module_map.rs::cross_module_contract_without_scaffold_refused", first = "beta1-red" }, { fn = "tests/unit_dag.rs::feature_units_wait_for_scaffold_accept", first = "pre-existing" }, { fn = "tests/unit_dag.rs::scaffold_and_removal_units_ordered_before_features", first = "beta1-red" }]
 
 [[entry]]
 id = "PR-13"
@@ -304,8 +302,8 @@ module = "briefs"
 today = "partial"
 state = "planned"
 adds_change = true
-code = ["src/orch/parse.rs::parse_map", "src/orch/parse.rs::module_kind"]
-tests = [{ fn = "tests/module_map.rs::scaffold_kind_parses_and_dependents_start_together", first = "757c755f" }]
+code = ["src/orch/parse.rs::parse_map", "src/orch/parse.rs::module_kind", "src/orch/dag.rs::ready_units"]
+tests = [{ fn = "tests/module_map.rs::scaffold_kind_parses_and_dependents_start_together", first = "beta1-red", red_commit = "757c755f" }, { fn = "tests/unit_dag.rs::modules_depending_only_on_scaffold_ready_in_parallel", first = "beta1-red" }]
 
 [[entry]]
 id = "SK-06"
@@ -423,84 +421,3 @@ state = "planned"
 adds_change = true
 code = ["src/orch/premise.rs"]
 tests = [{ fn = "tests/fix_units.rs::passing_repro_on_base_closes_not_reproduced", first = "beta1-red" }]
-
-[[entry]]
-id = "PO-03"
-module = "briefs"
-today = "partial"
-state = "planned"
-adds_change = true
-code = ["src/orch/brief_gate.rs"]
-tests = [{ fn = "tests/brief_gate.rs::templated_fanout_without_lever_refused", first = "beta1-red" }]
-
-[[entry]]
-id = "PO-35"
-module = "briefs"
-today = "partial"
-state = "planned"
-adds_change = true
-code = ["src/orch/brief_gate.rs"]
-tests = [{ fn = "tests/brief_gate.rs::lever_second_run_is_noop", first = "beta1-red" }]
-
-[[entry]]
-id = "PO-40"
-module = "briefs"
-today = "partial"
-state = "planned"
-adds_change = true
-code = ["src/orch/brief_gate.rs"]
-tests = [{ fn = "tests/brief_gate.rs::brief_without_served_plan_item_refused", first = "beta1-red" }]
-
-[[entry]]
-id = "PO-41"
-module = "briefs"
-today = "partial"
-state = "planned"
-adds_change = true
-code = ["src/orch/findings.rs"]
-tests = [{ fn = "tests/brief_gate.rs::redispatch_brief_missing_new_evidence_refused", first = "beta1-red" }]
-
-[[entry]]
-id = "PO-60"
-module = "briefs"
-today = "partial"
-state = "mechanism"
-adds_change = true
-code = ["src/orch/brief_gate.rs"]
-tests = [{ fn = "tests/brief_gate.rs::new_md_file_not_named_in_scope_refused", first = "beta1-red" }]
-
-[[entry]]
-id = "PO-63"
-module = "briefs"
-today = "absent"
-state = "mechanism"
-adds_change = true
-code = ["src/orch/findings.rs"]
-tests = [{ fn = "tests/brief_gate.rs::new_allow_of_correctness_lint_refused_with_reason", first = "beta1-red" }]
-
-[[entry]]
-id = "PO-79"
-module = "briefs"
-today = "partial"
-state = "planned"
-adds_change = true
-code = ["src/orch/restore.rs"]
-tests = [{ fn = "tests/brief_gate.rs::how_runs_one_readonly_explainer_without_explorers", first = "beta1-red" }]
-
-[[entry]]
-id = "PO-82"
-module = "briefs"
-today = "partial"
-state = "planned"
-adds_change = true
-code = ["src/orch/findings.rs"]
-tests = [{ fn = "tests/module_map.rs::shared_api_module_without_doc_refused", first = "beta1-red" }]
-
-[[entry]]
-id = "PO-83"
-module = "briefs"
-today = "absent"
-state = "planned"
-adds_change = true
-code = ["src/orch/findings.rs"]
-tests = [{ fn = "tests/module_map.rs::shared_api_module_without_doc_refused", first = "beta1-red" }]

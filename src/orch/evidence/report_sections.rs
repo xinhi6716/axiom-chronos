@@ -400,3 +400,61 @@ pub(super) fn review_material(
     }
     Ok(())
 }
+
+pub(crate) fn arenas(store: &Path, units: &[&Unit], module: Option<&str>, out: &mut String) -> Res<()> {
+    use crate::base::arena::{ArmStatus, ArenaKind, JudgeOutcome, MAP_SUBJECT};
+    use std::fmt::Write;
+
+    let subjects = module.is_none().then_some(MAP_SUBJECT).into_iter()
+        .chain(units.iter().map(|unit| unit.id.as_str()));
+    for subject in subjects {
+        let Some(arena) = crate::seams::arena_record::active(store, subject)? else {
+            continue;
+        };
+        let lifecycle = if arena.closed { "closed" } else { "open" };
+        let revision = match (arena.is_current(), &arena.current_revision, &arena.input_revision) {
+            (true, _, _) => "current",
+            (_, None, _) | (_, _, None) => "input unknown",
+            _ => "stale",
+        };
+        let _ = writeln!(out, "\nArena {} ({}, subject {}): {lifecycle}, {revision}",
+            arena.id, arena.kind.as_str(), arena.subject);
+        let judge = match &arena.judge {
+            JudgeOutcome::Completed { model, base, .. } => format!("completed by {model}, base {base}"),
+            JudgeOutcome::Skipped { failures } if !failures.is_empty() => {
+                let reasons = failures.iter().map(|failure| format!("{}: {}", failure.model, failure.reason))
+                    .collect::<Vec<_>>().join("; ");
+                format!("skipped after provider failures: {reasons}")
+            }
+            JudgeOutcome::Skipped { .. } if !arena.arms.iter().any(|arm| arm.status == ArmStatus::Submitted) => {
+                "skipped: no submitted candidates".into()
+            }
+            JudgeOutcome::Skipped { .. } => "skipped: no eligible cross-vendor judge".into(),
+        };
+        let _ = writeln!(out, "- Judge: {judge}");
+        if let Some(base) = &arena.base {
+            let _ = writeln!(out, "- Base: {base}");
+        }
+        for graft in &arena.grafts {
+            let _ = writeln!(out, "- Graft from {}: {}", graft.source, graft.change);
+        }
+        for arm in &arena.arms {
+            let verify = arm.verify.as_ref().map_or_else(|| "unknown".into(), |verify| {
+                format!("{}: {}", if verify.passed { "PASS" } else { "FAIL" }, verify.result)
+            });
+            let _ = writeln!(out, "- Arm {} VERIFY: {verify}", arm.label);
+        }
+        if arena.kind == ArenaKind::Prototype {
+            if let Some(decision) = arena.prototype.as_ref().filter(|_| arena.closed && arena.is_current()) {
+                let digest = decision.artifact_hashes.get(&decision.artifact).ok_or_else(|| {
+                    Failure::new("arena_inconsistent", "prototype decision does not have an artifact digest")
+                })?;
+                let _ = writeln!(out, "- Prototype decision: {} ({} sha256 {digest})",
+                    decision.text, decision.artifact);
+            } else {
+                let _ = writeln!(out, "- parked: prototype {subject} has no closed current decision");
+            }
+        }
+    }
+    Ok(())
+}

@@ -418,7 +418,7 @@ fn s04_accepts_a_registered_ignore() {
     repo.write(
         "engine/arch/ignored.toml",
         concat!(
-            "[[ignore]]\nfile = \"tests/example.rs\"\ntest = \"checked\"\n",
+            "version = 1\n[[ignore]]\nfile = \"tests/example.rs\"\ntest = \"checked\"\n",
             "reason = \"manual\"\nowner = \"release\"\n",
             "resolution = \"manual_runner\"\nrunner = \"release fixture\"\n",
         ),
@@ -717,5 +717,55 @@ fn cli_uses_baseline_when_no_record_exists() {
     assert!(
         String::from_utf8_lossy(&run.stderr).contains("[RULE S03]"),
         "CLI emits S03"
+    );
+}
+
+#[test]
+fn a_two_thousand_line_diff_takes_under_one_second() {
+    use std::time::Instant;
+
+    let repo = Repo::new();
+    repo.write("src/lib.rs", "pub mod a; pub mod b; pub mod z;\n");
+    repo.write("src/b.rs", "pub fn run() {}\n");
+    repo.write("src/z.rs", &format!("fn previous() {{ {LISTED_SLEEP}; }}\n"));
+    repo.write(
+        INV,
+        &json!([{"file":"src/z.rs","line":1,"snippet":LISTED_SLEEP,"class":"retry_backoff"}])
+            .to_string(),
+    );
+    repo.write(
+        "engine/arch/ignored.toml",
+        concat!(
+            "version = 1\n[[ignore]]\nfile = \"src/a.rs\"\ntest = \"registered\"\n",
+            "reason = \"manual\"\nowner = \"release\"\n",
+            "resolution = \"manual_runner\"\nrunner = \"release fixture\"\n",
+        ),
+    );
+    let base = repo.commit();
+    let source = format!(
+        "use crate::b::run;\n#[test]\n#[ignore = \"manual\"]\nfn registered() {{}}\n\
+         #[test]\n#[ignore]\nfn unregistered() {{}}\n\
+         fn moved() {{ {LISTED_SLEEP}; }}\nfn new_wait() {{ std::thread::sleep(other_delay()); }}\n{}",
+        (9..2_000)
+            .map(|line| format!("fn symbol_{line}() {{}}\n"))
+            .collect::<String>()
+    );
+    repo.write("src/a.rs", &source);
+    repo.write("src/z.rs", "");
+    let head = repo.commit();
+    let layers = layers();
+    let start = Instant::now();
+    let violations = lint(&repo, &base, &head, Some(&layers));
+    let elapsed = start.elapsed();
+    let rules: Vec<_> = violations.iter().map(|v| (v.rule_id.as_str(), v.line)).collect();
+    assert_eq!(
+        rules,
+        [("S02", 1), ("S03", 1), ("S04", 6), ("S05", 9)],
+        "timed lint applies layers and reads the ignore and delay registries"
+    );
+    assert!(
+        elapsed.as_secs_f64() < 1.0,
+        "2,000-line lint exceeded one second: {:?}",
+        elapsed
     );
 }

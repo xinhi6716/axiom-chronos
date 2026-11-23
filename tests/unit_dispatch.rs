@@ -758,3 +758,44 @@ fn own_outside_write_is_not_excused_by_peer_scope() {
     fs::write(one_gate, "").unwrap();
     assert_eq!(one.join().unwrap()["state"], "built");
 }
+
+#[path = "common/arena.rs"]
+mod arena_fixture;
+
+#[test]
+fn arena_base_and_grafts_reach_worker_brief() {
+    for stale in [false, true] {
+        let brief = "GOAL build
+RISK trivial
+SCOPE src/mod.py
+VERIFY echo ok
+";
+        let fixture = Fixture::new(brief);
+        let result = arena_fixture::open_arena(&fixture.store, "one", "one", "design",
+            &[("opus", "base-artifact-fixture"), ("claude-fable-5-2", "second candidate")], &[]);
+        assert!(result.status.success(), "open arena through CLI: {result:?}");
+        let scores: Vec<_> = ["candidate-0", "candidate-1"].iter().flat_map(|candidate| {
+            ["correctness", "clarity", "depth"].map(|criterion| {
+                json!({"candidate":candidate,"criterion":criterion,"score":2,"reason":"fixture check"})
+            })
+        }).collect();
+        let synthesis = fixture.home.join("synthesis.json");
+        fs::write(&synthesis, json!({
+            "base": "candidate-0", "scores": scores, "reason": "independent comparison",
+            "grafts": [{"source":"candidate-1","change":"graft-detail-fixture"}],
+            "rejections": [], "convergence":"compared candidates",
+            "verify": {"passed":true,"result":"fixture check"}
+        }).to_string()).unwrap();
+        axiom::engine::arena::close(&fixture.store, "one", &synthesis).unwrap();
+        if stale {
+            fs::write(fixture.store.join("one.brief"), format!("{brief}CONTEXT
+revised scope notes
+")).unwrap();
+        }
+        let result = fixture.run("one", false);
+        assert_eq!(result["status"], "completed", "{result}");
+        let log = fs::read_to_string(&fixture.log).unwrap();
+        assert_eq!(log.contains("base-artifact-fixture"), !stale, "worker base must come from a current record");
+        assert_eq!(log.contains("graft-detail-fixture"), !stale, "worker grafts must come from a current record");
+    }
+}

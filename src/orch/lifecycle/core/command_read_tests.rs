@@ -43,6 +43,7 @@ fn verify_reports_the_next_step_without_reading_all_unit_evidence() {
 #[ignore = "engine-integration ACCEPT (AM-2026-11-21-05)"]
 fn commands_read_events_and_map_at_most_once_on_150_units() {
     use crate::orch;
+    crate::cli::compose::compose();
     let temp = tempfile::tempdir().unwrap();
     let fixture = fixture::generate(temp.path());
     fixture::accept_receipts(&fixture);

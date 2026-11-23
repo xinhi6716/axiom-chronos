@@ -1,16 +1,20 @@
 use crate::base::{self, proc, Failure, Res};
-use crate::orch::scratch_dir;
+use crate::storage::Owner;
+use crate::verify_harness::{self, resolved_path};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashSet,
     fs, io,
     path::{Component, Path, PathBuf},
     process::{Child, Stdio},
+    sync::Arc,
     thread,
     time::{Duration, Instant},
 };
 
 pub const MANIFEST: &str = ".axiom/setup.json";
+
+mod verification;
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Step {
@@ -42,21 +46,54 @@ fn invalid(e: impl std::fmt::Display) -> Failure {
     Failure::new("invalid_argument", e.to_string())
 }
 
+fn storage_context(store: &Path) -> Res<(PathBuf, Owner)> {
+    let name = base::wish_of_store(store);
+    let wish = base::is_wish_id(&name).then_some(name);
+    let project = if wish.is_some() {
+        store.parent().unwrap_or(store)
+    } else {
+        store
+    };
+    let home = match project
+        .parent()
+        .filter(|path| path.file_name().is_some_and(|name| name == "orchestrate"))
+        .and_then(Path::parent)
+    {
+        Some(home) => home.to_path_buf(),
+        None => base::axiom_home()?,
+    };
+    Ok((
+        home,
+        Owner {
+            project: base::wish_of_store(project),
+            wish,
+        },
+    ))
+}
+
+fn scratch_dir(store: &Path, id: &str) -> PathBuf {
+    store.join("scratch").join("setup").join(id)
+}
+
+/// Builtins determined without parsing project configuration.
 pub fn builtin_steps(repo: &Path) -> Vec<Step> {
-    let make = |id: &str, argv: &[&str]| Step {
+    let mut steps = vec![builtin_step("index", &["git", "ls-files", "-z"])];
+    if repo.join("Cargo.toml").exists() {
+        steps.push(builtin_step("cargo-fetch", &["cargo", "fetch", "--locked"]));
+    }
+    steps
+}
+
+fn builtin_step(id: &str, argv: &[&str]) -> Step {
+    Step {
         id: id.into(),
-        argv: argv.iter().map(|x| (*x).into()).collect(),
+        argv: argv.iter().map(|arg| (*arg).into()).collect(),
         cwd: ".".into(),
-        timeout_s: 600,
+        timeout_s: default_timeout(),
         plan_independent: true,
         cache_dirs: vec![],
         builtin: true,
-    };
-    let mut steps = vec![make("index", &["git", "ls-files", "-z"])];
-    if repo.join("Cargo.toml").exists() {
-        steps.push(make("cargo-fetch", &["cargo", "fetch", "--locked"]));
     }
-    steps
 }
 
 #[derive(Deserialize)]
@@ -80,7 +117,7 @@ struct RawStep {
 fn default_cwd() -> String {
     ".".into()
 }
-fn default_timeout() -> u64 {
+pub(crate) fn default_timeout() -> u64 {
     600
 }
 fn relative(path: &str) -> bool {
@@ -90,28 +127,15 @@ fn relative(path: &str) -> bool {
             .all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
 }
 
-fn resolved_path(path: &Path) -> Res<PathBuf> {
-    let path = std::path::absolute(path).map_err(failure)?;
-    let mut ancestor = path.as_path();
-    let mut suffix = Vec::new();
-    while !ancestor.exists() {
-        let name = ancestor
-            .file_name()
-            .ok_or_else(|| invalid("invalid store path"))?;
-        suffix.push(name.to_os_string());
-        ancestor = ancestor
-            .parent()
-            .ok_or_else(|| invalid("invalid store path"))?;
-    }
-    let mut resolved = fs::canonicalize(ancestor).map_err(failure)?;
-    for part in suffix.iter().rev() {
-        resolved.push(part);
-    }
-    Ok(resolved)
+pub fn load_steps(repo: &Path) -> Res<(Vec<Step>, Vec<String>)> {
+    load_steps_for(repo, verify_harness::setup_available(repo)?)
 }
 
-pub fn load_steps(repo: &Path) -> Res<(Vec<Step>, Vec<String>)> {
+fn load_steps_for(repo: &Path, include_verification: bool) -> Res<(Vec<Step>, Vec<String>)> {
     let mut steps = builtin_steps(repo);
+    if include_verification {
+        steps.push(builtin_step(verification::ID, &[]));
+    }
     let bytes = match fs::read(repo.join(MANIFEST)) {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok((steps, vec![])),
@@ -134,6 +158,8 @@ pub fn load_steps(repo: &Path) -> Res<(Vec<Step>, Vec<String>)> {
         };
         let problem = if base::require_slug("id", &raw.id).is_err() {
             Some("invalid id")
+        } else if raw.id == verification::ID {
+            Some("reserved builtin id")
         } else if !seen.insert(raw.id.clone()) {
             Some("duplicate id")
         } else if raw.argv.is_empty() || raw.argv[0].is_empty() {
@@ -199,37 +225,75 @@ fn remove_file(path: &Path) -> Res<()> {
         Err(e) => Err(failure(e)),
     }
 }
-// A per-step filesystem lock serializes start, completion and cancellation across processes.
-struct Lock(PathBuf);
-impl Drop for Lock {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir(&self.0);
-    }
+fn lock_file(store: &Path, id: &str) -> Res<fs::File> {
+    let path = store.join("setup").join(format!(".{id}.lck"));
+    fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&path)
+        .map_err(failure)
 }
-fn lock(store: &Path, id: &str) -> Res<Lock> {
-    let path = store.join("setup").join(format!(".{id}.lock"));
+
+fn lock(store: &Path, id: &str) -> Res<fs::File> {
+    let file = lock_file(store, id)?;
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
-        match fs::create_dir(&path) {
-            Ok(()) => return Ok(Lock(path)),
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists && Instant::now() < deadline => {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
                 thread::sleep(Duration::from_millis(10))
             }
-            Err(e) => return Err(failure(e)),
+            Err(err) => return Err(failure(format!("setup step {id} lock: {err}"))),
         }
     }
 }
 
 pub fn start(store: &Path, repo: &Path) -> Res<Vec<StepStatus>> {
-    let (steps, _) = load_steps(repo)?;
+    start_with_clock(store, repo, Arc::new(Instant::now))
+}
+
+/// Runs the builtin verifier and requires its retained PASS proof for this repository.
+pub fn prove(store: &Path, repo: &Path) -> Res<StepStatus> {
+    let (store, repo) = setup_paths(store, repo)?;
+    verification::start(&store, &repo, default_timeout(), &Instant::now, true)
+}
+
+fn setup_paths(store: &Path, repo: &Path) -> Res<(PathBuf, PathBuf)> {
     let repo = fs::canonicalize(repo).map_err(failure)?;
     let store = resolved_path(store)?;
     if store.starts_with(&repo) {
         return Err(invalid("setup store must be outside the repository"));
     }
     fs::create_dir_all(store.join("setup")).map_err(failure)?;
+    Ok((store, repo))
+}
+
+#[doc(hidden)]
+pub fn start_with_clock(
+    store: &Path,
+    repo: &Path,
+    clock: Arc<dyn Fn() -> Instant + Send + Sync>,
+) -> Res<Vec<StepStatus>> {
+    let discovery = verify_harness::setup_available(repo);
+    let (mut steps, _) = load_steps_for(repo, !matches!(discovery, Ok(false)))?;
+    if !steps.iter().any(|step| step.id == verification::ID) {
+        steps.push(builtin_step(verification::ID, &[]));
+    }
+    let (store, repo) = setup_paths(store, repo)?;
     let mut result = Vec::new();
     for step in steps {
+        if step.builtin && step.id == verification::ID {
+            result.push(verification::start(
+                &store,
+                &repo,
+                step.timeout_s,
+                clock.as_ref(),
+                false,
+            )?);
+            continue;
+        }
         let _guard = lock(&store, &step.id)?;
         if let Some(state) = read_state(&store, &step.id)? {
             if state.state != "paused"
@@ -242,7 +306,7 @@ pub fn start(store: &Path, repo: &Path) -> Res<Vec<StepStatus>> {
                 continue;
             }
         }
-        let scratch = scratch_dir(&store, &["setup", &step.id]);
+        let scratch = scratch_dir(&store, &step.id);
         let mut state = StepStatus {
             id: step.id.clone(),
             state: "skipped".into(),
@@ -258,7 +322,7 @@ pub fn start(store: &Path, repo: &Path) -> Res<Vec<StepStatus>> {
             result.push(state);
             continue;
         }
-        let (home, owner) = crate::orch::store::storage_context(&store)?;
+        let (home, owner) = storage_context(&store)?;
         let policy = crate::storage::Policy::load(&home)?;
         let kind = if step.id == "cargo-fetch" || !step.cache_dirs.is_empty() {
             crate::storage::preflight::Kind::CacheBuild
@@ -334,6 +398,7 @@ pub fn start(store: &Path, repo: &Path) -> Res<Vec<StepStatus>> {
         } else {
             command.stdout(Stdio::null()).stderr(Stdio::null());
         }
+        let started = clock();
         let mut child = match proc::spawn_group(&mut command) {
             Ok(child) => child,
             Err(e) => {
@@ -358,6 +423,7 @@ pub fn start(store: &Path, repo: &Path) -> Res<Vec<StepStatus>> {
         }
         let worker_store = store.clone();
         let worker_state = state.clone();
+        let worker_clock = Arc::clone(&clock);
         thread::spawn(move || {
             supervise(
                 worker_store,
@@ -367,6 +433,8 @@ pub fn start(store: &Path, repo: &Path) -> Res<Vec<StepStatus>> {
                 index_file,
                 lease,
                 reservation,
+                worker_clock,
+                started,
             )
         });
         result.push(state);
@@ -382,6 +450,8 @@ fn supervise(
     index_file: Option<fs::File>,
     lease: crate::storage::Lease,
     reservation: crate::storage::preflight::Reservation,
+    clock: Arc<dyn Fn() -> Instant + Send + Sync>,
+    started: Instant,
 ) {
     let drain = if let Some(mut file) = index_file {
         let mut out = child.stdout.take().unwrap();
@@ -392,11 +462,13 @@ fn supervise(
     } else {
         None
     };
-    let deadline = Instant::now() + Duration::from_secs(timeout);
+    let timeout = Duration::from_secs(timeout);
     let (exit, timed_out, error, can_drain) = loop {
         match child.try_wait() {
             Ok(Some(exit)) => break (Some(exit), false, None, true),
-            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(10)),
+            Ok(None) if clock().saturating_duration_since(started) < timeout => {
+                thread::sleep(Duration::from_millis(10))
+            }
             Ok(None) => {
                 let error = proc::terminate_tree(&mut child)
                     .err()
@@ -489,20 +561,25 @@ pub fn cancel(store: &Path, ids: Option<&[String]>, reason: &str) -> Res<Vec<Ste
         if state.state != "running" {
             continue;
         }
+        let verification = state.id == verification::ID
+            && state.scratch == resolved_path(store)?.join("verify");
         // Publish cancellation before the process is killed so its supervisor cannot record success.
         state.state = "cancelled".into();
         state.reason = Some(reason.into());
         state.ended_at = Some(base::now_iso());
         write_state(store, &state)?;
-        let live_pid = state.pid.filter(|&pid| proc::pid_alive(pid));
-        if let Some(pid) = live_pid {
-            if let Err(error) = proc::kill_pid_tree(pid) {
-                state.state = "running".into();
-                state.reason = None;
-                state.ended_at = None;
-                write_state(store, &state)?;
-                return Err(error);
-            }
+        let live_pid = state.pid.filter(|&pid| !verification && proc::pid_alive(pid));
+        let stopped = if verification {
+            verification::stop_driver(store, &state)
+        } else {
+            live_pid.map_or(Ok(()), proc::kill_pid_tree)
+        };
+        if let Err(error) = stopped {
+            state.state = "running".into();
+            state.reason = None;
+            state.ended_at = None;
+            write_state(store, &state)?;
+            return Err(error);
         }
         drop(_guard);
         if let Some(pid) = live_pid {
@@ -514,8 +591,11 @@ pub fn cancel(store: &Path, ids: Option<&[String]>, reason: &str) -> Res<Vec<Ste
             }
         }
         remove_file(&marker(store, &state.id))?;
-        let (home, owner) = crate::orch::store::storage_context(store)?;
-        let expected = scratch_dir(store, &["setup", &state.id]);
+        if verification {
+            continue;
+        }
+        let (home, owner) = storage_context(store)?;
+        let expected = scratch_dir(store, &state.id);
         if crate::storage::ledger::normalize(&state.scratch)
             != crate::storage::ledger::normalize(&expected)
         {
@@ -540,7 +620,11 @@ pub fn cancel(store: &Path, ids: Option<&[String]>, reason: &str) -> Res<Vec<Ste
         loop {
             if !cancellation_recorded {
                 let cancelled = crate::storage::retention::remove_scratch(
-                    &home, &state.scratch, &owner, "cancelled", true,
+                    &home,
+                    &state.scratch,
+                    &owner,
+                    "cancelled",
+                    true,
                 );
                 if cancelled.outcome != "cancelled" {
                     return Err(Failure::new("storage", cancelled.outcome));

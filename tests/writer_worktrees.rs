@@ -1188,3 +1188,18 @@ fn stale_validation_checkouts_are_swept_before_the_next_merge() {
         "a swept checkout must leave the git worktree list"
     );
 }
+
+#[test]
+fn prototype_module_never_enqueued() {
+    let fixture = Fixture::new();
+    git(&fixture.repo, &["switch", "-c", "candidate"]);
+    let tip = Fixture::commit(&fixture.repo, "new", "prototype");
+    git(&fixture.repo, &["switch", "main"]);
+    let brief = fixture.store.join("prototype.brief");
+    fs::write(&brief, "GOAL test\nKIND prototype\nSCOPE new\nVERIFY echo ok\nDECISION adopt if proven\n").unwrap();
+    fixture.units(&[&format!("a\tm\tverified\tcandidate\t\t{tip}\t{}", brief.display())]);
+    let result = wt::enqueue(&fixture.store, &fixture.repo, "m", "candidate", &[tip]);
+    assert!(matches!(&result, Err(error) if error.kind == "prototype_not_mergeable"),
+        "verified prototype must be refused by queue: {result:?}");
+    assert!(!fixture.store.join("merge-queue.jsonl").exists());
+}

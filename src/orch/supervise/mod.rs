@@ -6,6 +6,7 @@ use std::path::Path;
 pub(crate) mod cycle;
 mod decisions;
 mod gaps;
+pub(crate) mod planning;
 mod pool;
 mod process;
 mod state;

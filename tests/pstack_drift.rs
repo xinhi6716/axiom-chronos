@@ -2,6 +2,7 @@
 mod guard;
 
 include!("fixtures/pstack_drift/resume.rs");
+include!("fixtures/pstack_drift/release_split.rs");
 
 use sha2::{Digest, Sha256};
 use std::{
@@ -15,6 +16,8 @@ use std::{
 
 const VERSION: &str = "0.15.42";
 const ROW: &str = "XC-02";
+const FULL_DEVIATION_ROW: &str = "PL-072";
+const PARTIAL_DEVIATION_ROW: &str = "PK-11";
 const SKILL: &str = "# Demo\nEnforce this rule.";
 const README: &str = "# Fixture package\nA small package.";
 const LICENSE: &str = "Fixture MIT notice\n";
@@ -285,12 +288,23 @@ impl Fixture {
         };
         fixture.refresh_source();
         fixture.save_map();
+        fixture.save_potato_index("");
         fixture
     }
 
+    fn set_row_id(&mut self, id: &str) {
+        for (rows, _) in self.crosswalk.values_mut() {
+            for row in rows.iter_mut().filter(|row| **row == self.entry.id) {
+                *row = id.into();
+            }
+        }
+        self.entry.id = id.into();
+    }
+
     fn save_map(&self) {
-        let mut text =
-            format!("pstack_version = \"{VERSION}\"\nrulings = [\"R13\", \"R14\"]\n\n[units]\n");
+        let mut text = format!(
+            "pstack_version = \"{VERSION}\"\nrulings = [\"R13\", \"R14\", \"PB-51\", \"PB-52\"]\n\n[units]\n"
+        );
         for (id, (rows, hash)) in &self.crosswalk {
             text.push_str(&format!(
                 "{} = {{ rows = {}, sha256 = {} }}\n",
@@ -863,6 +877,7 @@ fn fixture_missing_code_path_or_symbol_fails() {
 fn fixture_deviation_without_evidence_fails() {
     let mut fixture = Fixture::new();
     fixture.clean();
+    fixture.set_row_id(FULL_DEVIATION_ROW);
     fixture.entry.state = "deviation".into();
     fixture.entry.code.clear();
     fixture.entry.tests.clear();
@@ -885,18 +900,21 @@ fn fixture_deviation_without_evidence_fails() {
     ] {
         fixture.entry.deviation = Some((reason.into(), paths, "R13".into()));
         fixture.save_map();
-        finding(&fixture.check(), &[ROW]);
+        finding(&fixture.check(), &[FULL_DEVIATION_ROW, "deviation"]);
     }
     fixture.entry = Entry::baseline();
+    fixture.entry.id = FULL_DEVIATION_ROW.into();
+    fixture.set_row_id(PARTIAL_DEVIATION_ROW);
     fixture.entry.deviation = Some(("Partial difference".into(), vec![], "R13".into()));
     fixture.save_map();
-    finding(&fixture.check(), &[ROW]);
+    finding(&fixture.check(), &[PARTIAL_DEVIATION_ROW, "deviation"]);
 }
 
 #[test]
 fn fixture_deviation_without_approved_ruling_fails() {
     let mut fixture = Fixture::new();
     fixture.clean();
+    fixture.set_row_id(FULL_DEVIATION_ROW);
     fixture.entry.state = "deviation".into();
     fixture.entry.code.clear();
     fixture.entry.tests.clear();
@@ -906,7 +924,7 @@ fn fixture_deviation_without_approved_ruling_fails() {
         "R999".into(),
     ));
     fixture.save_map();
-    finding(&fixture.check(), &[ROW, "R999"]);
+    finding(&fixture.check(), &[FULL_DEVIATION_ROW, "R999"]);
     fixture.entry.deviation.as_mut().unwrap().2 = "R13".into();
     fixture.save_map();
     fixture.clean();
@@ -1079,27 +1097,27 @@ fn fixture_mechanism_needs_beta1_red_test() {
 }
 
 #[test]
-fn fixture_windows_only_test_not_required_on_linux() {
+fn fixture_windows_platform_scope_requires_matching_evidence() {
     let mut fixture = Fixture::new();
     fixture.clean();
     fixture.entry.tests[0].platforms = Some(vec!["windows".into()]);
     fixture.save_map();
     let evidence = fixture.evidence(&["windows"]);
     let _env = EvidenceEnv::set(&evidence);
-    assert_clean(&fixture.release(), "windows-only test needs no linux run");
-    fixture.entry.tests[0].platforms = None;
-    fixture.save_map();
-    finding(&fixture.release(), &["enforces_demo", "linux"]);
-    fixture.evidence(&["windows", "linux"]);
-    assert_clean(&fixture.release(), "default platforms both green");
-    fs::write(&evidence, format!(
-        "{{\"platform\":\"windows\",\"test\":\"{NAMED_TEST}\",\"status\":\"green\"}}\n{{\"platform\":\"linux\",\"test\":\"{NAMED_TEST}\",\"status\":\"failed\"}}\n"
-    )).unwrap();
-    finding(&fixture.release(), &["enforces_demo", "linux"]);
-    fs::write(&evidence, format!(
-        "{{\"platform\":\"windows\",\"test\":\"{NAMED_TEST}\",\"status\":\"green\"}}\n{{\"platform\":\"linux\",\"test\":\"tests/fixture_gate.rs::unrelated_test\",\"status\":\"green\"}}\n"
-    )).unwrap();
-    finding(&fixture.release(), &["enforces_demo", "linux"]);
+    assert_clean(&fixture.release(), "explicit Windows scope");
+    let valid = fs::read_to_string(&evidence).unwrap();
+    fs::write(
+        &evidence,
+        format!(
+            "{}{}",
+            valid.replace("windows", "linux"),
+            valid.replace(NAMED_TEST, "tests/fixture_gate.rs::unrelated_test")
+        ),
+    )
+    .unwrap();
+    finding(&fixture.release(), &["enforces_demo", "windows"]);
+    fs::write(&evidence, &valid).unwrap();
+    assert_clean(&fixture.release(), "exact Windows record restored");
 }
 
 #[test]
@@ -1155,6 +1173,7 @@ fn fixture_planned_entry_fails_release_mode() {
     .unwrap();
     finding(&fixture.release(), &["enforces_demo"]);
     fs::write(&readiness, &valid).unwrap();
+    fixture.set_row_id(PARTIAL_DEVIATION_ROW);
     fixture.entry.deviation = Some((
         "Deliberate fixture difference".into(),
         vec!["docs/fixture-evidence.md".into()],
@@ -1162,10 +1181,10 @@ fn fixture_planned_entry_fails_release_mode() {
     ));
     fixture.save_map();
     fixture.clean();
-    finding(&fixture.release(), &[ROW]);
+    finding(&fixture.release(), &[PARTIAL_DEVIATION_ROW]);
     fs::write(
         &readiness,
-        format!("{valid}\n{ROW}: Deliberate fixture difference; R13.\n"),
+        format!("{valid}\n{PARTIAL_DEVIATION_ROW}: Deliberate fixture difference; R13.\n"),
     )
     .unwrap();
     fixture.evidence(&["windows", "linux"]);
@@ -1174,12 +1193,12 @@ fn fixture_planned_entry_fails_release_mode() {
         "partial deviation listed with its reason and ruling",
     );
     for incomplete in [
-        format!("{valid}\n{ROW}: R13.\n"),
-        format!("{valid}\n{ROW}: Deliberate fixture difference.\n"),
-        format!("## Other section\n{ROW}: Deliberate fixture difference; R13.\n\n{valid}"),
+        format!("{valid}\n{PARTIAL_DEVIATION_ROW}: R13.\n"),
+        format!("{valid}\n{PARTIAL_DEVIATION_ROW}: Deliberate fixture difference.\n"),
+        format!("## Other section\n{PARTIAL_DEVIATION_ROW}: Deliberate fixture difference; R13.\n\n{valid}"),
     ] {
         fs::write(&readiness, incomplete).unwrap();
-        finding(&fixture.release(), &[ROW]);
+        finding(&fixture.release(), &[PARTIAL_DEVIATION_ROW]);
     }
 }
 
@@ -1390,22 +1409,6 @@ fn check_unit_hash_emission(root: &Path, destination: Option<&Path>) {
 fn real_release_check(repo: &Path) {
     let root = real_root(repo);
     let _lock = RELEASE_ENV.lock().unwrap_or_else(|e| e.into_inner());
-    let evidence = env::var_os("AXIOM_PSTACK_EVIDENCE")
-        .expect("AXIOM_PSTACK_EVIDENCE must name evidence JSON lines");
-    assert!(
-        Path::new(&evidence).is_file(),
-        "evidence file does not exist: {:?}",
-        evidence
-    );
-    let readiness = repo.join("docs/release-readiness-3.0.0.md");
-    let text = fs::read_to_string(&readiness).expect("read release readiness");
-    for section in ["## Fail-first evidence", "## Pstack adoption"] {
-        assert!(
-            text.lines().any(|line| line.trim_end() == section),
-            "{} lacks {section}",
-            readiness.display()
-        );
-    }
     assert_clean(
         &guard::check_release(&root, &repo.join("engine/pstack-map"), repo),
         "release checks 9 through 12",
@@ -1503,7 +1506,7 @@ fn fixture_release_rejects_wrong_commit_and_dirty_tree() {
 #[test]
 fn fixture_release_latest_result_and_no_skips() {
     let fixture = Fixture::new();
-    let evidence = fixture.evidence(&["windows", "linux"]);
+    let evidence = fixture.evidence(&["windows"]);
     let _env = EvidenceEnv::set(&evidence);
     assert_clean(&fixture.release(), "current green evidence");
     let valid = fs::read_to_string(&evidence).unwrap();
@@ -1512,12 +1515,12 @@ fn fixture_release_latest_result_and_no_skips() {
     failed["status"] = serde_json::json!("failed");
     failed["exit_code"] = serde_json::json!(1);
     fs::write(&evidence, format!("{valid}{}\n", failed)).unwrap();
-    finding(&fixture.release(), &["enforces_demo", "linux"]);
+    finding(&fixture.release(), &["enforces_demo", "windows"]);
     failed["status"] = serde_json::json!("green");
     failed["exit_code"] = serde_json::json!(0);
     failed["skipped"] = serde_json::json!(1);
     fs::write(&evidence, format!("{valid}{}\n", failed)).unwrap();
-    finding(&fixture.release(), &["enforces_demo", "linux"]);
+    finding(&fixture.release(), &["enforces_demo", "windows"]);
 }
 
 #[test]

@@ -67,6 +67,8 @@ pub(crate) struct Receipt {
     process_start: Option<String>,
     ended_ms: Option<u64>,
     end: Option<AttemptEnd>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    unit_attempt_id: Option<String>,
     pub(crate) usage: Option<ReceiptUsage>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     evidence_errors: BTreeMap<String, String>,
@@ -323,6 +325,17 @@ pub(crate) fn read_latest(store: &Path) -> Res<Vec<Receipt>> {
     Ok(Journal::read(&dir)?.rows)
 }
 
+pub(crate) fn round_failed(rows: &[Receipt], unit: &str, attempt: &str) -> bool {
+    rows.iter()
+        .rev()
+        .find(|row| {
+            row.claim.unit.as_deref() == Some(unit)
+                && matches!(row.claim.stage.as_str(), "codex" | "verify")
+                && row.unit_attempt_id.as_deref().unwrap_or(&row.claim.attempt_id) == attempt
+        })
+        .is_some_and(|row| row.end == Some(AttemptEnd::Failed))
+}
+
 pub fn open(store: &Path, a: &AttemptOpen) -> Res<()> {
     let mut claim = a.clone();
     if claim.stage == "claimed" {
@@ -382,6 +395,7 @@ pub fn open(store: &Path, a: &AttemptOpen) -> Res<()> {
         process_start: process_start(pid),
         ended_ms: None,
         end: None,
+        unit_attempt_id: None,
         usage: None,
         evidence_errors: BTreeMap::new(),
         experiment: None,
@@ -543,6 +557,10 @@ fn terminal(dir: &Path, mut row: Receipt, end: AttemptEnd, u: &Usage, cp: &Value
     row.usage = (usage != ReceiptUsage::default()).then_some(usage);
     row.kind = Kind::Settle;
     row.end = Some(end);
+    row.unit_attempt_id = cp["attempt_id"]
+        .as_str()
+        .filter(|id| !id.is_empty() && *id != row.claim.attempt_id)
+        .map(str::to_owned);
     row.ended_ms = Some(
         (SystemTime::now()
             .duration_since(UNIX_EPOCH)

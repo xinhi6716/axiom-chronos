@@ -335,9 +335,7 @@ fn validate_add_brief(store: &Path, row: &Unit) -> Res<()> {
             }
         })?;
         let b = parse_brief(&text).map_err(|why| fail(format!("brief {} {why}", row.brief)))?;
-        if crate::orch::dag::race_offer(&row.id, &text)?.is_some() {
-            return Err(Failure::new("planned_feature", "RACE dispatch is planned (3.1) by race-dispatch"));
-        }
+        crate::orch::brief_gate::refuse_deferred_race(&text)?;
         let path = store.join("modules.md");
         if path.exists() {
             #[cfg(test)]
@@ -500,6 +498,7 @@ use views::*;
 
 mod cli;
 mod map_amend;
+mod map_command;
 pub use cli::run;
 
 #[cfg(test)]

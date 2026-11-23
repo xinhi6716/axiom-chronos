@@ -676,7 +676,7 @@ pub use matrix::*;
 mod matrix_base;
 
 #[path = "lifecycle/core/proof_inputs.rs"]
-mod proof_inputs;
+pub(super) mod proof_inputs;
 
 #[cfg(test)]
 mod checkpoint_fence_tests {

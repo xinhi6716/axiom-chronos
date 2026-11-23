@@ -12,6 +12,8 @@ struct Verify {
     command: String,
     exit: i32,
     output_sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    journey: Option<Value>,
 }
 
 impl Verify {
@@ -38,11 +40,19 @@ pub(super) fn head_commit(repo: &Path) -> Res<Option<String>> {
 pub(super) fn observe(store: &Path, cp: &Checkpoint, repo: &Path, command: &str, exit: i32,
     tree: String, output: &Path) -> Res<()> {
     let revision = head_commit(repo)?;
+    let brief = unit_brief(store, &cp.unit)?;
+    let journey = if surface_required(&brief) {
+        let binding = base::verify::ProofBinding { tree: tree.clone(), attempt: cp.attempt_id.clone() };
+        Some((crate::orch::proof::journey()?.proof)(store, &cp.unit, &binding)?
+            .ok_or_else(|| invalid("missing journey proof for the owned VERIFY attempt"))?)
+    } else {
+        None
+    };
     with_lock(store, false, || {
         check_owner(store, &cp.unit, &cp.attempt_id)?;
         let observed = Verify {
             attempt_id: cp.attempt_id.clone(), evidence_start: cp.evidence_start,
-            tree, revision, command: command.to_owned(), exit,
+            tree, revision, journey, command: command.to_owned(), exit,
             output_sha256: crate::seams::sha256_hex(&fs::read(output).map_err(io)?),
         };
         let bytes = serde_json::to_vec_pretty(&observed).map_err(|e| invalid(e.to_string()))?;
@@ -97,14 +107,19 @@ fn observed_rows(store: &Path, unit: &str, verify: &Verify, rows: &[Evidence]) -
     if verify.revision.is_none() {
         limits.push(json!({"check":"revision","reason":"HEAD has no commit","missing_tool":"git revision"}));
     }
-    Ok(json!({
+    let mut receipt = json!({
         "v":1, "unit":unit, "attempt_id":verify.attempt_id, "tree":verify.tree,
         "producer":"orch-core",
         "e01_revision":{"status":if verify.revision.is_some() {"PASS"} else {"NOT_RUN"}, "commit":verify.revision.as_deref().unwrap_or("unavailable")},
         "e02_repro":repro, "e03_run":checks,
         "e04_proof":{"status":status(verify.exit), "kind":"command_output", "artifact":format!("reports/{output}"), "sha256":verify.output_sha256},
         "e05_limits":{"status":"PASS","not_run":limits}
-    }))
+    });
+    if let Some(journey) = &verify.journey {
+        receipt["e04_proof"] = journey["e04_proof"].clone();
+        receipt["e05_limits"] = journey["e05_limits"].clone();
+    }
+    Ok(receipt)
 }
 
 pub(super) fn record(store: &Path, unit: &str) -> Res<()> {
@@ -157,7 +172,7 @@ mod tests {
         fs::write(store.join("reports/u.verify.txt"), "ok").unwrap();
         fs::write(store.join("reports/u.1-aaa.red.a.txt"), "FAIL: case_a\nsubstituted\n").unwrap();
         let verify = Verify { attempt_id: "1-aaa".into(), evidence_start: 0, revision: Some("a".repeat(40)),
-            tree: "tree:current".into(), command: "echo ok".into(), exit: 0, output_sha256: crate::seams::sha256_hex(b"ok") };
+            tree: "tree:current".into(), journey: None, command: "echo ok".into(), exit: 0, output_sha256: crate::seams::sha256_hex(b"ok") };
         let rows = [
             Evidence { kind: "red".into(), command: "1-aaa|a|run-case".into(), exit_code: 1, commit: "tree:test".into(), ts: "then".into() },
             Evidence { kind: "verify".into(), command: verify.command.clone(), exit_code: 0, commit: verify.tree.clone(), ts: "now".into() },
@@ -166,4 +181,43 @@ mod tests {
         assert!(!result.as_ref().is_ok_and(|r| r["e02_repro"]["status"] == "PASS"),
             "a named transcript without an original-base row receipt cannot certify E02: {result:?}");
     }
+}
+
+pub(in crate::orch) fn surface_required(brief: &crate::orch::Brief) -> bool {
+    brief.surface.is_some() || brief.verify_feature.is_some()
+}
+
+pub(in crate::orch) fn run_journey(
+    store: &Path, unit: &str, repo: &Path, brief: &crate::orch::Brief,
+) -> Res<base::proc::ShellRun> {
+    let cp = read_checkpoint(store, unit)?;
+    let binding = || {
+        owned_checkpoint(store, unit, &cp.attempt_id)?;
+        Ok(base::verify::ProofBinding {
+            tree: crate::orch::evidence::snapshots::required_snapshot(repo, &brief.scope)?,
+            attempt: cp.attempt_id.clone(),
+        })
+    };
+    let record = (crate::orch::proof::journey()?.run)(store, repo, unit, brief, &binding)?;
+    let proof = &record["e04_proof"];
+    Ok(base::proc::ShellRun {
+        exit_code: match proof["status"].as_str() { Some("PASS") => 0, Some("NOT_RUN") => 125, _ => 1 },
+        output: proof.to_string(),
+        timed_out: proof["checks"].as_array().is_some_and(|checks| {
+            checks.iter().any(|check| check["reason"] == "timeout")
+        }),
+    })
+}
+
+pub(in crate::orch) fn record_journey(
+    store: &Path, unit: &str, repo: &Path, command: &str,
+    exit: i32, tree: String, output: &Path,
+) -> Res<()> {
+    let cp = read_checkpoint(store, unit)?;
+    observe(store, &cp, repo, command, exit, tree, output)?;
+    record(store, unit)?;
+    if exit == 125 {
+        crate::orch::proof::block_missing_journey(store, unit, &cp.attempt_id)?;
+    }
+    Ok(())
 }

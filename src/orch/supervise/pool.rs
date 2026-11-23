@@ -92,6 +92,7 @@ pub(super) fn run(store: &Path, repo: &Path, n: &dyn Neighbours, lint: UnitLint)
         idle: Mutex::default(),
         lint,
     };
+    super::planning::advance(store)?;
     let (tx, rx) = mpsc::channel();
     thread::scope(|scope| {
         let mut tasks = Running(BTreeMap::new());
@@ -310,7 +311,7 @@ pub(super) fn run(store: &Path, repo: &Path, n: &dyn Neighbours, lint: UnitLint)
                     Wake::Slot => (),
                     Wake::Decision(result) => {
                         deciding -= 1;
-                        if let Err(error) = result {
+                        if let Err(error) = result.and_then(|()| super::planning::advance(store)) {
                             process::log_failure(store, &error);
                         }
                     }

@@ -1,3 +1,6 @@
+#[path = "common/arena.rs"]
+mod arena_fixture;
+
 use axiom::orch::{
     lint_map, module_context, parse_map, run, MAX_CONTEXT_BYTES,
 };
@@ -137,6 +140,8 @@ fn valid_new_shared_and_environment() {
     );
     write(p, "modules.md", &map);
     write(p, "astra/plan-final.md", "");
+    axiom::cli::compose::compose();
+    close_map(p, "map", "claude-fable-5-2", "opus");
     let json = call(p, &["map"], true);
     let json: serde_json::Value = serde_json::from_str(&json.stdout).unwrap();
     for m in json["modules"].as_array().unwrap() {
@@ -469,7 +474,9 @@ fn context_selection_bounds_and_missing() {
     );
     assert_eq!(o.exit_code, 2);
     assert!(o.stderr.contains("modules.md"));
-    assert_eq!(call(p, &["map"], false).exit_code, 0);
+    axiom::cli::compose::compose();
+    let map_result = call(p, &["map"], false);
+    assert!(map_result.stderr.contains("arena_required"), "{map_result:?}");
     std::fs::write(p.join("astra/plan-final.md"), [0xff]).unwrap();
     let o = call(p, &["map"], false);
     assert_eq!(o.exit_code, 1);
@@ -662,5 +669,137 @@ fn windows_refuses_posix_env_prefix_on_accept_and_full_test() {
     assert_eq!(o.exit_code, 1, "{}", o.stdout);
     assert!(o.stderr.contains("accept_shell:") && o.stderr.contains("wish environment"), "{}", o.stderr);
     write(p, "modules.md", &map(plain, plain));
+    axiom::cli::compose::compose();
+    write(p, "astra/plan-final.md", "# Environment plan\n");
+    close_map(p, "map", "claude-fable-5-2", "opus");
     assert_eq!(call(p, &["map"], false).exit_code, 0);
+}
+
+#[test]
+fn desktop_module_without_surface_accept_refused() {
+    let fixture = |surface: &str, driver: &str, accept: &str| {
+        format!("## engine\nPURPOSE test\nKIND investigation\nPATHS src/main.rs\nDEPENDS none\nCONTRACT shape\nSURFACE {surface}\n{driver}ACCEPT src/main.rs `{accept}`\n")
+    };
+    for surface in ["desktop", "cli"] {
+        for driver in ["", "SURFACE_ACCEPT cargo test --test driver\n"] {
+            let text = fixture(surface, driver, "cargo test --test unit");
+            let issues = axiom::orch::lint_map(&text, None, None);
+            assert!(issues.iter().any(|issue| issue.kind == "surface_accept_required"),
+                "{surface} must execute its declared driver: {issues:?}");
+        }
+    }
+    let text = fixture("desktop", "SURFACE_ACCEPT cargo test --test driver\n",
+        "cargo test --test unit && cargo test --test driver");
+    assert!(axiom::orch::lint_map(&text, None, None).is_empty(), "matching driver step is accepted");
+    let parsed = axiom::orch::parse_map(&text).unwrap();
+    assert_eq!(parsed.modules[0].surface.unwrap().as_str(), "desktop");
+    assert_eq!(parsed.modules[0].surface_accept.as_ref().unwrap().argv,
+        ["cargo", "test", "--test", "driver"]);
+}
+
+#[test]
+fn surface_map_without_harness_requires_generation_module() {
+    axiom::cli::compose::compose();
+    let repo = tempfile::tempdir().unwrap();
+    std::fs::create_dir(repo.path().join("src")).unwrap();
+    std::fs::write(repo.path().join("src/main.rs"), "fn main() {}").unwrap();
+    let text = "## engine\nPURPOSE test\nPATHS src/main.rs\nDEPENDS none\nCONTRACT shape\nSURFACE cli\nSURFACE_ACCEPT cargo test --test driver\nACCEPT src/main.rs `cargo test --test driver`\n";
+    let lint = |text| axiom::orch::lint_map(text, None, Some(repo.path()));
+    let issues = lint(text);
+    let offer = issues.iter().find(|issue| issue.kind == "verify_generation_module_missing")
+        .unwrap_or_else(|| panic!("surface change must get the generate-and-prove module: {issues:?}"));
+    assert!(offer.message.contains("axiom orch setup prove --repo ."), "{offer:?}");
+    let amended = format!("{text}{}", offer.message);
+    assert!(lint(&amended).is_empty(), "adding the offered module satisfies the gate: {:?}", lint(&amended));
+    let investigation = text.replace("PURPOSE", "KIND investigation\nPURPOSE");
+    assert!(lint(&investigation).is_empty(), "investigation remains exempt");
+}
+
+fn close_map(store: &Path, id: &str, first: &str, second: &str) {
+    let merged = section("a", "src/a.rs", "none", "", "echo ok");
+    let split = merged.clone() + &section("b", "src/b.rs", "a", "", "echo ok");
+    let closed = arena_fixture::closed_arena(store, "map", id, "map",
+        &[(first, &merged), (second, &split)], &[]);
+    assert!(closed.status.success(), "{}", String::from_utf8_lossy(&closed.stderr));
+}
+
+#[test]
+fn final_map_without_two_candidates_refused() {
+    axiom::cli::compose::compose();
+    let temp = tempfile::tempdir().unwrap();
+    let store = temp.path();
+    init(store);
+    let text = section("a", "src/a.rs", "none", "", "echo ok")
+        + &section("b", "src/b.rs", "a", "", "echo ok");
+    write(store, "modules.md", &text);
+    write(store, "astra/plan-final.md", "# Candidate plan\n");
+    let check = |kind| {
+        let out = call(store, &["map"], false);
+        assert!(out.exit_code != 0 && out.stderr.contains(kind), "expected {kind}: {out:?}");
+    };
+    check("arena_required");
+    write(store, "arms.json", r#"{"candidates":[{},{}],"synthesis":"claimed"}"#);
+    check("arena_required");
+    close_map(store, "map", "claude-fable-5-2", "opus");
+    assert_eq!(call(store, &["map"], false).exit_code, 0);
+    assert_eq!(call(store, &["map"], false).exit_code, 0);
+    let log = std::fs::read_to_string(store.join("decisions.tsv")).unwrap();
+    assert_eq!(log.matches("arena/map/closed.json").count(), 1, "{log}");
+    write(store, "astra/plan-final.md", "# Revised plan\n");
+    check("arena_stale");
+}
+
+#[test]
+fn single_file_wish_exemption_recorded() {
+    axiom::cli::compose::compose();
+    let temp = tempfile::tempdir().unwrap();
+    let store = temp.path();
+    init(store);
+    write(store, "modules.md", &section("a", "src/a.rs", "none", "", "echo ok"));
+    for _ in 0..2 {
+        assert_eq!(call(store, &["map"], false).exit_code, 0);
+    }
+    let log = std::fs::read_to_string(store.join("decisions.tsv"))
+        .expect("single-file exemption must be recorded in decisions.tsv");
+    assert_eq!(log.matches("architect exemption: single change src/a.rs").count(), 1);
+    write(store, "modules.md", &section("a", "src/a.rs src/b.rs", "none", "", "echo ok"));
+    let out = call(store, &["map"], false);
+    assert!(out.exit_code != 0 && out.stderr.contains("arena_required"), "{out:?}");
+}
+
+fn typed_map(store: &Path, repo: &Path, ticket: &str, text: &str) -> axiom::base::Res<()> {
+    use axiom::orch::events::append_event;
+    use serde_json::json;
+    let row = json!({"id":ticket,"role":"core","unit":null,"repo":repo,
+        "answer":{"decision":"two-module map","reason":"fixture mapping","action":"map","content":text}});
+    append_event(store, "core_decision_pending", None, None, json!({"id":ticket,"phase":"map"})).unwrap();
+    append_event(store, "supervisor_decision", None, None,
+        json!({"id":ticket,"role":"core","status":"STARTED"})).unwrap();
+    append_event(store, "supervisor_decision", None, None,
+        json!({"id":ticket,"role":"core","status":"RESULT","detail":{"row":row}})).unwrap();
+    axiom::orch::decide::decide(store, &row)
+}
+
+#[test]
+fn supervised_typed_map_uses_the_active_map_arena() {
+    axiom::cli::compose::compose();
+    let temp = tempfile::tempdir().unwrap();
+    let store = temp.path().join("store");
+    let repo = temp.path().join("repo");
+    std::fs::create_dir_all(&store).unwrap();
+    std::fs::create_dir_all(repo.join("src")).unwrap();
+    std::fs::write(repo.join("src/a.rs"), "").unwrap();
+    std::fs::write(repo.join("src/b.rs"), "").unwrap();
+    init(&store);
+    write(&store, "astra/plan-final.md", "# Candidate plan\n");
+    let text = section("a", "src/a.rs", "none", "", "echo ok")
+        + &section("b", "src/b.rs", "a", "", "echo ok");
+    let refused = typed_map(&store, &repo, "map/first", &text);
+    assert!(refused.as_ref().is_err_and(|error| error.kind == "arena_required"),
+        "a multi-module supervised map without an arena must be refused by name: {refused:?}");
+    assert!(!store.join("modules.md").exists());
+    close_map(&store, "map", "claude-fable-5-2", "opus");
+    let accepted = typed_map(&store, &repo, "map/second", &text);
+    assert!(accepted.is_ok(), "the closed, current map arena must admit the supervised map: {accepted:?}");
+    assert_eq!(std::fs::read_to_string(store.join("modules.md")).unwrap(), text);
 }

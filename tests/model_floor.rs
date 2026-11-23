@@ -149,7 +149,7 @@ fn sol_dispatch_before_and_after_passing_full_test() {
         let r = f.run(json!({}));
         assert_eq!(r["state"], "built", "{r}");
         assert_eq!(f.requests("thread/start").len(), 1);
-        assert_eq!(f.requests("thread/start")[0]["model"], "gpt-6.10-terra");
+        assert_eq!(f.requests("thread/start")[0]["model"], "gpt-6.2-sol");
     }
 }
 
@@ -221,8 +221,8 @@ fn registering_luna_brief_is_refused_before_thread_start() {
 #[test]
 fn rubric_and_receipt_follow_snapshot_not_role() {
     for (risk, tier, effort, model) in [
-        ("trivial", Tier::Terra, "medium", "gpt-6.10-terra"),
-        ("parser", Tier::Sol, "xhigh", "gpt-6-sol"),
+        ("trivial", Tier::Sol, "high", "gpt-6.2-sol"),
+        ("parser", Tier::Sol, "xhigh", "gpt-6.2-sol"),
     ] {
         let f = Fixture::new(&format!("RISK {risk}"));
         let r = f.run(json!({}));
@@ -367,7 +367,7 @@ fn legacy_luna_worker_setting_cannot_override_routing() {
     policy::save(&f.store, &p).unwrap();
     let r = f.run(json!({}));
     assert_eq!(r["state"], "built", "{r}");
-    assert_eq!(f.requests("thread/start")[0]["model"], "gpt-6-sol");
+    assert_eq!(f.requests("thread/start")[0]["model"], "gpt-6.2-sol");
 }
 
 #[test]
@@ -405,7 +405,7 @@ fn fix_escalates_actual_parent_snapshot_or_refuses_missing_decision() {
                 (
                     Some(Tier::Sol),
                     Some(Effort::Xhigh),
-                    Tier::Astra,
+                    Tier::Sol,
                     Effort::Xhigh
                 )
             );
@@ -418,7 +418,7 @@ fn fix_escalates_actual_parent_snapshot_or_refuses_missing_decision() {
             assert_eq!(r["state"], "built", "{r}");
             assert_eq!(
                 f.requests("thread/start").last().unwrap()["model"],
-                "gpt-6-astra"
+                "gpt-6.2-sol"
             );
             assert_eq!(f.requests("turn/start").last().unwrap()["effort"], "xhigh");
         } else {

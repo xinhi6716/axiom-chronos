@@ -71,6 +71,12 @@ pub fn compose_routines() {
                 .ok_or_else(|| base::Failure::new("missing_template", format!("missing shipped {template}")))
         },
         classify: |wish| playbook::classify(wish, "routine").map(playbook::id),
+        maintain_verify_enabled: |store, repo, enabled| {
+            let policy = verify_harness::maintenance_policy(store, repo, enabled)?;
+            policy["enabled"].as_bool().ok_or_else(|| {
+                base::Failure::new("verify_maintenance", "maintenance policy did not resolve enablement")
+            })
+        },
     });
 }
 
@@ -86,7 +92,50 @@ fn install_cli_evidence_gates() {
     .expect("install the CLI evidence gates");
 }
 
+/// Installs the engine reader for arena records used by orchestration.
+pub fn install_arena_records() -> base::Res<()> {
+    for installed in [
+        seams::arena_record::install_adapter(Box::new(engine::arena::Records)),
+        playbook::install_arena_reader(seams::arena_record::active),
+    ] {
+        if let Err(error) = installed {
+            if error.kind != "seam_already_installed" {
+                return Err(error);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn run_unit_journey(
+    store: &std::path::Path, repo: &std::path::Path, unit: &str, brief: &orch::Brief,
+    binding: &dyn Fn() -> base::Res<base::verify::ProofBinding>,
+) -> base::Res<serde_json::Value> {
+    let (home, owner) = orch::store::storage_context(store)?;
+    let ledger = storage::Ledger::open(&home)?;
+    let lease = |path: &std::path::Path| {
+        storage::ensure_dir(&home, path, storage::Class::Evidence, &owner)?;
+        ledger.lease(path)
+    };
+    let execution = verify_harness::Execution {
+        lease: &lease,
+        timeout: std::time::Duration::from_secs(setup::default_timeout()),
+        clock: &std::time::Instant::now,
+        control: &(),
+    };
+    verify_harness::run(store, repo,
+        Some(verify_harness::UnitProof { unit, binding, surface: brief.surface }),
+        brief.verify_feature.as_deref(), &execution)
+}
+
 fn install_cli_schedule_ports() {
+    install_arena_records().expect("install the arena record reader");
+    orch::parse::install_generation_offer(verify_harness::generation_module);
+    orch::proof::install_journey(orch::proof::JourneyPorts {
+        run: run_unit_journey,
+        proof: verify_harness::unit_proof,
+        smoke: verify_harness::smoke_ok_for,
+    });
     orch::dag::install_ports(orch::dag::SchedulePorts {
         pause: engine::interjections::paused,
         checkpoint_required: |store, map| {

@@ -2424,13 +2424,14 @@ session = sys.argv[sys.argv.index(option) + 1]
 print(json.dumps({'type': 'system', 'subtype': 'init', 'session_id': session}), flush=True)
 print(json.dumps({'type': 'result', 'is_error': False}), flush=True)
 "#).unwrap();
+        let python = common::compact_python(&temp.path().join("fixture-python"));
         let cli = || {
             let mut cmd = base::proc::cmd(env!("CARGO_BIN_EXE_axiom"));
             cmd.current_dir(&repo)
                 .env("AXIOM_HOME", &home)
                 .env_remove("AXIOM_DATA_HOME")
                 .env("AXIOM_TEST_FORBID_DEFAULT_HOME", "1")
-                .env("AXIOM_CLAUDE_CMD", json!([common::python(), "-I", fake_claude.to_str().unwrap()]).to_string())
+                .env("AXIOM_CLAUDE_CMD", json!([python, "-I", fake_claude.to_str().unwrap()]).to_string())
                 .env("AXIOM_CODEX_CMD", json!(common::fake_codex(&[&common::tested_codex_flag()])).to_string())
                 .env("AXIOM_CODEX_MAX_PARALLEL", "1")
                 .stdin(Stdio::null()).arg("wish");

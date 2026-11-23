@@ -911,7 +911,7 @@ fn production_wiring_has_no_stub_default() {
         .args(["defect", "add", "fixture", "--evidence", "fixture"])
         .output()
         .unwrap();
-    refusal(&output, "planned (3.1)");
+    refusal(&output, "orch defect add is planned (3.1) by evolve-loop");
     assert!(
         detail(&output).contains("evolve-loop"),
         "the planned defect refusal must name its owner: {}",
@@ -933,8 +933,7 @@ fn deferred_race_has_a_named_refusal_and_cannot_register() {
         .unwrap();
     assert!(
         !output.status.success()
-            && detail(&output).contains("race-dispatch")
-            && detail(&output).contains("planned (3.1)"),
+            && detail(&output).contains("RACE dispatch is planned (3.1) by race-dispatch"),
         "RACE must give the ruled named refusal rather than silently dispatch one worker: {}",
         detail(&output)
     );
@@ -1650,9 +1649,13 @@ print(json.dumps({'type':'result', 'subtype':'success', 'is_error':False,
     assert_eq!(hosted_running(client).as_deref(), Some(id.as_str()));
     stop_hosted(client, &handle, &f.store);
     let events = read_events();
-    assert_eq!(events.iter().filter(|event| event.kind == "core_decision_pending").count(), 1);
-    assert_eq!(events.iter().filter(|event| event.kind == "decision_resolved").count(), 1);
-    assert_eq!(rows(&calls).len(), 1, "replay must not dispatch the initial planning ticket again");
+    let planning = |kind: &str| events.iter()
+        .filter(|event| event.kind == kind && event.data["id"] == "plan/start").count();
+    assert_eq!(planning("core_decision_pending"), 1);
+    assert_eq!(planning("decision_resolved"), 1);
+    assert_eq!(rows(&calls).iter().filter(|row| row["prompt"].as_str()
+        .is_some_and(|prompt| prompt.contains("Decision: plan/start"))).count(), 1,
+        "replay must not dispatch the initial planning ticket again");
 }
 
 #[test]
@@ -1683,6 +1686,8 @@ elif 'phase-write-map' in request or 'phase-reject-map' in request:
                   'content':'ALTERNATIVES one shared module\n' +
                             module('fixture-parent', 'src/lib.rs', 'none', serves) +
                             module('fixture-child', 'Cargo.toml', 'fixture-parent', serves)}
+elif json.loads(request[9:]).get('phase') == 'map':
+    answer = {'decision':'map deferred', 'reason':'fixture waits for the owner map'}
 print(json.dumps({'type':'result', 'subtype':'success', 'is_error':False,
     'result':json.dumps(answer)}))
 "#);
@@ -1709,7 +1714,7 @@ print(json.dumps({'type':'result', 'subtype':'success', 'is_error':False,
         wait_until(deadline(), || {
             let events = base::events::read_events(&f.store, 0).unwrap();
             (events.iter().filter(|event| event.kind == "decision_resolved"
-                && event.data["id"] != "plan/start").count() == resolved)
+                && !matches!(event.data["id"].as_str(), Some("plan/start" | "map/start"))).count() == resolved)
                 .then_some(())
         }).expect("the supervisor must apply each core decision exactly once");
         let log = fs::read_to_string(f.store.join("decisions.tsv")).unwrap();
@@ -1742,9 +1747,14 @@ print(json.dumps({'type':'result', 'subtype':'success', 'is_error':False,
         "Background detail. ".repeat(5000)), "the complete typed plan must persist through orch decide");
     let expected: Vec<_> = orch::parse_plan(&plan).into_iter().map(|item| item.id).collect();
     assert_eq!(expected, ["Ship17", "Fixture29"]);
+    wait_until(deadline(), || f.store.join("arena/map/ready.json").exists().then_some(()))
+        .expect("the supervisor must run the map arena for the saved plan before any map is ruled");
     let refused = apply(Some("phase-reject-map"), "multi-module map");
-    assert_eq!(refused["reason"], "arena_required", "the map dispatcher must see the saved plan items before arena validation: {refused}");
+    assert_eq!(refused["reason"], "arena_reframe", "the map dispatcher must see the saved plan items before arena validation: {refused}");
     assert_eq!(refused["status"], "NOT_APPLIED");
+    let ready: Value = serde_json::from_slice(&fs::read(f.store.join("arena/map/ready.json")).unwrap()).unwrap();
+    assert_eq!(ready["reframe"], true, "failed map runners must leave a reframed arena, not an unrefereed map: {ready}");
+    assert!(!f.store.join("arena/map/closed.json").exists(), "a reframed map arena must never close");
     assert!(!f.store.join("modules.md").exists(), "refused map must stay unavailable to dispatch");
     let accepted = apply(Some("phase-write-map"), "single-file map");
     assert_eq!(accepted["status"], "DONE", "{accepted}");
@@ -2483,4 +2493,258 @@ fn substantial_feature_map_refuses_legacy_arms_without_an_active_record() {
         matches!(&forged, Err(error) if error.kind.contains("arms") || error.kind.contains("arena")),
         "a standalone arms.json cannot substitute for the active engine arena record: {forged:?}"
     );
+}
+
+const PLANNING_DISPATCHER: &str = include_str!("fixtures/planning_dispatcher.py");
+
+struct CliWish {
+    store: PathBuf,
+}
+
+impl Drop for CliWish {
+    fn drop(&mut self) {
+        let _ = orch::supervise::stop(&self.store);
+        wait_until(hosted_deadline(), || {
+            orch::supervise::status(&self.store).ok()
+                .filter(|status| status["running"] == false).map(|_| ())
+        });
+    }
+}
+
+fn cli_wish(f: &mut Fixture, wish: &str) -> CliWish {
+    let dispatcher = f.home.join("dispatcher.py");
+    fs::write(&dispatcher, PLANNING_DISPATCHER).unwrap();
+    let flag = format!("--fake-log={}", f.home.join("dispatcher.jsonl").display());
+    let python = common::compact_python(&f.home.join("fixture-python"));
+    let out = f.cli()
+        .env("AXIOM_CLAUDE_CMD", json!([python, "-I", dispatcher, flag]).to_string())
+        .env("AXIOM_CODEX_MAX_PARALLEL", "1")
+        .stdin(Stdio::null())
+        .args(["wish", wish])
+        .output().unwrap();
+    assert!(out.status.success(), "axiom wish must start the supervised wish: {}", detail(&out));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("running under the supervisor"),
+        "the autopilot-stack wish must hand over to the supervisor: {}", detail(&out));
+    let session = fs::read_dir(f.home.join("goals")).unwrap().map(Result::unwrap)
+        .map(|row| row.path()).find(|path| path.extension().is_some_and(|ext| ext == "json"))
+        .expect("axiom wish must persist its goal");
+    let id = session.file_stem().unwrap().to_str().unwrap().to_owned();
+    let goal = axiom::goal::load(&f.home, &id).unwrap().unwrap();
+    f.store = orch::store_for_goal(&f.home, &goal).unwrap();
+    f.git(&["update-ref", &format!("refs/heads/integration/{}", goal.wish_id.unwrap()), "HEAD"]);
+    CliWish { store: f.store.clone() }
+}
+
+fn decision_done(store: &Path, id: &str) -> Option<Value> {
+    base::events::read_events(store, 0).unwrap().into_iter().find(|event| {
+        event.kind == "supervisor_decision" && event.data["id"] == id
+            && matches!(event.data["status"].as_str(), Some("DONE" | "NOT_APPLIED" | "NOT_RUN"))
+    }).map(|event| event.data)
+}
+
+fn pending_ids(store: &Path) -> Vec<String> {
+    base::events::read_events(store, 0).unwrap().into_iter()
+        .filter(|event| event.kind == "core_decision_pending")
+        .map(|event| event.data["id"].as_str().unwrap_or_default().to_owned())
+        .collect()
+}
+
+#[test]
+fn cli_wish_writes_one_planning_ticket_and_plans() {
+    let mut f = Fixture::new();
+    let _wish = cli_wish(&mut f, "Use autopilot-stack to plan this CLI fixture");
+    let planned = pending_ids(&f.store);
+    assert_eq!(planned, ["plan/start"],
+        "axiom wish must durably enqueue exactly one planning ticket before it returns");
+    let done = wait_until(hosted_deadline(), || decision_done(&f.store, "plan/start"));
+    assert_eq!(done.as_ref().map(|data| data["status"].clone()), Some(json!("DONE")),
+        "the supervisor started by axiom wish must apply the plan: {done:?}");
+    let plan = fs::read_to_string(f.store.join("astra/plan-final.md")).unwrap();
+    assert!(plan.contains("### Cli17 Change the fixture"), "{plan}");
+    let calls = rows(&f.home.join("dispatcher.jsonl"));
+    assert!(calls[0]["prompt"].as_str().unwrap().contains("plan this CLI fixture"),
+        "the planning packet must carry the wish");
+    assert_eq!(pending_ids(&f.store).iter().filter(|id| *id == "plan/start").count(), 1,
+        "planning must be requested once");
+}
+
+#[test]
+fn saved_plan_requests_map_and_dispatch_without_owner_input() {
+    let mut f = Fixture::new();
+    let _wish = cli_wish(&mut f, "Use autopilot-stack to map this CLI fixture");
+    let mapped = wait_until(hosted_deadline(), || decision_done(&f.store, "map/start"));
+    assert_eq!(mapped.as_ref().map(|data| data["status"].clone()), Some(json!("DONE")),
+        "a saved plan must lead to a module-map request that applies without owner input: {mapped:?}; pending={:?}",
+        pending_ids(&f.store));
+    let map = orch::parse_map(&fs::read_to_string(f.store.join("modules.md")).unwrap()).unwrap();
+    assert_eq!(map.modules[0].id, "fixture-single");
+    assert_eq!(map.modules[0].serves, ["Cli17", "Cli29"], "the map request must carry the saved plan items");
+    briefs_follow_the_saved_map(&f, &map);
+    let calls = rows(&f.home.join("dispatcher.jsonl"));
+    let brief = calls.iter().filter_map(|row| row["prompt"].as_str())
+        .find(|prompt| prompt.contains("Role: architect"))
+        .expect("the architect must receive the module brief request");
+    assert!(brief.contains("fixture-single") && brief.contains("Cli17"),
+        "the architect packet must carry the saved map and plan items");
+    let events = base::events::read_events(&f.store, 0).unwrap();
+    let requested: Vec<_> = events.iter().filter(|event| event.kind.ends_with("_pending"))
+        .map(|event| event.data["id"].as_str().unwrap_or_default()).collect();
+    assert_eq!(requested, ["plan/start", "map/start", "brief/fixture-single"],
+        "each planning step must be requested exactly once, in order");
+    assert!(!events.iter().any(|event| event.data["interjection"].is_string()),
+        "no owner input may drive plan, map or dispatch");
+}
+
+fn briefs_follow_the_saved_map(f: &Fixture, map: &orch::Map) {
+    for module in &map.modules {
+        let id = format!("brief/{}", module.id);
+        let briefed = wait_until(hosted_deadline(), || decision_done(&f.store, &id));
+        assert_eq!(briefed.as_ref().map(|data| data["status"].clone()), Some(json!("DONE")),
+            "a saved map must lead to a module brief without owner input: {id} {briefed:?}");
+        let units = orch::read_units(&f.store).unwrap();
+        let unit = units.iter().find(|unit| unit.id == module.id && unit.track == module.id)
+            .unwrap_or_else(|| panic!("the module brief must register the unit of {}", module.id));
+        let text = fs::read_to_string(&unit.brief).unwrap();
+        let line = |key: &str| text.lines().find_map(|line| line.strip_prefix(key)).map(str::trim).map(str::to_owned);
+        assert_eq!((line("SCOPE "), line("SERVES "), line("CONTRACT ")),
+            (Some(module.paths.join(" ")), Some(module.serves.join(" ")), Some(module.contract.clone())),
+            "the architect must write the brief from the saved module entry it received: {text}");
+        let dispatched = wait_until(hosted_deadline(), || {
+            let status = orch::supervise::status(&f.store).ok()?;
+            status["steps"].get(&module.id).cloned()
+        });
+        assert!(dispatched.is_some(), "the supervisor must dispatch {} without owner input: {:?}",
+            module.id, orch::supervise::status(&f.store));
+    }
+}
+
+fn architect_roster(home: &Path, runners: &[&str]) {
+    let models = json!({"version":1,"models":{"core":{"planning":"opus"},
+        "arena_runners":runners,"architect_runners":runners,"cross_judge_pool":[]}});
+    fs::create_dir_all(home.join("settings")).unwrap();
+    base::atomic_write(&home.join("settings/models.json"), models.to_string().as_bytes()).unwrap();
+}
+
+#[test]
+fn cli_wish_maps_through_the_map_arena_and_dispatches_every_module() {
+    let mut f = Fixture::new();
+    fs::write(f.repo.join("src/extra.rs"), "pub fn extra() {}\n").unwrap();
+    f.git(&["add", "."]);
+    f.git(&["commit", "-qm", "extra"]);
+    architect_roster(&f.home, &["claude-fable-5-2", "opus"]);
+    let _wish = cli_wish(&mut f, "Use autopilot-stack to map this CLI fixture across modules");
+    let mapped = wait_until(hosted_deadline() + Duration::from_secs(30), || decision_done(&f.store, "map/start"));
+    assert_eq!(mapped.as_ref().map(|data| data["status"].clone()), Some(json!("DONE")),
+        "a multi-module map must pass through the supervisor's closed map arena without owner input: {mapped:?}");
+    let map = orch::parse_map(&fs::read_to_string(f.store.join("modules.md")).unwrap()).unwrap();
+    let ids: Vec<_> = map.modules.iter().map(|module| module.id.as_str()).collect();
+    assert_eq!(ids, ["fixture-core", "fixture-extra"], "the supervisor must map from the arena base, not a one-module answer");
+    let closed: Value = serde_json::from_slice(&fs::read(f.store.join("arena/map/closed.json")).unwrap()).unwrap();
+    let models: Vec<_> = closed["candidates"].as_array().unwrap().iter()
+        .map(|arm| arm["seat"]["model"].as_str().unwrap_or_default()).collect();
+    assert_eq!(models, ["claude-fable-5-2", "opus"], "both architect runners must have drafted a map");
+    assert_eq!(closed["synthesis"]["base"], "candidate-1");
+    assert!(closed["synthesis"]["verify"]["passed"] == true, "the arena close must record the map lint: {closed}");
+    briefs_follow_the_saved_map(&f, &map);
+    let events = base::events::read_events(&f.store, 0).unwrap();
+    let requested: Vec<_> = events.iter().filter(|event| event.kind.ends_with("_pending"))
+        .map(|event| event.data["id"].as_str().unwrap_or_default()).collect();
+    assert_eq!(requested, ["plan/start", "map/start", "brief/fixture-core", "brief/fixture-extra"],
+        "each planning step must be requested exactly once, in order");
+    assert!(!events.iter().any(|event| event.data["interjection"].is_string()),
+        "no owner input may drive plan, map or dispatch");
+}
+
+const SINGLE_MAP: &str = "## fixture-single\nPURPOSE fixture fixture-single\nPATHS src/lib.rs\nDEPENDS none\nCONTRACT USAGE fn fixture-single()\nDOC src/lib.rs\nACCEPT src/lib.rs `echo accepted`\nSERVES Cli17 Cli29\n\n";
+const SINGLE_BRIEF: &str = "GOAL Implement module fixture-single.\nRISK trivial\nSCOPE src/lib.rs\nVERIFY cargo test --test lib\nSERVES Cli17 Cli29\nCONTRACT USAGE fn fixture-single()\nTEST_MATRIX\n  core | behaviour | src/lib.rs::fixture | fixture stays callable | cargo test --test lib\nCONTEXT\n  PATHS src/lib.rs\n  FILE_MAP src/lib.rs\n  GRAPH_PACKET unavailable\n";
+const BRIEF_TICKET: &str = "brief/fixture-single";
+
+fn saved_plan_and_map(f: &mut Fixture) {
+    open_fixture_goal(f);
+    fs::create_dir_all(f.store.join("astra")).unwrap();
+    fs::write(f.store.join("astra/plan-final.md"),
+        "### Cli17 Change the fixture\n\nChange it.\n\n### Cli29 Verify the change\n\nVerify it.\n").unwrap();
+    f.map(SINGLE_MAP);
+    let append = |kind, module, data| base::events::append_event(&f.store, kind, module, None, data).unwrap();
+    append("core_decision_pending", None, json!({"id":"plan/start","phase":"plan"}));
+    append("supervisor_decision", None, json!({"id":"plan/start","role":"core","status":"DONE","reason":"applied"}));
+    append("core_decision_pending", None, json!({"id":"map/start","phase":"map"}));
+    append("supervisor_decision", None, json!({"id":"map/start","role":"core","status":"DONE","reason":"applied"}));
+    append("module_brief_pending", Some("fixture-single"),
+        json!({"id":BRIEF_TICKET,"role":"architect","module":"fixture-single","message":"Write the unit brief."}));
+}
+
+fn supervise_briefs(f: &Fixture, hold: bool) -> FixtureChild {
+    let dispatcher = f.home.join("dispatcher.py");
+    fs::write(&dispatcher, PLANNING_DISPATCHER).unwrap();
+    let python = common::compact_python(&f.home.join(if hold { "fixture-python-hold" } else { "fixture-python" }));
+    let mut command = vec![json!(python), json!("-I"), json!(dispatcher),
+        json!(format!("--fake-log={}", f.home.join("dispatcher.jsonl").display()))];
+    if hold {
+        command.push(json!("--hold"));
+    }
+    let mut cli = f.orch();
+    cli.env("AXIOM_CLAUDE_CMD", json!(command).to_string());
+    f.start_supervisor(1, cli)
+}
+
+fn brief_rows(store: &Path, status: &str) -> usize {
+    base::events::read_events(store, 0).unwrap().iter()
+        .filter(|event| event.kind == "supervisor_decision" && event.data["id"] == BRIEF_TICKET
+            && event.data["status"] == status)
+        .count()
+}
+
+fn registered_once(f: &Fixture, mut child: FixtureChild, what: &str) -> usize {
+    let done = wait_until(Instant::now() + Duration::from_secs(60), || {
+        (brief_rows(&f.store, "DONE") > 0 || child.0.try_wait().unwrap().is_some()).then_some(())
+    });
+    orch::supervise::stop(&f.store).unwrap();
+    wait_until(Instant::now() + Duration::from_secs(30), || child.0.try_wait().unwrap());
+    assert!(done.is_some() && brief_rows(&f.store, "DONE") == 1,
+        "{what}: {:?}; {}", base::events::read_events(&f.store, 0).unwrap().into_iter()
+            .filter(|event| event.data["id"] == BRIEF_TICKET).collect::<Vec<_>>(), f.supervisor_diagnostics());
+    let units = orch::read_units(&f.store).unwrap();
+    assert_eq!(units.iter().filter(|unit| unit.id == "fixture-single").count(), 1,
+        "the restarted supervisor must register the module's unit exactly once");
+    rows(&f.home.join("dispatcher.jsonl")).iter()
+        .filter(|row| row["prompt"].as_str().is_some_and(|prompt| prompt.contains("Role: architect")))
+        .count()
+}
+
+#[test]
+fn an_architect_cut_after_started_registers_its_unit_once_after_restart() {
+    let mut f = Fixture::new();
+    saved_plan_and_map(&mut f);
+    let mut first = supervise_briefs(&f, true);
+    let entered = wait_until(Instant::now() + Duration::from_secs(60), || {
+        let calls = rows(&f.home.join("dispatcher.jsonl"));
+        let observed = calls.iter().any(|row| row["prompt"].as_str().is_some_and(|p| p.contains("Role: architect")));
+        (observed || first.0.try_wait().unwrap().is_some()).then_some(observed)
+    });
+    assert_eq!(entered, Some(true), "the brief request must reach the fake architect: {}", f.supervisor_diagnostics());
+    first.0.kill().unwrap();
+    first.0.wait().unwrap();
+    assert_eq!((brief_rows(&f.store, "STARTED"), brief_rows(&f.store, "DONE")), (1, 0));
+    let second = supervise_briefs(&f, false);
+    let calls = registered_once(&f, second,
+        "a brief cut after STARTED must be dispatched again after restart and register its unit once");
+    assert_eq!((calls, brief_rows(&f.store, "STARTED")), (2, 2),
+        "the replay must call the architect once more under a fresh claim");
+}
+
+#[test]
+fn an_architect_result_saved_before_registration_is_applied_once_after_restart() {
+    let mut f = Fixture::new();
+    saved_plan_and_map(&mut f);
+    let append = |data| base::events::append_event(&f.store, "supervisor_decision", None, None, data).unwrap();
+    append(json!({"id":BRIEF_TICKET,"role":"architect","status":"STARTED","model":"opus"}));
+    append(json!({"id":BRIEF_TICKET,"role":"architect","status":"RESULT","reason":"model_returned",
+        "detail":{"row":{"id":BRIEF_TICKET,"role":"architect","unit":null,
+            "answer":{"decision":"fixture brief","reason":"fixture briefing","action":"brief","content":SINGLE_BRIEF}}}}));
+    let child = supervise_briefs(&f, false);
+    let calls = registered_once(&f, child,
+        "a saved architect RESULT must be applied after restart and register its unit once");
+    assert_eq!(calls, 0, "a saved architect result must be applied without calling the model again");
+    assert_eq!(fs::read_to_string(f.store.join("inbox/fixture-single.brief")).unwrap(), SINGLE_BRIEF);
 }

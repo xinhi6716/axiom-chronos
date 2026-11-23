@@ -325,7 +325,7 @@ fn arena_signatures() {
         "pub fn start(store:&Path, spec:&ArenaSpec)->Res<String>",
         "pub fn close(store:&Path, id:&str, synthesis:&Path)->Res<()>",
         "pub fn record(store:&Path, scope:&str)->Res<Option<Value>>",
-        "pub fn command(args:&[String])->i32",
+        "pub fn command(store:&Path,args:&[String])->i32",
     ]);
 }
 
@@ -454,23 +454,14 @@ fn steer_signatures() {
 }
 
 #[test]
-fn orch_arena_start_reaches_stub() {
+fn orch_arena_reaches_argument_validation_without_providers() {
     let cli = Cli::new();
     let store = cli.init_store();
-    assert_stub(
-        "axiom orch --store <store> arena start",
-        cli.run(&["orch", "--store", &store, "arena", "start"]),
-    );
-}
-
-#[test]
-fn orch_arena_close_reaches_stub() {
-    let cli = Cli::new();
-    let store = cli.init_store();
-    assert_stub(
-        "axiom orch --store <store> arena close",
-        cli.run(&["orch", "--store", &store, "arena", "close"]),
-    );
+    for (action, expected) in [("start", "missing --task"), ("close", "missing --id")] {
+        let out = cli.run(&["orch", "--store", &store, "arena", action]);
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success() && error.contains(expected), "{action}: {out:?}");
+    }
 }
 
 #[test]
@@ -651,7 +642,7 @@ fn compile_time_table() {
     let _: fn(&Path, &arena::ArenaSpec) -> Res<String> = arena::start;
     let _: fn(&Path, &str, &Path) -> Res<()> = arena::close;
     let _: fn(&Path, &str) -> Res<Option<Value>> = arena::record;
-    let _: fn(&[String]) -> i32 = arena::command;
+    let _: fn(&Path, &[String]) -> i32 = arena::command;
     let arena::ArenaSpec { id, kind, task, rubric, runners, incumbent, references } = arena::ArenaSpec {
         id: String::new(), kind: String::new(), task: PathBuf::new(), rubric: PathBuf::new(), runners: vec![], incumbent: None, references: None,
     };
@@ -704,7 +695,7 @@ fn compile_time_table() {
     let _: fn(&mut Command, &sandbox::Policy) -> Res<sandbox::Guard> = sandbox::readonly;
     let _: fn() -> Result<String, String> = sandbox::available;
     let _: fn(&str, &[String]) -> i32 = steer::command;
-    let _: fn(&str, &[String]) -> Option<i32> = axiom::orch::ext::orch;
+    let _: fn(&Path, &str, &[String]) -> Option<i32> = axiom::orch::ext::orch;
     let _: fn(&str, &[String]) -> Option<i32> = axiom::orch::ext::axiom;
     let _: fn(String) -> UnitId = UnitId::new;
     let _: fn(String) -> ModuleId = ModuleId::new;

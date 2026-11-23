@@ -43,7 +43,7 @@ impl Fixture {
             "match":"AXIOM-ENGINE reviewer review",
             "reply":{"verdict":"pass","findings":[]}
         }]).to_string()).unwrap();
-        let f = Self { home, repo, store, log, script, astra: "gpt-6-astra" };
+        let f = Self { home, repo, store, log, script, astra: "gpt-6.2-astra" };
         // Build before installing settings, so even malformed settings are tested
         // at the new reviewer stage rather than during worker model routing.
         let built = f.run(false);
@@ -64,7 +64,7 @@ impl Fixture {
             .env("AXIOM_HOME", self.home.path())
             .env("AXIOM_CODEX_CMD", serde_json::to_string(&codex).unwrap())
             .env("AXIOM_CLAUDE_CMD", serde_json::to_string(&common::fake("fake_claude")).unwrap())
-            .env("FAKE_CODEX_MODELS", format!("gpt-6.1-sol,gpt-6-terra,{}", self.astra))
+            .env("FAKE_CODEX_MODELS", format!("gpt-6.2-sol,gpt-6-terra,{}", self.astra))
             .env_remove("ORCH_STORE")
             .env_remove("AXIOM_TEST_CRASH_AT")
             .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
@@ -118,7 +118,7 @@ impl Fixture {
 fn global_reviewer_setting_reaches_new_review() {
     let f = Fixture::new();
     f.global();
-    f.assert_review("gpt-6.1-sol", "high");
+    f.assert_review("gpt-6.2-sol", "high");
 }
 
 #[test]
@@ -134,7 +134,7 @@ fn absent_settings_keep_default_reviewer() {
     let f = Fixture::new();
     assert!(!f.home.path().join("settings/models.json").exists());
     assert!(policy::load(&f.store).unwrap().models.is_none());
-    f.assert_review("gpt-6-astra", "max");
+    f.assert_review("gpt-6.2-astra", "max");
 }
 
 #[test]
@@ -155,7 +155,6 @@ fn review_receipts_price_each_request_and_keep_known_counters() {
         ("meter-split", "gpt-6.2-astra", Some(2.052)),
         ("meter-single", "gpt-6.2-astra", Some(4.088)),
         ("meter-aggregate", "gpt-6.2-astra", None),
-        ("meter-aggregate", "gpt-6-astra", Some(2.59)),
     ] {
         let mut f = Fixture::new();
         f.astra = model;
@@ -181,4 +180,14 @@ fn review_receipts_price_each_request_and_keep_known_counters() {
         }, "review spend prices each observed request: {scenario}, expected {usd:?}, got {}", data["usd"]);
         assert_eq!(data["unpriced_tokens"], if usd.is_some() { 0 } else { 300800 });
     }
+}
+
+#[test]
+fn retired_astra_alone_is_refused_not_silently_picked() {
+    let mut f = Fixture::new();
+    f.astra = "gpt-6-astra";
+    let result = f.run(true);
+    assert_eq!(result["status"], "bridge_error", "{result}");
+    assert_eq!(result["error"]["kind"], "model_not_found", "{result}");
+    assert!(f.review_turns().is_empty(), "no review may start on a model other than the default Astra");
 }

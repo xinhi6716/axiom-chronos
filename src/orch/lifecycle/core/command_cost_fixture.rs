@@ -1,10 +1,13 @@
 use std::{fmt::Write, fs, path::{Path, PathBuf}};
 
 pub const UNITS: usize = 150;
+const AMENDMENT: &str = "Check the recorded result.";
+
 pub struct Fixture {
     pub store: PathBuf,
     pub repo: PathBuf,
     amendment: PathBuf,
+    new_brief: PathBuf,
     revision: String,
 }
 
@@ -23,7 +26,11 @@ pub fn generate(root: &Path) -> Fixture {
         if i % 30 == 0 {
             let depends = if m == 0 { "none".into() } else { format!("m{}", m - 1) };
             fs::create_dir_all(repo.join(format!("src/m{m}"))).unwrap();
-            writeln!(map, "## m{m}\nPURPOSE fixture module {m}\nPATHS src/m{m}/\nDEPENDS {depends}\nCONTRACT preserve module {m}\nACCEPT check `echo ok`\n").unwrap();
+            writeln!(map, "## m{m}\nPURPOSE fixture module {m}\nPATHS src/m{m}/\nDEPENDS {depends}\nCONTRACT preserve module {m}\nACCEPT check `echo ok`").unwrap();
+            if m == 0 {
+                map.push_str("SERVES A01\n");
+            }
+            map.push('\n');
         }
         let id = format!("u{i:03}");
         let brief = store.join(format!("briefs/{id}.md"));
@@ -36,7 +43,8 @@ pub fn generate(root: &Path) -> Fixture {
         writeln!(events, "{}", serde_json::json!({"seq":i+1,"ts_ms":i,"ts":"2026-11-01T00:00:00Z",
             "kind":"note","wish":"cost","unit":id,"module":format!("m{m}"),"data":{}})).unwrap();
     }
-    fs::write(store.join("modules.md"), map).unwrap();
+    fs::write(store.join("modules.md"), &map).unwrap();
+    closed_map_arena(&store, &map);
     fs::write(store.join("units.tsv"), units).unwrap();
     fs::write(store.join("events.jsonl"), events).unwrap();
     assert!(super::base::proc::cmd("git").args(["init", "-q"]).current_dir(&repo).status().unwrap().success());
@@ -59,8 +67,51 @@ pub fn generate(root: &Path) -> Fixture {
         model: "unknown".into(), effort: "unknown".into(), reason: "cost fixture".into(), claimed_ms: 1,
     }).unwrap();
     let amendment = root.join("amendment.txt");
-    fs::write(&amendment, "Check the recorded result.").unwrap();
-    Fixture { store, repo, amendment, revision }
+    fs::write(&amendment, AMENDMENT).unwrap();
+    let new_brief = store.join("briefs/u150.md");
+    fs::write(&new_brief, format!(
+        "GOAL Register the next fixture unit.\nSCOPE src/m0/\nVERIFY cargo test --test u150\nSERVES A01\nCONTRACT USAGE fn fixture()\nAMENDMENT {AMENDMENT}\nTEST_MATRIX\n  primary | new | src/m0/u150.rs::fixture | fixture runs | cargo test --test u150\nCONTEXT\n  GRAPH_PACKET unavailable\n  PATHS src/m0/\n  FILE_MAP src/m0/\n"
+    )).unwrap();
+    Fixture { store, repo, amendment, new_brief, revision }
+}
+
+fn closed_map_arena(store: &Path, map: &str) {
+    use super::base::arena;
+    use serde_json::json;
+
+    let plan = "# Read budget fixture\n";
+    fs::create_dir_all(store.join("astra")).unwrap();
+    fs::write(arena::map_input(store), plan).unwrap();
+    let revision = arena::revision_of(plan.as_bytes());
+    let arena_root = store.join("arena");
+    fs::create_dir_all(arena_root.join(".active")).unwrap();
+    fs::create_dir_all(arena_root.join("map")).unwrap();
+    let write = |path: &str, value: serde_json::Value| {
+        fs::write(arena_root.join(path), value.to_string()).unwrap();
+    };
+    write(".active/map.json", json!({"subject":"map", "id":"map", "input_revision":revision}));
+    let runners = arena::DEFAULT_PANEL;
+    write("map/frame.json", json!({
+        "id":"map", "subject":"map", "input_revision":revision, "kind":"map",
+        "task":{"brief":plan}, "rubric":["correctness"], "runners":runners,
+        "picker":"opus", "pool":[]
+    }));
+    let shorter_map = map.rsplit_once("\n## ").unwrap().0;
+    let candidates: Vec<_> = [map, shorter_map].into_iter().zip(runners).enumerate()
+        .map(|(i, (artifact, model))| json!({
+            "label":format!("candidate-{i}"), "status":"submitted", "artifact":artifact,
+            "seat":{"requested":model, "model":model, "family":arena::runner_family(model), "alias":false}
+        }))
+        .collect();
+    let mut run = json!({
+        "candidates":candidates, "reframe":false, "judge":{"status":"skipped","failures":[]}
+    });
+    write("map/ready.json", run.clone());
+    run["id"] = json!("map");
+    run["kind"] = json!("map");
+    run["merge_eligible"] = json!(true);
+    run["synthesis"] = json!({"base":"candidate-0","grafts":[]});
+    write("map/closed.json", run);
 }
 
 pub fn accept_receipts(f: &Fixture) {
@@ -115,7 +166,7 @@ pub fn commands(f: &Fixture) -> Vec<Vec<&str>> {
         vec!["resume", "--module", "m0", "--repo", repo], vec!["report", "--module", "m0", "--repo", repo],
         vec!["schedule", "claim", "m0"], vec!["schedule", "release", "m0", "--reason", "fixture"],
         vec!["schedule", "next", "--timeout", "0"],
-        vec!["unit", "add", "u150", "--track", "m0"],
+        vec!["unit", "add", "u150", "--track", "m0", "--brief", f.new_brief.to_str().unwrap()],
     ]
 }
 

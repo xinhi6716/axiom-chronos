@@ -1,0 +1,25 @@
+[[entry]]
+id = "SK-46"
+module = "formal-template"
+state = "planned"
+release = "3.1"
+ruling = "PB-51"
+code = ["tools/formal/check_skill.rs"]
+tests = [
+  { fn = "tests/formal_verify.rs::skill_without_frontmatter_refused", first = "beta1-red" },
+  { fn = "tests/formal_verify.rs::missing_broken_change_run_refused", first = "beta1-red" },
+  { fn = "tests/formal_verify.rs::handoff_without_not_covered_refused", first = "beta1-red" },
+  { fn = "tests/formal_verify.rs::handoff_without_tool_reason_refused", first = "beta1-red" },
+]
+
+[[entry]]
+id = "GD-53"
+module = "formal-template"
+state = "planned"
+release = "3.1"
+ruling = "PB-51"
+code = ["tests/formal/gate.rs::gate", "tests/formal/gate.rs::needs_rerun"]
+tests = [
+  { fn = "tests/formal_verify.rs::property_check_must_fail_on_broken_variant_before_gating", first = "beta1-red" },
+  { fn = "tests/formal_verify.rs::stale_coverage_forces_rerun", first = "beta1-red" },
+]

@@ -227,7 +227,7 @@ fn astra_uses_codex_appserver_read_only() {
         .find(|e| e["method"] == "thread/start")
         .unwrap();
     assert_eq!(start["params"]["sandbox"], "read-only");
-    assert_eq!(start["params"]["model"], "gpt-6-astra");
+    assert_eq!(start["params"]["model"], "gpt-6.2-astra");
 }
 #[test]
 fn routing_rejects_duplicate_members() {

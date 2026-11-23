@@ -3,12 +3,13 @@ use super::{
     Meter, Tools, READ_ONLY_TOOLS,
 };
 use crate::{
-    base::{proc::ReadScope, Failure, Res},
+    base::{self, proc::ReadScope, Failure, Res},
     council::{evidence::{deny_claude_siblings, plain_path}, Status, FABLE_MODEL},
     sandbox::provider::Provider,
+    seams::model_call::{self, Error, ModelCall, Reply, Request},
     usage::{self, price},
 };
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::{path::Path, sync::atomic::AtomicBool, time::Duration};
 
 /// The prompt goes on stdin.
@@ -60,7 +61,32 @@ pub struct MemberUsage {
 
 impl MemberUsage {
     pub(crate) fn install_claude_call() -> Res<()> {
-        crate::seams::install_claude_call(Box::new(CouncilClaudeCall))
+        crate::seams::install_claude_call(Box::new(CouncilClaudeCall))?;
+        model_call::install_adapter(Box::new(CouncilModelCall))
+    }
+}
+
+struct CouncilModelCall;
+
+impl ModelCall for CouncilModelCall {
+    fn call(&self, request: &Request<'_>) -> Result<Reply, Error> {
+        match base::family_of(request.model) {
+            base::Family::Google => return super::agy::named_call(request),
+            base::Family::Anthropic => {}
+            _ => return Err(Failure::new("model_unavailable", "unsupported named-model vendor").into()),
+        }
+        let (output, usage) = crate::seams::claude_call()?.call(&crate::seams::ClaudeRequest {
+            command: base::resolve_command("AXIOM_CLAUDE_CMD", "claude")?,
+            model: request.model.into(),
+            prompt: request.prompt.into(),
+            cwd: request.cwd.to_owned(),
+            config_home: base::axiom_home()?,
+            data_home: base::data_home()?,
+            schema: request.schema.clone(),
+            timeout: Duration::MAX,
+        })?;
+        Ok(Reply { output, usage: json!({"model":usage.model,"usd":usage.usd,
+            "input_tokens":usage.input_tokens,"output_tokens":usage.output_tokens}) })
     }
 }
 

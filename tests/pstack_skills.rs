@@ -551,6 +551,7 @@ fn chat_mode_can_load_teach() {
         unit.mode = mode.into();
         assert!(!pstack::select(&unit).iter().any(|x| x.skill == "teach"), "{mode} must exclude teach");
     }
+    assert!(!pstack::select(&attrs()).iter().any(|x| x.skill == "teach"));
 }
 
 fn frontmatter(text: &str) -> Option<&str> {
@@ -802,6 +803,9 @@ fn skill_and_select_are_the_only_paths_to_non_help_skills() {
             "src/cli/compose.rs: help: crate::engine::pstack::help_command,",
             "src/cli/compose.rs: sharpen: crate::engine::pstack::sharpen_command,",
             "src/engine/adjudicator.rs: pack.push_str(&format!(\"\\n{}\\nWhy record trail: {record}\", super::pstack::skill(\"why\")?));",
+            "src/engine/arena.rs: super::pstack::role(\"architect-runner\")?,",
+            "src/engine/arena.rs: super::pstack::role(\"judge\")?,",
+            "src/engine/arena.rs: super::pstack::skill(\"architect/references/design-red-flags.md\")?",
             "src/engine/finding_verification.rs: let instructions = super::pstack::skill(\"show-me-your-work\")?;",
             "src/engine/interjections.rs: .map(|p| super::pstack::resolve_principles(&p.prompt))",
             "src/engine/interjections.rs: let principles = super::pstack::resolve_principles(&next.wish);",
@@ -823,7 +827,7 @@ fn skill_and_select_are_the_only_paths_to_non_help_skills() {
             "src/session/decision.rs: select: impl Fn(&UnitAttrs) -> Vec<pstack::Selected>,",
             "src/session/decision.rs: select: impl Fn(&UnitAttrs) -> Vec<pstack::Selected>,",
         ],
-        "Pstack access stays in the registered CLI, review, research, hook, worker and routine call sites"
+        "Pstack access stays in the registered CLI, arena, review, research, hook, worker and routine call sites"
     );
 }
 

@@ -142,25 +142,35 @@ pub fn run(store: &Path, args: &[String], json: bool, force: bool) -> Output {
                 // as they are by then. A plan that fails here is left to the lock to refuse.
                 let mut scanned = false;
                 let mut route_inputs = None;
+                let mut completed = None;
                 if let Some(old) = &fixes {
                     base::require_slug("unit id", old)?;
-                    let inputs = changes::RouteInputs::read(store,old,&read_units(store)?)?;
-                    inputs.check_route(store, old, force)?;
-                    route_inputs = Some(inputs);
-                    let planned = validate_add_brief(store, &row)
-                        .and_then(|_| read_units(store))
-                        .and_then(|rows| plan_fix(store, rows, &row, old, explicit, reason_arg));
-                    if let Ok(FixPlan::Write { .. }) = planned {
-                        fix_readiness_scan(store, &row.id)?;
-                        scanned = true;
+                    let rows = locked(store, force, &mut note, || {
+                        changes::recover_pending_fix(store)?;
+                        read_units(store)
+                    })?;
+                    completed = changes::completed_fix(store, &rows, &row, old, explicit, reason_arg)?;
+                    if completed.is_none() {
+                        let inputs = changes::RouteInputs::read(store, old, &rows)?;
+                        inputs.check_route(store, old, force)?;
+                        route_inputs = Some(inputs);
+                        let planned = validate_add_brief(store, &row)
+                            .and_then(|_| plan_fix(store, rows, &row, old, explicit, reason_arg));
+                        if let Ok(FixPlan::Write { .. }) = planned {
+                            fix_readiness_scan(store, &row.id)?;
+                            scanned = true;
+                        }
                     }
                 }
-                crate::orch::hooks::add_brief(store, &row)?;
+                if completed.is_none() {
+                    crate::orch::hooks::add_brief(store, &row)?;
+                }
                 let fix_routing = loop {
+                    if let Some(record) = completed.take() {
+                        break Some(record);
+                    }
                     let added = locked(store, force, &mut note, || {
-                        if fixes.is_some() {
-                            validate_add_brief(store, &row)?;
-                        }
+                        changes::recover_pending_fix(store)?;
                         let mut rows = read_units(store)?;
                         let Some(old) = &fixes else {
                             if rows.iter().any(|u| u.id == row.id) {
@@ -170,6 +180,10 @@ pub fn run(store: &Path, args: &[String], json: bool, force: bool) -> Output {
                             save_units(store, &rows)?;
                             return Ok(Some(None));
                         };
+                        if let Some(record) = changes::completed_fix(store, &rows, &row, old, explicit, reason_arg)? {
+                            return Ok(Some(Some(record)));
+                        }
+                        validate_add_brief(store, &row)?;
                         let (rows, record, brief_text, updated) =
                             match {
                                 if Some(&changes::RouteInputs::read(store,old,&rows)?) != route_inputs.as_ref() {
@@ -192,72 +206,7 @@ pub fn run(store: &Path, args: &[String], json: bool, force: bool) -> Output {
                             // The plan before the lock failed but this one passes: scan, unlocked.
                             return Ok(None);
                         }
-                        use crate::codex::routing;
-                        // Validate existing evidence before either write.
-                        crate::orch::evidence(store, &row.id)?;
-                        let original_units = std::fs::read(store.join("units.tsv")).map_err(io)?;
-                        let evidence_path = store
-                            .join("reports")
-                            .join(format!("{}.evidence.tsv", row.id));
-                        let original_evidence = match std::fs::read(&evidence_path) {
-                            Ok(v) => Some(v),
-                            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-                            Err(e) => return Err(io(e)),
-                        };
-                        let fix_path = routing::fix_record_path(store, &row.id);
-                        let original_fix = match std::fs::read(&fix_path) {
-                            Ok(v) => Some(v),
-                            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-                            Err(e) => return Err(io(e)),
-                        };
-                        save_units(store, &rows)?;
-                        let appended = crate::orch::append_evidence_locked(
-                            store,
-                            &row.id,
-                            &crate::orch::Evidence {
-                                kind: crate::orch::FIXES_KIND.into(),
-                                command: old.clone(),
-                                exit_code: 0,
-                                commit: String::new(),
-                                ts: base::now_iso(),
-                            },
-                        );
-                        let result = appended
-                            .and_then(|_| routing::write_fix(store, &record))
-                            .and_then(|_| {
-                                if updated != brief_text {
-                                    // Test-only final-write failure, gated like crash_point.
-                                    if cfg!(debug_assertions)
-                                        && std::env::var("AXIOM_TEST_FAIL_FIX_BRIEF_WRITE")
-                                            .ok().as_deref() == Some("1")
-                                    {
-                                        return Err(io(std::io::Error::new(
-                                            std::io::ErrorKind::PermissionDenied,
-                                            "injected fix brief write failure",
-                                        )));
-                                    }
-                                    base::atomic_write(Path::new(&row.brief), updated.as_bytes())
-                                        .map_err(io)?;
-                                }
-                                Ok(())
-                            });
-                        if let Err(error) = result {
-                            base::atomic_write(&store.join("units.tsv"), &original_units)
-                                .map_err(io)?;
-                            for (path, original) in [
-                                (&evidence_path, original_evidence),
-                                (&fix_path, original_fix),
-                            ] {
-                                if let Some(bytes) = original {
-                                    base::atomic_write(path, &bytes).map_err(io)?;
-                                } else if let Err(e) = std::fs::remove_file(path) {
-                                    if e.kind() != std::io::ErrorKind::NotFound {
-                                        return Err(io(e));
-                                    }
-                                }
-                            }
-                            return Err(error);
-                        }
+                        changes::commit_fix(store, &row, &rows, &record, brief_text, updated)?;
                         Ok(Some(Some(record)))
                     })?;
                     match added {
@@ -654,66 +603,7 @@ pub fn run(store: &Path, args: &[String], json: bool, force: bool) -> Output {
                 amend_map(store, repo, module, &amendment, force, &mut note)?;
                 Ok(emit(serde_json::json!({"module":module,"amended":true}), format!("amended {module}"), json))
             }
-            ("map", _) => {
-                let map_path = store.join("modules.md");
-                #[cfg(test)]
-                crate::orch::evidence::read_count::map();
-                let text = crate::base::read_view::read_to_string(&map_path).map_err(|e| {
-                    Failure::new("io", format!("cannot read {}: {e}", map_path.display()))
-                })?;
-                let plan_path = store.join("astra").join("plan-final.md");
-                let plan = match std::fs::read_to_string(&plan_path) {
-                    Ok(text) => Some(text),
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-                    Err(e) => {
-                        return Err(Failure::new(
-                            "io",
-                            format!("cannot read {}: {e}", plan_path.display()),
-                        ))
-                    }
-                };
-                let repo = option(args, "--repo")?.map(Path::new);
-                if repo.is_some_and(|p| !p.is_dir()) {
-                    return Err(fail("--repo must be an existing directory"));
-                }
-                let problems = crate::orch::lint_map(&text, plan.as_deref(), repo);
-                if !problems.is_empty() {
-                    let mut message = format!(
-                        "modules.md has {} problems; fix them all, then run orch map again:",
-                        problems.len()
-                    );
-                    for p in problems {
-                        message.push_str(&format!(
-                            "\n- {}{}: {}",
-                            p.module.map(|m| format!("{m}: ")).unwrap_or_default(),
-                            p.kind,
-                            p.message
-                        ));
-                    }
-                    return Err(fail(message));
-                }
-                if repo.is_none() {
-                    note.push_str("paths not checked: pass --repo <dir>\n");
-                }
-                let map = crate::orch::parse_map(&text).map_err(fail)?;
-                let mut map_json = serde_json::to_value(&map).unwrap();
-                for module in map_json["modules"].as_array_mut().unwrap() {
-                    let module = module.as_object_mut().unwrap();
-                    module.remove("new_paths");
-                    module.remove("shared_owner");
-                }
-                Ok(emit(
-                    map_json,
-                    map.modules
-                        .iter()
-                        .map(|m| {
-                            format!("{}\t{}\t{}", m.id, m.depends.join(","), m.paths.join(","))
-                        })
-                        .collect::<Vec<_>>()
-                        .join("\n"),
-                    json,
-                ))
-            }
+            ("map", _) => super::map_command::map(store, args, json, &mut note),
             ("module-context", _) => {
                 let module = arg(args, 1)?;
                 let repo = option(args, "--repo")?.ok_or_else(|| fail("--repo is required"))?;

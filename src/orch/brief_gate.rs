@@ -60,9 +60,15 @@ pub fn for_attempt(
             .into_iter()
             .find(|u| u.id == unit)
             .map(|u| u.track);
-        let map = crate::base::read_view::read_to_string(store.join("modules.md")).unwrap_or_default();
-        parse_map(&map)
-            .ok()
+        let path = store.join("modules.md");
+        let map = match crate::base::read_view::read_to_string(&path) {
+            Ok(text) => Some(parse_map(&text).map_err(|e| Failure::new("invalid_argument", e))?),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => {
+                return Err(Failure::new("io", format!("read {}: {error}", path.display())));
+            }
+        };
+        map
             .and_then(|m| {
                 m.modules
                     .into_iter()
@@ -146,8 +152,29 @@ fn check_input(store: &Path, text: &str) -> Res<()> {
     check_wish_goal(store, text)
 }
 
+pub(super) fn refuse_deferred_race(text: &str) -> Res<()> {
+    if text
+        .lines()
+        .take_while(|line| field(line, "CONTEXT").is_none())
+        .any(|line| field(line, "RACE").is_some() || field(line, "RACE_ARM").is_some())
+    {
+        return Err(Failure::new("planned_feature", "RACE dispatch is planned (3.1) by race-dispatch"));
+    }
+    Ok(())
+}
+
 pub fn check_brief(store: &Path, module: &str, text: &str) -> Res<()> {
     check_input(store, text)?;
+    refuse_deferred_race(text)?;
+    if let Ok(brief) = parse_brief(text) {
+        if super::unit_kind(&brief) == Some("prototype") {
+            if brief.decision.is_none() {
+                return Err(Failure::new("prototype_decision_required", "prototype briefs require DECISION"));
+            }
+            let root = crate::base::arena::scratch_root(store)?;
+            crate::base::arena::require_prototype_scope(&root, &brief.scope)?;
+        }
+    }
     let map_path = store.join("modules.md");
     let map_text = match crate::base::read_view::read_to_string(&map_path) {
         Ok(text) => text,

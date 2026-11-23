@@ -1,0 +1,87 @@
+[[entry]]
+id = "PL-037"
+module = "worktrees-fu"
+today = "partial"
+state = "planned"
+release = "3.1"
+ruling = "PB-51"
+adds_change = true
+code = ["src/orch/worktrees/queue.rs::enqueue"]
+tests = [{ fn = "tests/writer_worktrees.rs::merged_candidate_keeps_unit_commits", first = "beta1-red" }]
+
+[[entry]]
+id = "PL-062"
+module = "worktrees-fu"
+today = "absent"
+state = "planned"
+release = "3.1"
+ruling = "PB-51"
+adds_change = true
+code = ["src/orch/worktrees.rs::writer_for", "src/orch/worktrees/queue.rs::merge_next_with"]
+tests = [{ fn = "tests/writer_worktrees.rs::no_rebase_between_fix_rounds", first = "beta1-red" }]
+
+[[entry]]
+id = "PL-069"
+module = "worktrees-fu"
+today = "absent"
+state = "planned"
+release = "3.1"
+ruling = "PB-51"
+adds_change = true
+code = ["src/orch/worktrees/queue.rs::enqueue"]
+tests = [{ fn = "tests/writer_worktrees.rs::merged_candidate_keeps_unit_commits", first = "beta1-red" }]
+
+[[entry]]
+id = "PL-154"
+module = "worktrees-fu"
+today = "absent"
+state = "planned"
+release = "3.1"
+ruling = "PB-51"
+adds_change = true
+code = ["src/storage/worktree.rs::cleanup"]
+tests = [{ fn = "tests/storage_worktree.rs::cleanup_report_shows_space_reclaimed_and_held_back_reasons", first = "beta1-red" }]
+
+[[entry]]
+id = "PL-159"
+module = "worktrees-fu"
+today = "absent"
+state = "planned"
+release = "3.1"
+ruling = "PB-51"
+adds_change = true
+code = ["src/orch/worktrees/queue.rs::enqueue"]
+tests = [{ fn = "tests/writer_worktrees.rs::hillclimb_accepted_attempts_land_as_commits_in_acceptance_order", first = "beta1-red" }]
+
+[[entry]]
+id = "PL-164"
+module = "worktrees-fu"
+today = "absent"
+state = "planned"
+release = "3.1"
+ruling = "PB-51"
+adds_change = true
+code = ["src/orch/worktrees/queue.rs::next_row"]
+tests = [{ fn = "tests/writer_worktrees.rs::refactor_commits_land_subtraction_then_reshape_then_cleanup", first = "beta1-red" }]
+
+[[entry]]
+id = "PR-24"
+module = "worktrees-fu"
+today = "absent"
+state = "planned"
+release = "3.1"
+ruling = "PB-51"
+adds_change = true
+code = ["src/orch/worktrees/queue.rs::enqueue"]
+tests = [{ fn = "tests/writer_worktrees.rs::merge_candidate_has_red_commit_before_fix_commit", first = "beta1-red" }]
+
+[[entry]]
+id = "GD-55"
+module = "worktrees-fu"
+today = "absent"
+state = "planned"
+release = "3.1"
+ruling = "PB-51"
+adds_change = true
+code = ["src/orch/worktrees/queue.rs::enqueue"]
+tests = [{ fn = "tests/writer_worktrees.rs::ship_stage_pr_body_lists_each_unit_evidence", first = "beta1-red" }]

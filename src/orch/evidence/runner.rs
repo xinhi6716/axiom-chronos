@@ -77,6 +77,9 @@ pub(super) fn run_scratch(
                 crate::orch::validation::lease_build_lane(repo, module, &mut env)?
             }
         };
+        if matches!(build, Build::Accept(_)) {
+            env.push(("ORCH_STORE".into(), store.canonicalize().map_err(io)?.to_string_lossy().into_owned()));
+        }
         let run = match build {
             Build::Shared | Build::Accept(_) => crate::orch::validation::run_portable_text,
             Build::Lane(_) => base::proc::run_shell_env,
@@ -220,6 +223,11 @@ pub(super) fn store_goals(store: &Path) -> Res<Vec<(String, base::goal::Goal)>> 
 }
 
 pub(crate) fn guard_verify(store: &Path, unit: &str, repo: &Path) -> Res<()> {
+    if let Some(row) = read_units(store)?.into_iter().find(|row| row.id == unit) {
+        use crate::orch::lifecycle::scheduler::arms;
+        let modules = arms::optional_map(store)?;
+        arms::require_unit_arms(store, modules.as_ref(), &row, crate::base::arena::ArenaStage::Build)?;
+    }
     use crate::storage::{preflight, Policy};
 
     let (home, _) = crate::orch::store::storage_context(store)?;
@@ -342,7 +350,9 @@ pub fn record_verify(store: &Path, unit: &str, repo: &Path) -> Res<ShellRun> {
     guard_verify(store, unit, repo)?;
     let module = unit_module(store, unit)?;
     let tree = required_snapshot(repo, &brief.scope)?;
-    let cached = if store.join("evidence/accept.jsonl").is_file() && needs_accept(store, unit)? {
+    use crate::orch::lifecycle::proof_inputs;
+    let journey = proof_inputs::surface_required(&brief);
+    let cached = if !journey && store.join("evidence/accept.jsonl").is_file() && needs_accept(store, unit)? {
         crate::orch::validation::verify_reuse_for_tree(
             store,
             &module,
@@ -372,6 +382,7 @@ pub fn record_verify(store: &Path, unit: &str, repo: &Path) -> Res<ShellRun> {
                 .into(),
             timed_out: false,
         },
+        None if journey => proof_inputs::run_journey(store, unit, repo, &brief)?,
         None => run(&brief.verify)?,
     };
     if result.exit_code == 0
@@ -458,5 +469,9 @@ pub fn record_verify(store: &Path, unit: &str, repo: &Path) -> Res<ShellRun> {
         &row("verify", &brief.verify, result.exit_code, tree.clone()),
         &required,
     )?;
+    if journey {
+        proof_inputs::record_journey(store, unit, repo, &brief.verify, result.exit_code,
+            tree, &dir.join(format!("{unit}.verify.txt")))?;
+    }
     Ok(result)
 }

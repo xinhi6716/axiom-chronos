@@ -3,6 +3,10 @@ use crate::{
     orch::{self, events},
     seams::{self, ConflictVerdict},
 };
+pub(crate) mod arms;
+mod verified;
+use verified::module_verified_using;
+
 use serde::Serialize;
 use serde_json::json;
 use std::{
@@ -344,39 +348,6 @@ pub fn module_verified(store: &Path, module: &str) -> Res<bool> {
     module_verified_using(store, module, None)
 }
 
-fn module_verified_using(store: &Path, module: &str, map: Option<&orch::Map>) -> Res<bool> {
-    let units = orch::read_units(store)?;
-    let relevant: Vec<_> = units
-        .iter()
-        .filter(|u| u.track == module && u.superseded_by().is_none())
-        .collect();
-    if relevant.is_empty() {
-        return Ok(false);
-    }
-    let claims = orch::read_claims(store)?;
-    if claims
-        .iter()
-        .any(|c| c.module == module || units.iter().any(|u| u.track == module && u.id == c.unit))
-    {
-        return Ok(false);
-    }
-    for u in relevant {
-        if u.brief.is_empty() || orch::unit_brief(store, &u.id).is_err() {
-            return Ok(false);
-        }
-        let rows = orch::evidence(store, &u.id)?;
-        // derive_state orders ACCEPT and review: a review stands until a later VERIFY or ACCEPT
-        // saw different files, so re-running ACCEPT on reviewed, unchanged code keeps it.
-        let needs_accept = match map {
-            Some(map) => map.modules.iter().any(|m| m.id == module),
-            None => orch::needs_accept(store, &u.id)?,
-        };
-        if orch::derive_state(&rows, needs_accept) != "verified" {
-            return Ok(false);
-        }
-    }
-    Ok(true)
-}
 pub fn claimed_modules(store: &Path) -> Res<Vec<String>> {
     claimed_modules_using(store, &map(store)?, &states(store)?)
 }
@@ -430,6 +401,7 @@ fn claim_ready_using(
             usize::try_from(cap.saturating_sub(occupied)).unwrap_or(usize::MAX)
         } else { 0 };
         pass.selection = orch::dag::ready_offers_for_map(store, free, &state, Some(map.clone()), checkpoint, None)?;
+        arms::hold(store, map, &mut pass.selection)?;
         pass.selection.record_rejections(store, &history)?;
         let mut active = Vec::new();
         for m in &map.modules {
@@ -508,6 +480,7 @@ fn claim_using(
         if !orch::dag::scaffold(Some(&map), module) && orch::dag::checkpoint_required(store, Some(&text))? {
             return Err(orch::dag::checkpoint_error());
         }
+        arms::claim_gate(store, module, &map)?;
         if module_verified_using(store, module, Some(&map))? {
             return Err(Failure::new(
                 "already_verified",

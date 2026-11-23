@@ -336,6 +336,42 @@ pub(super) fn check_selfcheck(store: &Path, unit: &str, brief: &parse::Brief) ->
     Ok(())
 }
 
+type Binding = crate::base::verify::ProofBinding;
+type Journey = fn(&Path, &Path, &str, &parse::Brief, &dyn Fn() -> Res<Binding>) -> Res<Value>;
+
+pub(crate) struct JourneyPorts {
+    pub run: Journey,
+    pub proof: fn(&Path, &str, &Binding) -> Res<Option<Value>>,
+    pub smoke: fn(&Path, &str, &str, Option<&Binding>) -> Res<()>,
+}
+
+static JOURNEY: std::sync::OnceLock<JourneyPorts> = std::sync::OnceLock::new();
+
+pub(crate) fn install_journey(ports: JourneyPorts) {
+    JOURNEY.get_or_init(|| ports);
+}
+
+pub(super) fn journey() -> Res<&'static JourneyPorts> {
+    JOURNEY.get().ok_or_else(|| Failure::new("seam_not_installed", "install the journey proof provider"))
+}
+
+pub(super) fn current_receipt(store: &Path, unit: &str) -> Res<Option<Value>> {
+    let Some(attempt) = current_attempt(store, unit)? else {
+        return Ok(None);
+    };
+    let rows = load(&store.join("evidence/proof.jsonl"))?;
+    Ok(rows.into_iter().rfind(|row| row["unit"] == unit && row["attempt_id"] == attempt))
+}
+
+pub(super) fn block_missing_journey(store: &Path, unit: &str, attempt: &str) -> Res<()> {
+    let track = read_units(store)?.into_iter().find(|row| row.id == unit)
+        .ok_or_else(|| Failure::new("not_found", format!("unit {unit} not found")))?.track;
+    let rows = load(&store.join("evidence/proof.jsonl"))?;
+    let receipt = rows.iter().rfind(|row| row["unit"] == unit && row["attempt_id"] == attempt)
+        .ok_or_else(|| incomplete("missing current journey receipt"))?;
+    missing_check(store, &track, unit, Class::Ui, receipt)
+}
+
 /// Refuses ACCEPT and review unless the unit has passing class-specific evidence.
 pub fn gate(store: &Path, unit: &str) -> Res<()> {
     unit_key(unit)?;

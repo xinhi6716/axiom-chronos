@@ -7,7 +7,7 @@ use ux_support::{CaptureLine, capture, checklist, newest_log_is_raw_json, open, 
 fn before_dir() -> PathBuf { PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("captures/before") }
 
 #[gpui_kit::test]
-#[ignore]
+#[ignore = "regenerates tracked tests/desktop-smoke/captures/before/ baselines on demand"]
 fn a0_record_before(cx: &mut TestAppContext) {
     for scenario in scenarios() {
         for lang in [Lang::En, Lang::ZhTw] {

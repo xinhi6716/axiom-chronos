@@ -70,7 +70,7 @@ pub fn run_extra(store: &Path, args: &[String], json: bool) -> Option<Output> {
     ]
     .contains(&cmd)
     {
-        return crate::orch::ext::orch(cmd, &args[1..]).map(|exit_code| Output { exit_code, stdout: String::new(), stderr: String::new() });
+        return crate::orch::ext::orch(store, cmd, &args[1..]).map(|exit_code| Output { exit_code, stdout: String::new(), stderr: String::new() });
     }
     let result = (|| -> Res<(i32, String, serde_json::Value)> {
         let invalid = |s: &str| Failure::new("invalid_argument", s);

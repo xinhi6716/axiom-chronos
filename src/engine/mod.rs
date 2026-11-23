@@ -77,6 +77,7 @@ const OWN_FILES: &[(&str, &str)] = &[
         include_str!("../../engine/agents/reviewer.md"),
     ),
     ("arch/baseline.json", include_str!("../../engine/arch/baseline.json")),
+    ("arch/ignored.toml", include_str!("../../engine/arch/ignored.toml")),
     (
         "hooks/hooks.json",
         include_str!("../../engine/hooks/hooks.json"),
@@ -98,6 +99,15 @@ const OWN_FILES: &[(&str, &str)] = &[
     ("paper/templates/main.tex", include_str!("../../engine/paper/templates/main.tex")),
     ("paper/templates/registry.json", include_str!("../../engine/paper/templates/registry.json")),
     // END paper assets
+    ("pstack-map/design-arms.toml", include_str!("../../engine/pstack-map/design-arms.toml")),
+    ("pstack-map/verify-harness.toml", include_str!("../../engine/pstack-map/verify-harness.toml")),
+    ("pstack-map/ab-run.toml", include_str!("../../engine/pstack-map/ab-run.toml")),
+    ("pstack-map/evolve-loop.toml", include_str!("../../engine/pstack-map/evolve-loop.toml")),
+    ("pstack-map/formal-template.toml", include_str!("../../engine/pstack-map/formal-template.toml")),
+    ("pstack-map/modes-live.toml", include_str!("../../engine/pstack-map/modes-live.toml")),
+    ("pstack-map/race-dispatch.toml", include_str!("../../engine/pstack-map/race-dispatch.toml")),
+    ("pstack-map/why-sources.toml", include_str!("../../engine/pstack-map/why-sources.toml")),
+    ("pstack-map/worktrees-fu.toml", include_str!("../../engine/pstack-map/worktrees-fu.toml")),
     ("pstack-map/accept-gate.toml", include_str!("../../engine/pstack-map/accept-gate.toml")),
     ("pstack-map/bench.toml", include_str!("../../engine/pstack-map/bench.toml")),
     ("pstack-map/briefs.toml", include_str!("../../engine/pstack-map/briefs.toml")),

@@ -99,7 +99,7 @@ fn orch_upper(store: &Path, args: &[String]) -> Option<Res<Value>> {
         use crate::setup;
         let ids = args.get(2..).unwrap_or_default();
         let statuses = match args.get(1).map(String::as_str) {
-            Some("start") => {
+            Some("start" | "prove") => {
                 let i = args
                     .iter()
                     .position(|arg| arg == "--repo")
@@ -108,6 +108,10 @@ fn orch_upper(store: &Path, args: &[String]) -> Option<Res<Value>> {
                     .get(i + 1)
                     .filter(|arg| !arg.starts_with("--"))
                     .ok_or_else(|| invalid("--repo requires a value"))?;
+                if args[1] == "prove" {
+                    let status = setup::prove(store, Path::new(repo))?;
+                    return Ok(serde_json::to_value(status).expect("setup proof serializes"));
+                }
                 setup::start(store, Path::new(repo))?
             }
             Some("status") => setup::status(store)?,
