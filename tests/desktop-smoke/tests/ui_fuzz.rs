@@ -8,6 +8,10 @@ mod drive;
 #[path = "release_support/mod.rs"]
 mod release_support;
 
+#[cfg(windows)]
+#[path = "png_support/ready.rs"]
+mod ready;
+
 const EVENTS_PER_VIEW: usize = 500;
 const SEED_VAR: &str = "AXIOM_UI_FUZZ_SEED";
 const KEYS: [&str; 20] = [
@@ -105,6 +109,39 @@ fn same_seed_same_storm() {
     assert_ne!(first[0].1, first[1].1, "each view must get its own sequence");
     let opening: Vec<Input> = view_storm(1, "run", 1000, 1000).into_iter().take(PINNED.len()).collect();
     assert_eq!(opening, PINNED, "seed 1 on run must replay the same opening events in every process and build");
+}
+
+#[test]
+fn close_dialog_receives_seeded_events() {
+    let openable: Vec<_> = axiom::desktop::targets::all()
+        .into_iter()
+        .filter(|target| !target.states.is_empty())
+        .map(|target| target.id)
+        .collect();
+    let storms = storm(42, &views(), 1280, 800);
+    let exercised: Vec<_> = storms.iter().map(|(view, _)| *view).collect();
+    assert_eq!(exercised, openable, "every openable view, including dialog.close, must receive a seeded storm");
+}
+
+#[cfg(windows)]
+fn wait_after_storm(log: &std::path::Path, timeout: std::time::Duration) -> Result<(), String> {
+    ready::wait_ready(log.to_str().expect("UTF-8 perf log path"), std::time::Instant::now() + timeout)
+}
+
+#[cfg(windows)]
+#[test]
+fn startup_ready_cannot_satisfy_post_storm_check() {
+    let dir = tempfile::tempdir().expect("temporary perf log directory");
+    let log = dir.path().join("perf.jsonl");
+    std::fs::write(&log, concat!(
+        "{\"t\":\"first_frame\",\"since_start_us\":100}\n",
+        "{\"t\":\"content_ready\",\"since_start_us\":2700100}\n",
+    )).expect("write only the startup readiness records");
+    assert_eq!(
+        wait_after_storm(&log, std::time::Duration::from_millis(25)),
+        Err("post-storm readiness timed out".into()),
+        "a UI that emits only startup readiness must fail the post-storm check",
+    );
 }
 
 #[cfg(windows)]
