@@ -820,30 +820,7 @@ print(json.dumps({"type":"result","subtype":"success","is_error":False,
         recovery.as_secs_f64(), max_prompt);
 }
 
-const PLANNING_DISPATCHER: &str = r#"import json, re, sys
-prompt = sys.stdin.read()
-print('AXIOM_FAKE_TRANSCRIPT ' + json.dumps({'prompt': prompt}), file=sys.stderr, flush=True)
-request = json.loads(next(line for line in prompt.splitlines() if line.startswith('Request: '))[9:])
-answer = {'decision':'dispatch mapped modules', 'reason':'fixture dispatch'}
-if request.get('phase') == 'plan':
-    answer = {'decision':'ruled plan', 'reason':'fixture planning', 'action':'plan',
-              'content':'### Cli17 Change the fixture\n\nChange it.\n\n### Cli29 Verify the change\n\nVerify it.\n'}
-elif request.get('phase') == 'map':
-    plan = re.search(r'(?m)^PLAN ITEMS \(astra/plan-final\.md\):\n((?:- [^\n]+\n)+)', prompt)
-    serves = ' '.join(re.findall(r'(?m)^- (\S+)', plan[1])) if plan else 'missing-plan-items'
-    answer = {'decision':'single-file map', 'reason':'fixture mapping', 'action':'map',
-              'content':('## fixture-single\nPURPOSE fixture\nPATHS src/lib.rs\nDEPENDS none\n'
-                         'CONTRACT USAGE fixture()\nDOC src/lib.rs\nACCEPT src/lib.rs `echo accepted`\n'
-                         f'SERVES {serves}\n\n')}
-elif request.get('role') == 'architect':
-    answer = {'decision':'fixture brief', 'reason':'fixture briefing', 'action':'brief',
-              'content':('GOAL Change the fixture function.\nRISK trivial\nSCOPE src/lib.rs\nVERIFY cargo test --test lib\n'
-                         'SERVES Cli17 Cli29\nCONTRACT fn fixture()\nTEST_MATRIX\n'
-                         '  core | behaviour | src/lib.rs::fixture | fixture stays callable | cargo test --test lib\n'
-                         'CONTEXT\n  PATHS src/lib.rs\n  FILE_MAP src/lib.rs\n  GRAPH_PACKET unavailable\n')}
-print(json.dumps({'type':'result', 'subtype':'success', 'is_error':False,
-    'result':json.dumps(answer)}))
-"#;
+const PLANNING_DISPATCHER: &str = include_str!("fixtures/planning_dispatcher.py");
 
 struct CliWish {
     store: PathBuf,
@@ -927,18 +904,7 @@ fn saved_plan_requests_map_and_dispatch_without_owner_input() {
     let map = orch::parse_map(&fs::read_to_string(f.store.join("modules.md")).unwrap()).unwrap();
     assert_eq!(map.modules[0].id, "fixture-single");
     assert_eq!(map.modules[0].serves, ["Cli17", "Cli29"], "the map request must carry the saved plan items");
-    let briefed = wait_until(hosted_deadline(), || decision_done(&f.store, "brief/fixture-single"));
-    assert_eq!(briefed.as_ref().map(|data| data["status"].clone()), Some(json!("DONE")),
-        "a saved map must lead to a module brief without owner input: {briefed:?}");
-    let units = orch::read_units(&f.store).unwrap();
-    assert!(units.iter().any(|unit| unit.id == "fixture-single" && unit.track == "fixture-single"),
-        "the module brief must register the module's unit");
-    let dispatched = wait_until(hosted_deadline(), || {
-        let status = orch::supervise::status(&f.store).ok()?;
-        status["steps"].get("fixture-single").cloned()
-    });
-    assert!(dispatched.is_some(), "the supervisor must dispatch the registered unit without owner input: {:?}",
-        orch::supervise::status(&f.store));
+    briefs_follow_the_saved_map(&f, &map);
     let calls = rows(&f.home.join("dispatcher.jsonl"));
     let brief = calls.iter().filter_map(|row| row["prompt"].as_str())
         .find(|prompt| prompt.contains("Role: architect"))
@@ -952,4 +918,157 @@ fn saved_plan_requests_map_and_dispatch_without_owner_input() {
         "each planning step must be requested exactly once, in order");
     assert!(!events.iter().any(|event| event.data["interjection"].is_string()),
         "no owner input may drive plan, map or dispatch");
+}
+
+fn briefs_follow_the_saved_map(f: &Fixture, map: &orch::Map) {
+    for module in &map.modules {
+        let id = format!("brief/{}", module.id);
+        let briefed = wait_until(hosted_deadline(), || decision_done(&f.store, &id));
+        assert_eq!(briefed.as_ref().map(|data| data["status"].clone()), Some(json!("DONE")),
+            "a saved map must lead to a module brief without owner input: {id} {briefed:?}");
+        let units = orch::read_units(&f.store).unwrap();
+        let unit = units.iter().find(|unit| unit.id == module.id && unit.track == module.id)
+            .unwrap_or_else(|| panic!("the module brief must register the unit of {}", module.id));
+        let text = fs::read_to_string(&unit.brief).unwrap();
+        let line = |key: &str| text.lines().find_map(|line| line.strip_prefix(key)).map(str::trim).map(str::to_owned);
+        assert_eq!((line("SCOPE "), line("SERVES "), line("CONTRACT ")),
+            (Some(module.paths.join(" ")), Some(module.serves.join(" ")), Some(module.contract.clone())),
+            "the architect must write the brief from the saved module entry it received: {text}");
+        let dispatched = wait_until(hosted_deadline(), || {
+            let status = orch::supervise::status(&f.store).ok()?;
+            status["steps"].get(&module.id).cloned()
+        });
+        assert!(dispatched.is_some(), "the supervisor must dispatch {} without owner input: {:?}",
+            module.id, orch::supervise::status(&f.store));
+    }
+}
+
+fn architect_roster(home: &Path, runners: &[&str]) {
+    let models = json!({"version":1,"models":{"core":{"planning":"opus"},
+        "arena_runners":runners,"architect_runners":runners,"cross_judge_pool":[]}});
+    base::atomic_write(&home.join("settings/models.json"), models.to_string().as_bytes()).unwrap();
+}
+
+#[test]
+fn cli_wish_maps_through_the_map_arena_and_dispatches_every_module() {
+    let mut f = Fixture::new();
+    fs::write(f.repo.join("src/extra.rs"), "pub fn extra() {}\n").unwrap();
+    f.git(&["add", "."]);
+    f.git(&["commit", "-qm", "extra"]);
+    architect_roster(&f.home, &["claude-fable-5-2", "opus"]);
+    let _wish = cli_wish(&mut f, "Use autopilot-stack to map this CLI fixture across modules");
+    let mapped = wait_until(hosted_deadline() + Duration::from_secs(30), || decision_done(&f.store, "map/start"));
+    assert_eq!(mapped.as_ref().map(|data| data["status"].clone()), Some(json!("DONE")),
+        "a multi-module map must pass through the supervisor's closed map arena without owner input: {mapped:?}");
+    let map = orch::parse_map(&fs::read_to_string(f.store.join("modules.md")).unwrap()).unwrap();
+    let ids: Vec<_> = map.modules.iter().map(|module| module.id.as_str()).collect();
+    assert_eq!(ids, ["fixture-core", "fixture-extra"]);
+    let closed: Value = serde_json::from_slice(&fs::read(f.store.join("arena/map/closed.json")).unwrap()).unwrap();
+    let models: Vec<_> = closed["candidates"].as_array().unwrap().iter()
+        .map(|arm| arm["seat"]["model"].as_str().unwrap_or_default()).collect();
+    assert_eq!(models, ["claude-fable-5-2", "opus"], "both architect runners must have drafted a map");
+    assert_eq!(closed["synthesis"]["base"], "candidate-1");
+    assert!(closed["synthesis"]["verify"]["passed"] == true, "the arena close must record the map lint: {closed}");
+    briefs_follow_the_saved_map(&f, &map);
+    let events = base::events::read_events(&f.store, 0).unwrap();
+    let requested: Vec<_> = events.iter().filter(|event| event.kind.ends_with("_pending"))
+        .map(|event| event.data["id"].as_str().unwrap_or_default()).collect();
+    assert_eq!(requested, ["plan/start", "map/start", "brief/fixture-core", "brief/fixture-extra"],
+        "each planning step must be requested exactly once, in order");
+    assert!(!events.iter().any(|event| event.data["interjection"].is_string()),
+        "no owner input may drive plan, map or dispatch");
+}
+
+const SINGLE_MAP: &str = "## fixture-single\nPURPOSE fixture fixture-single\nPATHS src/lib.rs\nDEPENDS none\nCONTRACT USAGE fixture-single()\nDOC src/lib.rs\nACCEPT src/lib.rs `echo accepted`\nSERVES Cli17 Cli29\n\n";
+const SINGLE_BRIEF: &str = "GOAL Implement module fixture-single.\nRISK trivial\nSCOPE src/lib.rs\nVERIFY cargo test --test lib\nSERVES Cli17 Cli29\nCONTRACT USAGE fixture-single()\nTEST_MATRIX\n  core | behaviour | src/lib.rs::fixture | fixture stays callable | cargo test --test lib\nCONTEXT\n  PATHS src/lib.rs\n  FILE_MAP src/lib.rs\n  GRAPH_PACKET unavailable\n";
+const BRIEF_TICKET: &str = "brief/fixture-single";
+
+fn saved_plan_and_map(f: &mut Fixture) {
+    open_fixture_goal(f);
+    fs::create_dir_all(f.store.join("astra")).unwrap();
+    fs::write(f.store.join("astra/plan-final.md"),
+        "### Cli17 Change the fixture\n\nChange it.\n\n### Cli29 Verify the change\n\nVerify it.\n").unwrap();
+    f.map(SINGLE_MAP);
+    let append = |kind, module, data| base::events::append_event(&f.store, kind, module, None, data).unwrap();
+    append("core_decision_pending", None, json!({"id":"plan/start","phase":"plan"}));
+    append("supervisor_decision", None, json!({"id":"plan/start","role":"core","status":"DONE","reason":"applied"}));
+    append("core_decision_pending", None, json!({"id":"map/start","phase":"map"}));
+    append("supervisor_decision", None, json!({"id":"map/start","role":"core","status":"DONE","reason":"applied"}));
+    append("module_brief_pending", Some("fixture-single"),
+        json!({"id":BRIEF_TICKET,"role":"architect","module":"fixture-single","message":"Write the unit brief."}));
+}
+
+fn supervise_briefs(f: &Fixture, hold: bool) -> FixtureChild {
+    let dispatcher = f.home.join("dispatcher.py");
+    fs::write(&dispatcher, PLANNING_DISPATCHER).unwrap();
+    let python = common::compact_python(&f.home.join("fixture-python"));
+    let mut command = vec![json!(python), json!("-I"), json!(dispatcher),
+        json!(format!("--fake-log={}", f.home.join("dispatcher.jsonl").display()))];
+    if hold {
+        command.push(json!("--hold"));
+    }
+    let mut cli = f.orch();
+    cli.env("AXIOM_CLAUDE_CMD", json!(command).to_string());
+    f.start_supervisor(1, cli)
+}
+
+fn brief_rows(store: &Path, status: &str) -> usize {
+    base::events::read_events(store, 0).unwrap().iter()
+        .filter(|event| event.kind == "supervisor_decision" && event.data["id"] == BRIEF_TICKET
+            && event.data["status"] == status)
+        .count()
+}
+
+fn registered_once(f: &Fixture, mut child: FixtureChild, what: &str) -> usize {
+    let done = wait_until(Instant::now() + Duration::from_secs(60), || {
+        (brief_rows(&f.store, "DONE") > 0 || child.0.try_wait().unwrap().is_some()).then_some(())
+    });
+    orch::supervise::stop(&f.store).unwrap();
+    wait_until(Instant::now() + Duration::from_secs(30), || child.0.try_wait().unwrap());
+    assert!(done.is_some() && brief_rows(&f.store, "DONE") == 1,
+        "{what}: {:?}; {}", base::events::read_events(&f.store, 0).unwrap().into_iter()
+            .filter(|event| event.data["id"] == BRIEF_TICKET).collect::<Vec<_>>(), f.supervisor_diagnostics());
+    let units = orch::read_units(&f.store).unwrap();
+    assert_eq!(units.iter().filter(|unit| unit.id == "fixture-single").count(), 1,
+        "the restarted supervisor must register the module's unit exactly once");
+    rows(&f.home.join("dispatcher.jsonl")).iter()
+        .filter(|row| row["prompt"].as_str().is_some_and(|prompt| prompt.contains("Role: architect")))
+        .count()
+}
+
+#[test]
+fn an_architect_cut_after_started_registers_its_unit_once_after_restart() {
+    let mut f = Fixture::new();
+    saved_plan_and_map(&mut f);
+    let mut first = supervise_briefs(&f, true);
+    let entered = wait_until(Instant::now() + Duration::from_secs(60), || {
+        let calls = rows(&f.home.join("dispatcher.jsonl"));
+        let observed = calls.iter().any(|row| row["prompt"].as_str().is_some_and(|p| p.contains("Role: architect")));
+        (observed || first.0.try_wait().unwrap().is_some()).then_some(observed)
+    });
+    assert_eq!(entered, Some(true), "the brief request must reach the fake architect: {}", f.supervisor_diagnostics());
+    first.0.kill().unwrap();
+    first.0.wait().unwrap();
+    assert_eq!((brief_rows(&f.store, "STARTED"), brief_rows(&f.store, "DONE")), (1, 0));
+    let second = supervise_briefs(&f, false);
+    let calls = registered_once(&f, second,
+        "a brief cut after STARTED must be dispatched again after restart and register its unit once");
+    assert_eq!((calls, brief_rows(&f.store, "STARTED")), (2, 2),
+        "the replay must call the architect once more under a fresh claim");
+}
+
+#[test]
+fn an_architect_result_saved_before_registration_is_applied_once_after_restart() {
+    let mut f = Fixture::new();
+    saved_plan_and_map(&mut f);
+    let append = |data| base::events::append_event(&f.store, "supervisor_decision", None, None, data).unwrap();
+    append(json!({"id":BRIEF_TICKET,"role":"architect","status":"STARTED","model":"opus"}));
+    append(json!({"id":BRIEF_TICKET,"role":"architect","status":"RESULT","reason":"model_returned",
+        "detail":{"row":{"id":BRIEF_TICKET,"role":"architect","unit":null,
+            "answer":{"decision":"fixture brief","reason":"fixture briefing","action":"brief","content":SINGLE_BRIEF}}}}));
+    let child = supervise_briefs(&f, false);
+    let calls = registered_once(&f, child,
+        "a saved architect RESULT must be applied after restart and register its unit once");
+    assert_eq!(calls, 0, "a saved architect result must be applied without calling the model again");
+    assert_eq!(fs::read_to_string(f.store.join("inbox/fixture-single.brief")).unwrap(), SINGLE_BRIEF);
 }
