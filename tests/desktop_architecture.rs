@@ -931,7 +931,7 @@ mod tokens {
         sessions_settings,
         research,
         paper,
-        modes: "3.0.0-beta.1: modes view migration is unfinished; the official 3.0.0 re-enables this gate",
+        modes,
         data,
         layout,
         components,

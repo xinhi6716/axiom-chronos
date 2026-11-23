@@ -575,7 +575,7 @@ group!(shell {
 group!(overlays {
     palette => "palette",
     composer => "composer",
-    dialog_close => "dialog.close": "3.0.0-beta.1: overlays view migration is unfinished; the official 3.0.0 re-enables this test",
+    dialog_close => "dialog.close",
     dialog_control => "dialog.control",
     dialog_interjection => "dialog.interjection",
     dialog_composer => "dialog.composer",
@@ -584,13 +584,13 @@ group!(overlays {
 group!(run {});
 group!(mesh {});
 group!(wishes {
-    wishes => "wishes": "3.0.0-beta.1: wishes view migration is unfinished; the official 3.0.0 re-enables this test",
+    wishes => "wishes",
 });
 group!(panels {});
 group!(mini {
     mini => "mini",
-    focus_graph => "focus.graph": "3.0.0-beta.1: mini view migration is unfinished; the official 3.0.0 re-enables this test",
-    focus_checklist => "focus.checklist": "3.0.0-beta.1: mini view migration is unfinished; the official 3.0.0 re-enables this test",
+    focus_graph => "focus.graph",
+    focus_checklist => "focus.checklist",
 });
 group!(sessions_settings { settings => "settings", session => "session" });
 group!(research { research => "research", research_map => "research.map", research_sources => "research.sources", research_evidence => "research.evidence", research_dataset => "research.dataset", research_exports => "research.exports" });
