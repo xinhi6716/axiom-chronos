@@ -1263,7 +1263,14 @@ fn real_watch_reclaims_a_hung_fake_turn_within_two_minutes() {
             .unwrap()
             .checked_add(120_000)
             .unwrap();
-        orch::watch::tick_at(&f.store, two_minutes, |_| Some(true)).unwrap()
+        wait_until(hosted_deadline(), || {
+            match orch::watch::tick_at(&f.store, two_minutes, |_| Some(true)) {
+                Ok(verdicts) => Some(verdicts),
+                Err(error) if error.kind == "watch_busy" => None,
+                Err(error) => panic!("Watch tick failed: {error}"),
+            }
+        })
+        .expect("Watch must release its lock so the fixed two-minute tick can run")
     });
     let status = fs::read(f.store.join("status.json")).unwrap();
     fs::write(gate, "release fake turn").unwrap();
@@ -1887,11 +1894,12 @@ print(json.dumps({"type":"result","subtype":"success","is_error":False,
     .unwrap();
     let entered = f.home.join("decision-calls.jsonl");
     let flag = format!("--fake-log={}", entered.display());
+    let python = common::compact_python(&f.home.join("fixture-python"));
     let start = |phase| {
         let mut cli = f.orch();
         cli.env(
             "AXIOM_CLAUDE_CMD",
-            json!([common::python(), "-I", script, phase, flag]).to_string(),
+            json!([python, "-I", script, phase, flag]).to_string(),
         );
         f.start_supervisor(1, cli)
     };
@@ -2011,11 +2019,11 @@ fn a_dead_supervisor_claim_reopens_with_one_new_fenced_attempt() {
     let initial = wait_until(Instant::now() + Duration::from_secs(180), || {
         let status = orch::supervise::status(&f.store).unwrap();
         let lease = &status["steps"]["one"]["lease"];
-        let rows = attempts();
-        let thread_requested = self::rows(&f.home.join("codex.jsonl"))
+        let opened = attempts();
+        let thread_requested = rows(&f.home.join("codex.jsonl"))
             .iter()
             .any(|row| row["method"] == "thread/start");
-        (rows.len() == 1 && lease["attempt_id"] == rows[0]["attempt_id"] && thread_requested)
+        (opened.len() == 1 && lease["attempt_id"] == opened[0]["attempt_id"] && thread_requested)
             .then(|| lease.clone())
     })
     .unwrap_or_else(|| {
@@ -2120,7 +2128,8 @@ fn a_supervisor_restart_preserves_completed_accept_without_rerunning_it() {
         ),
     )
     .unwrap();
-    f.git(&["add", "accept.py"]);
+    fs::write(f.repo.join("src/restart.txt"), "before ACCEPT\n").unwrap();
+    f.git(&["add", "accept.py", "src/restart.txt"]);
     f.git(&["commit", "-qm", "install fixture ACCEPT command"]);
     f.git(&["update-ref", &integration, "HEAD"]);
     let python = common::python().replace('\\', "/");
@@ -2149,8 +2158,10 @@ fn a_supervisor_restart_preserves_completed_accept_without_rerunning_it() {
     let accepted = wait_until(Instant::now() + Duration::from_secs(180), || {
         let status = orch::supervise::status(&f.store).unwrap();
         if status["steps"]["one"]["stage"] == "failed" {
+            let verify = fs::read_to_string(f.store.join("reports/one.verify.txt"))
+                .unwrap_or_default();
             panic!(
-                "fixture must reach ACCEPT through VERIFY: {}",
+                "fixture must reach ACCEPT through VERIFY: {}; {verify}",
                 f.supervisor_diagnostics()
             );
         }
@@ -2173,7 +2184,14 @@ fn a_supervisor_restart_preserves_completed_accept_without_rerunning_it() {
         .into_iter()
         .find(|row| row.id == "one")
         .unwrap();
-    let turns = f.turns();
+    let implementation_turns = || {
+        f.turns()
+            .into_iter()
+            .filter(|turn| turn["params"]["outputSchema"].is_null())
+            .collect::<Vec<_>>()
+    };
+    let turns = implementation_turns();
+    assert!(!turns.is_empty(), "the original worker must have run");
     let attempt = orch::current_attempt(&f.store, "one").unwrap().unwrap();
     let tree = f.git(&["rev-parse", &format!("{integration}^{{tree}}")]);
     let mut restarted = f.supervisor(1);
@@ -2216,7 +2234,7 @@ fn a_supervisor_restart_preserves_completed_accept_without_rerunning_it() {
         Some(attempt.as_str())
     );
     assert_eq!(
-        f.turns(),
+        implementation_turns(),
         turns,
         "restart must not issue another worker turn for completed work"
     );
