@@ -37,7 +37,7 @@ impl HostedSupervisor {
             if !stopping {
                 let checkout = next.cwd.as_deref().map(Path::new)
                     .ok_or_else(|| failure("new_task has no project directory"))?;
-                prepare_store(&next_store)?;
+                prepare_store(&next_store, true)?;
                 RealSupervisor.start_configured(&next_store, checkout, &self.bin)?;
             }
             *store = next_store;
@@ -98,7 +98,7 @@ pub(super) fn start(
         }
         (id, orch::store_for_goal(home, &g)?)
     };
-    prepare_store(&store)?;
+    prepare_store(&store, hosted)?;
     if resume.is_some() && !text.starts_with(CONTINUE_TAG) {
         steer(home, &id, &store, text, hosted)?;
     }
@@ -116,12 +116,15 @@ pub(super) fn resume_store(home: &Path, id: &str, project: &Path) -> Res<Option<
     Ok(Some(store))
 }
 
-fn prepare_store(store: &Path) -> Res<()> {
+fn prepare_store(store: &Path, hosted: bool) -> Res<()> {
     let init = orch::run(store, &["init".into()], false, false);
     if init.exit_code != 0 {
         return Err(base::Failure::new("wish_store", init.stderr));
     }
-    request_plan(store)
+    if hosted {
+        request_plan(store)?;
+    }
+    Ok(())
 }
 
 fn request_plan(store: &Path) -> Res<()> {
