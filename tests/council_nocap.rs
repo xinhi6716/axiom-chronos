@@ -107,6 +107,7 @@ struct Fixture {
 
 impl Fixture {
     fn new(huge: bool, unpriced: bool) -> Self {
+        axiom::cli::compose::compose();
         let temp = common::temp();
         let home = temp.path().join("home");
         let repo = temp.path().join("repo");
@@ -122,10 +123,17 @@ impl Fixture {
         let member_log = temp.path().join("members.jsonl");
         let codex_log = temp.path().join("codex.jsonl");
         let script = temp.path().join("replies.json");
-        let plan = json!({"summary":"bounded plan", "coverage":{"read":[],"not_read":[]}, "changes":[{
-            "id":"C1", "area":"tests", "location":"src/a.rs", "evidence":"src/a.rs:1", "problem":"risk",
-            "change":"add check", "verify":"cargo test", "tier":"sol", "effort":"high", "risk":"standard", "reason":"bounded test"
-        }], "out_of_scope":[]});
+        let plan = json!({
+            "schema_version":2, "summary":"bounded plan", "coverage":{"read":[],"not_read":[]},
+            "restated_goal":"check the fixture", "problem":"risk", "restated_problem":"a regression could escape",
+            "done_predicate":"run the regression check", "rigor":{"level":"high","reason":"regression"},
+            "changes":[{
+                "id":"C1", "area":"tests", "location":"src/a.rs", "evidence":"no record", "problem":"risk",
+                "change":"add check", "verify":"cargo test", "tier":"sol", "effort":"high", "risk":"standard",
+                "reason":"bounded test", "user":"caller", "justification":"catch regressions",
+                "baseline":"run the existing check", "raw_material":[], "outside_check":"run the integration checks"
+            }], "out_of_scope":[]
+        });
         fs::write(&script, json!([
             {"match":"Findings schema:", "reply":{"items":[{"claim":"keep first-round answer", "source":"src/a.rs", "confidence":"high"}]}},
             {"match":"Red team the council", "reply":{"verdict":"pass", "findings":[]}},
@@ -570,11 +578,7 @@ fn expected_receipt(model: &str, input: u64, cached: u64, output: u64) -> Value 
     let rates = match model {
         "gpt-6-astra" => Some((10.0, 1.0, 50.0)),
         council::FABLE_MODEL => Some((8.0, 0.2, 40.0)),
-        council::ARGON_MODEL => Some(if axiom::base::today().as_str() < "2026-12-01" {
-            (2.0, 0.1, 10.0)
-        } else {
-            (4.0, 0.2, 20.0)
-        }),
+        council::ARGON_MODEL => Some((3.0, 0.15, 15.0)),
         _ => None,
     };
     let usd = rates.map(|(i, c, o)| {
@@ -625,6 +629,7 @@ fn budget_json_keeps_tokens_and_usd_or_unknown() {
     }
     let f = Fixture::new(true, false);
     let result = f.program("meter every turn");
+    assert_eq!(result["complete"], true, "{result}");
     let budget = f.budget();
     for model in ["gpt-6-astra", council::FABLE_MODEL, council::ARGON_MODEL] {
         assert!(
