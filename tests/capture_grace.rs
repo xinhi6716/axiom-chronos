@@ -40,11 +40,11 @@ impl Fixture {
         let dir = common::temp();
         let script = dir.path().join("main.py");
         let pid = dir.path().join("holder.pid");
-        fs::write(&script, r#"import os, subprocess, sys, time
-holder = 'import os,sys,time; open(sys.argv[1], "w").write(str(os.getpid())); time.sleep(float(sys.argv[2]))'
-subprocess.Popen([sys.executable, '-I', '-c', holder, sys.argv[1], sys.argv[3]], close_fds=False)
-while not os.path.exists(sys.argv[1]) or os.path.getsize(sys.argv[1]) == 0:
-    time.sleep(0.01)
+        fs::write(&script, r#"import subprocess, sys
+holder = 'import sys,time; time.sleep(float(sys.argv[1]))'
+child = subprocess.Popen([sys.executable, '-I', '-c', holder, sys.argv[3]], close_fds=False)
+with open(sys.argv[1], 'w') as pid:
+    pid.write(str(child.pid))
 if sys.argv[4] == 'output':
     sys.stdout.buffer.write(b'out\x00')
     sys.stderr.buffer.write(b'err')
@@ -88,8 +88,11 @@ sys.exit(int(sys.argv[2]))
         proc::run_shell(&command, self.dir.path(), Duration::from_secs(timeout)).unwrap()
     }
 
+    #[track_caller]
     fn assert_holder_dead(&self) {
-        let pid: u32 = fs::read_to_string(&self.pid).unwrap().parse().unwrap();
+        let pid: u32 = fs::read_to_string(&self.pid)
+            .expect("fixture must publish the holder PID before the capture deadline")
+            .parse().unwrap();
         let deadline = Instant::now() + Duration::from_secs(5);
         while proc::pid_alive(pid) && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(20));

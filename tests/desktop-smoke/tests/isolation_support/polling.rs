@@ -40,6 +40,9 @@ impl WindowWatch {
         }
     }
     pub fn check(&self) -> Result<(), String> {
+        if self.worker.as_ref().is_some_and(thread::JoinHandle::is_finished) {
+            return Err("window watch exited before shutdown".into());
+        }
         let violations = self.violations.lock().unwrap_or_else(|e| e.into_inner());
         if violations.is_empty() {
             Ok(())

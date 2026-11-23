@@ -1,7 +1,7 @@
 use axiom::base::{Failure, Res};
 use std::{
     fs::{self, File},
-    io,
+    io::{self, Write},
     path::{Path, PathBuf},
 };
 
@@ -34,7 +34,7 @@ pub fn capture_variant(scratch: &Path, scope: &str, label: &str, artifact: &Path
     })
 }
 
-fn frame_scratch(scratch: &Path, scope: &str, label: &str) -> Res<PathBuf> {
+pub fn frame_scratch(scratch: &Path, scope: &str, label: &str) -> Res<PathBuf> {
     axiom::base::require_slug("arena scope", scope)?;
     axiom::base::require_slug("prototype label", label)?;
     let canonical = scratch.canonicalize().map_err(io_failure)?;
@@ -68,42 +68,52 @@ fn io_failure(error: io::Error) -> Failure {
 
 #[cfg(windows)]
 pub fn launch_variant(scratch: &Path, scope: &str, label: &str, artifact: &Path, exe: &Path) -> Res<CaptureReceipt> {
-    use axiom::sandbox;
     use super::native::isolation;
     launch_with(scratch, scope, label, artifact, exe, |mut command, policy| {
         let placement = isolation::try_monitors().and_then(|monitors| isolation::launch_place(&monitors))
             .map_err(|message| Failure::new("no_display", message))?;
         command.args(isolation::place_args(placement));
-        let home = tempfile::tempdir().map_err(io_failure)?;
-        command.env("AXIOM_HOME", home.path())
-            .env_remove("AXIOM_DATA_HOME")
-            .env_remove("CLAUDE_PLUGIN_DATA");
-        let (mut child, guard) = sandbox::spawn_in(command, &policy, home.path())?;
-        if guard.opted_out_reason().is_some() {
-            return Err(invalid("prototype capture requires a sandbox"));
-        }
-        let mut watch = isolation::WindowWatch::start(child.id(), placement);
-        let stdout = child.stdout.take().ok_or_else(|| invalid("switcher has no stdout"))?;
-        let stderr = child.stderr.take().ok_or_else(|| invalid("switcher has no stderr"))?;
-        let status = std::thread::scope(|scope| {
-            let output = scope.spawn(move || io::copy(&mut &stdout, &mut io::sink()));
-            let errors = scope.spawn(move || io::copy(&mut &stderr, &mut io::sink()));
-            let status = child.wait();
-            if status.is_err() {
-                drop(child);
-            }
-            output.join().map_err(|_| invalid("reading switcher stdout failed"))?.map_err(io_failure)?;
-            errors.join().map_err(|_| invalid("reading switcher stderr failed"))?.map_err(io_failure)?;
-            status.map_err(io_failure)
-        })?;
-        watch.finish().map_err(|message| Failure::new("prototype_isolation", message))?;
-        if !status.success() {
-            return Err(Failure::new("prototype_capture", format!("switcher failed: {status}")));
-        }
-        Ok(())
+        run_sandboxed(command, policy, |pid| {
+            let mut watch = isolation::WindowWatch::start(pid, placement);
+            move || watch.finish().map_err(|message| Failure::new("prototype_isolation", message))
+        })
     })
 }
 
+#[cfg(windows)]
+pub fn run_sandboxed<F: FnOnce() -> Res<()>>(
+    mut command: std::process::Command,
+    policy: axiom::sandbox::Policy,
+    observe: impl FnOnce(u32) -> F,
+) -> Res<()> {
+    let home = tempfile::tempdir().map_err(io_failure)?;
+    command.env("AXIOM_HOME", policy.write[0].join("home"))
+        .env_remove("AXIOM_DATA_HOME")
+        .env_remove("CLAUDE_PLUGIN_DATA");
+    let (mut child, guard) = axiom::sandbox::spawn_in(command, &policy, home.path())?;
+    if guard.opted_out_reason().is_some() {
+        return Err(invalid("prototype capture requires a sandbox"));
+    }
+    let verify = observe(child.id());
+    let stdout = child.stdout.take().ok_or_else(|| invalid("switcher has no stdout"))?;
+    let stderr = child.stderr.take().ok_or_else(|| invalid("switcher has no stderr"))?;
+    let status = std::thread::scope(|scope| {
+        let output = scope.spawn(move || io::copy(&mut &stdout, &mut io::sink()));
+        let errors = scope.spawn(move || io::copy(&mut &stderr, &mut io::sink()));
+        let status = child.wait();
+        if status.is_err() {
+            drop(child);
+        }
+        output.join().map_err(|_| invalid("reading switcher stdout failed"))?.map_err(io_failure)?;
+        errors.join().map_err(|_| invalid("reading switcher stderr failed"))?.map_err(io_failure)?;
+        status.map_err(io_failure)
+    })?;
+    verify()?;
+    if !status.success() {
+        return Err(Failure::new("prototype_capture", format!("switcher failed: {status}")));
+    }
+    Ok(())
+}
 
 pub fn launch_with(
     scratch: &Path,
@@ -127,11 +137,38 @@ pub fn launch_with(
     if !exe.is_file() {
         return Err(invalid("switcher is not a regular file"));
     }
-    let read = if exe.starts_with(&scratch) { vec![] } else { vec![exe.clone()] };
+    let mut read = vec![scratch.clone()];
+    if !exe.starts_with(&scratch) {
+        read.push(exe.clone());
+    }
+    let staging = tempfile::tempdir().map_err(io_failure)?;
+    let output = staging.path().join("output");
+    fs::create_dir(&output).map_err(io_failure)?;
+    let output = output.canonicalize().map_err(io_failure)?;
+    let mut observation = output.join("observation");
+    if let Some(extension) = artifact.extension() {
+        observation.set_extension(extension);
+    }
     let mut command = axiom::base::proc::checked_cmd(&exe)?;
     command.current_dir(&scratch)
         .args(["--scope", scope, "--variant", label, "--capture"])
-        .arg(&artifact);
-    run(command, axiom::sandbox::Policy { read, write: vec![scratch.clone()], network: false })?;
-    capture_variant(&scratch, scope, label, &artifact)
+        .arg(&observation);
+    run(command, axiom::sandbox::Policy { read, write: vec![output], network: false })?;
+    if !fs::symlink_metadata(&observation).map_err(io_failure)?.is_file() {
+        return Err(invalid("observation must be a regular file"));
+    }
+    let bytes = fs::read(observation).map_err(io_failure)?;
+    if bytes.is_empty() {
+        return Err(invalid("observation is empty"));
+    }
+    let mut staged = tempfile::NamedTempFile::new_in(artifact.parent().unwrap()).map_err(io_failure)?;
+    staged.write_all(&bytes).map_err(io_failure)?;
+    staged.persist_noclobber(&artifact).map_err(|error| io_failure(error.error))?;
+    Ok(CaptureReceipt {
+        artifact: artifact.strip_prefix(&scratch).map_err(|_| invalid("observation escapes frame scratch"))?.to_owned(),
+        scratch,
+        scope: scope.into(),
+        label: label.into(),
+        sha256: super::hash(&bytes),
+    })
 }

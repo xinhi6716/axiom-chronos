@@ -55,7 +55,7 @@ Every command re-checks the instance (alive, not stale, isolated) before it touc
 | logs | `tail [lines]` |
 | health | `doctor`, `cleanup`, `relaunch [-- app args]` |
 
-`inspect targets` lists the registered capture targets (run, memory, usage, palette, composer, wishes, mini, settings, session, research.*, paper.*, storage, chat, quick, plaza, routine and more). `navigate open` restarts the instance into that target, because the app opens a target at launch; the previous instance's logs go to `evidence/`. Click coordinates are client-area pixels of the main window. Key names: enter, escape, tab, backspace, space, delete, home, end, pageup, pagedown, arrows, a-z, 0-9, f1-f12.
+`inspect targets` lists the registered capture targets (run, memory, usage, palette, composer, wishes, mini, settings, session, research.*, paper.*, storage, chat, quick, plaza, routine and more). `navigate open` restarts the instance into that target, because the app opens a target at launch. The previous instance's logs go to `evidence/`. Posted input and screenshots use the window for the session's launch target. For `mini`, both require the Mini window even when the main window is visible. Click coordinates are client-area pixels of the selected window. Key names include enter, escape, tab, backspace, space, delete, home, end, pageup, pagedown, arrows, a-z, 0-9 and f1-f12.
 
 There is no eval and no internal setter. State changes only through the input a user could give, so a proof exercises the real path.
 
@@ -87,9 +87,9 @@ Stops exactly the recorded pid, and only if its creation time still matches (nev
   `cargo test --locked --offline --manifest-path tests/desktop-smoke/Cargo.toml --test desk_drive -- --ignored six_groups_drive_isolated_instance proving_run_keeps_evidence_after_cleanup`
 - The CLI parsing, session record, log tail, perf summary and evidence-keeping cleanup run without the app in `--test desk_drive`.
 
-The verification engine reads `driver.json`. Put the built `desk-drive` binary on PATH and set `DESK_DRIVE_EXE` if the built Chronos executable is outside the default release location. The engine supplies `AXIOM_VERIFY_OUT` and `AXIOM_VERIFY_FEATURE` for each run. The driver opens that feature, waits for readiness, posts Tab, saves `chronos.png` in the run directory, and cleans up its separate session directory.
+The verification engine reads the `desktop` driver in `driver.json`. Put the built `desk-drive` binary on PATH and set `DESK_DRIVE_EXE` if the built Chronos executable is outside the default release location. The engine supplies `AXIOM_VERIFY_OUT` and `AXIOM_VERIFY_FEATURE` for each run. The driver opens that feature, waits for readiness, posts Tab, and captures `chronos.png` in the run directory. Its evidence command prints one JSON object describing the observed frame and reporting `writes: false` for the read-only Tab journey. A supervisor watches the session from launch through exit. A recorded window violation fails evidence and cleanup.
 
-For a prototype arena, pass the active frame scratch as `--session` and the single switcher as `--exe`. Run `inspect prototype <scope> <label> <artifact>` once per labelled observation. The switcher receives `--scope`, `--variant`, `--capture`, and the isolated `--place`. It must select the variant, write the observation at the requested path, and exit successfully. The driver emits the scoped SHA-256 receipt on stdout.
+For a prototype arena, pass the active frame scratch as `--session` and the single switcher as `--exe`. Run `inspect prototype <scope> <label> <artifact>` once per labelled observation. The switcher runs with read-only staged inputs and a private writable output directory. It receives `--scope`, `--variant`, `--capture`, and the isolated `--place`. It must select the variant, write the observation at the requested path, and exit successfully. After the isolation check passes, the driver publishes the observation to the frame and emits its scoped SHA-256 receipt on stdout.
 
 ## Proving run
 

@@ -7,6 +7,35 @@ mod isolation_support;
 mod release_support;
 
 #[test]
+fn mini_journey_selects_its_window_with_main_still_visible() {
+    use axiom::desktop::targets::place::WindowRole::{Main, Mini};
+    use isolation_support::{select_window, WinInfo};
+
+    let pid = 101;
+    let main = WinInfo { hwnd: 1, pid, rect: (-3000, -3000, -1720, -2200), visible: true };
+    let mini = WinInfo { hwnd: 2, pid, rect: (-3000, -3000, -2620, -2480), visible: true };
+    let role = |hwnd| match hwnd {
+        1 => Some(Main),
+        2 | 3 => Some(Mini),
+        _ => None,
+    };
+    let windows = [main.clone(), mini.clone()];
+    assert_eq!(select_window(&windows, pid, Mini, role), Ok(mini.hwnd),
+        "a Mini journey must select Mini with the larger main window still visible");
+    assert_eq!(select_window(&windows, pid, Main, role), Ok(main.hwnd),
+        "a main journey must select the main window when Mini is also visible");
+    let hidden_mini = WinInfo { visible: false, ..mini.clone() };
+    let foreign_mini = WinInfo { pid: 202, ..mini.clone() };
+    for ineligible in [hidden_mini, foreign_mini] {
+        assert!(select_window(&[main.clone(), ineligible], pid, Mini, role).is_err(),
+            "a missing visible Mini owned by the session must fail without falling back to main");
+    }
+    let second_mini = WinInfo { hwnd: 3, ..mini.clone() };
+    assert!(select_window(&[main, mini, second_mini], pid, Mini, role).is_err(),
+        "two visible windows marked Mini must fail as ambiguous");
+}
+
+#[test]
 fn late_window_on_primary_fails() {
     use isolation_support::*;
     let monitors = placement::layout();
@@ -101,7 +130,7 @@ fn harness_without_display_fails_fast_with_named_cause() {
 #[test]
 fn windows_only_tests_match_registry() {
     use std::collections::BTreeSet;
-    let expected: BTreeSet<_> = [
+    let mut expected: BTreeSet<_> = [
         ("isolation.rs", "sweep::own_creation_time_is_available"),
         ("isolation.rs", "cleanup::normal_drop"),
         ("isolation.rs", "cleanup::unwind_drop"),
@@ -110,9 +139,8 @@ fn windows_only_tests_match_registry() {
         ("isolation_support/mod.rs", "watch_tests::window_watch_native_wiring_and_poll_interval"),
         ("png_capture.rs", "capture_before"),
         ("png_capture.rs", "capture_after"),
-        ("desk_drive.rs", "six_groups_drive_isolated_instance"),
-        ("desk_drive.rs", "proving_run_keeps_evidence_after_cleanup"),
     ].into_iter().collect();
+    expected.extend(desk_drive_windows_test_declarations().map(|test| ("desk_drive.rs", test)));
     let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../engine/registry/gates.json");
     let registry: serde_json::Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
     assert_eq!(
@@ -120,6 +148,32 @@ fn windows_only_tests_match_registry() {
         Ok(expected),
         "the shipped registry must cover each native capture-harness test exactly once"
     );
+}
+
+fn desk_drive_windows_test_declarations() -> impl Iterator<Item = &'static str> {
+    let mut windows = false;
+    let mut test = false;
+    include_str!("desk_drive.rs").lines().filter_map(move |line| match line {
+        "#[cfg(windows)]" => {
+            windows = true;
+            None
+        }
+        "#[test]" => {
+            test = true;
+            None
+        }
+        attribute if attribute.starts_with("#[") => None,
+        item => {
+            let native_test = windows && test;
+            windows = false;
+            test = false;
+            if native_test {
+                item.strip_prefix("fn ").and_then(|decl| decl.split_once('(')).map(|(name, _)| name)
+            } else {
+                None
+            }
+        }
+    })
 }
 
 fn windows_only_roster(

@@ -6,12 +6,16 @@ mod drive;
 #[cfg(windows)]
 #[path = "../../tests/isolation_support/mod.rs"]
 mod isolation_support;
-#[cfg(windows)]
 #[path = "../../tests/release_support/mod.rs"]
 mod release_support;
-#[cfg(windows)]
 #[path = "../../tests/png_support/mod.rs"]
 mod png_support;
+#[cfg(windows)]
+#[path = "../../tests/isolation_support/supervisor.rs"]
+mod supervisor;
+#[cfg(windows)]
+#[path = "../../tests/isolation_support/session_watch.rs"]
+mod session_watch;
 
 use drive::{Command, Invocation};
 
@@ -19,6 +23,8 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let outcome = match args.split_first() {
         Some((flag, rest)) if flag == "--verify-context" => verify(rest),
+        #[cfg(windows)]
+        Some((flag, rest)) if flag == "--supervise" => supervisor::run(rest),
         _ => drive::parse(&args).and_then(execute),
     };
     match outcome {
@@ -63,17 +69,26 @@ fn verify(args: &[String]) -> Result<String, String> {
     let wait = matches!(invocation.command, Command::HealthRelaunch { .. } | Command::NavigateOpen { .. });
     match &mut invocation.command {
         Command::InspectScreenshot(Some(path)) if path.as_path() == std::path::Path::new("@artifact") => {
+            drive::verify_run_path(&root, "chronos.png")?;
+            *path = root.join("chronos.png");
+        }
+        Command::InspectJourney(path) if path.as_path() == std::path::Path::new("@artifact") => {
             *path = root.join("chronos.png");
         }
         Command::HealthRelaunch { args } if args.is_empty() => {
             *args = vec!["--target".into(), feature];
         }
-        Command::HealthRelaunch { .. } | Command::InspectScreenshot(_) | Command::InspectPrototype { .. } => {
+        Command::HealthRelaunch { .. } | Command::InspectScreenshot(_) | Command::InspectJourney(_)
+        | Command::InspectPrototype { .. } => {
             return Err("verification launch and screenshot paths are fixed by the run context".into());
         }
         _ => {}
     }
-    let mut output = execute(invocation)?;
+    let mut output = if matches!(invocation.command, Command::InspectJourney(_)) {
+        driver::run(invocation)?
+    } else {
+        execute(invocation)?
+    };
     if wait {
         output.push_str(&execute(Invocation {
             session: Some(session),
@@ -88,29 +103,47 @@ fn execute(invocation: Invocation) -> Result<String, String> {
     match invocation.command {
         Command::Groups => Ok(drive::groups_text()),
         Command::Help => Ok(drive::usage_text()),
+        Command::InspectJourney(_) => Err("journey evidence requires --verify-context".into()),
+        Command::InspectPrototype { ref scope, ref label, .. } => {
+            let scratch = invocation.session.as_deref().ok_or("prototype capture requires --session <active scratch>")?;
+            png_support::prototype::frame_scratch(scratch, scope, label).map_err(|error| error.to_string())?;
+            driver::run(invocation)
+        }
         _ => driver::run(invocation),
     }
 }
 
 #[cfg(not(windows))]
 mod driver {
-    use super::Invocation;
+    use super::{drive::{self, Command, Session}, Invocation};
 
-    pub fn run(_: Invocation) -> Result<String, String> {
+    pub fn run(invocation: Invocation) -> Result<String, String> {
+        if matches!(invocation.command, Command::HealthCleanup) {
+            let dir = super::session_dir(invocation.session.as_deref());
+            let _lease = drive::session_lease(&dir)?;
+            Session::load(&dir)?;
+        }
         Err("desk-drive drives the app through Win32 posted input and runs on Windows only".into())
     }
+}
+
+fn session_dir(explicit: Option<&std::path::Path>) -> std::path::PathBuf {
+    use std::path::{Path, PathBuf};
+    explicit
+        .map(Path::to_path_buf)
+        .or_else(|| std::env::var_os("DESK_DRIVE_DIR").map(PathBuf::from))
+        .unwrap_or_else(|| std::env::temp_dir().join("axiom-desk-drive"))
 }
 
 #[cfg(windows)]
 mod driver {
     use super::{
         drive::{self, Command, Invocation, Session},
-        isolation_support as isolation, png_support, release_support,
+        isolation_support as isolation, png_support, release_support, session_dir, supervisor,
     };
     use std::{
         fs,
         path::{Path, PathBuf},
-        process::Stdio,
         time::{Duration, Instant},
     };
 
@@ -148,6 +181,7 @@ mod driver {
             Command::LogsTail(lines) => drive::tail(&Session::load(&dir)?.stderr_log, lines),
             Command::PerfRecord => {
                 let session = Session::load(&dir)?;
+                supervisor::check(&dir, &session)?;
                 let log = fs::read_to_string(&session.perf_log)
                     .map_err(|e| format!("read {}: {e}", session.perf_log.display()))?;
                 Ok(drive::perf_summary(&log))
@@ -155,6 +189,10 @@ mod driver {
             Command::PerfWaitReady { timeout_secs } => wait_ready(&dir, &built()?, timeout_secs),
             Command::InspectInfo => info(&dir),
             Command::InspectScreenshot(out) => screenshot(&dir, &built()?, out),
+            Command::InspectJourney(out) => {
+                let built = built()?;
+                drive::record_journey(&out, || observe(&dir, &built))
+            }
             Command::NavigateOpen { target, state } => navigate(&dir, &built()?, &target, state.as_deref()),
             Command::ActClick { x, y } => act(&dir, &built()?, |hwnd| isolation::input::post_click(hwnd, (x, y)), "click"),
             Command::ActWheel(delta) => act(&dir, &built()?, |hwnd| isolation::input::post_wheel(hwnd, delta), "wheel"),
@@ -166,13 +204,6 @@ mod driver {
         }
     }
 
-    fn session_dir(explicit: Option<&Path>) -> PathBuf {
-        explicit
-            .map(Path::to_path_buf)
-            .or_else(|| std::env::var_os("DESK_DRIVE_DIR").map(PathBuf::from))
-            .unwrap_or_else(|| std::env::temp_dir().join("axiom-desk-drive"))
-    }
-
     fn built_exe(explicit: Option<&Path>) -> Result<PathBuf, String> {
         match explicit.map(Path::to_path_buf).or_else(|| std::env::var_os("DESK_DRIVE_EXE").map(PathBuf::from)) {
             Some(path) if path.is_file() => Ok(path),
@@ -181,22 +212,9 @@ mod driver {
         }
     }
 
-    fn place_of(session: &Session) -> Result<isolation::Place, String> {
-        match session.place.as_str() {
-            "secondary" => Ok(isolation::Place::Secondary),
-            "offscreen" => Ok(isolation::Place::Offscreen),
-            other => Err(format!("session.json has an unknown place: {other}")),
-        }
-    }
-
-    fn isolation_violations(session: &Session) -> Result<(), String> {
-        let mut watch = isolation::WindowWatch::start(session.pid, place_of(session)?);
-        std::thread::sleep(Duration::from_millis(80));
-        watch.finish()
-    }
-
     fn guard(dir: &Path, built: &Path) -> Result<Session, String> {
         let session = Session::load(dir)?;
+        supervisor::check(dir, &session)?;
         if !isolation::instance_alive(session.pid, session.start) {
             return Err(format!(
                 "instance pid {} is not running; read `desk-drive logs tail`, then `desk-drive health relaunch`",
@@ -204,7 +222,6 @@ mod driver {
             ));
         }
         isolation::verify_instance(session.pid, built)?;
-        isolation_violations(&session)?;
         Ok(session)
     }
 
@@ -220,35 +237,17 @@ mod driver {
                     existing.pid
                 ));
             }
-            drive::cleanup_session(dir, &|_, _| Ok(()))?;
+            cleanup(dir)?;
         }
-        fs::create_dir_all(dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
-        for name in ["home", "perf.jsonl", "stderr.log", ".desk-drive-pids.jsonl"] {
-            drive::verify_run_path(dir, name)?;
-        }
-        let pids = dir.join(".desk-drive-pids.jsonl");
-        isolation::sweep_stale(&pids);
-        let home = dir.join("home");
-        let perf_log = dir.join("perf.jsonl");
-        let stderr_log = dir.join("stderr.log");
-        let _ = fs::remove_dir_all(&home);
-        fs::create_dir_all(&home).map_err(|e| format!("create {}: {e}", home.display()))?;
-        let _ = fs::remove_file(&perf_log);
-        let stderr = fs::File::create(&stderr_log).map_err(|e| format!("create {}: {e}", stderr_log.display()))?;
-        let perf_arg = perf_log.to_str().ok_or("perf log path is not UTF-8")?;
-        let mut args = vec!["--demo", "--perf-log", perf_arg];
-        args.extend_from_slice(app_args);
-        let (pid, place) = isolation::launch_detached(built, &home, &args, Stdio::from(stderr), &pids, |pid, start, place| {
-            Session { pid, start, exe: built.to_owned(), home: home.clone(), perf_log: perf_log.clone(), stderr_log: stderr_log.clone(), place: place.name().into() }.save(dir)
-        })?;
-        let place = place.name();
-        Ok(format!("launched pid {pid} placed {place}\nsession: {}\n", dir.display()))
+        supervisor::start(dir, built, app_args)
     }
 
     fn cleanup(dir: &Path) -> Result<String, String> {
         let session = Session::load(dir)?;
-        let home = session.home.clone();
-        let kept = drive::cleanup_session(dir, &|pid, start| isolation::stop_instance(pid, start, &home))?;
+        drive::verify_run_path(dir, "evidence")?;
+        let verdict = supervisor::stop(dir, &session)?;
+        let kept = drive::cleanup_session(dir, &|_, _| Ok(()))?;
+        verdict?;
         let mut text = String::from("stopped the managed instance; evidence kept:\n");
         for path in kept {
             text.push_str(&format!("  {}\n", path.display()));
@@ -274,8 +273,8 @@ mod driver {
         );
         if alive {
             report("build identity", isolation::verify_instance(session.pid, built).map(|_| String::new()));
-            report("window isolation", isolation_violations(&session).map(|_| format!(" ({})", session.place)));
         }
+        report("window isolation", supervisor::check(dir, &session).map(|_| format!(" ({})", session.place)));
         let summary = fs::read_to_string(&session.perf_log).map(|log| drive::perf_summary(&log));
         report("perf log", summary.map(|text| format!(" {}", text.replace('\n', "; "))).map_err(|e| e.to_string()));
         let text = lines.join("\n") + "\n";
@@ -305,18 +304,16 @@ mod driver {
 
     fn wait_ready(dir: &Path, built: &Path, timeout_secs: u64) -> Result<String, String> {
         let session = guard(dir, built)?;
-        let mut watch = isolation::WindowWatch::start(session.pid, place_of(&session)?);
-        wait_until_ready(&session, &watch, timeout_secs)?;
-        watch.finish()?;
+        wait_until_ready(dir, &session, timeout_secs)?;
         Ok("content_ready\n".into())
     }
 
-    fn wait_until_ready(session: &Session, watch: &isolation::WindowWatch, timeout_secs: u64) -> Result<(), String> {
+    fn wait_until_ready(dir: &Path, session: &Session, timeout_secs: u64) -> Result<(), String> {
         let log = session.perf_log.to_str().ok_or("perf log path is not UTF-8")?.to_owned();
         let deadline = Instant::now().checked_add(Duration::from_secs(timeout_secs))
             .ok_or("readiness deadline is outside the supported time range")?;
         png_support::wait_ready_checked(&log, deadline, || {
-            watch.check()?;
+            supervisor::check(dir, session)?;
             if isolation::instance_alive(session.pid, session.start) {
                 Ok(())
             } else {
@@ -336,15 +333,19 @@ mod driver {
     }
 
     fn screenshot(dir: &Path, built: &Path, out: Option<PathBuf>) -> Result<String, String> {
-        let session = guard(dir, built)?;
-        let mut watch = isolation::WindowWatch::start(session.pid, place_of(&session)?);
-        wait_until_ready(&session, &watch, 30)?;
+        let (width, height, bytes) = observe(dir, built)?;
         let path = evidence_path(dir, out)?;
-        let image = png_support::capture_pid(session.pid)?;
-        let bytes = image.encode()?;
-        watch.finish()?;
         fs::write(&path, &bytes).map_err(|e| format!("write {}: {e}", path.display()))?;
-        Ok(format!("{} {}x{} sha256 {}\n", path.display(), image.width, image.height, png_support::hash(&bytes)))
+        Ok(format!("{} {width}x{height} sha256 {}\n", path.display(), png_support::hash(&bytes)))
+    }
+
+    fn observe(dir: &Path, built: &Path) -> Result<(u32, u32, Vec<u8>), String> {
+        let session = guard(dir, built)?;
+        wait_until_ready(dir, &session, 30)?;
+        let image = png_support::capture_pid(session.pid, session.window_role)?;
+        let bytes = image.encode()?;
+        supervisor::check(dir, &session)?;
+        Ok((image.width, image.height, bytes))
     }
 
     fn navigate(dir: &Path, built: &Path, target: &str, state: Option<&str>) -> Result<String, String> {
@@ -373,7 +374,7 @@ mod driver {
         what: &str,
     ) -> Result<String, String> {
         let session = guard(dir, built)?;
-        let hwnd = isolation::main_window(session.pid)?;
+        let hwnd = isolation::target_window(session.pid, session.window_role)?;
         post(hwnd)?;
         Ok(format!("posted {what} to pid {}\n", session.pid))
     }

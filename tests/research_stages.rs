@@ -11,29 +11,8 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::Arc,
-    time::{SystemTime, UNIX_EPOCH},
 };
 
-struct Temp(PathBuf);
-impl Temp {
-    fn new() -> Self {
-        let p = std::env::temp_dir().join(format!(
-            "research-stages-{}-{}",
-            std::process::id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        fs::create_dir_all(&p).unwrap();
-        Self(p)
-    }
-}
-impl Drop for Temp {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
 fn copy(src: &Path, dst: &Path) {
     fs::create_dir_all(dst).unwrap();
     for e in fs::read_dir(src).unwrap() {
@@ -99,11 +78,11 @@ fn setup(root: &Path, m: &Value) {
 
 #[test]
 fn rram_driver_progress_engineering_and_read_only() {
-    let t = Temp::new();
-    copy(Path::new("tests/fixtures/research/rram"), &t.0);
-    let root = t.0.join("project");
-    let store = t.0.join("store");
-    let before = tree(&t.0);
+    let dir = tempfile::tempdir().unwrap();
+    copy(Path::new("tests/fixtures/research/rram"), dir.path());
+    let root = dir.path().join("project");
+    let store = dir.path().join("store");
+    let before = tree(dir.path());
     let index = ix(&root, Some(store.clone()));
     let map = stages::research_map(&index, 0);
     assert_eq!(
@@ -122,7 +101,7 @@ fn rram_driver_progress_engineering_and_read_only() {
     let p = screen.progress.as_ref().unwrap();
     assert_eq!((p.done, p.total, p.failed, p.pending), (152, 172, 0, 20));
     assert_eq!(map.engineering.unwrap().verified, 1);
-    assert_eq!(tree(&t.0), before);
+    assert_eq!(tree(dir.path()), before);
     put(&root, "state/progress/driver.json", "{}");
     let m = stages::research_map(&ix(&root, Some(store.clone())), 0);
     assert_eq!(
@@ -155,7 +134,7 @@ fn rram_driver_progress_engineering_and_read_only() {
 }
 #[test]
 fn rate_limit_requires_unresolved_status() {
-    let t = Temp::new();
+    let dir = tempfile::tempdir().unwrap();
     let mut m = base();
     m["artifacts"].as_array_mut().unwrap().extend([
         json!({"id":"progress","role":"progress","path":"progress.json","format":"json"}),
@@ -163,20 +142,20 @@ fn rate_limit_requires_unresolved_status() {
         json!({"id":"completed","role":"completed","path":"completed.jsonl","format":"jsonl"}),
     ]);
     m["stages"][0]["progress"] = json!("progress");
-    setup(&t.0, &m);
+    setup(dir.path(), &m);
     put(
-        &t.0,
+        dir.path(),
         "progress.json",
         r#"{"total":172,"done":152,"failed":0,"pending":20,"rate_limited_until":null}"#,
     );
     put(
-        &t.0,
+        dir.path(),
         "driver.json",
         r#"{"stage":"one","state":"rate_limited"}"#,
     );
-    put(&t.0, "completed.jsonl", "");
+    put(dir.path(), "completed.jsonl", "");
     let state = || {
-        stages::research_map(&ix(&t.0, None), 0).stages[0]
+        stages::research_map(&ix(dir.path(), None), 0).stages[0]
             .state
             .clone()
     };
@@ -187,7 +166,7 @@ fn rate_limit_requires_unresolved_status() {
         }
     );
     put(
-        &t.0,
+        dir.path(),
         "progress.json",
         r#"{"total":172,"done":152,"failed":0,"pending":20,"rate_limited_until":"unknown"}"#,
     );
@@ -198,7 +177,7 @@ fn rate_limit_requires_unresolved_status() {
         }
     );
     put(
-        &t.0,
+        dir.path(),
         "driver.json",
         r#"{"stage":"one","state":"rate_limited","retry_at":"2026-11-14T00:00:00Z"}"#,
     );
@@ -208,32 +187,32 @@ fn rate_limit_requires_unresolved_status() {
             retry: Retry::At("2026-11-14T00:00:00Z".into())
         }
     );
-    put(&t.0, "driver.json", "{}");
-    put(&t.0, "completed.jsonl", "{\"stage\":\"one\",\"sha256\":\"a\",\"status\":\"rate_limited\",\"retry_after\":\"2026-11-15T00:00:00Z\"}\n");
+    put(dir.path(), "driver.json", "{}");
+    put(dir.path(), "completed.jsonl", "{\"stage\":\"one\",\"sha256\":\"a\",\"status\":\"rate_limited\",\"retry_after\":\"2026-11-15T00:00:00Z\"}\n");
     assert_eq!(
         state(),
         StageState::RateLimited {
             retry: Retry::At("2026-11-15T00:00:00Z".into())
         }
     );
-    put(&t.0, "completed.jsonl", "{\"stage\":\"one\",\"sha256\":\"a\",\"status\":\"rate_limited\"}\n{\"stage\":\"one\",\"sha256\":\"b\",\"status\":\"done\"}\n");
+    put(dir.path(), "completed.jsonl", "{\"stage\":\"one\",\"sha256\":\"a\",\"status\":\"rate_limited\"}\n{\"stage\":\"one\",\"sha256\":\"b\",\"status\":\"done\"}\n");
     assert_eq!(
         state(),
         StageState::RateLimited {
             retry: Retry::Unknown
         }
     );
-    put(&t.0, "completed.jsonl", "{\"stage\":\"one\",\"sha256\":\"a\",\"status\":\"rate_limited\"}\n{\"stage\":\"one\",\"sha256\":\"a\",\"status\":\"done\"}\n");
+    put(dir.path(), "completed.jsonl", "{\"stage\":\"one\",\"sha256\":\"a\",\"status\":\"rate_limited\"}\n{\"stage\":\"one\",\"sha256\":\"a\",\"status\":\"done\"}\n");
     put(
-        &t.0,
+        dir.path(),
         "progress.json",
         r#"{"total":172,"done":152,"failed":0,"pending":20,"rate_limited_until":"2026-11-14T00:00:00Z"}"#,
     );
     assert_eq!(state(), StageState::Running);
-    put(&t.0, "completed.jsonl", "{\"stage\":\"one\",\"sha256\":\"a\",\"status\":\"done\"}\n{\"stage\":\"one\",\"sha256\":\"a\",\"status\":\"rate_limited\"}\n");
+    put(dir.path(), "completed.jsonl", "{\"stage\":\"one\",\"sha256\":\"a\",\"status\":\"done\"}\n{\"stage\":\"one\",\"sha256\":\"a\",\"status\":\"rate_limited\"}\n");
     assert!(matches!(state(), StageState::RateLimited { .. }));
     put(
-        &t.0,
+        dir.path(),
         "progress.json",
         r#"{"total":172,"done":172,"failed":0,"pending":0,"rate_limited_until":"2026-11-14T00:00:00Z"}"#,
     );
@@ -241,23 +220,23 @@ fn rate_limit_requires_unresolved_status() {
 }
 #[test]
 fn stale_pins_and_versions() {
-    let t = Temp::new();
+    let dir = tempfile::tempdir().unwrap();
     let mut m = base();
-    setup(&t.0, &m);
-    let old = hash_file(&t.0.join("input.txt")).unwrap();
+    setup(dir.path(), &m);
+    let old = hash_file(&dir.path().join("input.txt")).unwrap();
     m["artifacts"][1]["produced"]["inputs"] = json!([{ "artifact":"input","sha256":old }]);
-    write_manifest(&t.0, &m);
-    let map = stages::research_map(&ix(&t.0, None), 0);
+    write_manifest(dir.path(), &m);
+    let map = stages::research_map(&ix(dir.path(), None), 0);
     assert_eq!(map.status, ResearchStatus::Passed);
     assert!(map.stale.is_empty());
-    put(&t.0, "input.txt", "changed");
-    let current = hash_file(&t.0.join("input.txt")).unwrap();
-    assert_eq!(stages::staleness(&ix(&t.0, None)).len(), 1);
+    put(dir.path(), "input.txt", "changed");
+    let current = hash_file(&dir.path().join("input.txt")).unwrap();
+    assert_eq!(stages::staleness(&ix(dir.path(), None)).len(), 1);
     assert_eq!(
-        stages::research_map(&ix(&t.0, None), 0).status,
+        stages::research_map(&ix(dir.path(), None), 0).status,
         ResearchStatus::Stale
     );
-    let map = stages::research_map(&ix(&t.0, None), 0);
+    let map = stages::research_map(&ix(dir.path(), None), 0);
     assert_eq!(
         map.stale[0].cause,
         StaleCause::InputChanged {
@@ -266,10 +245,10 @@ fn stale_pins_and_versions() {
             current: current.clone()
         }
     );
-    put(&t.0, "input.txt", "original");
+    put(dir.path(), "input.txt", "original");
     m["versions"]["code"] = json!("v2");
-    write_manifest(&t.0, &m);
-    let map = stages::research_map(&ix(&t.0, None), 0);
+    write_manifest(dir.path(), &m);
+    let map = stages::research_map(&ix(dir.path(), None), 0);
     assert_eq!(map.status, ResearchStatus::Stale);
     assert_eq!(map.stale.len(), 1);
     assert_eq!(
@@ -281,8 +260,8 @@ fn stale_pins_and_versions() {
     );
     m["versions"]["code"] = json!("v1");
     m["versions"]["prompts"]["p"] = json!("p2");
-    write_manifest(&t.0, &m);
-    let map = stages::research_map(&ix(&t.0, None), 0);
+    write_manifest(dir.path(), &m);
+    let map = stages::research_map(&ix(dir.path(), None), 0);
     assert_eq!(map.status, ResearchStatus::Stale);
     assert_eq!(map.stale.len(), 1);
     assert_eq!(
@@ -292,21 +271,21 @@ fn stale_pins_and_versions() {
             current: "p2".into(),
         }
     );
-    put(&t.0, "input.txt", "changed");
-    put(&t.0, "pin.txt", &old);
+    put(dir.path(), "input.txt", "changed");
+    put(dir.path(), "pin.txt", &old);
     m["artifacts"]
         .as_array_mut()
         .unwrap()
         .push(json!({"id":"pin","role":"other","path":"pin.txt","format":"text"}));
     m["artifacts"][1]["produced"]["inputs"] = json!([{ "artifact":"input","sha256_from":"pin" }]);
-    write_manifest(&t.0, &m);
-    assert!(stages::staleness(&ix(&t.0, None))
+    write_manifest(dir.path(), &m);
+    assert!(stages::staleness(&ix(dir.path(), None))
         .iter()
         .any(|s| matches!(s.cause, StaleCause::InputChanged { .. })));
 }
 #[test]
 fn stall_and_blocker() {
-    let t = Temp::new();
+    let dir = tempfile::tempdir().unwrap();
     let mut m = base();
     m["artifacts"]
         .as_array_mut()
@@ -314,24 +293,24 @@ fn stall_and_blocker() {
         .push(json!({"id":"progress","role":"progress","path":"progress.json","format":"json"}));
     m["stages"][0]["progress"] = json!("progress");
     m["stall_after_s"] = json!(10);
-    setup(&t.0, &m);
+    setup(dir.path(), &m);
     put(
-        &t.0,
+        dir.path(),
         "progress.json",
         r#"{"total":10,"done":3,"failed":0,"pending":7,"updated":"2024-01-01T00:00:00Z"}"#,
     );
-    let recent = stages::research_map(&ix(&t.0, None), 1704067205000);
+    let recent = stages::research_map(&ix(dir.path(), None), 1704067205000);
     assert_eq!(recent.stages[0].state, StageState::Running);
     assert_eq!(stages::blocker(&recent), None);
-    let old = stages::research_map(&ix(&t.0, None), 1704067211000);
+    let old = stages::research_map(&ix(dir.path(), None), 1704067211000);
     assert!(matches!(old.status, ResearchStatus::Stalled));
     assert_eq!(stages::blocker(&old).unwrap().0, "one");
     put(
-        &t.0,
+        dir.path(),
         "progress.json",
         r#"{"total":10,"done":3,"failed":1,"pending":6,"updated":"2024-01-01T00:00:00Z"}"#,
     );
-    let recent = stages::research_map(&ix(&t.0, None), 1704067205000);
+    let recent = stages::research_map(&ix(dir.path(), None), 1704067205000);
     assert_eq!(
         recent.stages[0].state,
         StageState::Failed {
@@ -339,7 +318,7 @@ fn stall_and_blocker() {
         }
     );
     assert_eq!(recent.status, ResearchStatus::InProgress);
-    let old = stages::research_map(&ix(&t.0, None), 1704067211000);
+    let old = stages::research_map(&ix(dir.path(), None), 1704067211000);
     assert_eq!(
         old.stages[0].state,
         StageState::Stalled {
@@ -350,11 +329,11 @@ fn stall_and_blocker() {
 }
 #[test]
 fn gate_comparisons_and_status() {
-    let t = Temp::new();
+    let dir = tempfile::tempdir().unwrap();
     let mut m = base();
-    setup(&t.0, &m);
+    setup(dir.path(), &m);
     assert_eq!(
-        stages::research_map(&ix(&t.0, None), 0).status,
+        stages::research_map(&ix(dir.path(), None), 0).status,
         ResearchStatus::Passed
     );
     for (op, value, expected) in [
@@ -367,8 +346,8 @@ fn gate_comparisons_and_status() {
     ] {
         m["stages"][0]["gate"]["op"] = json!(op);
         m["settings"]["limit"] = json!(value);
-        write_manifest(&t.0, &m);
-        let map = stages::research_map(&ix(&t.0, None), 0);
+        write_manifest(dir.path(), &m);
+        let map = stages::research_map(&ix(dir.path(), None), 0);
         assert_eq!(
             matches!(map.stages[0].gate, GateResult::Passed),
             expected,
@@ -379,34 +358,34 @@ fn gate_comparisons_and_status() {
         }
     }
     m["stages"][0]["gate"]["setting"] = json!("/missing");
-    write_manifest(&t.0, &m);
+    write_manifest(dir.path(), &m);
     assert!(matches!(
-        stages::research_map(&ix(&t.0, None), 0).stages[0].gate,
+        stages::research_map(&ix(dir.path(), None), 0).stages[0].gate,
         GateResult::NotRun { .. }
     ));
     m["stages"][0]["gate"]["setting"] = json!("/limit");
-    write_manifest(&t.0, &m);
-    fs::remove_file(t.0.join("gate.json")).unwrap();
+    write_manifest(dir.path(), &m);
+    fs::remove_file(dir.path().join("gate.json")).unwrap();
     assert!(matches!(
-        stages::research_map(&ix(&t.0, None), 0).stages[0].gate,
+        stages::research_map(&ix(dir.path(), None), 0).stages[0].gate,
         GateResult::NotRun { .. }
     ));
     m["stages"][0]["gate"] = Value::Null;
-    write_manifest(&t.0, &m);
+    write_manifest(dir.path(), &m);
     assert_eq!(
-        stages::research_map(&ix(&t.0, None), 0).stages[0].gate,
+        stages::research_map(&ix(dir.path(), None), 0).stages[0].gate,
         GateResult::NotDeclared
     );
 }
 #[test]
 fn gate_not_run_reasons_are_typed() {
-    let t = Temp::new();
+    let dir = tempfile::tempdir().unwrap();
     let mut m = base();
-    setup(&t.0, &m);
+    setup(dir.path(), &m);
     let check = |m: &Value, expected| {
-        write_manifest(&t.0, m);
+        write_manifest(dir.path(), m);
         assert_eq!(
-            stages::research_map(&ix(&t.0, None), 0).stages[0].gate,
+            stages::research_map(&ix(dir.path(), None), 0).stages[0].gate,
             GateResult::NotRun { reason: expected }
         );
     };
@@ -420,28 +399,28 @@ fn gate_not_run_reasons_are_typed() {
     m["stages"][0]["gate"]["setting"] = Value::Null;
     check(&m, GateNotRun::MissingThreshold);
     m["stages"][0]["gate"]["value"] = json!(5);
-    put(&t.0, "gate.json", "invalid json");
+    put(dir.path(), "gate.json", "invalid json");
     check(
         &m,
         GateNotRun::ArtifactUnreadable {
             artifact: "gate".into(),
         },
     );
-    fs::remove_file(t.0.join("gate.json")).unwrap();
+    fs::remove_file(dir.path().join("gate.json")).unwrap();
     check(
         &m,
         GateNotRun::ArtifactUnreadable {
             artifact: "gate".into(),
         },
     );
-    put(&t.0, "gate.json", r#"{"other":5}"#);
+    put(dir.path(), "gate.json", r#"{"other":5}"#);
     check(
         &m,
         GateNotRun::MissingPointer {
             pointer: "/value".into(),
         },
     );
-    put(&t.0, "gate.json", r#"{"value":"not numeric"}"#);
+    put(dir.path(), "gate.json", r#"{"value":"not numeric"}"#);
     for op in ["ge", "le"] {
         m["stages"][0]["gate"]["op"] = json!(op);
         check(&m, GateNotRun::NonNumeric);
@@ -449,46 +428,46 @@ fn gate_not_run_reasons_are_typed() {
 }
 #[test]
 fn repro_groups_and_missing() {
-    let t = Temp::new();
-    copy(Path::new("tests/fixtures/research/rawonly"), &t.0);
-    let before = tree(&t.0);
-    let r = repro::guard(&ix(&t.0, None));
+    let dir = tempfile::tempdir().unwrap();
+    copy(Path::new("tests/fixtures/research/rawonly"), dir.path());
+    let before = tree(dir.path());
+    let r = repro::guard(&ix(dir.path(), None));
     assert_eq!(r.status, ReproStatus::Pass);
     assert_eq!((r.pilot_groups, r.acceptance_groups), (1, 1));
-    assert_eq!(tree(&t.0), before);
-    let pilot = fs::read_to_string(t.0.join("data/pilot.csv")).unwrap();
-    put(&t.0, "data/acceptance.csv", &pilot);
+    assert_eq!(tree(dir.path()), before);
+    let pilot = fs::read_to_string(dir.path().join("data/pilot.csv")).unwrap();
+    put(dir.path(), "data/acceptance.csv", &pilot);
     assert_eq!(
-        repro::guard(&ix(&t.0, None)).status,
+        repro::guard(&ix(dir.path(), None)).status,
         ReproStatus::Fail {
             overlap: vec!["lab-a".into()]
         }
     );
-    put(&t.0, "data/pilot.csv", "\"broken");
+    put(dir.path(), "data/pilot.csv", "\"broken");
     assert!(matches!(
-        repro::guard(&ix(&t.0, None)).status,
+        repro::guard(&ix(dir.path(), None)).status,
         ReproStatus::NotApplicable { .. }
     ));
-    fs::remove_file(t.0.join("data/pilot.csv")).unwrap();
+    fs::remove_file(dir.path().join("data/pilot.csv")).unwrap();
     assert!(matches!(
-        repro::guard(&ix(&t.0, None)).status,
+        repro::guard(&ix(dir.path(), None)).status,
         ReproStatus::NotApplicable { .. }
     ));
     let mut m: Value =
-        serde_json::from_str(&fs::read_to_string(t.0.join("research-manifest.json")).unwrap())
+        serde_json::from_str(&fs::read_to_string(dir.path().join("research-manifest.json")).unwrap())
             .unwrap();
     m["groups"] = Value::Null;
-    write_manifest(&t.0, &m);
+    write_manifest(dir.path(), &m);
     assert!(matches!(
-        repro::guard(&ix(&t.0, None)).status,
+        repro::guard(&ix(dir.path(), None)).status,
         ReproStatus::NotApplicable { .. }
     ));
 }
 #[test]
 fn study_groups_overlap() {
-    let t = Temp::new();
-    copy(Path::new("tests/fixtures/research/rram"), &t.0);
-    let root = t.0.join("project");
+    let dir = tempfile::tempdir().unwrap();
+    copy(Path::new("tests/fixtures/research/rram"), dir.path());
+    let root = dir.path().join("project");
     let i = ix(&root, None);
     let g = repro::study_groups(&i);
     assert_eq!(g["P1"], "P0");
@@ -502,31 +481,31 @@ fn study_groups_overlap() {
 }
 #[test]
 fn passing_project_repro_failure_and_first_blocker() {
-    let t = Temp::new();
+    let dir = tempfile::tempdir().unwrap();
     let mut m = base();
     m["artifacts"].as_array_mut().unwrap().extend([
         json!({"id":"pilot","role":"pilot","path":"pilot.csv","format":"csv"}),
         json!({"id":"acceptance","role":"acceptance","path":"acceptance.csv","format":"csv"}),
     ]);
     m["groups"] = json!({"pilot":"pilot","acceptance":"acceptance","by":{"column":"lab"}});
-    setup(&t.0, &m);
-    put(&t.0, "pilot.csv", "lab\na\n");
-    put(&t.0, "acceptance.csv", "lab\nb\n");
+    setup(dir.path(), &m);
+    put(dir.path(), "pilot.csv", "lab\na\n");
+    put(dir.path(), "acceptance.csv", "lab\nb\n");
     assert_eq!(
-        stages::research_map(&ix(&t.0, None), 0).status,
+        stages::research_map(&ix(dir.path(), None), 0).status,
         ResearchStatus::Passed
     );
-    put(&t.0, "acceptance.csv", "lab\na\n");
+    put(dir.path(), "acceptance.csv", "lab\na\n");
     assert_eq!(
-        stages::research_map(&ix(&t.0, None), 0).status,
+        stages::research_map(&ix(dir.path(), None), 0).status,
         ResearchStatus::InProgress
     );
     m["stages"].as_array_mut().unwrap().extend([
         json!({"id":"two","label":"Two","outputs":["missing"]}),
         json!({"id":"three","label":"Three","outputs":["missing"]}),
     ]);
-    write_manifest(&t.0, &m);
-    let map = stages::research_map(&ix(&t.0, None), 0);
+    write_manifest(dir.path(), &m);
+    let map = stages::research_map(&ix(dir.path(), None), 0);
     assert_eq!(
         stages::blocker(&map),
         Some(("two".into(), StageState::NotStarted))
@@ -534,11 +513,11 @@ fn passing_project_repro_failure_and_first_blocker() {
 }
 #[test]
 fn pin_json_pointer_and_offset_stall() {
-    let t = Temp::new();
+    let dir = tempfile::tempdir().unwrap();
     let mut m = base();
-    setup(&t.0, &m);
-    let old = hash_file(&t.0.join("input.txt")).unwrap();
-    put(&t.0, "pin.json", &json!({"sha":old}).to_string());
+    setup(dir.path(), &m);
+    let old = hash_file(&dir.path().join("input.txt")).unwrap();
+    put(dir.path(), "pin.json", &json!({"sha":old}).to_string());
     m["artifacts"].as_array_mut().unwrap().extend([
         json!({"id":"pin","role":"other","path":"pin.json","format":"json"}),
         json!({"id":"progress","role":"progress","path":"progress.json","format":"json"}),
@@ -547,25 +526,25 @@ fn pin_json_pointer_and_offset_stall() {
         json!([{ "artifact":"input","sha256_from":"pin#/sha" }]);
     m["stages"][0]["progress"] = json!("progress");
     m["stall_after_s"] = json!(10);
-    write_manifest(&t.0, &m);
+    write_manifest(dir.path(), &m);
     put(
-        &t.0,
+        dir.path(),
         "progress.json",
         r#"{"total":2,"done":1,"failed":0,"pending":1,"updated":"2024-01-01T08:00:00+08:00"}"#,
     );
-    assert!(stages::staleness(&ix(&t.0, None)).is_empty());
+    assert!(stages::staleness(&ix(dir.path(), None)).is_empty());
     assert_eq!(
-        stages::research_map(&ix(&t.0, None), 1704067211000).status,
+        stages::research_map(&ix(dir.path(), None), 1704067211000).status,
         ResearchStatus::Stalled
     );
-    put(&t.0, "input.txt", "different");
-    assert!(stages::staleness(&ix(&t.0, None))
+    put(dir.path(), "input.txt", "different");
+    assert!(stages::staleness(&ix(dir.path(), None))
         .iter()
         .any(|s| matches!(s.cause, StaleCause::InputChanged { .. })));
 }
 #[test]
 fn constructed_study_groups_join_supplements_and_duplicates() {
-    let t = Temp::new();
+    let dir = tempfile::tempdir().unwrap();
     let mut m = base();
     m["artifacts"].as_array_mut().unwrap().extend([
         json!({"id":"inventory","role":"inventory","path":"inventory.csv","format":"csv"}),
@@ -573,11 +552,11 @@ fn constructed_study_groups_join_supplements_and_duplicates() {
         json!({"id":"acceptance","role":"acceptance","path":"acceptance.csv","format":"csv"}),
     ]);
     m["groups"] = json!({"pilot":"pilot","acceptance":"acceptance","by":"study_groups"});
-    setup(&t.0, &m);
-    put(&t.0, "inventory.csv", "path,paper_id,duplicate_group,supplement_of,erratum_of\na,A,dup,,\nb,B,dup,,\nc,C,,A,\nd,D,,,C\n");
-    put(&t.0, "pilot.csv", "paper_id\nB\n");
-    put(&t.0, "acceptance.csv", "paper_id\nD\n");
-    let i = ix(&t.0, None);
+    setup(dir.path(), &m);
+    put(dir.path(), "inventory.csv", "path,paper_id,duplicate_group,supplement_of,erratum_of\na,A,dup,,\nb,B,dup,,\nc,C,,A,\nd,D,,,C\n");
+    put(dir.path(), "pilot.csv", "paper_id\nB\n");
+    put(dir.path(), "acceptance.csv", "paper_id\nD\n");
+    let i = ix(dir.path(), None);
     let groups = repro::study_groups(&i);
     assert_eq!(groups["D"], "A");
     assert_eq!(

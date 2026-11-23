@@ -185,14 +185,21 @@ impl Render for RunView {
         self.restored = true;
         let graph = self.graph_column(run, &mut driver, cx).into_any_element();
         let details = self.details_column(run, &state.selection, cx).into_any_element();
+        let checklist = column(self.todo.clone()).bg(t.surface).into_any_element();
         let split = split(available, widths);
         let arrangement = layout::split::arrange(layout::Breakpoint::of(available), &split);
-        let (graph, details) = if arrangement == layout::split::Arrangement::Side {
-            (self.with_overview(graph, run, &state.selection, &mut driver, cx), details)
-        } else {
-            (graph, self.with_overview(details, run, &state.selection, &mut driver, cx))
+        let (checklist, graph, details) = match arrangement {
+            layout::split::Arrangement::Side if run.modules.is_empty() => {
+                (self.with_overview(checklist, run, &state.selection, &mut driver, cx), graph, details)
+            }
+            layout::split::Arrangement::Side => {
+                (checklist, self.with_overview(graph, run, &state.selection, &mut driver, cx), details)
+            }
+            _ => {
+                (checklist, graph, self.with_overview(details, run, &state.selection, &mut driver, cx))
+            }
         };
-        let checklist = panel("run.checklist", column(self.todo.clone()).bg(t.surface));
+        let checklist = panel("run.checklist", checklist);
         let graph = panel("run.graph", graph);
         let details = panel("run.details", details);
         let panes = if arrangement == layout::split::Arrangement::Side {

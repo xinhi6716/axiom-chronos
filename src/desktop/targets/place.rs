@@ -4,6 +4,34 @@ use windows_sys::Win32::{Foundation::RECT, Graphics::Gdi::HMONITOR};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Place { Secondary, Offscreen }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(usize)]
+pub enum WindowRole { Main = 1, Mini = 2 }
+impl WindowRole {
+ pub fn for_target(target: Option<&str>) -> Self {
+  if target == Some("mini") { Self::Mini } else { Self::Main }
+ }
+ pub fn key(self) -> &'static str {
+  match self { Self::Main => "main", Self::Mini => "mini" }
+ }
+ pub fn from_key(value: &str) -> Option<Self> {
+  match value { "main" => Some(Self::Main), "mini" => Some(Self::Mini), _ => None }
+ }
+}
+
+#[cfg(windows)]
+const WINDOW_ROLE_PROPERTY: windows_sys::core::PCWSTR = windows_sys::w!("Chronos.IsolatedWindowRole");
+
+#[cfg(windows)]
+pub fn window_role(hwnd: isize) -> Option<WindowRole> {
+ use windows_sys::Win32::UI::WindowsAndMessaging::GetPropW;
+ match unsafe { GetPropW(hwnd as _, WINDOW_ROLE_PROPERTY) } as usize {
+  1 => Some(WindowRole::Main),
+  2 => Some(WindowRole::Mini),
+  _ => None,
+ }
+}
+
 impl Place {
  pub fn key(self) -> &'static str { match self { Self::Secondary => "secondary", Self::Offscreen => "offscreen" } }
  pub fn from_key(value: &str) -> Option<Self> { match value { "secondary" => Some(Self::Secondary), "offscreen" => Some(Self::Offscreen), _ => None } }
@@ -174,12 +202,12 @@ pub(crate) fn process_windows() -> Result<Vec<isize>, String> {
 }
 
 #[cfg(windows)]
-pub(crate) fn verify_and_show(chosen: &Chosen, selected_id: Option<DisplayId>, size: Size<Pixels>, displays: &[DisplayInfo], scale: f32, previous: &[isize]) -> Result<(), String> {
- use windows_sys::Win32::{Foundation::HWND, Graphics::Gdi::{GetMonitorInfoW, MONITORINFO, MonitorFromWindow, MONITOR_DEFAULTTONEAREST}, UI::WindowsAndMessaging::{GetWindowRect, SetWindowPos, ShowWindow, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_SHOWNOACTIVATE}};
+pub(crate) fn verify_and_show(chosen: &Chosen, selected_id: Option<DisplayId>, size: Size<Pixels>, displays: &[DisplayInfo], scale: f32, previous: &[isize], role: WindowRole) -> Result<(), String> {
+ use windows_sys::Win32::{Foundation::HWND, Graphics::Gdi::{GetMonitorInfoW, MONITORINFO, MonitorFromWindow, MONITOR_DEFAULTTONEAREST}, UI::WindowsAndMessaging::{GetWindowRect, SetPropW, SetWindowPos, ShowWindow, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_SHOWNOACTIVATE}};
  let new: Vec<_> = process_windows()?.into_iter().filter(|hwnd| !previous.contains(hwnd)).collect();
  let hwnd = match new.as_slice() {
   [hwnd] => *hwnd as HWND,
-  _ => return Err(format!("cannot identify main window (found {} new process windows)", new.len())),
+  _ => return Err(format!("cannot identify {} window (found {} new process windows)", role.key(), new.len())),
  };
  // Hidden gpui windows retain their requested placement internally and are
  // initially created with CW_USEDEFAULT. Apply it before verification.
@@ -217,6 +245,9 @@ pub(crate) fn verify_and_show(chosen: &Chosen, selected_id: Option<DisplayId>, s
   (expected, unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) })
  });
  verify_native_geometry(rect, monitor_snapshot(), selected)?;
+ if unsafe { SetPropW(hwnd, WINDOW_ROLE_PROPERTY, role as usize as _) } == 0 {
+  return Err(format!("cannot mark isolated window role: {}", std::io::Error::last_os_error()));
+ }
  unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE); }
  Ok(())
 }
@@ -251,12 +282,21 @@ mod tests {
 
  #[cfg(windows)]
  #[test]
+ fn native_offscreen_requires_no_physical_display_overlap() {
+  let rect = native_rect(-99, 1, -1, 99);
+  assert!(verify_native_geometry(Ok(rect), Ok(native_monitors()), None).is_err(),
+   "overlap on a secondary also blocks offscreen show");
+ }
+
+ #[cfg(windows)]
+ #[test]
  fn native_secondary_requires_the_selected_nonprimary_monitor() {
   let primary = 1usize as HMONITOR;
   let secondary = 2usize as HMONITOR;
   let verify = |rect, landed| verify_native_geometry(Ok(rect), Ok(native_monitors()), Some((secondary, landed)));
   assert!(verify(native_rect(-99, 1, -1, 99), secondary).is_ok(), "the selected secondary monitor must pass");
   assert!(verify(native_rect(-99, 1, -1, 99), primary).is_err(), "the wrong monitor must refuse show");
+  assert!(verify(native_rect(-99, 1, -1, 99), std::ptr::null_mut()).is_err(), "a missing monitor must refuse show");
   assert!(verify(native_rect(-99, 1, 1, 99), secondary).is_err(), "a secondary window must not overlap the primary monitor");
  }
 
