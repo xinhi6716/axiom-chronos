@@ -2,7 +2,8 @@
 //! the wires from the core to it glow edge by edge, the node lights as the path reaches it, and a
 //! strip names the path and advances with it. At rest the path stays softly lit.
 use super::layout::{Graph, Node};
-use crate::desktop::motion::Trail;
+use crate::desktop::model::{AppState, UnitState};
+use crate::desktop::motion::{self, Trail, TRAIL_REST};
 use crate::desktop::theme::{self, Density, Step, Tokens, TypeSize};
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::*;
@@ -42,6 +43,35 @@ pub(super) fn reached(trail: &Trail, node: Node, now: Instant, reduce: bool) -> 
     trail.reached(now, reduce) > depth(node)
 }
 
+/// Notes in the shared book which units of the shown run are at work, and returns the writes of
+/// that run that still show with the frame's moment. The checklist reads the same book and
+/// moment, so both play one traversal.
+pub(crate) fn note_writes(state: &Entity<AppState>, cx: &mut App) -> (Vec<(SharedString, Instant)>, Instant) {
+    let now = motion::now(cx);
+    let working = state.read(cx).run().map(|run| {
+        (run.session.clone(), run.units.iter().map(|u| (u.id.clone(), u.state == UnitState::Running)).collect::<Vec<_>>())
+    });
+    let book = cx.default_global::<motion::Writes>();
+    let moment = book.moment(now);
+    let Some((session, working)) = working else { return (vec![], moment) };
+    book.observe(&session, working, moment);
+    (book.showing(&session, moment), moment)
+}
+
+/// How brightly a write lights `node`: the written unit once the light reaches it, its module
+/// at rest once the first edge has lit.
+pub(super) fn write_glow(graph: &Graph, writes: &[(Node, Instant)], node: Node, now: Instant, reduce: bool) -> f32 {
+    writes.iter().map(|(to, at)| {
+        if node == *to {
+            motion::writes::level(*at, depth(*to), now, reduce)
+        } else if Some(node) == graph.module_of(*to).map(Node::Module) {
+            TRAIL_REST * motion::writes::level(*at, depth(node), now, reduce)
+        } else {
+            0.0
+        }
+    }).fold(0.0, f32::max)
+}
+
 /// The names along the path, from the core to the node.
 pub(super) fn path_names(graph: &Graph, run: &crate::desktop::model::Run, to: Node) -> Vec<SharedString> {
     let mut names: Vec<SharedString> = vec!["Chronos".into()];
@@ -63,7 +93,7 @@ pub(super) fn strip(names: &[SharedString], reached: usize, t: &Tokens, d: Densi
     for (i, name) in names.iter().enumerate() {
         if i > 0 { row = row.child(div().flex_none().text_color(t.muted).child("›")); }
         let on = i < reached;
-        row = row.child(div().id(("mesh-trail-step", i)).test_support().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap()
+        row = row.child(div().id((if on { "mesh-trail-reached" } else { "mesh-trail-step" }, i)).test_support().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap()
             .text_color(if on { t.text } else { t.muted })
             .border_b_2().border_color(if on { t.gold } else { gpui_kit::transparent_black() })
             .child(name.clone()));
