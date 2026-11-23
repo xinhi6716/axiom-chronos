@@ -324,6 +324,129 @@ fn accept_p95_on_150_units() {
     orch_command_cost::p95_on_150_units(true);
 }
 
+#[cfg(windows)]
+#[path = "../src/orch/lifecycle/core/command_cost_fixture.rs"]
+mod command_cost_fixture;
+
+#[cfg(windows)]
+#[test]
+fn commands_read_events_and_map_at_most_once_on_150_units() {
+    use command_cost_fixture::{accept_receipts, commands, generate, label, UNITS};
+    use std::{collections::BTreeMap, os::windows::io::AsRawHandle};
+    use windows_sys::Win32::System::Threading::{GetProcessIoCounters, IO_COUNTERS};
+
+    const PADDING: i128 = 128 * 1024;
+    const TOLERANCE: i128 = 4096;
+    let padding = " ".repeat(usize::try_from(PADDING).unwrap());
+    let mut reads = BTreeMap::<String, [u64; 3]>::new();
+    let mut failures = Vec::new();
+    for (variant, padded_file) in [None, Some("modules.md"), Some("events.jsonl")]
+        .into_iter()
+        .enumerate()
+    {
+        let temp = common::temp();
+        let fixture = generate(temp.path());
+        assert_eq!(orch::read_units(&fixture.store).unwrap().len(), UNITS);
+        accept_receipts(&fixture);
+        let home = temp.path().join("home");
+        for args in commands(&fixture) {
+            if let Some(name) = padded_file {
+                let path = fixture.store.join(name);
+                let mut contents = fs::read_to_string(&path).unwrap().replace(&padding, "");
+                let end_of_first_line = contents.find('\n').unwrap();
+                let offset = if name == "modules.md" {
+                    contents.len()
+                } else {
+                    end_of_first_line
+                };
+                contents.insert_str(offset, &padding);
+                fs::write(path, contents).unwrap();
+            }
+            let name = label(&args);
+            let mut cli = base::proc::cmd(env!("CARGO_BIN_EXE_axiom"));
+            common::set_home(&mut cli, &home)
+                .current_dir(&fixture.repo)
+                .env("AXIOM_TEST_FORBID_DEFAULT_HOME", "1")
+                .env_remove("ORCH_STORE")
+                .env(
+                    "AXIOM_CODEX_CMD",
+                    json!(common::fake("fake_codex")).to_string(),
+                )
+                .env(
+                    "AXIOM_CLAUDE_CMD",
+                    json!(common::fake("fake_claude")).to_string(),
+                )
+                .env(
+                    "AXIOM_AGY_CMD",
+                    json!(common::fake("fake_member")).to_string(),
+                )
+                .args(["orch", "--store"])
+                .arg(&fixture.store)
+                .arg("--json")
+                .args(&args)
+                .stdout(Stdio::null());
+            let log = temp.path().join("command.stderr");
+            let mut child = FixtureChild(cli.stderr(File::create(&log).unwrap()).spawn().unwrap());
+            let status = child.0.wait().unwrap();
+            if !status.success() {
+                failures.push(format!(
+                    "{name} ({padded_file:?}): {status} {}",
+                    fs::read_to_string(log).unwrap()
+                ));
+            }
+            let mut counters = std::mem::MaybeUninit::<IO_COUNTERS>::uninit();
+            let result =
+                unsafe { GetProcessIoCounters(child.0.as_raw_handle(), counters.as_mut_ptr()) };
+            assert_ne!(
+                result,
+                0,
+                "read process I/O counters: {}",
+                std::io::Error::last_os_error()
+            );
+            reads.entry(name).or_default()[variant] =
+                unsafe { counters.assume_init() }.ReadTransferCount;
+        }
+    }
+    assert_eq!(reads.len(), 41);
+    for (name, [baseline, with_map, with_events]) in reads {
+        let map = i128::from(with_map) - i128::from(baseline);
+        let events = i128::from(with_events) - i128::from(baseline);
+        let needs_map = matches!(name.as_str(), "ready" | "map" | "module-context");
+        let needs_events = matches!(
+            name.as_str(),
+            "activity start" | "activity finish" | "schedule next"
+        );
+        writeln_read_counts(&name, map, events);
+        for (file, delta, required) in [
+            ("modules.md", map, needs_map),
+            ("events.jsonl", events, needs_events),
+        ] {
+            let zero_reads = delta.abs() <= TOLERANCE;
+            let one_read = (delta - PADDING).abs() <= TOLERANCE;
+            if !(one_read || (zero_reads && !required)) {
+                failures.push(format!(
+                    "{name}: {file} transferred {delta} extra bytes (one read adds {PADDING})"
+                ));
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "each 150-unit command must read modules.md and events.jsonl at most once:\n{}",
+        failures.join("\n")
+    );
+}
+
+#[cfg(windows)]
+fn writeln_read_counts(name: &str, map: i128, events: i128) {
+    use std::io::Write;
+    writeln!(
+        std::io::stderr().lock(),
+        "A11 {name} modules.md={map} events.jsonl={events} extra read bytes"
+    )
+    .unwrap();
+}
+
 #[test]
 fn base_and_orch_share_the_same_event_log_and_error_boundary() {
     let f = Fixture::new();
@@ -1813,6 +1936,200 @@ print(json.dumps({"type":"result","subtype":"success","is_error":False,
     }
     eprintln!("mid-decision recovery {:.3}s, largest fake Claude prompt {} estimated tokens",
         recovery.as_secs_f64(), max_prompt);
+}
+
+#[test]
+fn a_dead_supervisor_claim_reopens_with_one_new_fenced_attempt() {
+    let mut f = Fixture::new();
+    open_fixture_goal(&mut f);
+    f.map(&block("m", "src/", "none", "echo accepted"));
+    f.unit(
+        "one",
+        "m",
+        "pending",
+        &brief("src/restart.txt", "FAKE_WRITE src/restart.txt"),
+    );
+    let journal = f.store.join("receipts/attempts.jsonl");
+    let attempts = || {
+        rows(&journal)
+            .into_iter()
+            .filter(|row| row["unit"] == "one" && row["stage"] == "codex" && row["kind"] == "open")
+            .collect::<Vec<_>>()
+    };
+    let fake_log = format!("--fake-log={}", f.home.join("codex.jsonl").display());
+    let mut command = f.orch();
+    command.env(
+        "AXIOM_CODEX_CMD",
+        json!(common::fake_codex(&[
+            &common::tested_codex_flag(),
+            &fake_log,
+            "--fake-break=turn/start:silent"
+        ]))
+        .to_string(),
+    );
+    let mut first = f.start_supervisor(1, command);
+    let initial = wait_until(Instant::now() + Duration::from_secs(60), || {
+        let status = orch::supervise::status(&f.store).unwrap();
+        let lease = &status["steps"]["one"]["lease"];
+        let rows = attempts();
+        (rows.len() == 1 && lease["attempt_id"] == rows[0]["attempt_id"] && !f.turns().is_empty())
+            .then(|| lease.clone())
+    })
+    .unwrap_or_else(|| {
+        panic!(
+            "the real supervisor must durably claim the unit before the worker can complete: {}",
+            f.supervisor_diagnostics()
+        )
+    });
+    let cut = Instant::now();
+    first.0.kill().unwrap();
+    first.0.wait().unwrap();
+    let mut replacement = f.supervisor(1);
+    let snapshot = wait_until(cut + Duration::from_secs(60), || {
+        let status = orch::supervise::status(&f.store).unwrap();
+        let lease = &status["steps"]["one"]["lease"];
+        let opened = attempts();
+        (opened.len() > 1 && lease["attempt_id"] != initial["attempt_id"]).then(|| lease.clone())
+    });
+    let elapsed = cut.elapsed();
+    orch::supervise::stop(&f.store).unwrap();
+    let _ = wait_until(hosted_deadline(), || replacement.0.try_wait().unwrap());
+    let records = rows(&journal);
+    let terminal = records
+        .iter()
+        .filter(|row| row["kind"] == "settle" && row["attempt_id"] == initial["attempt_id"])
+        .collect::<Vec<_>>();
+    assert_eq!(
+        terminal.len(),
+        1,
+        "the dead claimed worker must have exactly one terminal receipt"
+    );
+    assert_eq!(terminal[0]["end"], "crashed");
+    let next = snapshot.unwrap_or_else(|| panic!(
+        "the supervisor must reclaim the dead worker within 60 seconds and open a new fenced attempt: {}",
+        f.supervisor_diagnostics()
+    ));
+    assert_eq!(
+        attempts().len(),
+        2,
+        "restart must claim exactly one replacement"
+    );
+    assert!(next["fence"].as_u64().unwrap() > initial["fence"].as_u64().unwrap());
+    eprintln!("post-claim recovery {:.3}s", elapsed.as_secs_f64());
+}
+
+#[test]
+fn a_supervisor_restart_preserves_completed_accept_without_rerunning_it() {
+    let mut f = Fixture::new();
+    let wish = open_fixture_goal(&mut f);
+    let integration = format!("refs/heads/integration/{wish}");
+    let calls = f.home.join("accept-starts");
+    let target = serde_json::to_string(&calls).unwrap();
+    fs::write(
+        f.repo.join("accept.py"),
+        format!(
+            "with open({target}, 'a', encoding='utf-8') as log:\n    log.write('started\\n')\n"
+        ),
+    )
+    .unwrap();
+    f.git(&["add", "accept.py"]);
+    f.git(&["commit", "-qm", "install fixture ACCEPT command"]);
+    f.git(&["update-ref", &integration, "HEAD"]);
+    let accept = format!("\"{}\" accept.py", common::python().replace('\\', "/"));
+    f.map(&block("m", "src/", "none", &accept));
+    f.unit(
+        "one",
+        "m",
+        "pending",
+        &brief("src/restart.txt", "FAKE_WRITE src/restart.txt"),
+    );
+    let accept_rows = || {
+        orch::evidence(&f.store, "one")
+            .unwrap()
+            .into_iter()
+            .filter(|row| row.kind == "accept" && row.exit_code == 0)
+            .count()
+    };
+    let mut first = f.supervisor(1);
+    wait_until(Instant::now() + Duration::from_secs(60), || {
+        (calls.is_file() && accept_rows() > 0).then_some(())
+    })
+    .unwrap_or_else(|| {
+        panic!(
+            "the real supervisor must persist a successful ACCEPT before the cut: {}",
+            f.supervisor_diagnostics()
+        )
+    });
+    let cut = Instant::now();
+    first.0.kill().unwrap();
+    first.0.wait().unwrap();
+    let before = orch::read_units(&f.store)
+        .unwrap()
+        .into_iter()
+        .find(|row| row.id == "one")
+        .unwrap();
+    let turns = f.turns();
+    let attempt = orch::current_attempt(&f.store, "one").unwrap().unwrap();
+    let tree = f.git(&["rev-parse", &format!("{integration}^{{tree}}")]);
+    let mut restarted = f.supervisor(1);
+    let recovered = wait_until(cut + Duration::from_secs(60), || {
+        let status = orch::supervise::status(&f.store).unwrap();
+        (status["running"] == true && status["steps"]["one"]["stage"] == "done").then_some(())
+    });
+    let elapsed = cut.elapsed();
+    orch::supervise::stop(&f.store).unwrap();
+    let _ = wait_until(hosted_deadline(), || restarted.0.try_wait().unwrap());
+    assert!(
+        recovered.is_some(),
+        "the real supervisor must recover the completed ACCEPT within 60 seconds: {}",
+        f.supervisor_diagnostics()
+    );
+    let after = orch::read_units(&f.store)
+        .unwrap()
+        .into_iter()
+        .find(|row| row.id == "one")
+        .unwrap();
+    assert_eq!(
+        after.state, before.state,
+        "restart must preserve the accepted unit state"
+    );
+    assert_eq!(
+        after.sha, before.sha,
+        "restart must preserve the accepted revision"
+    );
+    assert_eq!(
+        f.git(&["rev-parse", &format!("{integration}^{{tree}}")]),
+        tree,
+        "restart must preserve the accepted integration tree"
+    );
+    assert_eq!(
+        orch::current_attempt(&f.store, "one").unwrap().as_deref(),
+        Some(attempt.as_str())
+    );
+    assert_eq!(
+        f.turns(),
+        turns,
+        "restart must not issue another worker turn for completed work"
+    );
+    assert_eq!(
+        accept_rows(),
+        1,
+        "restart must preserve one successful ACCEPT result"
+    );
+    assert_eq!(
+        fs::read_to_string(calls)
+            .unwrap()
+            .lines()
+            .collect::<Vec<_>>(),
+        ["started"],
+        "restart must not rerun the real ACCEPT command"
+    );
+    let terminal = rows(&f.store.join("receipts/attempts.jsonl"))
+        .into_iter()
+        .filter(|row| row["kind"] == "settle" && row["attempt_id"] == attempt)
+        .count();
+    assert_eq!(terminal, 1, "the accepted attempt must settle exactly once");
+    eprintln!("post-ACCEPT recovery {:.3}s", elapsed.as_secs_f64());
 }
 
 #[test]
