@@ -2,7 +2,7 @@
 use super::button::Button;
 use crate::desktop::components::tokens::{ButtonVariant, Radius, Tokens, ROW_LABEL_SHARE};
 use gpui_kit::{
-    App, ClickEvent, ElementId, FocusHandle, IntoElement, RenderOnce, SharedString, Window,
+    div, App, ClickEvent, ElementId, FocusHandle, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _, Window,
 };
 
 #[derive(IntoElement)]
@@ -12,11 +12,11 @@ pub struct ListRow {
 
 impl ListRow {
     pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>, tokens: &Tokens) -> Self {
-        Self {
-            button: Button::new(id, label, tokens)
-                .variant(ButtonVariant::Ghost)
-                .rounded(Radius::Md),
-        }
+        let mut button = Button::new(id, label, tokens)
+            .variant(ButtonVariant::Ghost)
+            .rounded(Radius::Md);
+        button.label_share = Some(ROW_LABEL_SHARE);
+        Self { button }
     }
     pub fn variant(mut self, variant: ButtonVariant) -> Self {
         self.button = self.button.variant(variant);
@@ -33,14 +33,23 @@ impl ListRow {
         self.button = self.button.on_click(callback);
         self
     }
-    /// Append a cell to the row.
+    /// Append a cell to the row. The first cell takes the room left after the label and ends in an
+    /// ellipsis; later cells keep their width.
     pub fn child(mut self, child: impl IntoElement) -> Self {
-        self.button = self.button.child(child);
+        let cell = if self.button.children.is_empty() {
+            div().flex_1().min_w_0().truncate().child(child)
+        } else {
+            div().flex_none().child(child)
+        };
+        self.button = self.button.child(cell);
         self
     }
 }
 impl ListRow {
-    pub(super) fn into_button(self) -> Button {
+    pub(super) fn into_button(mut self) -> Button {
+        if self.button.children.is_empty() {
+            self.button = self.button.child(div().flex_1());
+        }
         self.button
     }
 }

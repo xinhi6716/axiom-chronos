@@ -31,6 +31,8 @@ const TEXT: i18n::Table = &[
     ("All wishes", "全部願望"),
     ("Search wishes", "搜尋願望"),
     ("Compare with…", "比較…"),
+    ("Wish", "願望"),
+    ("Compare with", "比較對象"),
     ("Incomplete", "資料不完整"),
     ("Difference", "差額"),
     ("Summary board", "摘要看板"),
@@ -467,34 +469,6 @@ impl UsageView {
     }
     fn sync_pickers(&mut self, sessions: &[usage_data::UsageSession], _: &mut Window, cx: &mut Context<Self>) {
         self.choices = Self::choices(sessions, cx);
-    }
-
-    fn scope_bar(&self, cx: &App) -> Div {
-        let t = cx.tokens();
-        let mut bar = h_flex().w_full().gap(theme::space(theme::density(cx), Step::Md));
-        for index in 0..2 {
-            let query = self.queries[index].trim().to_lowercase();
-            let selected = if index == 0 { &settings::Store::current(cx).ux.usage_wish } else { &settings::Store::current(cx).ux.usage_compare };
-            let choices: Vec<_> = self.choices.iter().filter(|choice| choice.id.is_empty()
-                || selected.as_deref() == Some(choice.id.as_ref())
-                || choice.label.to_lowercase().contains(&query) || choice.id.to_lowercase().contains(&query)).cloned().collect();
-            let current = selected.as_ref().and_then(|id| choices.iter().position(|choice| choice.id.as_ref() == id)).unwrap_or(0);
-            let mut picker = Select::new(("usage-picker", index), &t).selected(current);
-            for (option, choice) in choices.iter().enumerate() {
-                let label = if index == 1 && option == 0 { tr(cx, TEXT, "Compare with…").into() } else { choice.label.clone() };
-                picker = picker.option(("usage-option", option), label);
-            }
-            let state = self.state.clone();
-            picker = picker.on_select(move |option, _, cx| {
-                if let Some(choice) = choices.get(option) {
-                    let value = (!choice.id.is_empty()).then(|| choice.id.clone());
-                    state.update(cx, |state, cx| if index == 0 { state.show_usage_for(value, cx); } else { state.set_usage_compare(value, cx); });
-                }
-            });
-            bar = bar.child(v_flex().id(if index == 0 { "usage-wish-picker" } else { "usage-compare" }).flex_1().min_w_0()
-                .child(TextField::new(("usage-search", index), &self.searches[index], &t)).child(picker));
-        }
-        bar
     }
 
     fn warning_summary(&self, count: usize, cx: &mut Context<Self>) -> impl IntoElement {

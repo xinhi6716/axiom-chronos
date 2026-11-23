@@ -234,28 +234,39 @@ pub fn settings_row(
             )
         })
         .unwrap_or_else(|| translate(lang, T, "Fast usage cost: —").to_owned());
-    v_flex()
+    gpui_kit::component::h_flex()
         .id("settings-extreme")
         .test_support()
-        .gap(theme::space(d, Step::Xs))
+        .w_full()
+        .items_center()
+        .gap(theme::space(d, Step::Lg))
         .py(theme::space(d, Step::Xs))
-        .child(translate(lang, T, "Extreme mode").test_text(translate(lang, T, "Extreme mode")))
         .child(
-            div()
-                .text_size(theme::font(d, TypeSize::Caption))
-                .text_color(t.muted)
-                .child(description.test_text(description)),
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .gap(theme::space(d, Step::Xs))
+                .child(div().text_size(theme::font(d, TypeSize::Body)).child(translate(lang, T, "Extreme mode").test_text(translate(lang, T, "Extreme mode"))))
+                .child(
+                    div()
+                        .text_size(theme::font(d, TypeSize::Caption))
+                        .text_color(t.muted)
+                        .child(description.test_text(description)),
+                )
+                .child(
+                    div()
+                        .text_size(theme::font(d, TypeSize::Caption))
+                        .text_color(t.muted)
+                        .child(cost.clone().test_text(cost)),
+                ),
         )
         .child(
-            div()
-                .text_size(theme::font(d, TypeSize::Caption))
-                .text_color(t.muted)
-                .child(cost.clone().test_text(cost)),
-        )
-        .child(
-            super::super::components::Toggle::new("action:settings.toggle-extreme", translate(lang, T, "Extreme mode"), t)
-                .checked(on)
-                .on_change(move |on, window, cx| on_toggle(on, window, cx)),
+            div().flex_shrink_0().child(
+                super::super::components::Toggle::new("action:settings.toggle-extreme", translate(lang, T, "Extreme mode"), t)
+                    .switch_only()
+                    .checked(on)
+                    .on_change(move |on, window, cx| on_toggle(on, window, cx)),
+            ),
         )
         .into_any_element()
 }

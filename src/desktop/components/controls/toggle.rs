@@ -58,6 +58,7 @@ pub(super) fn next_value(checked: bool) -> bool {
 pub struct Toggle {
     button: Button,
     checked: bool,
+    bare: bool,
     on_change: Option<Change>,
 }
 impl Toggle {
@@ -65,10 +66,17 @@ impl Toggle {
         Self {
             button: Button::new(id, label, tokens).rounded(Radius::Pill),
             checked: false,
+            bare: false,
             on_change: None,
         }
     }
-    pub fn switch_only(self) -> Self {
+    /// Only the switch shows, for a row whose own label names it; the name stays the accessible label.
+    pub fn switch_only(mut self) -> Self {
+        let label = std::mem::take(&mut self.button.label);
+        if self.button.accessibility_label.is_none() {
+            self.button.accessibility_label = Some(label);
+        }
+        self.bare = true;
         self
     }
     pub fn checked(mut self, checked: bool) -> Self {
@@ -98,7 +106,7 @@ impl Toggle {
         let mut button = self
             .button
             .toggled(self.checked)
-            .variant(variant(self.checked));
+            .variant(if self.bare { ButtonVariant::Ghost } else { variant(self.checked) });
         if let Some(callback) = self.on_change {
             let next = next_value(self.checked);
             button = button.on_click(move |_, window, cx| callback(next, window, cx));
