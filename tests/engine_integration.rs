@@ -980,8 +980,8 @@ fn cli_wish_maps_through_the_map_arena_and_dispatches_every_module() {
         "no owner input may drive plan, map or dispatch");
 }
 
-const SINGLE_MAP: &str = "## fixture-single\nPURPOSE fixture fixture-single\nPATHS src/lib.rs\nDEPENDS none\nCONTRACT USAGE fixture-single()\nDOC src/lib.rs\nACCEPT src/lib.rs `echo accepted`\nSERVES Cli17 Cli29\n\n";
-const SINGLE_BRIEF: &str = "GOAL Implement module fixture-single.\nRISK trivial\nSCOPE src/lib.rs\nVERIFY cargo test --test lib\nSERVES Cli17 Cli29\nCONTRACT USAGE fixture-single()\nTEST_MATRIX\n  core | behaviour | src/lib.rs::fixture | fixture stays callable | cargo test --test lib\nCONTEXT\n  PATHS src/lib.rs\n  FILE_MAP src/lib.rs\n  GRAPH_PACKET unavailable\n";
+const SINGLE_MAP: &str = "## fixture-single\nPURPOSE fixture fixture-single\nPATHS src/lib.rs\nDEPENDS none\nCONTRACT USAGE fn fixture-single()\nDOC src/lib.rs\nACCEPT src/lib.rs `echo accepted`\nSERVES Cli17 Cli29\n\n";
+const SINGLE_BRIEF: &str = "GOAL Implement module fixture-single.\nRISK trivial\nSCOPE src/lib.rs\nVERIFY cargo test --test lib\nSERVES Cli17 Cli29\nCONTRACT USAGE fn fixture-single()\nTEST_MATRIX\n  core | behaviour | src/lib.rs::fixture | fixture stays callable | cargo test --test lib\nCONTEXT\n  PATHS src/lib.rs\n  FILE_MAP src/lib.rs\n  GRAPH_PACKET unavailable\n";
 const BRIEF_TICKET: &str = "brief/fixture-single";
 
 fn saved_plan_and_map(f: &mut Fixture) {

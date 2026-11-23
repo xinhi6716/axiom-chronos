@@ -41,6 +41,22 @@ impl Ticket {
         self.record(store, "NOT_RUN", &error.kind, json!(error.message))
     }
 
+    fn replays(&self) -> bool {
+        matches!(self.expected, "core" | "architect")
+    }
+
+    fn context(&self, store: &Path) -> Res<String> {
+        if self.role == "architect" {
+            let module = self.detail["module"].as_str().unwrap_or_default();
+            let entry = super::planning::module_entry(store, module)?;
+            return Ok(format!("MODULE ENTRY BEGIN\n{entry}\nMODULE ENTRY END\n"));
+        }
+        if self.role == "core" && self.detail["phase"] == "map" {
+            return Ok(format!("MAP ARENA: {}\n", (cycle::services()?.run_map_arena)(store)?));
+        }
+        Ok(String::new())
+    }
+
     fn matches_resolution(&self, event: &Event) -> bool {
         self.unit == event.unit
             && self.detail["attempt"] == event.data["attempt"]
@@ -74,7 +90,7 @@ impl Queue {
             }
             return;
         }
-        if let Some(ticket) = self.pending.get_mut(id).filter(|ticket| ticket.expected == "core") {
+        if let Some(ticket) = self.pending.get_mut(id).filter(|ticket| ticket.replays()) {
             match (e.kind.as_str(), e.data["status"].as_str()) {
                 ("supervisor_decision", Some("STARTED")) => return,
                 ("supervisor_decision", Some("RESULT")) => {
@@ -289,6 +305,10 @@ pub(super) fn dispatch(
         Ok(model) => model,
         Err(error) => return blocked(error),
     };
+    let context = match t.context(store) {
+        Ok(context) => context,
+        Err(error) => return blocked(error),
+    };
     let (actions, action_text, content_text) = if t.role == "architect" {
         (vec!["brief"], "Use brief for the module's unit brief", "Complete unit brief text for brief")
     } else {
@@ -300,11 +320,15 @@ pub(super) fn dispatch(
             "Use plan for a ruled plan, map for a module map (SERVES uses saved plan item IDs), or new_task for an owner request that starts a separate wish",
             "Complete ruled plan Markdown for plan or modules.md Markdown for map")
     };
-    let schema = json!({"type":"object","properties":{
+    let mut schema = json!({"type":"object","properties":{
         "decision":{"type":"string"}, "reason":{"type":"string"},
         "action":{"type":"string","enum":actions,"description":action_text},
         "content":{"type":"string","description":content_text}
     },"required":["decision","reason"],"additionalProperties":false});
+    if t.role == "core" && t.detail["phase"] == "map" {
+        schema["properties"]["synthesis"] = json!({"type":"object","description":
+            "For a map with more than one module or file: the MAP ARENA synthesis with base (a submitted label), reason, convergence, rejections, scores (candidate, criterion, score, reason for every submitted arm and rubric criterion), grafts (source, change) and disagreement when the base differs from the judge"});
+    }
     let request = seams::ClaudeRequest {
         command: match base::resolve_command("AXIOM_CLAUDE_CMD", "claude") {
             Ok(cmd) => cmd,
@@ -318,8 +342,8 @@ pub(super) fn dispatch(
         },
         data_home: home.to_owned(),
         prompt: format!(
-            "Role: {}\nDecision: {}\nRequest: {}\nRespond with a JSON object matching: {}\n\n{}",
-            t.role, t.id, t.detail, schema, packet
+            "Role: {}\nDecision: {}\nRequest: {}\n{}Respond with a JSON object matching: {}\n\n{}",
+            t.role, t.id, t.detail, context, schema, packet
         ),
         schema,
         timeout: Duration::from_secs(1800),
@@ -354,8 +378,8 @@ pub(super) fn dispatch(
             if rows.iter().any(|e| {
                 e.data["id"] == t.id
                     && match e.kind.as_str() {
-                        "supervisor_decision" => !(t.expected == "core"
-                            && e.data["role"] == "core" && e.data["status"] == "STARTED"),
+                        "supervisor_decision" => !(t.replays()
+                            && e.data["role"] == t.expected && e.data["status"] == "STARTED"),
                         "decision_resolved" => true,
                         "adjudication_resolved" => {
                             !t.id.starts_with("interrupted/") || t.matches_resolution(e)
@@ -420,6 +444,15 @@ fn apply_result(store: &Path, home: &Path, ticket: &Ticket, row: &Value) -> Res<
                 }
                 _ => Err(error),
             };
+        }
+    }
+    if let Some(synthesis) = row["answer"].get("synthesis").filter(|value| !value.is_null() && row["answer"]["action"] == "map") {
+        let closed = match (row["repo"].as_str(), row["answer"]["content"].as_str()) {
+            (Some(repo), Some(map)) => (cycle::services()?.close_map_arena)(store, Path::new(repo), map, synthesis),
+            _ => Err(Failure::new("invalid_decision", "a map synthesis requires its map and supervised repo")),
+        };
+        if let Err(error) = closed {
+            return ticket.record(store, "NOT_APPLIED", &error.kind, json!(error.message));
         }
     }
     match orch::decide::decide(store, row) {

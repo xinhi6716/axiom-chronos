@@ -108,3 +108,16 @@ fn read_map(store: &Path) -> Res<Option<String>> {
 fn exists(store: &Path, artifact: &str) -> Res<bool> {
     store.join(artifact).try_exists().map_err(super::io)
 }
+
+pub(super) fn module_entry(store: &Path, module: &str) -> Res<String> {
+    let text = read_map(store)?.ok_or_else(|| Failure::new("invalid_map", "module brief requires the saved map"))?;
+    let heading = format!("## {module}");
+    let mut lines = text.lines().skip_while(|line| line.trim_end() != heading);
+    let entry: Vec<_> = lines.next().into_iter()
+        .chain(lines.take_while(|line| !line.starts_with("## ")))
+        .collect();
+    if entry.is_empty() {
+        return Err(Failure::new("invalid_map", format!("module {module} is not in the saved map")));
+    }
+    Ok(entry.join("\n").trim_end().to_owned())
+}

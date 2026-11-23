@@ -1,6 +1,7 @@
 mod cli;
 mod models;
 mod summary;
+pub mod supervised;
 use cli::run_command;
 use models::configured_models;
 pub use models::ArenaModels;

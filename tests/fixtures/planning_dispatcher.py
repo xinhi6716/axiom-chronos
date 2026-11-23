@@ -12,7 +12,8 @@ def reply(answer):
 
 def block(name, paths, serves, depends='none'):
     first = paths.split()[0]
-    return (f'## {name}\nPURPOSE fixture {name}\nPATHS {paths}\nDEPENDS {depends}\nCONTRACT USAGE {name}()\n'
+    reason = '' if depends == 'none' else f'DEPENDS_REASON {depends}: calls fn {depends}() from {first}\n'
+    return (f'## {name}\nPURPOSE fixture {name}\nPATHS {paths}\nDEPENDS {depends}\n{reason}CONTRACT USAGE fn {name}()\n'
             f'DOC {first}\nACCEPT {first} `echo accepted`\nSERVES {serves}\n\n')
 
 
@@ -21,8 +22,8 @@ if 'Return artifact, rationale and red_flags' in prompt:
     if model.startswith('claude-fable'):
         artifact = block('fixture-whole', 'src/lib.rs src/extra.rs', ' '.join(items))
     else:
-        artifact = (block('fixture-core', 'src/lib.rs', items[0])
-                    + block('fixture-extra', 'src/extra.rs', ' '.join(items[1:]), 'fixture-core'))
+        artifact = ('ALTERNATIVES one merged module owning both files\n\n' + block('fixture-core', 'src/lib.rs', items[0])
+                    + block('fixture-extra', 'src/extra.rs', ' '.join(items[1:])))
     reply({'artifact': artifact, 'rationale': f'{model} fixture arm', 'red_flags': 'screened'})
 
 request = json.loads(next(line for line in prompt.splitlines() if line.startswith('Request: '))[9:])
@@ -59,11 +60,14 @@ if request.get('role') == 'architect':
     entry = re.search(r'(?ms)^MODULE ENTRY BEGIN\n(.*?)^MODULE ENTRY END$', prompt)
     fields = dict(re.findall(r'(?m)^([A-Z_]+) (.*)$', entry[1])) if entry else {}
     paths = fields.get('PATHS', 'missing-module-entry')
+    depends = fields.get('DEPENDS', 'none')
+    stem = paths.split()[0].rsplit('/', 1)[-1].split('.')[0]
+    interfaces = '' if depends == 'none' else f'  INTERFACES {depends}\n'
     reply({'decision': 'fixture brief', 'reason': 'fixture briefing', 'action': 'brief',
            'content': (f'GOAL Implement module {request["module"]}.\nRISK trivial\nSCOPE {paths}\n'
-                       f'VERIFY cargo test --test lib\nSERVES {fields.get("SERVES", "missing-serves")}\n'
+                       f'VERIFY cargo test --test {stem}\nSERVES {fields.get("SERVES", "missing-serves")}\n'
                        f'CONTRACT {fields.get("CONTRACT", "missing-contract")}\nTEST_MATRIX\n'
-                       f'  core | behaviour | {paths.split()[0]}::fixture | fixture stays callable | cargo test --test lib\n'
-                       f'CONTEXT\n  PATHS {paths}\n  FILE_MAP {paths}\n  GRAPH_PACKET unavailable\n')})
+                       f'  core | behaviour | {paths.split()[0]}::fixture | fixture stays callable | cargo test --test {stem}\n'
+                       f'CONTEXT\n  PATHS {paths}\n  FILE_MAP {paths}\n{interfaces}  GRAPH_PACKET unavailable\n')})
 
 reply({'decision': 'dispatch mapped modules', 'reason': 'fixture dispatch'})
