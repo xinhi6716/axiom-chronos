@@ -76,6 +76,13 @@ impl Shell {
             })
     }
 
+    /// Esc ends the Run view's launch before anything else, wherever focus sits in the window.
+    pub(super) fn skip_run_launch(&mut self, cx: &mut Context<Self>) {
+        if self.shown == Screen::Run && self.state.read(cx).ux.page.is_none() {
+            self.run.update(cx, |run, cx| run.skip_launch(cx));
+        }
+    }
+
     pub(super) fn escape_page(&mut self, _: &gpui_kit::component::input::Escape, window: &mut Window, cx: &mut Context<Self>) {
         let page_visible = !super::chrome(crate::desktop::settings::Store::current(cx).mode).force_run
             && self.state.read(cx).ux.page.is_some();

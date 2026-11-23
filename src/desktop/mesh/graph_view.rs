@@ -38,6 +38,7 @@ impl Mesh {
             return div().into_any_element();
         }
         let (written, moment) = traverse::note_writes(&self.state, cx);
+        if !written.is_empty() { motion::drew("write", cx); }
         let state = self.state.read(cx);
         let Some(run) = state.run() else {
             return div().into_any_element();
@@ -160,8 +161,8 @@ impl Mesh {
             turn: hourglass_turn(turn_p),
             paths,
         };
-        let trail_strip = self.read.map(|(n, trail)| (n, trail.reached(read_now, still)))
-            .or_else(|| writes.last().map(|(n, at)| (*n, motion::writes::trail(*at).reached(moment, still))))
+        let trail_strip = writes.last().map(|(n, at)| (*n, motion::writes::trail(*at).reached(moment, still)))
+            .or_else(|| self.read.map(|(n, trail)| (n, trail.reached(read_now, still))))
             .map(|(n, reached)| traverse::strip(&traverse::path_names(&graph, run, n), reached, &t, d));
         let this = cx.entity();
         // Keyboard users see what the cursor is on, as a pointer would by hovering.

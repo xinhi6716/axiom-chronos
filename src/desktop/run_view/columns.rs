@@ -112,8 +112,8 @@ impl RunView {
         }
     }
 
-    /// Esc ends a playing launch first, wherever focus sits in the Run view.
-    fn skip_launch(&mut self, cx: &mut Context<Self>) {
+    /// Ends a playing launch; the shell calls it first for Esc, wherever focus sits in the window.
+    pub(crate) fn skip_launch(&mut self, cx: &mut Context<Self>) {
         if self.assembly.take().is_some() {
             cx.stop_propagation();
             cx.notify();
@@ -170,15 +170,6 @@ impl Render for RunView {
         }
         let animate = run.status == RunStatus::Active && !state.reduce_motion;
         let d = theme::density(cx);
-        if state.ux.launches.is_due(&run.session) && self.played.insert(run.session.clone()) && assembly::may_play(cx) {
-            self.assembly = assembly::Plan::of(run, state.ux.launches.facts(&run.session), *cx.global::<Lang>())
-                .map(|plan| assembly::Playing { session: run.session.clone(), plan, since: motion::now(cx) });
-            if self.assembly.is_some() { crate::desktop::data::motion_started("launch"); }
-        }
-        let launch = self.assembly.as_ref().filter(|p| p.session == run.session)
-            .and_then(|p| p.frame(motion::now(cx), motion::lands_at_once(cx)).map(|f| (p.plan.clone(), f)));
-        if launch.is_none() { self.assembly = None; }
-        driver.keep(launch.is_some());
         let now = state.ux.now_ms();
         let lang = *cx.global::<Lang>();
         let projection = state.ux.activity.get(&run.session);
@@ -214,6 +205,16 @@ impl Render for RunView {
         }
         let widths = self.current_widths(available, cx);
         self.restored = true;
+        if state.ux.launches.is_due(&run.session) && self.played.insert(run.session.clone()) && assembly::may_play(cx) {
+            self.assembly = assembly::Plan::of(run, state.ux.launches.facts(&run.session), lang)
+                .map(|plan| assembly::Playing { session: run.session.clone(), plan, since: motion::now(cx) });
+            if self.assembly.is_some() { crate::desktop::data::motion_started("launch"); }
+        }
+        let launch = self.assembly.as_ref().filter(|p| p.session == run.session)
+            .and_then(|p| p.frame(motion::now(cx), motion::lands_at_once(cx)).map(|f| (p.plan.clone(), f)));
+        if launch.is_none() { self.assembly = None; }
+        driver.keep(launch.is_some());
+        let launching = launch.is_some();
         let graph = self.graph_column(run, &mut driver, cx).into_any_element();
         let details = self.details_column(run, &state.selection, cx).into_any_element();
         let checklist = column(self.todo.clone()).bg(t.surface).into_any_element();
@@ -261,9 +262,6 @@ impl Render for RunView {
         };
         let result = v_flex()
             .size_full()
-            .capture_action(cx.listener(|this, _: &gpui_kit::component::input::Escape, _, cx| this.skip_launch(cx)))
-            .capture_action(cx.listener(|this, _: &crate::desktop::components::keys::Cancel, _, cx| this.skip_launch(cx)))
-            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| if event.keystroke.key == "escape" { this.skip_launch(cx) }))
             .child(self.overview_status(run, status_text, heights.brief, cx))
             .when_some(match panel_state { PanelView::Error { message, keep_content: true } => Some(message), _ => None }, |this, message| this.child(self.retry_note(message, cx)))
             .when_some(self.first_day_card(cx), |this, card| {
@@ -333,6 +331,7 @@ impl Render for RunView {
                 if idle_focus { this.columns_focus.focus(window, cx); }
             });
         }
+        if launching { motion::drew("launch", cx); }
         driver.finish(window);
         result
     }

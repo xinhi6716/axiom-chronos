@@ -84,7 +84,8 @@ pub(super) fn path_names(graph: &Graph, run: &crate::desktop::model::Run, to: No
     names
 }
 
-/// The stage strip: the path's names in order, lit as the traversal reaches each.
+/// The stage strip: the path's names in order, lit as the traversal reaches each. A write that
+/// still shows holds it over a read path, so the strip always names what the graph is lighting.
 pub(super) fn strip(names: &[SharedString], reached: usize, t: &Tokens, d: Density) -> impl IntoElement {
     let mut row = div().id("mesh-trail").test_support().absolute().top(theme::space(d, Step::Sm)).left(theme::space(d, Step::Sm))
         .flex().flex_row().items_center().gap(theme::space(d, Step::Xs)).max_w(relative(STRIP_SHARE)).overflow_hidden()
