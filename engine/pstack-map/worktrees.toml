@@ -174,9 +174,10 @@ tests = [{ fn = "tests/writer_worktrees.rs::queue_advances_dependency_before_dep
 id = "PL-021"
 module = "worktrees"
 today = "partial"
-state = "planned"
+state = "mechanism"
 adds_change = true
-code = ["src/orch/worktrees/queue.rs::merge_next_with", "src/hook/mod.rs"]
+code = ["src/orch/worktrees/push_target.rs::check_git_write", "src/engine/approvals.rs::execute", "src/hook/policy.rs::shell_reason"]
+tests = [{ fn = "tests/pstack_mechanisms.rs::agent_push_to_integration_ref_denied", first = "beta1-red" }]
 
 [[entry]]
 id = "PL-037"

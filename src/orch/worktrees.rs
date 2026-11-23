@@ -792,6 +792,8 @@ fn append(path: &Path, value: &Value) -> Res<()> {
     file.sync_data().map_err(io)
 }
 
+mod push_target;
 mod queue;
+pub use push_target::check_git_write;
 pub(crate) use queue::land_policy;
 pub use queue::{enqueue, merge_next, merge_next_space, merge_next_with, withdraw};

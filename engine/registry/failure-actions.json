@@ -519,6 +519,7 @@
     "provider_inputs": "Check that the declared files exist within the packet or verified repository tree.",
     "provider_launch": "Inspect the launcher diagnostic and verify the provider executable and staging directory.",
     "provenance": "Attach verifiable provenance for the exact artifact or tree.",
+    "push_target": "Push only the writer's assigned branch; integration refs advance through the merge queue.",
     "queue_invalid": "Repair the named queue record before proceeding with dispatch.",
     "quota_exhausted": "Wait for the provider quota to reset or choose an available route.",
     "rate_limited": "Respect the reported retry time before sending another request.",

@@ -17,7 +17,7 @@ code = ["src/cli/bench/gate.rs::run_gate_with", "src/cli/bench/gate.rs::performa
 tests = [
   { fn = "tests/perf_claims.rs::slower_change_fails_equal_passes", first = "beta1-red", platforms = ["windows", "linux"] },
   { fn = "tests/perf_claims.rs::gate_ignores_limits_in_change_tree", first = "beta1-red", platforms = ["windows", "linux"] },
-  { fn = "tests/perf_claims.rs::round3_live_gate_refuses_limits_resolving_to_change_tree", first = "508f6080", platforms = ["windows"] },
+  { fn = "tests/perf_claims.rs::round3_live_gate_refuses_limits_resolving_to_change_tree", first = "beta1-red", platforms = ["windows"] },
 ]
 
 [[entry]]
@@ -38,8 +38,8 @@ adds_change = true
 code = ["src/cli/bench/gate.rs::performance_unit", "src/cli/bench/validate.rs::validate"]
 tests = [
   { fn = "tests/perf_claims.rs::result_without_limiter_or_spread_rejected", first = "beta1-red", platforms = ["windows", "linux"] },
-  { fn = "tests/perf_claims.rs::round3_requires_150_distinct_verified_units_per_repeat", first = "508f6080", platforms = ["windows"] },
-  { fn = "tests/perf_claims.rs::round3_requires_workload_metrics_and_samples", first = "508f6080", platforms = ["windows"] },
+  { fn = "tests/perf_claims.rs::round3_requires_150_distinct_verified_units_per_repeat", first = "beta1-red", platforms = ["windows"] },
+  { fn = "tests/perf_claims.rs::round3_requires_workload_metrics_and_samples", first = "beta1-red", platforms = ["windows"] },
 ]
 
 [[entry]]
@@ -53,7 +53,7 @@ tests = [
   { fn = "tests/perf_claims.rs::missing_limiter_gives_inconclusive", first = "beta1-red", platforms = ["windows", "linux"] },
   { fn = "tests/perf_claims.rs::runs_alternate_ab", first = "beta1-red", platforms = ["windows", "linux"] },
   { fn = "tests/perf_claims.rs::declared_timing_cannot_back_speedup", first = "beta1-red", platforms = ["windows", "linux"] },
-  { fn = "tests/perf_claims.rs::round3_gate_refuses_self_declared_alternation_at_any_load", first = "508f6080", platforms = ["windows"] },
+  { fn = "tests/perf_claims.rs::round3_gate_refuses_self_declared_alternation_at_any_load", first = "beta1-red", platforms = ["windows"] },
 ]
 
 [[entry]]
@@ -93,6 +93,6 @@ code = ["src/cli/bench/gate.rs::performance_unit", "src/cli/bench/validate.rs::v
 tests = [
   { fn = "tests/perf_claims.rs::performance_unit_needs_vetted_files", first = "beta1-red", platforms = ["windows", "linux"] },
   { fn = "tests/perf_claims.rs::performance_unit_without_profile_artifact_refused", first = "beta1-red", platforms = ["windows", "linux"] },
-  { fn = "tests/perf_claims.rs::round3_unit_gate_refuses_unbound_profile", first = "508f6080", platforms = ["windows"] },
-  { fn = "tests/perf_claims.rs::round3_unit_gate_refuses_same_measurement_for_both_sides", first = "508f6080", platforms = ["windows"] },
+  { fn = "tests/perf_claims.rs::round3_unit_gate_refuses_unbound_profile", first = "beta1-red", platforms = ["windows"] },
+  { fn = "tests/perf_claims.rs::round3_unit_gate_refuses_same_measurement_for_both_sides", first = "beta1-red", platforms = ["windows"] },
 ]
