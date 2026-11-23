@@ -354,6 +354,15 @@ fn finish_body(
             .find(|r| r.kind == "verify" && r.command == brief.verify && r.commit == verified_tree);
         let output_path = dir.join(format!("{unit}.verify.txt"));
         if let Some(check) = existing.filter(|_| output_path.is_file()) {
+            if let Some(writer) = super::worktrees::verified_writer(store, repo, unit, &check)? {
+                with_lock(store, false, || {
+                    check_owner(store, unit, attempt_id)?;
+                    if evidence(store, unit)?.iter().rfind(|row| row.kind == "verify") != Some(&check) {
+                        return Err(Failure::new("conflict", "VERIFY changed before recovering the writer"));
+                    }
+                    super::evidence::update_unit_state_with_writer_locked(store, unit, Some(writer))
+                })?;
+            }
             verify_exit = Some(check.exit_code);
             verify_tail = std::fs::read_to_string(&output_path).unwrap_or_default();
             verify_output = Some(output_path);

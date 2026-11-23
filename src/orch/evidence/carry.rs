@@ -220,7 +220,7 @@ fn publish_accept(
         if let Some(review) = review {
             review_event(store, &unit.id, review, repo, None)?;
         }
-        update_unit_state_from_rows(store, unit, rows, true)?;
+        update_unit_state_from_rows(store, unit, rows, true, None)?;
     }
     Ok(())
 }
@@ -361,6 +361,7 @@ pub(super) fn append_check_with_requirements(
         Ok((fence, rs, peers))
     };
     let snapshot = with_lock(store, false, capture)?;
+    let writer = crate::orch::worktrees::verified_writer(store, repo, unit, check)?;
     let (_, rs, peers) = &snapshot;
     let carried = plan_carried_review(
         repo,
@@ -389,7 +390,7 @@ pub(super) fn append_check_with_requirements(
             append_evidence_locked(store, unit, review)?;
             review_event(store, unit, review, repo, None)?;
         }
-        update_unit_state_locked(store, unit)?;
+        super::update_unit_state_with_writer_locked(store, unit, writer)?;
         Ok(carried.map(|(ids, _)| ids))
     })
 }

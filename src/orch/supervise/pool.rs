@@ -48,6 +48,7 @@ enum Wake {
     Slot,
     Finished(String, Res<()>),
     Decision(Res<()>),
+    Landed(Res<()>),
 }
 
 struct Resources {
@@ -102,6 +103,8 @@ pub(super) fn run(store: &Path, repo: &Path, n: &dyn Neighbours, lint: UnitLint)
         let mut reported_adjudications = HashSet::new();
         let mut decisions = super::decisions::Queue::default();
         let mut deciding = 0usize;
+        let mut landing = false;
+        let mut next_landing = Instant::now();
         loop {
             let refresh = Instant::now() >= renew;
             if refresh {
@@ -133,6 +136,13 @@ pub(super) fn run(store: &Path, repo: &Path, n: &dyn Neighbours, lint: UnitLint)
                     return Ok(());
                 }
             } else {
+                if !landing && Instant::now() >= next_landing {
+                    landing = true;
+                    let tx = tx.clone();
+                    scope.spawn(move || {
+                        let _ = tx.send(Wake::Landed(n.land(store, repo)));
+                    });
+                }
                 for event in orch::events::read_events(store, event_cursor)? {
                     if event.kind == "tool_gap" {
                         super::gaps::handle(store, &event)?;
@@ -309,6 +319,13 @@ pub(super) fn run(store: &Path, repo: &Path, n: &dyn Neighbours, lint: UnitLint)
             if let Ok(event) = rx.recv_timeout(Duration::from_millis(250)) {
                 match event {
                     Wake::Slot => (),
+                    Wake::Landed(result) => {
+                        landing = false;
+                        next_landing = Instant::now() + Duration::from_secs(1);
+                        if let Err(error) = result {
+                            process::log_failure(store, &error);
+                        }
+                    }
                     Wake::Decision(result) => {
                         deciding -= 1;
                         if let Err(error) = result.and_then(|()| super::planning::advance(store)) {

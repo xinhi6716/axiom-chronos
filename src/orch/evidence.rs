@@ -133,7 +133,7 @@ pub fn derive_state(rows: &[Evidence], needs_accept: bool) -> String {
     }
     "verified".into()
 }
-use super::{parse_map, read_claims, read_units, save_unit_state, unit_brief, with_lock};
+use super::{parse_map, read_claims, read_units, unit_brief, with_lock};
 use crate::base::{proc::ShellRun, Failure, Res};
 use std::{
     path::{Path, PathBuf},
@@ -338,6 +338,11 @@ pub(crate) fn update_unit_state(store: &Path, unit: &str) -> Res<String> {
     with_lock(store, false, || update_unit_state_locked(store, unit))
 }
 pub(super) fn update_unit_state_locked(store: &Path, unit: &str) -> Res<String> {
+    update_unit_state_with_writer_locked(store, unit, None)
+}
+pub(in crate::orch) fn update_unit_state_with_writer_locked(
+    store: &Path, unit: &str, writer: Option<(String, String)>,
+) -> Res<String> {
     let previous = read_units(store)?
         .into_iter()
         .find(|u| u.id == unit)
@@ -345,7 +350,7 @@ pub(super) fn update_unit_state_locked(store: &Path, unit: &str) -> Res<String> 
     let rows = evidence(store, unit)?;
     let needs_accept = store.join("modules.md").try_exists().map_err(io)?
         && map(store)?.modules.iter().any(|module| module.id == previous.track);
-    update_unit_state_from_rows(store, &previous, &rows, needs_accept)
+    update_unit_state_from_rows(store, &previous, &rows, needs_accept, writer)
 }
 
 fn update_unit_state_from_rows(
@@ -353,11 +358,14 @@ fn update_unit_state_from_rows(
     previous: &super::Unit,
     rows: &[Evidence],
     needs_accept: bool,
+    writer: Option<(String, String)>,
 ) -> Res<String> {
     let unit = &previous.id;
     let state = derive_state(rows, needs_accept);
+    if previous.state != state || writer.is_some() {
+        super::store::save_unit_state_with_writer(store, unit, &state, writer)?;
+    }
     if previous.state != state {
-        save_unit_state(store, unit, &state)?;
         super::events::append_event(
             store,
             super::events::UNIT_STATE,

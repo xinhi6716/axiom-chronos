@@ -2656,10 +2656,10 @@ impl Drop for CliWish {
 }
 
 fn cli_wish(f: &mut Fixture, wish: &str) -> CliWish {
-    cli_wish_with(f, wish, PLANNING_DISPATCHER)
+    cli_wish_with(f, wish, PLANNING_DISPATCHER, &[])
 }
 
-fn cli_wish_with(f: &mut Fixture, wish: &str, script: &str) -> CliWish {
+fn cli_wish_with(f: &mut Fixture, wish: &str, script: &str, options: &[&str]) -> CliWish {
     let dispatcher = f.home.join("dispatcher.py");
     fs::write(&dispatcher, script).unwrap();
     let flag = format!("--fake-log={}", f.home.join("dispatcher.jsonl").display());
@@ -2668,7 +2668,7 @@ fn cli_wish_with(f: &mut Fixture, wish: &str, script: &str) -> CliWish {
         .env("AXIOM_CLAUDE_CMD", json!([python, "-I", dispatcher, flag]).to_string())
         .env("AXIOM_CODEX_MAX_PARALLEL", "1")
         .stdin(Stdio::null())
-        .args(["wish", wish])
+        .arg("wish").args(options).arg(wish)
         .output().unwrap();
     assert!(out.status.success(), "axiom wish must start the supervised wish: {}", detail(&out));
     assert!(String::from_utf8_lossy(&out.stdout).contains("running under the supervisor"),
@@ -2915,7 +2915,9 @@ if 'Candidate tree: ' in prompt:
     sys.exit()
 "#;
     let dispatcher = PLANNING_DISPATCHER.replace("def reply(answer):", &format!("{reviewer}\ndef reply(answer):"));
-    let _wish = cli_wish_with(&mut f, "Use autopilot-stack to land this CLI fixture", &dispatcher);
+    let _wish = cli_wish_with(
+        &mut f, "Use autopilot-stack to land this CLI fixture", &dispatcher, &["--land=true"],
+    );
     orch::supervise::stop(&f.store).unwrap();
     wait_until(hosted_deadline(), || {
         (orch::supervise::status(&f.store).unwrap()["running"] == false).then_some(())
@@ -2942,13 +2944,24 @@ if 'Candidate tree: ' in prompt:
     proof_fixture::proof_for_verify(&f.store, "one", &tip);
     assert_eq!(orch::record_accept(&f.store, module, &writer.path).unwrap().exit_code, 0);
     orch::record_review(&f.store, &["one".into()], "claude-review", true, &writer.path).unwrap();
-    proof_fixture::full_passes(&f.store, &writer.path, base::now_iso);
     let log_flag = format!("--fake-log={}", f.home.join("dispatcher.jsonl").display());
-    let python = common::compact_python(&f.home.join("fixture-python"));
+    let python = common::compact_python(&f.home.join("fixture-python-landing"));
     let mut cli = f.orch();
     cli.env("AXIOM_CLAUDE_CMD", json!([python, "-I", f.home.join("dispatcher.py"), log_flag]).to_string());
     let _supervisor = f.start_supervisor(1, cli);
     let integration = format!("refs/heads/integration/{}", f.store.file_name().unwrap().to_string_lossy());
+    let retries = wait_until(hosted_deadline(), || {
+        let events = base::events::read_events(&f.store, 0).unwrap();
+        let attempts = events.iter().filter(|event| event.kind == "wait_finished"
+            && event.data["site"] == "merge_queue" && event.data["tip"] == tip).count();
+        (attempts >= 2).then_some(events)
+    }).unwrap_or_else(|| panic!("the supervisor must retry while FULL TEST evidence is missing: {}",
+        f.supervisor_diagnostics()));
+    assert_eq!(retries.iter().filter(|event| event.kind == "land_blocked"
+        && event.data["tip"] == tip && event.data["kind"] == "integration_gate").count(), 1,
+        "retrying the same failure must publish one land_blocked event");
+    assert_eq!(f.git(&["rev-parse", &integration]), baseline);
+    proof_fixture::full_passes(&f.store, &writer.path, base::now_iso);
     let merged = wait_until(hosted_deadline(), || {
         rows(&f.store.join("merge-queue.jsonl")).into_iter()
             .find(|row| row["state"] == "merged" && row["tip"] == tip)

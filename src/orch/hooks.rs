@@ -136,6 +136,9 @@ pub trait Neighbours: Send + Sync {
     fn open(&self, store: &Path, a: &AttemptOpen) -> Res<()>;
     fn settle(&self, store: &Path, attempt: &str, end: AttemptEnd, u: &Usage) -> Res<()>;
     fn tick(&self, store: &Path) -> Res<Vec<Value>>;
+    fn land(&self, _store: &Path, _repo: &Path) -> Res<()> {
+        Ok(())
+    }
 }
 pub struct RealNeighbours;
 impl Neighbours for RealNeighbours {
@@ -166,6 +169,9 @@ impl Neighbours for RealNeighbours {
     }
     fn tick(&self, store: &Path) -> Res<Vec<Value>> {
         watch::tick(store)
+    }
+    fn land(&self, store: &Path, repo: &Path) -> Res<()> {
+        worktrees::supervise_land(store, repo)
     }
 }
 pub trait SupervisorCtl: Send + Sync {

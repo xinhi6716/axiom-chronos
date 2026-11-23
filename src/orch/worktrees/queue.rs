@@ -1,4 +1,6 @@
 use super::*;
+mod supervise;
+pub(in crate::orch) use supervise::supervise_land;
 use crate::orch::{parse_map, read_units, validation, Map};
 use std::{
     collections::HashMap,
@@ -131,6 +133,17 @@ pub fn enqueue(
     branch: &str,
     provenance: &[String],
 ) -> Res<Value> {
+    enqueue_candidate(store, repo, module, branch, provenance, false)
+}
+
+fn enqueue_candidate(
+    store: &Path,
+    repo: &Path,
+    module: &str,
+    branch: &str,
+    provenance: &[String],
+    automatic: bool,
+) -> Res<Value> {
     base::require_slug("module", module)?;
     let ctx = Context::new(store, repo)?;
     let _lock = lock(&ctx.lock_dir()?.join("merge.lock"), "merge_busy")?;
@@ -148,7 +161,8 @@ pub fn enqueue(
     }
     let unit = units
         .iter()
-        .find(|u| u.track == module && u.state == "verified" && u.branch == branch && u.sha == tip)
+        .find(|u| u.track == module && u.state == "verified" && u.branch == branch && u.sha == tip
+            && u.superseded_by().is_none())
         .ok_or_else(|| Failure::new(
             "candidate_unverified",
             "verified unit must name the exact branch tip",
@@ -178,7 +192,8 @@ pub fn enqueue(
         .rev()
         .find(|r| r.module == module && r.branch == branch)
         .filter(|r| {
-            r.tip == tip && r.state != State::Withdrawn && red_kind(r) != Some(CANDIDATE_MOVED)
+            r.tip == tip && (automatic || r.state != State::Withdrawn)
+                && red_kind(r) != Some(CANDIDATE_MOVED)
         })
     {
         return serde_json::to_value(existing).map_err(io);
@@ -356,6 +371,10 @@ fn next_row(
 }
 
 pub fn merge_next(store: &Path, repo: &Path) -> Res<Option<Value>> {
+    merge_next_observed(store, repo, false)
+}
+
+fn merge_next_observed(store: &Path, repo: &Path, automatic: bool) -> Res<Option<Value>> {
     with_os_space(|space| {
         merge_in_space(
             store,
@@ -368,6 +387,7 @@ pub fn merge_next(store: &Path, repo: &Path) -> Res<Option<Value>> {
             },
             None,
             space,
+            automatic,
         )
     })
 }
@@ -500,7 +520,7 @@ pub fn merge_next_space(
     gate: &dyn Fn(&Path, &Path, &str) -> Res<()>,
     space: &Space,
 ) -> Res<Option<Value>> {
-    merge_in_space(store, repo, build, Some(gate), space)
+    merge_in_space(store, repo, build, Some(gate), space, false)
 }
 
 fn merge_in_space(
@@ -509,6 +529,7 @@ fn merge_in_space(
     build: &dyn Fn(&Path, &str) -> Res<()>,
     gate: Option<&dyn Fn(&Path, &Path, &str) -> Res<()>>,
     space: &Space,
+    automatic: bool,
 ) -> Res<Option<Value>> {
     let ctx = Context::new(store, repo)?;
     let _lock = lock(&ctx.lock_dir()?.join("merge.lock"), "merge_busy")?;
@@ -530,9 +551,17 @@ fn merge_in_space(
     };
     let reference = candidate_ref(repo, &row.branch)?;
     if let Err(error) = require_candidate_tip(repo, &reference, &row.tip) {
+        if automatic {
+            supervise::record_blocked(store, &row.module, &row.branch, &row.tip, &error)?;
+        }
         return finish_merge(store, &history, row, Err(error));
     }
-    disk(space, store)?;
+    if let Err(error) = disk(space, store) {
+        if automatic {
+            supervise::record_blocked(store, &row.module, &row.branch, &row.tip, &error)?;
+        }
+        return Err(error);
+    }
     static NEXT_WAIT: AtomicU64 = AtomicU64::new(0);
     let id = format!(
         "merge-{}-{}-{}",
@@ -633,6 +662,13 @@ fn merge_in_space(
         Ok(())
     })();
     wait_event(store, &row, &id, "wait_finished")?;
+    if automatic {
+        if let Some(error) = result.as_ref().err() {
+            supervise::record_blocked(store, &row.module, &row.branch, &row.tip, error)?;
+        } else if let Some((kind, message)) = row.reason.as_deref().and_then(|r| r.split_once(": ")) {
+            supervise::record_blocked(store, &row.module, &row.branch, &row.tip, &Failure::new(kind, message))?;
+        }
+    }
     let outcome = finish_merge(store, &history, row, result)?;
     git(
         repo,

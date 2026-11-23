@@ -330,6 +330,14 @@ fn branch_head(path: &Path) -> Res<(Option<String>, String)> {
 }
 
 pub(crate) fn checkpoint(path: &Path, attempt: &str) -> Res<()> {
+    checkpoint_with_message(path, &format!("wip: {attempt}"), "Paused checkpoint; not verified.")
+}
+
+pub(crate) fn checkpoint_verified(path: &Path, unit: &str) -> Res<()> {
+    checkpoint_with_message(path, &format!("Verify {unit}"), "Chronos engine writer.")
+}
+
+fn checkpoint_with_message(path: &Path, subject: &str, message: &str) -> Res<()> {
     if !required(path, ["ls-files", "-u"])?.is_empty() {
         return Err(Failure::new(
             "unmerged_index",
@@ -375,9 +383,9 @@ pub(crate) fn checkpoint(path: &Path, attempt: &str) -> Res<()> {
             "user.email=chronos@localhost",
             "commit",
             "-m",
-            &format!("wip: {attempt}"),
+            subject,
             "-m",
-            "Paused checkpoint; not verified.",
+            message,
         ],
     )?;
     Ok(())

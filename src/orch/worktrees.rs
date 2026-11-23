@@ -780,7 +780,6 @@ pub fn release_writer(store: &Path, repo: &Path, unit: &str) -> Res<()> {
     }
     Ok(())
 }
-
 fn append(path: &Path, value: &Value) -> Res<()> {
     let mut file = OpenOptions::new()
         .create(true)
@@ -791,9 +790,11 @@ fn append(path: &Path, value: &Value) -> Res<()> {
         .map_err(io)?;
     file.sync_data().map_err(io)
 }
-
 mod push_target;
 mod queue;
+mod verified;
 pub use push_target::check_git_write;
+pub(super) use verified::verified_writer;
 pub(crate) use queue::land_policy;
+pub(in crate::orch) use queue::supervise_land;
 pub use queue::{enqueue, merge_next, merge_next_space, merge_next_with, withdraw};

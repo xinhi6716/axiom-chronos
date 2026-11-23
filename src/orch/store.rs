@@ -454,6 +454,12 @@ pub fn set_unit_state(store: &Path, unit: &str, state: &str) -> Res<()> {
 }
 /// The caller holds the store lock.
 pub(crate) fn save_unit_state(store: &Path, unit: &str, state: &str) -> Res<()> {
+    save_unit_state_with_writer(store, unit, state, None)
+}
+
+pub(crate) fn save_unit_state_with_writer(
+    store: &Path, unit: &str, state: &str, writer: Option<(String, String)>,
+) -> Res<()> {
     let mut rows = read_units(store)?;
     let row = rows
         .iter_mut()
@@ -463,6 +469,10 @@ pub(crate) fn save_unit_state(store: &Path, unit: &str, state: &str) -> Res<()> 
         return Ok(());
     }
     row.state = required(state, "state")?;
+    if let Some((branch, sha)) = writer {
+        row.branch = branch;
+        row.sha = sha;
+    }
     save_units(store, &rows)
 }
 mod changes;
