@@ -119,11 +119,16 @@ fn exercise_windowless_supervisor() {
     let spec: serde_json::Value =
         serde_json::from_str(include_str!("../verify-chronos/driver.json")).unwrap();
     let fake_image = std::env::var_os("ComSpec").expect("cmd.exe path for the batch fixture");
+    let built = serde_json::json!({"reason":"compiler-artifact","target":{"name":"chronos","kind":["bin"]},
+        "executable":fake_image.to_str().unwrap()});
+    let cargo = run.path().join("fake-cargo.cmd");
+    fs::write(&cargo, format!("@echo off\r\necho {built}\r\n")).unwrap();
     let verify_stage = |stage: &str| {
         let argv = spec["commands"][stage].as_array().unwrap();
         axiom::base::proc::cmd(tool())
+            .current_dir(run.path())
             .env("AXIOM_VERIFY_OUT", run.path()).env("AXIOM_VERIFY_FEATURE", "mini")
-            .env("DESK_DRIVE_EXE", &fake_image)
+            .env_remove("DESK_DRIVE_EXE").env("CARGO", &cargo)
             .args(argv.iter().skip(1).map(|arg| arg.as_str().unwrap())).output().unwrap()
     };
     let drive_without_mini = verify_stage("drive");
