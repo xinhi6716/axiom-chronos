@@ -43,13 +43,36 @@ fn role_defaults_have_model_effort_and_fast_off() {
     assert_eq!(serialized["defaults"], 2, "new defaults must be marked as version 2");
     for role in [
         "core", "council_astra", "council_fable", "council_argon", "dispatcher",
-        "engineer", "docs_writer", "reviewer", "reflect_tooling", "reflect_judgment",
+        "engineer", "docs_writer", "reviewer",
     ] {
         let selection = &serialized[role];
         let model_key = if role == "core" { "planning" } else { "model" };
         assert!(selection[model_key].as_str().is_some(), "{role} lacks a model");
         assert!(selection["effort"].as_str().is_some(), "{role} lacks effort");
         assert_eq!(selection["fast"], false, "fast must be off by default for {role}");
+    }
+}
+
+#[test]
+fn persisted_planned_reflect_keys_load_but_are_never_shown_or_saved() {
+    let temp = common::temp();
+    let home = temp.path();
+    write_models(home, json!({
+        "defaults": 2,
+        "reflect_tooling": {"model": "gpt-unpriced-test", "effort": "high", "fast": false},
+        "reflect_judgment": {"model": "opus", "effort": "high", "fast": false}
+    }));
+    let models = effective_models(Some(home), &home.join("store"))
+        .expect("a beta models.json carrying planned reflect keys must still load")
+        .models;
+    let shown = serde_json::to_value(&models).unwrap();
+    for key in ["reflect_tooling", "reflect_judgment"] {
+        assert!(shown.get(key).is_none(), "planned key {key} must not be shown");
+    }
+    save_global_models(home, &models).unwrap();
+    let saved: Value = serde_json::from_slice(&fs::read(home.join("settings/models.json")).unwrap()).unwrap();
+    for key in ["reflect_tooling", "reflect_judgment"] {
+        assert!(saved["models"].get(key).is_none(), "planned key {key} must not be saved back");
     }
 }
 
