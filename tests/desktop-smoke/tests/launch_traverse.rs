@@ -4,7 +4,7 @@
 //! lights the mesh, its checklist row and the stage strip from one shared moment.
 use axiom::desktop::model::{AppState, Screen, Selection, UnitState};
 use axiom::desktop::ux::launch::{LaunchFacts, Seen};
-use axiom::desktop::{demo, i18n, theme, Shell, Store};
+use axiom::desktop::{demo, i18n, settings, theme, Drawn, Shell, Store, ASSEMBLY_MAX};
 use gpui_kit::component::ThemeMode;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{px, size, AnyWindowHandle, AppContext as _, Bounds, ElementId, Entity, Pixels, Point, TestAppContext, WindowBounds, WindowOptions};
@@ -80,6 +80,32 @@ fn the_launch_plays_when_work_begins_even_if_another_screen_was_shown(cx: &mut T
     assert!(!shown(cx, window, "run-assembly"), "once per wish");
 }
 
+/// In a focus mode the Run view draws one panel and no launch, so the launch stays owed until
+/// the whole window is back, however long that takes.
+fn the_launch_waits_for_the_whole_window(cx: &mut TestAppContext, panel: settings::FocusPanel) {
+    let (window, state) = open(cx, false, |_| {});
+    cx.update(|cx| settings::set_mode(settings::WindowMode::Focus(panel), cx));
+    for _ in 0..2 { frame(cx, window); }
+    begin_work(cx, &state);
+    for _ in 0..3 { frame(cx, window); }
+    assert!(!shown(cx, window, "run-assembly"), "{panel:?}: a focus mode draws no launch");
+    std::thread::sleep(ASSEMBLY_MAX + Duration::from_millis(200));
+    frame(cx, window);
+    cx.update(|cx| settings::set_mode(settings::WindowMode::Full, cx));
+    for _ in 0..2 { frame(cx, window); }
+    assert!(shown(cx, window, "run-assembly"), "{panel:?}: the owed launch plays once the whole window is back");
+}
+
+#[gpui_kit::test]
+fn the_launch_waits_out_graph_focus(cx: &mut TestAppContext) {
+    the_launch_waits_for_the_whole_window(cx, settings::FocusPanel::Graph);
+}
+
+#[gpui_kit::test]
+fn the_launch_waits_out_checklist_focus(cx: &mut TestAppContext) {
+    the_launch_waits_for_the_whole_window(cx, settings::FocusPanel::Checklist);
+}
+
 #[gpui_kit::test]
 fn a_wish_already_at_work_does_not_play_by_itself(cx: &mut TestAppContext) {
     let (window, _) = open(cx, false, |_| {});
@@ -121,6 +147,44 @@ fn esc_ends_the_launch_from_the_checklist(cx: &mut TestAppContext) {
     cx.update_window(window, |_, window, cx| window.press("escape", cx)).unwrap();
     frame(cx, window);
     assert!(!shown(cx, window, "run-assembly"), "Esc ends it before the list clears its selection");
+}
+
+#[gpui_kit::test]
+fn esc_ends_the_launch_from_the_left_nav(cx: &mut TestAppContext) {
+    let (window, state) = open(cx, false, |_| {});
+    for _ in 0..60 {
+        if cx.update_window(window, |_, window, _| window.find("nav-run").focused() == Some(true)).unwrap() { break; }
+        cx.update_window(window, |_, window, cx| window.press("tab", cx)).unwrap();
+        frame(cx, window);
+    }
+    assert_eq!(cx.update_window(window, |_, window, _| window.find("nav-run").focused()).unwrap(), Some(true), "Tab reaches the Run nav button");
+    begin_work(cx, &state);
+    frame(cx, window);
+    assert!(shown(cx, window, "run-assembly"), "the launch plays while focus is on the left nav");
+    cx.update_window(window, |_, window, cx| window.press("escape", cx)).unwrap();
+    frame(cx, window);
+    assert!(!shown(cx, window, "run-assembly"), "Esc ends it with focus on the left nav");
+}
+
+#[gpui_kit::test]
+fn the_frames_that_draw_the_launch_or_a_write_are_named_for_the_perf_log(cx: &mut TestAppContext) {
+    let (window, state) = open(cx, false, |_| {});
+    let drawn = |cx: &mut TestAppContext| cx.update(|cx| cx.default_global::<Drawn>().take());
+    frame(cx, window);
+    let _ = drawn(cx);
+    frame(cx, window);
+    assert!(drawn(cx).is_empty(), "a still Run view draws no measured motion");
+    begin_work(cx, &state);
+    frame(cx, window);
+    assert!(drawn(cx).contains(&"launch"), "the first frame of the launch is named");
+    cx.update_window(window, |_, window, cx| window.click("run-assembly-skip", cx)).unwrap();
+    frame(cx, window);
+    let _ = drawn(cx);
+    frame(cx, window);
+    assert!(!drawn(cx).contains(&"launch"), "a skipped launch draws no more");
+    start_a_unit(cx, window, &state);
+    frame(cx, window);
+    assert!(drawn(cx).contains(&"write"), "the first frame of a write is named");
 }
 
 #[gpui_kit::test]
@@ -197,4 +261,52 @@ fn under_reduced_motion_a_write_shows_its_end_state_everywhere_at_once(cx: &mut 
     assert_eq!((reached, steps), (3, 0));
     let labels: Vec<String> = cx.update_window(window, |_, window, _| window.elements().into_iter().filter_map(|e| e.label().map(str::to_owned)).filter(|l| l.contains(&title)).collect()).unwrap();
     assert!(in_use, "{title}: {labels:?}");
+}
+
+/// The names the stage strip shows, in order.
+fn strip_names(cx: &mut TestAppContext, window: AnyWindowHandle) -> Vec<String> {
+    let strip = ElementId::Name("mesh-trail".into());
+    cx.update_window(window, |_, window, _| gpui_kit::base::test_support::texts(window).into_iter()
+        .filter(|t| t.visible() && t.path().contains(&strip))
+        .map(|t| t.text().to_owned()).collect()).unwrap()
+}
+
+#[gpui_kit::test]
+fn a_write_takes_the_strip_from_a_selected_node_and_hands_it_back(cx: &mut TestAppContext) {
+    let (window, state) = open(cx, false, |_| {});
+    let read = cx.update(|cx| {
+        let s = state.read(cx);
+        let run = s.run().expect("a current wish");
+        run.units.iter().position(|u| u.state == UnitState::Running).map(|i| (i, run.units[i].id.to_string())).expect("a unit at work")
+    });
+    cx.update(|cx| state.update(cx, |s, cx| s.select(Selection::Unit(read.0), cx)));
+    std::thread::sleep(Duration::from_millis(1000));
+    frame(cx, window);
+    assert_eq!(strip_names(cx, window).last(), Some(&read.1), "the strip names the selected unit's read path");
+    let title = start_a_unit(cx, window, &state);
+    let written = cx.update(|cx| state.read(cx).run().unwrap().units.iter().find(|u| u.title.as_ref() == title).unwrap().id.to_string());
+    frame(cx, window);
+    assert_eq!(strip_names(cx, window).last(), Some(&written), "a write lighting in the background takes the strip");
+    let (reached, steps, in_use) = write_state(cx, window, &title);
+    assert!(reached < 3 && reached + steps == 3 && !in_use, "the strip and the row start together: {reached}/{}, in use {in_use}", reached + steps);
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    loop {
+        std::thread::sleep(Duration::from_millis(20));
+        frame(cx, window);
+        let (reached, steps, in_use) = write_state(cx, window, &title);
+        assert_eq!(strip_names(cx, window).last(), Some(&written), "the strip stays on the write while it lights");
+        if reached == 3 {
+            assert!(steps == 0 && in_use, "the row is marked in the frame the strip reaches the unit");
+            break;
+        }
+        assert!(!in_use, "the row is not marked before the strip reaches the unit");
+        assert!(std::time::Instant::now() < deadline, "the write reached the unit");
+    }
+    let deadline = std::time::Instant::now() + Duration::from_secs(4);
+    loop {
+        std::thread::sleep(Duration::from_millis(50));
+        frame(cx, window);
+        if strip_names(cx, window).last() == Some(&read.1) { break; }
+        assert!(std::time::Instant::now() < deadline, "the strip returns to the selected unit once the write has shown: {:?}", strip_names(cx, window));
+    }
 }

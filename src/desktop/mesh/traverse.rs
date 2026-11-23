@@ -5,7 +5,7 @@ use super::layout::{Graph, Node};
 use crate::desktop::model::{AppState, UnitState};
 use crate::desktop::motion::{self, Trail, TRAIL_REST};
 use crate::desktop::theme::{self, Density, Step, Tokens, TypeSize};
-use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::base::{TestSupportExt as _, TestTextExt as _};
 use gpui_kit::*;
 use std::time::Instant;
 
@@ -96,7 +96,7 @@ pub(super) fn strip(names: &[SharedString], reached: usize, t: &Tokens, d: Densi
         row = row.child(div().id((if on { "mesh-trail-reached" } else { "mesh-trail-step" }, i)).test_support().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap()
             .text_color(if on { t.text } else { t.muted })
             .border_b_2().border_color(if on { t.gold } else { gpui_kit::transparent_black() })
-            .child(name.clone()));
+            .child(name.clone().test_text(name.clone())));
     }
     row
 }

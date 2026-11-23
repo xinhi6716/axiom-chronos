@@ -411,6 +411,11 @@ fn wait_motion(app: &mut App, name: &str, after_us: u64, timeout: Duration) -> u
         thread::sleep(Duration::from_millis(50));
     }
 }
+/// The frames that drew the measured motion `name` after `after_us`: from the first frame that
+/// drew it to the last, with every frame between them.
+pub fn played(_log: &Log, _name: &str, _after_us: u64) -> Vec<Value> {
+    Vec::new()
+}
 fn frames_between(log: &Log, from_us: u64, span: Duration) -> Vec<Value> {
     let to_us = from_us + span.as_micros() as u64;
     log.frames.iter().filter(|f| f["start_us"].as_u64().is_some_and(|s| s >= from_us && s <= to_us)).cloned().collect()

@@ -37,7 +37,7 @@ pub fn motion_started(name: &str) {
   send(r, serde_json::json!({ "t": "motion", "name": name, "at_us": us(r.started.elapsed()) as u64 }).to_string());
  }
 }
-fn frame_end(start: Instant, window: Option<(&Window, &App)>) {
+fn frame_end(start: Instant, window: Option<(&Window, &App)>, _motions: &[&'static str]) {
  if let Some(r) = recorder().lock().unwrap().as_mut() {
   let now = Instant::now();
   #[cfg(test)]
@@ -71,7 +71,7 @@ impl Render for Root {
    .capture_key_down(|_, _, cx| interactive(cx))
    .capture_any_mouse_down(|_, _, cx| interactive(cx))
    .child(self.view.clone()).child(canvas(|_,_,_| (), move |_,_,window,cx| {
-    frame_end(start, Some((window, cx)));
+    frame_end(start, Some((window, cx)), &[]);
     if recorder().lock().unwrap().as_ref().is_some_and(|r| !r.content_ready) { window.request_animation_frame(); }
    }).absolute().size_full())
  }
@@ -107,8 +107,11 @@ mod tests {
   fn draw_at(&self, since_start: Duration) {
    let now = self.started + since_start;
    FRAME_CLOCK.with(|clock| clock.set(Some(now)));
-   frame_end(now, None);
+   frame_end(now, None, &[]);
    FRAME_CLOCK.with(|clock| clock.set(None));
+  }
+  fn draw_with(&self, since_start: Duration, motions: &[&'static str]) {
+   frame_end(self.started + since_start, None, motions);
   }
   fn records(&self) -> Vec<serde_json::Value> {
    self.lines.try_iter().map(|line| {
@@ -207,6 +210,17 @@ mod tests {
  }
 
  #[test]
+ fn a_frame_names_the_measured_motions_it_drew() {
+  let log = PerfLog::new();
+  log.draw_with(Duration::from_secs(1), &["launch", "write"]);
+  log.draw_with(Duration::from_secs(2), &[]);
+  let frames: Vec<_> = log.records().into_iter().filter(|r| r["t"] == "frame").collect();
+  assert_eq!(frames.len(), 2);
+  assert_eq!(frames[0]["motions"], serde_json::json!(["launch", "write"]), "the frame that drew the launch and a write says so: {frames:?}");
+  assert!(frames[1].get("motions").is_none(), "a frame that drew neither carries no names: {frames:?}");
+ }
+
+ #[test]
  fn content_ready_is_emitted_once() {
   let log = PerfLog::new();
   assert!(log.records().is_empty(), "nothing is emitted before the first frame");
@@ -257,13 +271,13 @@ mod tests {
  fn bounded_writer_records_frames_events_and_pixels() {
   let _exclusive = RECORDER_TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
   *recorder().lock().unwrap() = None;
-  event_received(1); frame_end(Instant::now(), None); mark_interactive();
+  event_received(1); frame_end(Instant::now(), None, &[]); mark_interactive();
   assert!(recorder().lock().unwrap().is_none());
   let dir = tempfile::tempdir().unwrap(); let path = dir.path().join("perf.jsonl");
   install_recorder(path.clone(),Instant::now());
   let displays = [super::super::targets::place::DisplayInfo { id: 2, bounds: Bounds::default(), primary: false, refresh_hz: Some(60.) }];
   send(recorder().lock().unwrap().as_ref().unwrap(), display_record(2, &displays, "secondary"));
-  event_received(42); frame_end(Instant::now(), None); frame_end(Instant::now(), None); mark_interactive(); mark_interactive();
+  event_received(42); frame_end(Instant::now(), None, &[]); frame_end(Instant::now(), None, &[]); mark_interactive(); mark_interactive();
   let deadline = Instant::now() + std::time::Duration::from_secs(5);
   let text = loop {
    let text = std::fs::read_to_string(&path).unwrap_or_default();

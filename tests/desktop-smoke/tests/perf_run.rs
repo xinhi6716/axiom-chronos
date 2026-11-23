@@ -53,6 +53,42 @@ mod harness {
         assert!(scenarios::parse("{\"t\":\"motion\",\"name\":\"launch\"}
 ", false).is_err());
     }
+    fn frame(start_us: u64, cost_us: u64, motions: &[&str]) -> String {
+        let mut v = json!({"t":"frame","start_us":start_us,"cost_us":cost_us,"interval_us":16_000});
+        if !motions.is_empty() { v["motions"] = json!(motions); }
+        format!("{v}
+")
+    }
+    #[test]
+    fn the_motion_window_is_its_played_frames_and_a_slow_first_frame_fails() {
+        let budgets = super::release_support::load_matrix().budgets;
+        let log_with = |first_cost: u64| {
+            let mut text = frame(1_000_000, 50_000, &[]);
+            text += &frame(1_016_000, first_cost, &["launch"]);
+            for i in 0..70u64 { text += &frame(1_032_000 + i * 16_000, 3_000, &["launch"]); }
+            text += &frame(3_000_000, 60_000, &[]);
+            text += &frame(3_016_000, 3_000, &["write"]);
+            scenarios::parse(&text, false).unwrap()
+        };
+        let log = log_with(40_000);
+        let launch = scenarios::played(&log, "launch", 0);
+        assert_eq!(launch.len(), 71, "the launch window is its 71 played frames, no frame before or after");
+        assert_eq!(launch[0]["cost_us"], 40_000, "it starts at the first played frame");
+        let costs: Vec<f64> = launch.iter().map(|v| v["cost_us"].as_f64().unwrap() / 1000.0).collect();
+        let m = results::measurement("frame", "run", "launch", "raw", &costs, None, &budgets);
+        assert_eq!(m["result"], "fail", "a first played frame of 40 ms fails the launch: {m}");
+        let quiet = scenarios::played(&log_with(3_000), "launch", 0);
+        let costs: Vec<f64> = quiet.iter().map(|v| v["cost_us"].as_f64().unwrap() / 1000.0).collect();
+        let m = results::measurement("frame", "run", "launch", "raw", &costs, None, &budgets);
+        assert_eq!(m["result"], "pass", "the 60 ms frame after the last played one is not sampled: {m}");
+        assert_eq!(scenarios::played(&log, "write", 0).len(), 1);
+        assert!(scenarios::played(&log, "launch", 1_200_000).len() < 71, "frames before `after` are left out");
+    }
+    #[test]
+    fn a_malformed_motion_tag_on_a_frame_is_rejected() {
+        assert!(scenarios::parse("{\"t\":\"frame\",\"start_us\":1,\"cost_us\":1,\"interval_us\":1,\"motions\":\"launch\"}
+", false).is_err());
+    }
     #[test]
     fn parses_perf_records_and_pairs_by_sequence() {
         let text = concat!(
