@@ -348,7 +348,7 @@ fn cycle(home: &Path, store: &Path, id: &str, project: &str, completed: Option<&
     for _ in 0..2 {
         let wrapper = home.join("fake-claude-wrapper.py");
         fs::write(&wrapper, format!(r#"
-import os, runpy, sys, json, pathlib
+import os, runpy, sys, json, pathlib, time
 os.environ['FAKE_CLAUDE_SCENARIO'] = 'resume'
 os.environ['FAKE_CLAUDE_SESSION'] = {}
 os.environ['FAKE_CLAUDE_RECORD'] = {}
@@ -360,8 +360,18 @@ def pause(path, data, *args, **kwargs):
         goal['reason'] = 'interrupted'
         staged = path.with_suffix('.fixture-tmp')
         size = write(staged, json.dumps(goal), *args, **kwargs)
-        staged.replace(path)
-        return size
+        deadline = time.monotonic() + 5
+        try:
+            while True:
+                try:
+                    staged.replace(path)
+                    return size
+                except OSError as error:
+                    if getattr(error, 'winerror', None) not in (5, 32) or time.monotonic() >= deadline:
+                        raise
+                    time.sleep(.01)
+        finally:
+            staged.unlink(missing_ok=True)
     return write(path, data, *args, **kwargs)
 pathlib.Path.write_text = pause
 sys.argv = sys.argv[1:]

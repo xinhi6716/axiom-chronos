@@ -1245,11 +1245,7 @@ fn t3_slow_git_during_resumed_begin_and_accept_never_blocks_readers_or_second_ac
     else {
         panic!("expected disjoint begin")
     };
-    assert!(
-        started.elapsed() < Duration::from_secs(2),
-        "readers and disjoint begin must finish within 2s during resumed git: {:?}",
-        started.elapsed()
-    );
+    let readers_elapsed = started.elapsed();
     fs::write(slow_repo.join(".git/proceed"), "go").unwrap();
     let Begin::Run { attempt_id: u0_id, .. } = res_rx
         .recv_timeout(Duration::from_secs(5))
@@ -1259,6 +1255,10 @@ fn t3_slow_git_during_resumed_begin_and_accept_never_blocks_readers_or_second_ac
         panic!("expected resumed run")
     };
     orch::release_claim(&store, "u1", &u1_id).unwrap();
+    assert!(
+        readers_elapsed < Duration::from_secs(2),
+        "readers and disjoint begin must finish within 2s during resumed git: {readers_elapsed:?}"
+    );
 
     // Build u0 so ACCEPT is ready for m0.
     let finished = orch::finish_unit(
