@@ -118,7 +118,10 @@ pub(super) fn run(store: &Path, repo: &Path, n: &dyn Neighbours, lint: UnitLint)
                     &abandoned.usage,
                 )?;
             }
-            let actions = n.tick(store)?;
+            let actions = match n.tick(store) {
+                Err(e) if e.kind == "watch_busy" => Vec::new(),
+                other => other?,
+            };
             if let Some(alert) = actions.iter().find(|a| a["why"] == "security_403") {
                 state::set_stopped(store, true)?;
                 orch::events::append_event(store, "supervisor_alert", None, None, alert.clone())?;
