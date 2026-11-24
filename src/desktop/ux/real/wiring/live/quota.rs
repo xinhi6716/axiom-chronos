@@ -141,18 +141,13 @@ mod tests {
     fn pool_snapshot_reads_home_and_falls_back_on_error() {
         use crate::usage::pools::{self, Pool, Remaining};
         let home = tempfile::tempdir().unwrap();
-        pools::charge(
-            home.path(),
-            "gemini-4-hydrogen-xhigh",
-            Some(12_300),
-            None,
-            "test",
-        )
-        .unwrap();
-        pools::charge(home.path(), "gemini-4-neon-high", Some(275), None, "test").unwrap();
+        for (model, tokens) in [("gemini-4-hydrogen-xhigh", 12_300), ("gemini-4-neon-high", 275)] {
+            pools::charge(home.path(), model, Some(tokens), None, "test").unwrap();
+        }
         pools::mark_exhausted(home.path(), Pool::Argon, 10_000, "test").unwrap();
+        let expected_pools = Pool::ALL;
         let statuses = pool_snapshot(home.path(), 1_000);
-        assert_eq!(statuses.iter().map(|status| status.pool).collect::<Vec<_>>(), Pool::ALL);
+        assert_eq!(statuses.iter().map(|status| status.pool).collect::<Vec<_>>(), expected_pools);
         assert_eq!(statuses[0].used_tokens, Some(12_300));
         assert_eq!(statuses[0].cost_usd, None);
         assert_eq!(statuses[1].used_tokens, Some(0));
@@ -161,8 +156,8 @@ mod tests {
         assert_eq!(statuses[2].exhausted_until_ms, None);
         std::fs::write(home.path().join("usage/pools.jsonl"), "bad json\n").unwrap();
         let statuses = pool_snapshot(home.path(), 1_000);
-        assert_eq!(statuses.len(), Pool::ALL.len());
-        for (status, pool) in statuses.iter().zip(Pool::ALL) {
+        assert_eq!(statuses.len(), expected_pools.len());
+        for (status, pool) in statuses.iter().zip(expected_pools) {
             assert_eq!(status.pool, pool);
             assert_eq!(status.used_tokens, None);
             assert_eq!(status.cost_usd, None);
