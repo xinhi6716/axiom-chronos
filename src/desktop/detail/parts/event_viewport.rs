@@ -223,6 +223,28 @@ mod accept {
     }
 
     #[test]
+    fn detail_event_viewport_pending_reveal_follows_its_row_when_a_full_log_rotates() {
+        let wish = "wish".into();
+        let rows: Vec<_> = (0..2_003).map(|index| row(index.to_string())).collect();
+        let mut viewport = EventViewport::new();
+        viewport.sync(&wish, &rows[..2_000], components::LOG_HEIGHT);
+        viewport.reveal_when_measured(5);
+        let revealed = event_at(&rows[..2_000], 5);
+
+        let rotated = &rows[3..];
+        viewport.sync(&wish, rotated, components::LOG_HEIGHT);
+        assert_eq!(
+            viewport.reveal,
+            Some((8, false)),
+            "a pending reveal must keep its event, unmeasured, when a full log rotates"
+        );
+        assert_eq!(event_at(rotated, 8), revealed);
+
+        viewport.sync(&wish, &rows[2_001..], components::LOG_HEIGHT);
+        assert_eq!(viewport.reveal, None, "a reveal whose event rotated out must be dropped");
+    }
+
+    #[test]
     fn detail_event_viewport_keeps_anchor_when_the_retained_log_rotates() {
         let wish = "wish".into();
         let rows: Vec<_> = (0..2_003).map(|index| row(index.to_string())).collect();
