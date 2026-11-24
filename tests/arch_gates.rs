@@ -600,14 +600,36 @@ fn ruled_metadata_matches_recorded_evidence() {
             "R4 fan-out target for {module} may only lower R2-5 target"
         );
     }
-    let refresh: Value = serde_json::from_str(&read(
+    let mut refresh: Value = serde_json::from_str(&read(
         &repo.join("tools/arch/refresh_am169.json"),
         "AM-169 integrator refresh",
     ))
     .expect("AM-169 refresh must be JSON");
+    // AM-179 approves the nine CLI session uses measured on 64cee35e.
+    let cli_session = refresh["presentation_bypass"]
+        .as_array_mut()
+        .expect("AM-169 presentation bypasses")
+        .iter_mut()
+        .find(|entry| entry["from"] == "cli" && entry["to"] == "session")
+        .expect("AM-169 CLI session allowance");
+    cli_session["owner_files"]["arch-layers"]
+        .as_array_mut()
+        .expect("arch-layers CLI session files")
+        .push("src/cli/sessions.rs".into());
+    cli_session["rows"]
+        .as_array_mut()
+        .expect("CLI session bypass rows")
+        .push(serde_json::json!({
+            "file": "src/cli/sessions.rs",
+            "from": "cli",
+            "owner": "arch-layers",
+            "test_only": false,
+            "to": "session",
+            "uses": 9
+        }));
     assert!(
         bypass::bypass_reference_ok(&data, &refresh, None),
-        "R4 bypass allowances may only shrink from the AM-169 integrator refresh"
+        "R4 bypass allowances may only shrink from the AM-169 and AM-179 integrator refreshes"
     );
     let allowed = rules["upward"].as_array().expect("R2 upward list");
     for edge in data["upward"].as_array().expect("baseline upward list") {
