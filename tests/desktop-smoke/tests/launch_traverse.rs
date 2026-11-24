@@ -11,6 +11,10 @@ use gpui_kit::{px, size, AnyWindowHandle, AppContext as _, Bounds, ElementId, En
 use std::time::Duration;
 
 fn open(cx: &mut TestAppContext, reduce: bool, change: impl FnOnce(&mut AppState)) -> (AnyWindowHandle, Entity<AppState>) {
+    open_at(cx, (1440., 900., 1.0), reduce, change)
+}
+
+fn open_at(cx: &mut TestAppContext, (width, height, scale): (f32, f32, f32), reduce: bool, change: impl FnOnce(&mut AppState)) -> (AnyWindowHandle, Entity<AppState>) {
     cx.update(|cx| {
         gpui_kit::init(cx);
         theme::apply(ThemeMode::Dark, None, cx);
@@ -24,12 +28,13 @@ fn open(cx: &mut TestAppContext, reduce: bool, change: impl FnOnce(&mut AppState
     initial.reduce_motion = reduce;
     change(&mut initial);
     let state = cx.new(|_| initial);
-    let bounds = Bounds { origin: Point::default(), size: size(px(1440.), px(900.)) };
+    let bounds = Bounds { origin: Point::default(), size: size(px(width), px(height)) };
     let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
     let shell_state = state.clone();
     let (window, _) = cx
         .update(|cx| gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Shell::new(shell_state, false, window, cx))))
         .expect("open the shell");
+    cx.simulate_window_scale_factor_change(window, scale);
     for _ in 0..4 { frame(cx, window); }
     (window, state)
 }
@@ -247,6 +252,82 @@ fn a_first_launch_after_another_screen_knows_the_cards_before_the_stars_gather(c
         assert!(near((f32::from(landing.x), f32::from(landing.y)), (f32::from(card.x), f32::from(card.y))),
             "module {i} lands at {landing:?}; the Run view draws its card at {card:?}");
     }
+}
+
+/// The layout_matrix sizes and DPI scales, after the 1100 x 700 window the review measured.
+fn first_launch_viewports() -> Vec<(f32, f32, f32)> {
+    let mut all = vec![(1100., 700., 1.0)];
+    for (w, h) in [(800., 600.), (1100., 700.), (1920., 1200.), (3440., 1440.)] {
+        for scale in [1.0, 1.5, 2.0] { all.push((w, h, scale)); }
+    }
+    all
+}
+
+/// Every launch frame after another screen, from the first gathering particles to the hand-over:
+/// the landings appear within the first frames, once this Run layout has settled, and from then on
+/// none moves more than 1 px; the cards the Run view draws after the hand-over sit under them.
+/// Where the Run view shows no module cards (a narrow window opens on the checklist tab), the
+/// stars keep to their ring and show no landings.
+#[gpui_kit::test]
+fn a_first_launch_after_another_screen_lands_where_the_cards_stay_through_the_hand_over(cx: &mut TestAppContext) {
+    const KNOWN_BY: usize = 6;
+    let mut failures = Vec::new();
+    for viewport in first_launch_viewports() {
+        let existing = cx.windows();
+        let (window, state) = open_at(cx, viewport, false, |s| s.view = Screen::Wishes);
+        let at = format!("{}x{} @{}", viewport.0, viewport.1, viewport.2);
+        begin_work(cx, &state);
+        for _ in 0..2 { frame(cx, window); }
+        cx.update(|cx| state.update(cx, |s, cx| s.set_view(Screen::Run, cx)));
+        let mut seen: Vec<(usize, Vec<(u64, Point<Pixels>)>)> = Vec::new();
+        let deadline = std::time::Instant::now() + ASSEMBLY_MAX + Duration::from_secs(5);
+        let mut frames = 0;
+        loop {
+            frame(cx, window);
+            let corner = cx.update_window(window, |_, window, _| window.elements().into_iter()
+                .find(|e| e.path().last() == Some(&ElementId::Name("run-assembly".into()))).map(|e| e.bounds().origin)).unwrap();
+            let Some(corner) = corner else { break };
+            frames += 1;
+            let landings: Vec<(u64, Point<Pixels>)> = numbered(cx, window, "run-assembly-landing").into_iter()
+                .map(|(i, b)| (i, b.center() - corner)).collect();
+            if !landings.is_empty() || !seen.is_empty() { seen.push((frames, landings)); }
+            assert!(std::time::Instant::now() < deadline, "{at}: the launch ends");
+        }
+        let cards: Vec<(u64, Point<Pixels>)> = numbered(cx, window, "mesh-module-node").into_iter().map(|(i, b)| (i, b.center())).collect();
+        let corner = cx.update_window(window, |_, window, _| window.elements().into_iter()
+            .find(|e| e.path().last() == Some(&ElementId::Name("run-panes".into()))).map(|e| e.bounds().origin)).unwrap();
+        let near = |a: Point<Pixels>, b: Point<Pixels>| f32::from((a.x - b.x).abs()) <= 1.0 && f32::from((a.y - b.y).abs()) <= 1.0;
+        match (seen.first(), corner) {
+            (None, _) if cards.is_empty() => {}
+            (Some((n, _)), _) if cards.is_empty() => failures.push(format!("{at}: launch frame {n} shows landings, but the Run view draws no module cards here")),
+            (None, _) => failures.push(format!("{at}: the first launch never knew where the module cards are")),
+            (Some((first, _)), _) if *first > KNOWN_BY => failures.push(format!("{at}: the landings were first known in launch frame {first}, after frame {KNOWN_BY}")),
+            (_, None) => failures.push(format!("{at}: the Run panes are drawn after the hand-over")),
+            (Some(_), Some(corner)) => {
+                let last = &seen.last().expect("a frame").1;
+                'frames: for (n, landings) in &seen {
+                    for (i, landing) in last {
+                        match landings.iter().find(|(j, _)| j == i) {
+                            Some((_, p)) if near(*p, *landing) => {}
+                            other => { failures.push(format!("{at}: module {i} lands at {:?} in launch frame {n} and at {landing:?} at the hand-over", other.map(|(_, p)| *p))); break 'frames; }
+                        }
+                    }
+                }
+                for (i, landing) in last {
+                    match cards.iter().find(|(c, _)| c == i) {
+                        Some((_, card)) if near(*landing, *card - corner) => {}
+                        other => failures.push(format!("{at}: module {i} lands at {landing:?}; the Run view then draws its card at {:?}", other.map(|(_, c)| *c - corner))),
+                    }
+                }
+            }
+        }
+        for window in cx.windows().into_iter().filter(|w| !existing.contains(w)) {
+            cx.update_window(window, |_, window, _| window.remove_window()).expect("close window");
+        }
+    }
+    assert!(failures.is_empty(), "a first launch after another screen moves its landings:
+{}", failures.join("
+"));
 }
 
 /// Starts work on a unit, not at work now, whose checklist row is on screen; returns its title.
