@@ -47,7 +47,24 @@ fn git_output(repo: &Path, index: Option<&Path>, args: &[&str]) -> Res<String> {
     read_git(command)
 }
 
+#[cfg(test)]
+pub(crate) mod git_calls {
+    use std::cell::Cell;
+    thread_local! {
+        static CALLS: Cell<usize> = const { Cell::new(0) };
+    }
+    pub(crate) fn add(calls: usize) {
+        CALLS.with(|count| count.set(count.get() + calls));
+    }
+    /// Git processes this thread's snapshots started, including the workers it joined, since the last call.
+    pub(crate) fn take() -> usize {
+        CALLS.with(|count| count.replace(0))
+    }
+}
+
 fn read_git(mut command: Command) -> Res<String> {
+    #[cfg(test)]
+    git_calls::add(1);
     let output = command.output().map_err(io)?;
     if !output.status.success() {
         return Err(invalid(format!(

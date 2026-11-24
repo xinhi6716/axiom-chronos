@@ -40,6 +40,32 @@ fn verify_reports_the_next_step_without_reading_all_unit_evidence() {
 }
 
 #[test]
+fn accept_and_verify_on_150_units_keep_their_git_snapshot_budget() {
+    use crate::orch::{self, evidence::snapshots::git_calls};
+    crate::install_arena_records().unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let fixture = fixture::generate(temp.path());
+    fixture::accept_receipts(&fixture);
+    let mut calls = std::collections::BTreeMap::new();
+    for args in fixture::commands(&fixture) {
+        let name = fixture::label(&args);
+        let args = args.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        git_calls::take();
+        let out = orch::run(&fixture.store, &args, true, false);
+        assert_eq!(out.exit_code, 0, "{name}: {}", out.stderr);
+        calls.insert(name.clone(), git_calls::take());
+        if name == "accept" {
+            break;
+        }
+    }
+    let (verify, accept) = (calls["verify"], calls["accept"]);
+    assert!(
+        verify <= 8 && accept <= 17,
+        "snapshot git processes: verify {verify} (budget 8), accept {accept} (budget 17); each snapshot is one git add per path kind and one write-tree"
+    );
+}
+
+#[test]
 #[ignore = "engine-integration ACCEPT (AM-2026-11-21-05)"]
 fn commands_read_events_and_map_at_most_once_on_150_units() {
     use crate::orch;
