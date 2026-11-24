@@ -627,9 +627,33 @@ fn ruled_metadata_matches_recorded_evidence() {
             "to": "session",
             "uses": 9
         }));
+    let am180: Value = serde_json::from_str(&read(
+        &repo.join("tools/arch/refresh_am180.json"),
+        "AM-180 integrator refresh",
+    ))
+    .expect("AM-180 refresh must be JSON");
+    for class in ["presentation_bypass", "research_bypass"] {
+        let history = refresh[class].as_array_mut().expect("historical bypass edges");
+        for row in am180[class].as_array().expect("AM-180 measured rows") {
+            let edge = history.iter_mut()
+                .find(|edge| edge["from"] == row["from"] && edge["to"] == row["to"])
+                .expect("AM-180 refresh applies to an existing edge");
+            let rows = edge["rows"].as_array_mut().expect("historical bypass rows");
+            if let Some(prior) = rows.iter_mut().find(|prior| prior["file"] == row["file"]) {
+                assert_eq!(prior["owner"], row["owner"], "AM-180 preserves the owner");
+                *prior = row.clone();
+            } else {
+                rows.push(row.clone());
+                let owner = row["owner"].as_str().expect("AM-180 row owner");
+                edge["owner_files"][owner].as_array_mut().expect("existing edge owner")
+                    .push(row["file"].clone());
+            }
+        }
+    }
+    bypass::validate_bypass_classes(&refresh).expect("ruled bypass evidence must remain valid");
     assert!(
         bypass::bypass_reference_ok(&data, &refresh, None),
-        "R4 bypass allowances may only shrink from the AM-169 and AM-179 integrator refreshes"
+        "R4 bypass allowances may only shrink from the AM-169, AM-179 and AM-180 integrator refreshes"
     );
     let allowed = rules["upward"].as_array().expect("R2 upward list");
     for edge in data["upward"].as_array().expect("baseline upward list") {
