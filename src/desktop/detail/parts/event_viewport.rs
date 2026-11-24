@@ -4,6 +4,8 @@ pub(super) struct EventViewport {
     list: ListState,
     session: Option<SharedString>,
     lines: Vec<LogLine>,
+    /// A row to scroll whole into view, and whether a layout has measured its new height yet.
+    reveal: Option<(usize, bool)>,
 }
 
 impl EventViewport {
@@ -12,6 +14,7 @@ impl EventViewport {
             list: ListState::new(0, ListAlignment::Top, components::tokens::LOG_OVERSCAN),
             session: None,
             lines: Vec::new(),
+            reveal: None,
         }
     }
 
@@ -37,6 +40,7 @@ impl EventViewport {
             None
         };
 
+        self.reveal = None;
         self.list.reset_with_uniform_height(count, row_height);
         if let Some(item_ix) = anchor {
             self.list.scroll_to(ListOffset { item_ix, offset_in_item: top.offset_in_item });
@@ -44,6 +48,23 @@ impl EventViewport {
         self.session = Some(session.clone());
         self.lines.clear();
         self.lines.extend_from_slice(lines);
+    }
+
+    /// Brings a row whose height is changing whole into view once a layout has measured it.
+    pub(super) fn reveal_when_measured(&mut self, index: usize) {
+        self.reveal = Some((index, false));
+    }
+
+    /// Runs once per render, before the list is built.
+    pub(super) fn settle_reveal(&mut self) {
+        match self.reveal {
+            Some((index, true)) => {
+                self.list.scroll_to_reveal_item(index);
+                self.reveal = None;
+            }
+            Some((index, false)) => self.reveal = Some((index, true)),
+            None => {}
+        }
     }
 
     /// Reapply the scrollbar estimates after GPUI invalidates them on a width change.
