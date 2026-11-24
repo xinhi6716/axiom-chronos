@@ -1,9 +1,9 @@
 use super::{
-    base, failure, lock, lock_file, proc, read_state, remove_file, storage_context, write_state,
+    base, failure, lock, lock_file, proc, read_state, remove_file, reserve_step, storage_context, write_state,
     Failure, Res, StepStatus,
 };
 use crate::{
-    storage::{self, Class, Ledger},
+    storage::{self, preflight::Kind, Class, Ledger},
     verify_harness::{self, DriverControl, DriverExit, Execution},
 };
 use serde_json::Value;
@@ -158,7 +158,7 @@ pub(super) fn start(
         store,
         cleanup: Some(&cleanup),
     };
-    let interrupted = {
+    let (interrupted, _reservation) = {
         let _lock = lock(store, ID)?;
         match run_lock.try_lock() {
             Ok(()) => {}
@@ -177,20 +177,27 @@ pub(super) fn start(
         if let Some(run) = &interrupted {
             run.stop()?;
         }
-        write_state(
-            store,
-            &StepStatus {
-                id: ID.into(),
-                state: "running".into(),
-                pid: None,
-                started_at: Some(base::now_iso()),
-                ended_at: None,
-                exit_code: None,
-                scratch: store.join("verify"),
-                reason: None,
-            },
-        )?;
-        interrupted.filter(Interrupted::started)
+        let mut state = StepStatus {
+            id: ID.into(),
+            state: "running".into(),
+            pid: None,
+            started_at: None,
+            ended_at: None,
+            exit_code: None,
+            scratch: store.join("verify"),
+            reason: None,
+        };
+        let (home, owner) = storage_context(store)?;
+        let Some(reservation) = reserve_step(store, repo, &home, &owner, Kind::SetupStep, &mut state)? else {
+            return if require_pass {
+                Err(Failure::new("disk_space", state.reason.unwrap_or_default()))
+            } else {
+                Ok(state)
+            };
+        };
+        state.started_at = Some(base::now_iso());
+        write_state(store, &state)?;
+        (interrupted.filter(Interrupted::started), reservation)
     };
     let result = (|| {
         let lease = |path: &Path| {

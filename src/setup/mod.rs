@@ -1,4 +1,5 @@
 use crate::base::{self, proc, Failure, Res};
+use crate::storage::preflight::{self, Kind, Reservation};
 use crate::storage::Owner;
 use crate::verify_harness::{self, resolved_path};
 use serde::{Deserialize, Serialize};
@@ -73,6 +74,35 @@ fn storage_context(store: &Path) -> Res<(PathBuf, Owner)> {
 
 fn scratch_dir(store: &Path, id: &str) -> PathBuf {
     store.join("scratch").join("setup").join(id)
+}
+
+fn reserve_step(
+    store: &Path,
+    repo: &Path,
+    home: &Path,
+    owner: &Owner,
+    kind: Kind,
+    state: &mut StepStatus,
+) -> Res<Option<Reservation>> {
+    let policy = crate::storage::Policy::load(home)?;
+    let need = preflight::need(&policy, kind, None, Some(repo), Some(&state.id))?;
+    let probe = preflight::os_probe();
+    match preflight::reserve(home, probe.as_ref(), &policy, repo, kind, need, std::process::id(), &state.id)? {
+        Ok(reservation) => Ok(Some(reservation)),
+        Err(check) => {
+            state.state = "paused".into();
+            state.reason = Some(format!("disk_space: {}", check.line()));
+            write_state(store, state)?;
+            crate::storage::ensure_dir(home, &store.join("reports"), crate::storage::Class::Evidence, owner)?;
+            preflight::notify_paused(
+                store,
+                preflight::EVENT_PREFLIGHT_PAUSED,
+                &check,
+                serde_json::json!({"step": state.id}),
+            )?;
+            Ok(None)
+        }
+    }
 }
 
 /// Builtins determined without parsing project configuration.
@@ -330,45 +360,14 @@ pub fn start_with_clock(
             continue;
         }
         let (home, owner) = storage_context(&store)?;
-        let policy = crate::storage::Policy::load(&home)?;
         let kind = if step.id == "cargo-fetch" || !step.cache_dirs.is_empty() {
-            crate::storage::preflight::Kind::CacheBuild
+            Kind::CacheBuild
         } else {
-            crate::storage::preflight::Kind::SetupStep
+            Kind::SetupStep
         };
-        let need =
-            crate::storage::preflight::need(&policy, kind, None, Some(&repo), Some(&step.id))?;
-        let probe = crate::storage::preflight::os_probe();
-        let reservation = match crate::storage::preflight::reserve(
-            &home,
-            probe.as_ref(),
-            &policy,
-            &repo,
-            kind,
-            need,
-            std::process::id(),
-            &step.id,
-        )? {
-            Ok(reservation) => reservation,
-            Err(check) => {
-                state.state = "paused".into();
-                state.reason = Some(format!("disk_space: {}", check.line()));
-                write_state(&store, &state)?;
-                crate::storage::ensure_dir(
-                    &home,
-                    &store.join("reports"),
-                    crate::storage::Class::Evidence,
-                    &owner,
-                )?;
-                crate::storage::preflight::notify_paused(
-                    &store,
-                    crate::storage::preflight::EVENT_PREFLIGHT_PAUSED,
-                    &check,
-                    serde_json::json!({"step": step.id}),
-                )?;
-                result.push(state);
-                continue;
-            }
+        let Some(reservation) = reserve_step(&store, &repo, &home, &owner, kind, &mut state)? else {
+            result.push(state);
+            continue;
         };
         for cache in &step.cache_dirs {
             let cache_path = resolved_path(&repo.join(cache))?;
