@@ -468,3 +468,59 @@ fn stamp(path: &Path, ignored: &BTreeMap<PathBuf, bool>, files: &mut FileStamps)
     files.insert(path.to_owned(), value);
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn git(repo: &Path, args: &[&str]) -> String {
+        let out = base::proc::cmd("git").args(args).current_dir(repo).output().unwrap();
+        assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    }
+
+    fn written_empty_tree(repo: &Path) -> String {
+        let index = Index(std::env::temp_dir().join(format!("orch-empty-index-{}", base::unique())));
+        let out = base::proc::cmd("git").arg("write-tree").env("GIT_INDEX_FILE", &index.0)
+            .current_dir(repo).output().unwrap();
+        assert!(out.status.success());
+        format!("tree:{}", String::from_utf8(out.stdout).unwrap().trim())
+    }
+
+    #[test]
+    fn an_empty_scope_names_the_empty_tree_without_a_git_process() {
+        for format in ["sha1", "sha256"] {
+            let temp = tempfile::tempdir().unwrap();
+            let repo = temp.path().join("repo");
+            fs::create_dir_all(&repo).unwrap();
+            git(&repo, &["init", "-q", &format!("--object-format={format}")]);
+            git(&repo, &["-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "base"]);
+            git(&repo, &["worktree", "add", "-q", "--detach", "../linked"]);
+            for checkout in [repo.clone(), temp.path().join("linked")] {
+                let expected = written_empty_tree(&checkout);
+                git_calls::take();
+                let tree = snapshot_in_worktree(&checkout, &["missing.rs".into()]).unwrap();
+                assert_eq!(
+                    (tree, git_calls::take()),
+                    (expected, 0),
+                    "an empty scope in a {format} checkout {} is the fixed empty tree, read with no git process",
+                    checkout.display()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn an_unknown_object_format_fails_closed() {
+        let temp = tempfile::tempdir().unwrap();
+        git(temp.path(), &["init", "-q"]);
+        let config = temp.path().join(".git/config");
+        let text = fs::read_to_string(&config).unwrap();
+        fs::write(&config, format!("{text}[extensions]\n\tobjectFormat = sha512\n")).unwrap();
+        let snapshot = snapshot_in_worktree(temp.path(), &[]);
+        assert!(
+            snapshot.as_ref().is_err_and(|error| error.message.contains("object format")),
+            "an empty scope in a repository of unknown object format is an error, never a guessed tree: {snapshot:?}"
+        );
+    }
+}
