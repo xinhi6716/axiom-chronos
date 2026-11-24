@@ -793,7 +793,7 @@ fn append(path: &Path, value: &Value) -> Res<()> {
 mod push_target;
 mod queue;
 mod verified;
-pub use push_target::check_git_write;
+pub use push_target::{check_git_write, check_session_git_write};
 pub(super) use verified::verified_writer;
 pub(crate) use queue::land_policy;
 pub(in crate::orch) use queue::supervise_land;
