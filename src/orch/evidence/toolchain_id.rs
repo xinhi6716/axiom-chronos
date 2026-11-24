@@ -163,8 +163,38 @@ pub(super) fn lookup(store: &Path, repo: &Path) -> Res<Lookup> {
 }
 
 /// True when rustup may pick the toolchain by a directory path, whose binaries no stamp covers.
-fn chosen_by_path(_inputs: &Inputs, _repo: &Path) -> Res<bool> {
+/// Any slash in a toolchain value, and any `path` or slash in a toolchain file, counts: a false
+/// positive costs one `-V` pair, a miss reuses an identity no stamp guards.
+fn chosen_by_path(inputs: &Inputs, repo: &Path) -> Res<bool> {
+    let is_path = |value: &str| value.contains(['/', '\\']);
+    if inputs.env.iter().any(|(name, value)| {
+        *name == "RUSTUP_TOOLCHAIN" && value.as_ref().is_some_and(|v| is_path(&v.to_string_lossy()))
+    }) {
+        return Ok(true);
+    }
+    if let Some(home) = &inputs.rustup_home {
+        if let Some(settings) = read_optional(&home.join("settings.toml"))? {
+            if settings.lines().filter_map(|line| line.rsplit_once('=')).any(|(_, value)| is_path(value)) {
+                return Ok(true);
+            }
+        }
+    }
+    for dir in std::path::absolute(repo).map_err(io)?.ancestors() {
+        for name in ["rust-toolchain", "rust-toolchain.toml"] {
+            if read_optional(&dir.join(name))?.is_some_and(|text| text.contains("path") || is_path(&text)) {
+                return Ok(true);
+            }
+        }
+    }
     Ok(false)
+}
+
+fn read_optional(path: &Path) -> Res<Option<String>> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(Some(String::from_utf8_lossy(&bytes).into_owned())),
+        Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => Ok(None),
+        Err(error) => Err(io(error)),
+    }
 }
 
 #[cfg(test)]
