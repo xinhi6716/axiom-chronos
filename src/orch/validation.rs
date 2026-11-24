@@ -324,10 +324,16 @@ pub fn key_for(store: &Path, module: &str, repo: &Path) -> Res<ValidationKey> {
             gates::check_unit_ceiling(store, repo, &unit.id)?;
         }
     }
+    let (tree, toolchain) = std::thread::scope(|scope| {
+        let toolchain = scope.spawn(|| toolchain(repo));
+        let tree = tree_for(repo, &m.paths);
+        let toolchain = toolchain.join().map_err(|_| invalid("could not identify the toolchain: worker panicked"));
+        Ok::<_, Failure>((tree?, toolchain??))
+    })?;
     Ok(ValidationKey {
-        tree: tree_for(repo, &m.paths)?,
+        tree,
         command: m.accept_command,
-        toolchain: toolchain(repo)?,
+        toolchain,
         contract_rev: digest(m.contract.as_bytes()),
         platform: std::env::consts::OS.to_string(),
     })
@@ -364,7 +370,13 @@ fn toolchain(repo: &Path) -> Res<String> {
         }
         Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
     };
-    Ok(format!("{}; {}", version("rustc")?, version("cargo")?))
+    let (rustc, cargo) = std::thread::scope(|scope| {
+        let cargo = scope.spawn(|| version("cargo"));
+        let rustc = version("rustc");
+        let cargo = cargo.join().map_err(|_| invalid("could not identify cargo toolchain: worker panicked"));
+        (rustc, cargo)
+    });
+    Ok(format!("{}; {}", rustc?, cargo??))
 }
 
 fn digest(bytes: &[u8]) -> String {
