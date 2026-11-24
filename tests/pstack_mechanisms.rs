@@ -124,13 +124,14 @@ fn wish_core_can_record_only_its_planning_artifacts() {
 
 #[test]
 fn architect_can_publish_the_active_change_map_for_dispatch() {
+    axiom::cli::compose::compose();
     let home = tempfile::tempdir().unwrap();
     let repo = tempfile::tempdir().unwrap();
     let wish = goal::open(home.path(), "s", "wish", repo.path().to_str()).unwrap();
     let store = axiom::orch::store_for_goal(home.path(), &wish).unwrap();
     let path = store.join("modules.md");
     let role = Some("chronos:architect");
-    let map = "## sample\nPURPOSE sample\nPATHS src/\nDEPENDS none\nCONTRACT sample\nACCEPT test, `echo validate`\nFULL TEST echo suite\n";
+    let map = "## sample\nPURPOSE sample\nPATHS src/lib.rs\nDEPENDS none\nCONTRACT sample\nACCEPT test, `echo validate`\nFULL TEST echo suite\n";
     let write = || call_as(home.path(), role, "Write", json!({"file_path":path,"content":map}));
     denied(write(), "through orch");
     goal::set_mode(home.path(), "s", "change").unwrap();
@@ -140,6 +141,7 @@ fn architect_can_publish_the_active_change_map_for_dispatch() {
     assert_eq!(init.exit_code, 0, "fixture store must initialize: {}", init.stderr);
     fs::write(&path, map).unwrap();
     fs::create_dir(repo.path().join("src")).unwrap();
+    fs::write(repo.path().join("src/lib.rs"), "").unwrap();
     let args = vec!["map".into(), "--repo".into(), repo.path().to_str().unwrap().into()];
     assert!(call_as(home.path(), role, ORCH, json!({"args":args})).is_null(), "architect can invoke engine map validation");
     let result = axiom::orch::run(&store, &args, false, false);
