@@ -52,6 +52,13 @@ fn exists(repo: &Path, reference: &str) -> bool {
 }
 
 fn approved_deviation(id: &str, state: &str, ruling: &str) -> bool {
+    if ruling == "AM-2026-11-25-193" {
+        return matches!(
+            id,
+            "GD-06" | "PK-15" | "PL-020" | "PL-053" | "PL-066" | "PL-067" | "PL-075" | "PL-076"
+                | "PL-079" | "PL-086" | "PL-087" | "PL-156" | "SK-39"
+        ) && matches!(state, "planned" | "mechanism" | "skill");
+    }
     if ruling != "R13" {
         return false;
     }
@@ -382,7 +389,6 @@ pub fn check_tree(root: &Path, maps: &Path, repo: &Path) -> Vec<String> {
         "watch-pr/cli.test.ts",
         "watch-pr/github.test.ts",
         "watch-pr/policy.test.ts",
-        "check-plan.test.ts",
     ];
     if main
         .units
@@ -420,8 +426,22 @@ pub fn check_tree(root: &Path, maps: &Path, repo: &Path) -> Vec<String> {
             }
         }
     }
+    let anchored: BTreeSet<&str> = main
+        .units
+        .values()
+        .flat_map(|unit| list(unit.get("rows")))
+        .chain(main.external.values().flat_map(|rows| list(Some(rows))))
+        .collect();
     let mut port_sources = BTreeSet::new();
     for (owner, fragment) in &fragments {
+        for entry in &fragment.entries {
+            let id = string(entry, "id");
+            if !anchored.contains(id) {
+                findings.push(format!(
+                    "orphaned entry {id} in {owner}.toml: no vendored unit links this row"
+                ));
+            }
+        }
         if owner != "pstack-drift-guard"
             && (!fragment.units.is_empty() || !fragment.metadata.is_empty())
         {

@@ -59,15 +59,17 @@ fn numbered(line: &str) -> bool {
 fn todos(p: Playbook, doc: &str) -> Vec<&str> {
     doc.lines()
         .filter(|l| match p {
-            Playbook::Orchestrate => l.starts_with("- **"),
-            Playbook::OpeningAPr => l.starts_with("**") && l.contains(".**"),
+            Playbook::Babysit => l.starts_with("- "),
+            Playbook::OpeningAPr => {
+                !l.trim().is_empty() && !l.starts_with('#') && !l.starts_with("Invoked ")
+            }
             Playbook::FigureItOut => l.starts_with("Open a todolist") || l.starts_with("## Phase "),
             _ => numbered(l),
         })
         .collect()
 }
 
-fn load_from(catalog: &'static str) -> Res<Vec<Entry>> {
+fn load_catalog(catalog: &'static str) -> Res<Catalog> {
     let mut tables = Vec::<Table>::new();
     for line in catalog
         .lines()
@@ -90,96 +92,120 @@ fn load_from(catalog: &'static str) -> Res<Vec<Entry>> {
         }
     }
     let mut seen = BTreeSet::new();
-    let mut entries = Vec::new();
+    let mut loaded = Catalog { entries: Vec::new(), broken: Vec::new() };
     for table in tables {
-        let value = |key| table.get(key).and_then(|v| string(v));
-        let id = value("id").ok_or_else(|| invalid("missing id"))?;
+        let id = table.get("id").and_then(|v| string(v)).ok_or_else(|| invalid("missing id"))?;
         let playbook = parse(id).ok_or_else(|| invalid(format!("unknown ID {id}")))?;
         if !seen.insert(id) {
             return Err(invalid(format!("duplicate ID {id}")));
         }
-        let mode = value("mode")
-            .filter(|m| matches!(*m, "answer" | "change" | "review"))
-            .ok_or_else(|| invalid(format!("invalid mode for {id}")))?;
-        let answer_schema = value("answer_schema");
-        if (mode == "answer") != matches!(answer_schema, Some("investigation" | "forensics")) {
-            return Err(invalid(format!("answer schema mismatch for {id}")));
+        match load_entry(&table, id, playbook) {
+            Ok(entry) => loaded.entries.push(entry),
+            Err(failure) => loaded.broken.push((playbook, failure)),
         }
-        let (source, doc) = source(playbook);
-        let relative = source
-            .strip_prefix("third_party/pstack/skills/poteto-mode/playbooks/")
-            .or_else(|| source.strip_prefix("third_party/pstack/skills/"));
-        if relative != value("source") {
-            return Err(invalid(format!(
-                "{id}: source does not match the vendored path"
-            )));
-        }
-        let text = todos(playbook, doc);
-        let specs = list(&table, "steps")?;
-        if text.is_empty() || text.len() != specs.len() {
-            return Err(invalid(format!(
-                "{id}: {} configured steps for {} vendored steps",
-                specs.len(),
-                text.len()
-            )));
-        }
-        let mut step_ids = BTreeSet::new();
-        let mut steps = Vec::new();
-        for (spec, text) in specs.into_iter().zip(text) {
-            let (step, gate) = spec.split_once(':').ok_or_else(|| invalid(spec))?;
-            if step.is_empty() || gate.is_empty() || !step_ids.insert(step) {
-                return Err(invalid(spec));
-            }
-            steps.push(Step {
-                id: step,
-                gate,
-                text,
-            });
-        }
-        let reply = doc.lines().find_map(|l| l.strip_prefix("**Reply:** "));
-        let reply_sha256 = reply.map(|l| format!("{:x}", Sha256::digest(l.as_bytes())));
-        if reply_sha256.as_deref() != value("reply_sha256") {
-            return Err(invalid(format!(
-                "{id}: update the reply fields against the changed upstream Reply line"
-            )));
-        }
-        let fields = list(&table, "reply")?;
-        if reply.is_some() == fields.is_empty()
-            || fields.iter().collect::<BTreeSet<_>>().len() != fields.len()
-        {
-            return Err(invalid(format!("invalid Reply fields for {id}")));
-        }
-        entries.push(Entry {
-            playbook,
-            source,
-            mode,
-            steps,
-            answer_schema,
-            reply,
-            fields,
-        });
     }
-    if entries.len() != PLAYBOOKS.len() {
+    if seen.len() != PLAYBOOKS.len() {
         return Err(invalid("catalog must cover every playbook"));
     }
-    Ok(entries)
+    Ok(loaded)
 }
 
-pub fn catalog() -> Res<&'static [Entry]> {
+fn load_entry(table: &Table, id: &'static str, playbook: Playbook) -> Res<Entry> {
+    let value = |key| table.get(key).and_then(|v| string(v));
+    let mode = value("mode")
+        .filter(|m| matches!(*m, "answer" | "change" | "review"))
+        .ok_or_else(|| invalid(format!("invalid mode for {id}")))?;
+    let answer_schema = value("answer_schema");
+    if (mode == "answer") != matches!(answer_schema, Some("investigation" | "forensics")) {
+        return Err(invalid(format!("answer schema mismatch for {id}")));
+    }
+    let (source, doc) = source(playbook);
+    let relative = source
+        .strip_prefix("third_party/pstack/skills/poteto-mode/playbooks/")
+        .or_else(|| source.strip_prefix("third_party/pstack/skills/"));
+    if relative != value("source") {
+        return Err(invalid(format!(
+            "{id}: source does not match the vendored path"
+        )));
+    }
+    let text = todos(playbook, doc);
+    let specs = list(table, "steps")?;
+    if text.is_empty() || text.len() != specs.len() {
+        return Err(invalid(format!(
+            "{id}: {} configured steps for {} vendored steps",
+            specs.len(),
+            text.len()
+        )));
+    }
+    let mut step_ids = BTreeSet::new();
+    let mut steps = Vec::new();
+    for (spec, text) in specs.into_iter().zip(text) {
+        let (step, gate) = spec
+            .split_once(':')
+            .ok_or_else(|| invalid(format!("{id}: {spec}")))?;
+        if step.is_empty() || gate.is_empty() || !step_ids.insert(step) {
+            return Err(invalid(format!("{id}: {spec}")));
+        }
+        steps.push(Step {
+            id: step,
+            gate,
+            text,
+        });
+    }
+    let reply = doc.lines().find_map(|l| l.strip_prefix("**Reply:** "));
+    let reply_sha256 = reply.map(|l| format!("{:x}", Sha256::digest(l.as_bytes())));
+    if reply_sha256.as_deref() != value("reply_sha256") {
+        return Err(invalid(format!(
+            "{id}: update the reply fields against the changed upstream Reply line"
+        )));
+    }
+    let fields = list(table, "reply")?;
+    if reply.is_some() == fields.is_empty()
+        || fields.iter().collect::<BTreeSet<_>>().len() != fields.len()
+    {
+        return Err(invalid(format!("invalid Reply fields for {id}")));
+    }
+    Ok(Entry {
+        playbook,
+        source,
+        mode,
+        steps,
+        answer_schema,
+        reply,
+        fields,
+    })
+}
+
+pub(super) struct Catalog {
+    entries: Vec<Entry>,
+    broken: Vec<(Playbook, Failure)>,
+}
+
+fn loaded() -> Res<&'static Catalog> {
     #[cfg(test)]
     if let Some(result) = tests::installed() {
         return result;
     }
-    static CACHE: OnceLock<Res<Vec<Entry>>> = OnceLock::new();
+    static CACHE: OnceLock<Res<Catalog>> = OnceLock::new();
     CACHE
-        .get_or_init(|| load_from(CATALOG))
+        .get_or_init(|| load_catalog(CATALOG))
         .as_ref()
-        .map(Vec::as_slice)
         .map_err(Clone::clone)
 }
 
+/// Every playbook whose vendored text parses. A playbook that does not parse is left out here
+/// and fails explicitly through its own entry.
+pub fn catalog() -> Res<&'static [Entry]> {
+    loaded().map(|catalog| catalog.entries.as_slice())
+}
+
 pub(super) fn entry(playbook: Playbook) -> Res<&'static Entry> {
-    catalog()?
+    let catalog = loaded()?;
+    if let Some((_, failure)) = catalog.broken.iter().find(|(p, _)| *p == playbook) {
+        return Err(failure.clone());
+    }
+    catalog
+        .entries
         .iter()
         .find(|e| e.playbook == playbook)
         .ok_or_else(|| invalid(super::id(playbook)))
@@ -197,20 +223,80 @@ mod tests {
     use std::panic::{catch_unwind, AssertUnwindSafe};
 
     thread_local! {
-        static INSTALLED: RefCell<Option<Res<&'static [Entry]>>> = const { RefCell::new(None) };
+        static INSTALLED: RefCell<Option<Res<&'static Catalog>>> = const { RefCell::new(None) };
     }
 
-    pub(super) fn installed() -> Option<Res<&'static [Entry]>> {
+    pub(super) fn installed() -> Option<Res<&'static Catalog>> {
         INSTALLED.with(|slot| slot.borrow().clone())
     }
 
-    fn corrupted() -> Res<&'static [Entry]> {
+    fn corrupted() -> Res<&'static Catalog> {
         let text: &'static str = Box::leak(
             CATALOG
-                .replacen("reply_sha256 = \"", "reply_sha256 = \"00", 1)
+                .replacen("reply_sha256 = \"", "reply_sha256 = \"00\"\nreply_sha256 = \"", 1)
                 .into_boxed_str(),
         );
-        load_from(text).map(|entries| &*Box::leak(entries.into_boxed_slice()))
+        load_catalog(text).map(|catalog| &*Box::leak(Box::new(catalog)))
+    }
+
+    const BABYSIT_BULLETS: &str = "### Babysit\r\n\r\n**You own the merge frontier.**\r\n\r\n- Declare the mode.\r\n- Use `gh` by default.\r\n- Never rebase.\r\n- Order: conflicts, threads, CI.\r\n- Triage Bugbot skeptically.\r\n- Owner approval is a wait.\r\n";
+    const OPENING_PARAGRAPHS: &str = "### Opening a PR\r\n\r\nInvoked at the end of every other playbook.\r\n\r\nWork from a git worktree off trunk.\r\n\r\nTitle: `type(scope): subject`.\r\n\r\nStack follow-ups by base branch.\r\n";
+
+    #[test]
+    fn babysit_bullets_and_opening_a_pr_paragraphs_are_steps() {
+        assert_eq!(
+            todos(Playbook::Babysit, BABYSIT_BULLETS),
+            [
+                "- Declare the mode.",
+                "- Use `gh` by default.",
+                "- Never rebase.",
+                "- Order: conflicts, threads, CI.",
+                "- Triage Bugbot skeptically.",
+                "- Owner approval is a wait.",
+            ],
+            "Babysit's 0.15.48 steps are its bullets"
+        );
+        assert_eq!(
+            todos(Playbook::OpeningAPr, OPENING_PARAGRAPHS),
+            [
+                "Work from a git worktree off trunk.",
+                "Title: `type(scope): subject`.",
+                "Stack follow-ups by base branch.",
+            ],
+            "Opening a PR's 0.15.48 steps are its paragraphs after the lead line"
+        );
+    }
+
+    #[test]
+    fn one_unparseable_playbook_leaves_the_others_in_the_catalog() {
+        let text: &'static str = Box::leak(
+            CATALOG
+                .replacen(
+                    "steps = [\"reproduce:red\"",
+                    "steps = [\"extra:journal\", \"reproduce:red\"",
+                    1,
+                )
+                .into_boxed_str(),
+        );
+        assert_ne!(text, CATALOG, "the fixture must damage bug-fix");
+        let loaded = load_catalog(text);
+        assert!(
+            loaded.is_ok(),
+            "one playbook's step mismatch must not fail the whole catalog: {:?}",
+            loaded.as_ref().err()
+        );
+        let loaded = loaded.unwrap();
+        assert!(
+            loaded.entries.iter().all(|entry| entry.playbook != Playbook::BugFix),
+            "the damaged playbook is not served"
+        );
+        assert_eq!(loaded.entries.len() + 1, PLAYBOOKS.len(), "every other playbook is served");
+        assert!(
+            loaded.broken.iter().any(|(playbook, failure)| *playbook == Playbook::BugFix
+                && failure.kind == "invalid_playbook_catalog"
+                && failure.message.contains("bug-fix")),
+            "the damaged playbook fails explicitly and names itself"
+        );
     }
 
     #[test]

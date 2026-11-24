@@ -6,7 +6,7 @@ use cli::run_command;
 use models::configured_models;
 pub use models::ArenaModels;
 pub use summary::{active, Records};
-use crate::base::{self, arena::{default_runner, revision_of, runner_family, scratch_home, scratch_root, vendor}, Failure, Family, Res};
+use crate::base::{self, arena::{revision_of, runner_family, scratch_home, scratch_root, vendor}, Failure, Family, Res};
 use crate::seams::model_call;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -372,7 +372,6 @@ fn fallback(model: &str, error: &Value) -> Option<String> {
         return None;
     }
     advertised_replacement(model, error).map(str::to_owned)
-        .or_else(|| default_runner(runner_family(model)).filter(|alt| *alt != normalized(model)).map(str::to_owned))
 }
 
 fn nonempty(value: &Value) -> Option<&str> {
@@ -520,7 +519,7 @@ pub fn start_subject(store: &Path, subject: &str, spec: &ArenaSpec, models: Aren
         format!(
             "{}\n{}\nReturn the module map as artifact and report your red-flag screen.",
             super::pstack::role("architect-runner")?,
-            super::pstack::skill("architect/references/design-red-flags.md")?
+            super::pstack::skill("architect")?
         )
     } else {
         "Produce an independent candidate artifact and rationale with alternatives considered.".into()

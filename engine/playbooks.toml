@@ -34,7 +34,7 @@ reply = ["pr_verdicts"]
 id = "babysit"
 source = "babysit.md"
 mode = "change"
-steps = ["declare-mode:journal", "frontier:journal", "one-babysitter:journal", "preserve-topology:journal", "triage-order:journal", "forge-verdict:journal", "classify-ci:journal", "triage-bugbot:journal", "owner-boundary:journal"]
+steps = ["declare-mode:journal", "forge-verdict:journal", "preserve-topology:journal", "triage-order:journal", "triage-bugbot:journal", "owner-boundary:journal"]
 reply = []
 
 [[playbook]]
@@ -81,25 +81,17 @@ reply = ["answer", "verdict", "reasons", "premise_check"]
 [[playbook]]
 id = "multi-phase-plan"
 source = "multi-phase-plan.md"
-reply_sha256 = "d7113b5da668f05268c15b6888b360e3ca6ce1676f7a17561e8f0ba824f178ad"
+reply_sha256 = "b6b7a90d88c369127147704dcf9473d7498f7fe8dd61874b46f51c52cf5de611"
 mode = "review"
-steps = ["size:journal", "prototype:journal", "explore:journal", "plan:coverage", "write:journal", "lint:journal", "handoff:journal"]
-reply = ["plan_path", "modules_and_dependencies", "review_gated", "prototype_outcomes", "lint_output"]
+steps = ["size:journal", "prototype:journal", "plan:coverage", "verification:journal", "handoff:journal"]
+reply = ["plan_path", "modules_and_dependencies", "review_gated", "unproven"]
 
 [[playbook]]
 id = "opening-a-pr"
 source = "opening-a-pr.md"
 mode = "change"
-steps = ["worktree:journal", "commits:journal", "pr:journal", "title:journal", "description:journal", "forge:journal", "pr-tool:journal", "stack:journal", "readiness:journal", "babysit:journal"]
+steps = ["worktree:journal", "description:journal", "stack:journal"]
 reply = []
-
-[[playbook]]
-id = "orchestrate"
-source = "orchestrate.md"
-reply_sha256 = "6eb7216db7d70a0e135e1646696f0d4f3405701b619e9db49ff8256bf5847923"
-mode = "change"
-steps = ["owner:journal", "kickoff:journal", "sub-coordinator:journal", "fork:journal", "verifier:journal", "pilot:journal", "evidence:journal", "read-artifact:journal", "scope:journal", "live-state:journal", "stalled-work:journal", "owner-decision:journal"]
-reply = ["landed", "live_pr_verdicts", "dropped_and_why", "waiting_decisions"]
 
 [[playbook]]
 id = "pause-safely"

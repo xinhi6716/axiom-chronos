@@ -27,6 +27,8 @@ pub(super) fn load(
     contract.push_str(&skill);
     contract.push('\n');
     contract.push_str(&role_text);
+    contract.push('\n');
+    contract.push_str(&pstack::worker_rules().map_err(|e| e.message)?);
     let attrs = pstack::UnitAttrs {
         risk: Vec::new(),
         area: None,

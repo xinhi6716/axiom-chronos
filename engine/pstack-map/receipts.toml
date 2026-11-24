@@ -10,6 +10,7 @@ tests = [
   { fn = "tests/attempt_receipts.rs::timeout_failed_and_interrupted_settle_once", first = "beta1-red", platforms = ["windows", "linux"] },
   { fn = "src/orch/lifecycle/core/recovery_tests.rs::restart_reconciles_dead_periods_while_preserving_live_owners", first = "beta1-red", red_commit = "140a3904", platforms = ["windows", "linux"] },
 ]
+deviation = { reason = "enforced mechanism kept; upstream text removed in 0.15.43: Orchestrate left upstream; every attempt still settles with a receipt.", evidence = ["tests/attempt_receipts.rs::timeout_failed_and_interrupted_settle_once"], ruling = "AM-2026-11-25-193" }
 
 [[entry]]
 id = "GD-05"

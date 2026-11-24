@@ -85,10 +85,6 @@ pub const FILES: &[(&str, &str)] = &[
         include_str!("../../engine/pstack/playbooks/opening-a-pr.md"),
     ),
     (
-        "pstack/playbooks/orchestrate.md",
-        include_str!("../../engine/pstack/playbooks/orchestrate.md"),
-    ),
-    (
         "pstack/playbooks/pause-safely.md",
         include_str!("../../engine/pstack/playbooks/pause-safely.md"),
     ),
@@ -226,35 +222,7 @@ pub const FILES: &[(&str, &str)] = &[
     ("pstack/roles/gardener.md", include_str!("../../engine/pstack/roles/gardener.md")),
     ("pstack/roles/judge.md", include_str!("../../engine/pstack/roles/judge.md")),
     ("pstack/roles/poteto-agent.md", include_str!("../../engine/pstack/roles/poteto-agent.md")),
-    (
-        "pstack/roles/reflect-divergent.md",
-        include_str!("../../engine/pstack/roles/reflect-divergent.md"),
-    ),
-    (
-        "pstack/roles/reflect-judgment.md",
-        include_str!("../../engine/pstack/roles/reflect-judgment.md"),
-    ),
-    (
-        "pstack/roles/reflect-synthesizer.md",
-        include_str!("../../engine/pstack/roles/reflect-synthesizer.md"),
-    ),
-    (
-        "pstack/roles/reflect-tooling.md",
-        include_str!("../../engine/pstack/roles/reflect-tooling.md"),
-    ),
     ("pstack/roles/verifier.md", include_str!("../../engine/pstack/roles/verifier.md")),
-    (
-        "pstack/skills/architect/references/design-red-flags.md",
-        include_str!("../../engine/pstack/skills/architect/references/design-red-flags.md"),
-    ),
-    (
-        "pstack/skills/architect/references/rationale-template.md",
-        include_str!("../../engine/pstack/skills/architect/references/rationale-template.md"),
-    ),
-    (
-        "pstack/skills/architect/references/runner-prompt.md",
-        include_str!("../../engine/pstack/skills/architect/references/runner-prompt.md"),
-    ),
     (
         "pstack/skills/architect/SKILL.md",
         include_str!("../../engine/pstack/skills/architect/SKILL.md"),
@@ -344,24 +312,16 @@ pub const FILES: &[(&str, &str)] = &[
         "pstack/skills/poteto-mode/SKILL.md",
         include_str!("../../engine/pstack/skills/poteto-mode/SKILL.md"),
     ),
+    (
+        "pstack/skills/poteto-mode/worker.md",
+        include_str!("../../engine/pstack/skills/poteto-mode/worker.md"),
+    ),
     ("pstack/skills/recall/SKILL.md", include_str!("../../engine/pstack/skills/recall/SKILL.md")),
-    (
-        "pstack/skills/reflect/references/divergent-reviewer.md",
-        include_str!("../../engine/pstack/skills/reflect/references/divergent-reviewer.md"),
-    ),
-    (
-        "pstack/skills/reflect/references/judgment-reviewer.md",
-        include_str!("../../engine/pstack/skills/reflect/references/judgment-reviewer.md"),
-    ),
-    (
-        "pstack/skills/reflect/references/synthesizer.md",
-        include_str!("../../engine/pstack/skills/reflect/references/synthesizer.md"),
-    ),
-    (
-        "pstack/skills/reflect/references/tooling-reviewer.md",
-        include_str!("../../engine/pstack/skills/reflect/references/tooling-reviewer.md"),
-    ),
     ("pstack/skills/reflect/SKILL.md", include_str!("../../engine/pstack/skills/reflect/SKILL.md")),
+    (
+        "pstack/skills/reframe/SKILL.md",
+        include_str!("../../engine/pstack/skills/reframe/SKILL.md"),
+    ),
     ("pstack/skills/sharpen/SKILL.md", include_str!("../../engine/pstack/skills/sharpen/SKILL.md")),
     (
         "pstack/skills/show-me-your-work/references/decision-log-template.tsv",

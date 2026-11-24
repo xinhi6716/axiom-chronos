@@ -14,7 +14,7 @@ use std::{
     sync::{Mutex, MutexGuard},
 };
 
-const VERSION: &str = "0.15.42";
+const VERSION: &str = "0.15.48";
 const ROW: &str = "XC-02";
 const FULL_DEVIATION_ROW: &str = "PL-072";
 const PARTIAL_DEVIATION_ROW: &str = "PK-11";
@@ -26,10 +26,10 @@ const BASE_FILES: &[(&str, &str)] = &[
     ("skills/demo/SKILL.md", SKILL),
     ("README.md", README),
     ("LICENSE", LICENSE),
-    ("plugin.json", r#"{"name":"fixture","version":"0.15.42"}"#),
+    ("plugin.json", r#"{"name":"fixture","version":"0.15.48"}"#),
     (
         ".cursor-plugin/plugin.json",
-        r#"{"name":"fixture","version":"0.15.42"}"#,
+        r#"{"name":"fixture","version":"0.15.48"}"#,
     ),
 ];
 
@@ -948,14 +948,14 @@ fn fixture_version_mismatch_plugin_json_fails() {
     let path = fixture.maps.join("pstack-drift-guard.toml");
     let map = fs::read_to_string(&path)
         .unwrap()
-        .replace("pstack_version = \"0.15.42\"", "pstack_version = \"0.0.0\"");
+        .replace("pstack_version = \"0.15.48\"", "pstack_version = \"0.0.0\"");
     fs::write(path, map).unwrap();
     finding(&fixture.check(), &["pstack-drift-guard.toml"]);
     fixture.save_map();
     let source = fixture.root.join("SOURCE.json");
     let text = fs::read_to_string(&source)
         .unwrap()
-        .replace("\"version\":\"0.15.42\"", "\"version\":\"0.0.0\"");
+        .replace("\"version\":\"0.15.48\"", "\"version\":\"0.0.0\"");
     fs::write(source, text).unwrap();
     finding(&fixture.check(), &["SOURCE.json"]);
 }
@@ -1061,6 +1061,17 @@ fn fixture_unit_without_row_or_unknown_row_fails() {
     let evidence = fixture.evidence(&["windows", "linux"]);
     let _env = EvidenceEnv::set(&evidence);
     finding(&fixture.release(), &["PL-005"]);
+}
+
+#[test]
+fn fixture_entry_whose_units_are_gone_fails_as_orphaned() {
+    let mut fixture = Fixture::new();
+    fixture.clean();
+    for (rows, _) in fixture.crosswalk.values_mut() {
+        *rows = vec!["PK-10".into()];
+    }
+    fixture.save_map();
+    finding(&fixture.check(), &[ROW, "orphaned entry"]);
 }
 
 #[test]
@@ -1220,7 +1231,7 @@ fn fixture_real_root_absent_fails_never_skips() {
 }
 
 fn frozen_units() -> BTreeSet<String> {
-    let path = repo().join("tests/fixtures/pstack_drift/units-0.15.42.txt");
+    let path = repo().join("tests/fixtures/pstack_drift/units-0.15.48.txt");
     let text = fs::read_to_string(&path);
     assert!(
         text.is_ok(),
@@ -1235,8 +1246,8 @@ fn frozen_units() -> BTreeSet<String> {
         .collect();
     assert_eq!(
         lines.len(),
-        944,
-        "{} must contain exactly 944 non-empty unit lines",
+        809,
+        "{} must contain exactly 809 non-empty unit lines",
         path.display()
     );
     assert!(
@@ -1248,14 +1259,14 @@ fn frozen_units() -> BTreeSet<String> {
     let unique: BTreeSet<_> = lines.into_iter().map(str::to_owned).collect();
     assert_eq!(
         unique.len(),
-        944,
+        809,
         "Appendix A fixture must have no duplicate ids"
     );
     unique
 }
 
 #[test]
-fn fixture_units_fixture_has_944_unique_lines() {
+fn fixture_units_fixture_has_809_unique_lines() {
     frozen_units();
 }
 
@@ -1263,7 +1274,7 @@ fn fixture_units_fixture_has_944_unique_lines() {
 fn fixture_map_parser_subset() {
     let valid = r#"
 # A hash inside a string is not a comment.
-pstack_version = "0.15.42"
+pstack_version = "0.15.48"
 rulings = ["R13", "R14"] # outside comment
 [units]
 "skill:demo#scope" = { rows = ["XC-02", "PK-10"], sha256 = "abc#def" }
@@ -1441,7 +1452,7 @@ fn release_pstack_adoption_lists_deviations() {
 
 #[test]
 fn fixture_upstream_equal_older_numeric_and_invalid() {
-    for upstream in ["0.15.42", "0.15.9"] {
+    for upstream in ["0.15.48", "0.15.9"] {
         assert!(
             guard::upstream_check(VERSION, &format!("{{\"version\":\"{upstream}\"}}")).is_ok(),
             "upstream equal or older must pass: {upstream}"
@@ -1454,7 +1465,7 @@ fn fixture_upstream_equal_older_numeric_and_invalid() {
         );
     }
     assert!(
-        guard::upstream_check("bad", "{\"version\":\"0.15.42\"}").is_err(),
+        guard::upstream_check("bad", "{\"version\":\"0.15.48\"}").is_err(),
         "invalid local version must fail"
     );
 }
@@ -1538,7 +1549,6 @@ fn fixture_pm42_requires_sha_linked_rust_ports() {
         "watch-pr/cli.test.ts",
         "watch-pr/github.test.ts",
         "watch-pr/policy.test.ts",
-        "check-plan.test.ts",
     ];
     for source in sources {
         let path = format!("skills/poteto-mode/scripts/{source}");
@@ -1633,7 +1643,7 @@ fn fixture_duplicate_heading_text_changes_its_hash() {
 }
 
 #[test]
-fn fixture_machine_fragment_944_crosswalk_and_amendments() {
+fn fixture_machine_fragment_809_crosswalk_and_amendments() {
     let text = fs::read_to_string(repo().join("engine/pstack-map/pstack-drift-guard.toml"));
     assert!(text.is_ok(), "the module must ship its own machine map");
     let map = guard::parse_map(&text.unwrap()).unwrap();
@@ -1682,8 +1692,8 @@ fn fixture_machine_fragment_944_crosswalk_and_amendments() {
     );
     assert_eq!(
         map.ports.len(),
-        4,
-        "PM-42 needs all four upstream source hashes"
+        3,
+        "PM-42 needs all three upstream watch-pr source hashes (check-plan.test.ts left upstream in 0.15.43)"
     );
     for port in &map.ports {
         assert_eq!(port["sha256"].as_str().unwrap().len(), 64);
@@ -1702,4 +1712,196 @@ fn ci_upstream_version_is_current() {
     let payload = env::var("AXIOM_PSTACK_UPSTREAM_JSON").expect("CI must supply the freshly fetched upstream plugin.json as AXIOM_PSTACK_UPSTREAM_JSON; cargo never fetches");
     let result = guard::upstream_check(local, &payload);
     assert!(result.is_ok(), "{}", result.unwrap_err());
+}
+
+fn real_map(repo: &Path, fragment: &str) -> guard::Mapping {
+    let text = fs::read_to_string(repo.join("engine/pstack-map").join(fragment)).unwrap();
+    guard::parse_map(&text).unwrap_or_else(|error| panic!("{fragment}: {error}"))
+}
+
+fn unit_rows(map: &guard::Mapping, unit: &str) -> Vec<String> {
+    map.units
+        .get(unit)
+        .and_then(|entry| entry["rows"].as_array())
+        .unwrap_or_else(|| panic!("map has no unit {unit}"))
+        .iter()
+        .map(|row| row.as_str().unwrap().to_owned())
+        .collect()
+}
+
+fn playbook_step(repo: &Path, playbook: &str, step: usize) -> String {
+    let text = fs::read_to_string(
+        real_root(repo).join(format!("skills/poteto-mode/playbooks/{playbook}.md")),
+    )
+    .unwrap()
+    .replace("\r\n", "\n");
+    let numbered = |line: &str| {
+        line.split_once(". ")
+            .is_some_and(|(n, _)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    };
+    let mut lines = text.lines().skip_while(|line| !line.starts_with(&format!("{step}. ")));
+    let first = lines
+        .next()
+        .unwrap_or_else(|| panic!("{playbook} has no step {step}"));
+    std::iter::once(first)
+        .chain(lines.take_while(|line| !numbered(line) && !line.starts_with('#')))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[test]
+#[ignore]
+fn real_tree_multi_phase_plan_rows_sit_on_the_steps_that_carry_them() {
+    let repo = repo();
+    let map = real_map(&repo, "pstack-drift-guard.toml");
+    for (unit, row, playbook, step, anchor) in [
+        ("playbook:multi-phase-plan#3", "PL-051", "multi-phase-plan", 3, "one section per PR"),
+        ("playbook:multi-phase-plan#3", "PL-061", "multi-phase-plan", 3, "the files each may touch"),
+        ("playbook:multi-phase-plan#4", "PL-055", "multi-phase-plan", 4, "unit, live, and perf boxes"),
+        ("playbook:multi-phase-plan#4", "PL-058", "multi-phase-plan", 4, "waits for the operator's review"),
+        ("playbook:multi-phase-plan#5", "PL-054", "multi-phase-plan", 5, "Hand back"),
+        ("playbook:autopilot-full#2", "PL-062", "autopilot-full", 2, "Fix rounds stay on that base"),
+        ("playbook:autopilot-full#4", "PL-064", "autopilot-full", 4, "base already has"),
+    ] {
+        let text = playbook_step(&repo, playbook, step);
+        assert!(text.contains(anchor), "{unit} text must carry {anchor:?}: {text}");
+        assert!(
+            unit_rows(&map, unit).iter().any(|r| r == row),
+            "{row} belongs on {unit}, whose text says {anchor:?}"
+        );
+    }
+    for (step, gone) in [
+        (3, &["PL-050", "PL-055", "PL-062"][..]),
+        (4, &["PL-051", "PL-054", "PL-064"][..]),
+        (5, &["PL-052"][..]),
+    ] {
+        let unit = format!("playbook:multi-phase-plan#{step}");
+        let rows = unit_rows(&map, &unit);
+        for row in gone {
+            assert!(!rows.iter().any(|r| r == row), "{row} no longer sits on {unit}: {rows:?}");
+        }
+    }
+    for (unit, row) in [
+        ("skill:poteto-mode/worker.md", "PL-064"),
+        ("skill:poteto-mode#subagents.defaults-for-every-task-call", "PL-050"),
+        ("skill:poteto-mode#principles.guard-the-context-window", "PL-050"),
+        ("skill:poteto-mode#non-negotiables", "PL-052"),
+        ("skill:poteto-mode#writing-the-reply", "PL-052"),
+    ] {
+        assert!(unit_rows(&map, unit).iter().any(|r| r == row), "{row} is re-linked to {unit}");
+    }
+    let plan = fs::read_to_string(real_root(&repo).join("skills/poteto-mode/playbooks/multi-phase-plan.md")).unwrap();
+    assert!(
+        !plan.to_lowercase().contains("appendix") && !plan.contains("Risks"),
+        "0.15.48 multi-phase-plan carries no appendices, so PL-066 has no upstream text"
+    );
+    let briefs = real_map(&repo, "briefs.toml");
+    let pl066 = briefs
+        .entries
+        .iter()
+        .find(|entry| entry["id"] == "PL-066")
+        .expect("briefs.toml keeps PL-066");
+    assert_eq!(
+        pl066.get("deviation").and_then(|d| d["ruling"].as_str()),
+        Some("AM-2026-11-25-193"),
+        "PL-066 keeps its risks-section lint as an AM-2026-11-25-193 deviation"
+    );
+}
+
+#[test]
+#[ignore]
+fn real_tree_opening_a_pr_title_body_unit_is_linked_to_pr_text() {
+    let repo = repo();
+    let root = real_root(&repo);
+    let map = real_map(&repo, "pstack-drift-guard.toml");
+    let text = fs::read_to_string(root.join("skills/poteto-mode/playbooks/opening-a-pr.md"))
+        .unwrap()
+        .replace("\r\n", "\n");
+    let title = text
+        .split("\n\n")
+        .find(|paragraph| paragraph.starts_with("Title:"))
+        .expect("opening-a-pr carries its title and body rules");
+    assert_eq!(
+        units(&root).get("playbook:opening-a-pr#note-2"),
+        Some(&unit_hash(title)),
+        "note-2 is the paragraph that starts with \"Title:\""
+    );
+    let rows = unit_rows(&map, "playbook:opening-a-pr#note-2");
+    assert!(
+        rows.iter().any(|r| r == "PL-070") && !rows.iter().any(|r| r == "PL-074"),
+        "note-2 (title and body rules) is PR text PL-070, not the babysit row PL-074: {rows:?}"
+    );
+    for (unit, entry) in &map.units {
+        if unit.starts_with("playbook:opening-a-pr#")
+            && entry["rows"].as_array().unwrap().iter().any(|r| r == "PL-074")
+        {
+            let hash = entry["sha256"].as_str().unwrap();
+            let paragraph = text.split("\n\n").find(|p| unit_hash(p) == hash);
+            assert!(
+                paragraph.is_some_and(|p| p.contains("babysit")),
+                "{unit} carries PL-074 only if its text names babysit"
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore]
+fn real_tree_external_rows_also_have_a_vendored_unit() {
+    let map = real_map(&repo(), "pstack-drift-guard.toml");
+    let linked: BTreeSet<_> = map
+        .units
+        .values()
+        .flat_map(|entry| entry["rows"].as_array().unwrap().iter())
+        .map(|row| row.as_str().unwrap().to_owned())
+        .collect();
+    let missing: Vec<_> = map
+        .external
+        .values()
+        .flat_map(|rows| rows.as_array().unwrap().iter())
+        .map(|row| row.as_str().unwrap().to_owned())
+        .filter(|row| !linked.contains(row))
+        .collect();
+    assert!(missing.is_empty(), "external rows without a vendored unit: {missing:?}");
+}
+
+#[test]
+#[ignore]
+fn real_tree_kept_map_arena_is_a_recorded_am193_deviation() {
+    let map = real_map(&repo(), "design-arms.toml");
+    let entry = map
+        .entries
+        .iter()
+        .find(|entry| entry["id"] == "PL-156")
+        .expect("design-arms.toml keeps PL-156");
+    let deviation = entry.get("deviation");
+    assert_eq!(
+        deviation.and_then(|d| d["ruling"].as_str()),
+        Some("AM-2026-11-25-193"),
+        "ruling (d) keeps the map arena on architect_runners as a recorded deviation"
+    );
+    assert!(
+        deviation
+            .and_then(|d| d["evidence"].as_array())
+            .is_some_and(|evidence| evidence.iter().any(|e| e
+                == "tests/design_arms.rs::architect_arena_takes_architect_runners_not_arena_runners")),
+        "the deviation names the architect_runners test"
+    );
+}
+
+#[test]
+#[ignore]
+fn real_tree_bugbot_registry_names_the_vendored_version() {
+    let repo = repo();
+    let registry = fs::read_to_string(repo.join("engine/registry/bugbot-patterns.toml")).unwrap();
+    let source = registry
+        .lines()
+        .find_map(|line| line.strip_prefix("source = \""))
+        .and_then(|value| value.strip_suffix('"'))
+        .expect("the registry names its vendored source");
+    assert!(real_root(&repo).join(source).is_file(), "{source} is vendored");
+    assert!(
+        registry.lines().any(|line| line == format!("version = \"{VERSION}\"")),
+        "the Bugbot registry is seeded from Pstack {VERSION}"
+    );
 }

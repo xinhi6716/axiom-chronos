@@ -497,6 +497,10 @@ pub fn main(args: Vec<OsString>) -> i32 {
         },
         "hook" if rest.is_empty() => hook::main_stdin(),
         "status" => status::command(rest),
+        "reframe" => match crate::seams::reframe() {
+            Ok(command) => command(rest),
+            Err(e) => usage(e.message),
+        },
         "supervise" | "forensics" | "pause" | "resume" => scaffold_command(cmd, rest),
         "orch" => orch_command(rest),
         "bench" => bench::command(rest),

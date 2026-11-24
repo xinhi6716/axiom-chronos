@@ -30,7 +30,7 @@ pub(super) fn upstream_unslop(root: &Path) -> (&'static str, String) {
     } else {
         (
             "snapshot",
-            include_str!("unslop-0.15.42-headings.md").to_owned(),
+            include_str!("unslop-0.15.48-rules.md").to_owned(),
         )
     }
 }

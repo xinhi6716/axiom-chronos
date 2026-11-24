@@ -23,8 +23,8 @@ fn reply_table_matches_vendored_reply_lines() {
         with_reply += usize::from(reply.is_some());
     }
     assert_eq!(
-        with_reply, 22,
-        "21 playbook replies and one skill fallback reply"
+        with_reply, 21,
+        "20 playbook replies (Orchestrate left upstream in 0.15.43) and one skill fallback reply"
     );
 }
 

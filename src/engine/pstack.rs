@@ -45,6 +45,15 @@ pub fn role(name: &str) -> Res<String> {
         .ok_or_else(|| Failure::new("unknown_role", format!("unknown role: {name}")))
 }
 
+/// Pstack's worker.md operator rules, carried by every Chronos worker turn.
+pub fn worker_rules() -> Res<String> {
+    let text = asset("pstack/skills/poteto-mode/worker.md")
+        .map(|text| text.replace("\r\n", "\n"))
+        .filter(|text| !text.trim().is_empty())
+        .ok_or_else(|| Failure::new("unknown_skill", "worker.md is not installed"))?;
+    Ok(format!("<worker-rules>\n{}\n</worker-rules>", text.trim_end()))
+}
+
 pub fn select(a: &UnitAttrs) -> Vec<Selected> {
     let mut selected: Vec<Selected> = Vec::new();
     for rule in rules().iter().filter(|rule| rule.applies(a)) {

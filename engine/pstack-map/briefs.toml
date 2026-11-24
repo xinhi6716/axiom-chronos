@@ -57,6 +57,7 @@ state = "mechanism"
 adds_change = true
 code = ["src/orch/brief_gate.rs::check_brief", "src/orch/findings.rs::plan_lint"]
 tests = [{ fn = "tests/brief_gate.rs::invariant_without_negative_control_refused", first = "beta1-red" }, { fn = "tests/module_map.rs::check_plan_markdown_port", first = "beta1-red" }]
+deviation = { reason = "enforced mechanism kept; upstream text removed in 0.15.43: check-plan.mjs left upstream; Chronos keeps its Rust plan lint (PK-08) for the plan file of multi-phase-plan step 3.", evidence = ["tests/module_map.rs::check_plan_markdown_port"], ruling = "AM-2026-11-25-193" }
 
 [[entry]]
 id = "PM-01"
@@ -183,6 +184,7 @@ state = "planned"
 adds_change = true
 code = ["src/orch/findings.rs"]
 tests = [{ fn = "tests/module_map.rs::plan_without_risks_section_refused", first = "beta1-red" }]
+deviation = { reason = "upstream text removed in 0.15.43: multi-phase-plan dropped its appendices. Chronos keeps the risks-section plan lint as its own planned mechanism for the plan file of step 3; it is not built yet, so this row stays planned.", evidence = ["tests/pstack_drift.rs::real_tree_multi_phase_plan_rows_sit_on_the_steps_that_carry_them"], ruling = "AM-2026-11-25-193" }
 
 [[entry]]
 id = "PL-078"

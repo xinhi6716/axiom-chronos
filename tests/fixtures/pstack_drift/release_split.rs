@@ -17,6 +17,12 @@ impl Fixture {
         put(&self.repo, POTATO_MAP, &source);
     }
 
+    fn anchor(&mut self, rows: &[&str]) {
+        let demo = &mut self.crosswalk.get_mut("skill:demo").unwrap().0;
+        demo.extend(rows.iter().map(|row| row.to_string()));
+        self.save_map();
+    }
+
     fn save_deferrals(&self, lines: &str) {
         let path = self.repo.join(READINESS);
         let source = fs::read_to_string(&path).unwrap();
@@ -137,7 +143,8 @@ fn fixture_release_enforces_ruling_scope() {
 
 #[test]
 fn fixture_release_requires_a_visible_four_column_deferral_table() {
-    let fixture = Fixture::new();
+    let mut fixture = Fixture::new();
+    fixture.anchor(&["PL-034"]);
     put(&fixture.maps, "ab-run.toml", &planned_pstack_row("PL-034", "ab-run"));
     let row = "| PL-034 | ab-run | 3.1 | PB-51 |";
     let table = format!("| Row | Owner | Release | Ruling |\n| --- | --- | --- | --- |\n{row}\n");
@@ -324,7 +331,8 @@ fn fixture_release_accepts_only_authorized_pstack_deferrals() {
 
 #[test]
 fn fixture_release_accepts_gd53_under_formal_template() {
-    let fixture = Fixture::new();
+    let mut fixture = Fixture::new();
+    fixture.anchor(&["GD-53"]);
     let planned = planned_pstack_row("GD-53", "formal-template");
     put(&fixture.maps, "formal-template.toml", &planned);
     fixture.save_deferrals("| GD-53 | formal-template | 3.1 | PB-51 |");
@@ -420,7 +428,8 @@ fn fixture_release_split_maps_record_approved_rows() {
         ("formal-template", &["SK-46", "GD-53"]),
     ];
     let maps = repo().join("engine/pstack-map");
-    let fixture = Fixture::new();
+    let mut fixture = Fixture::new();
+    fixture.anchor(&expected.iter().flat_map(|(_, ids)| ids.iter().copied()).collect::<Vec<_>>());
     let mut readiness = String::new();
     let missing: Vec<_> = expected
         .iter()
@@ -557,6 +566,8 @@ fn fixture_release_split_maps_have_one_pm22_and_pm42_owner() {
         assert!(pm22["tests"].as_array().unwrap().iter().any(|test| test["fn"] == reference),
             "PM-22 must retain {reference} evidence");
     }
-    assert_eq!(plan_ports.len(), 1, "check-plan requires one Rust port");
-    assert_eq!(plan_ports[0]["port"], "tests/module_map.rs::check_plan_markdown_port");
+    assert!(
+        plan_ports.is_empty(),
+        "upstream deleted check-plan.test.ts in 0.15.43, so no Rust port may still claim it (AM-2026-11-25-193)"
+    );
 }

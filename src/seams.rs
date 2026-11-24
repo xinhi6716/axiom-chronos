@@ -167,6 +167,19 @@ pub fn claude_call() -> Res<&'static dyn ClaudeCall> {
     required(&CLAUDE_CALL, "claude_call")
 }
 
+/// The help-only `axiom reframe` command, installed by CLI composition.
+pub type ReframeCommand = fn(&[String]) -> i32;
+
+static REFRAME: OnceLock<Box<ReframeCommand>> = OnceLock::new();
+
+pub fn install_reframe(command: ReframeCommand) -> Res<()> {
+    install(&REFRAME, "reframe", Box::new(command))
+}
+
+pub fn reframe() -> Res<ReframeCommand> {
+    required(&REFRAME, "reframe").copied()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RepoCheck {
     pub root: PathBuf,

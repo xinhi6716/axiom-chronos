@@ -106,12 +106,12 @@ fn engine_skills_have_valid_frontmatter() {
         }
     }
 
-    let path = "pstack/skills/architect/SKILL.md";
-    let link = "references/design-red-flags.md";
+    let path = "pstack/skills/poteto-help/SKILL.md";
+    let link = "references/recipes.md";
     let skill = fs::read_to_string(plugin.join(path)).unwrap();
-    let bad_case = skill.replace(link, "references/DESIGN-red-flags.md");
+    let bad_case = skill.replace(link, "references/RECIPES.md");
     let case_result = validate_links(&plugin, path, &bad_case);
-    fs::remove_file(plugin.join("pstack/skills/architect").join(link)).unwrap();
+    fs::remove_file(plugin.join("pstack/skills/poteto-help").join(link)).unwrap();
     assert_eq!(
         validate_links(&plugin, path, &skill),
         Err(format!("{path}: {link}")),
@@ -119,7 +119,7 @@ fn engine_skills_have_valid_frontmatter() {
     );
     assert_eq!(
         case_result,
-        Err(format!("{path}: references/DESIGN-red-flags.md")),
+        Err(format!("{path}: references/RECIPES.md")),
         "installed skill validator must reject incorrect reference casing",
     );
 }

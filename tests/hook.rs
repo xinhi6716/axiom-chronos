@@ -880,6 +880,11 @@ fn dispatcher_agent_prompt_gets_selected_skill_text() {
         assert!(prompt.contains(&dispatch), "missing installed dispatch contract for {agent}");
         assert_eq!(prompt.matches(&mode).count(), 1, "missing or repeated poteto-mode skill for {agent}");
         assert!(prompt.contains(&role_text), "missing installed {role} role for {agent}");
+        let worker = text("pstack/skills/poteto-mode/worker.md").replace("\r\n", "\n");
+        assert!(
+            prompt.replace("\r\n", "\n").contains(worker.trim_end()),
+            "every chronos agent brief carries the worker.md rules (AM-2026-11-25-193 j) for {agent}"
+        );
         assert!(prompt.contains(selected), "missing trigger-selected skill for {agent}");
         assert!(!prompt.contains(excluded), "unselected skill leaked to {agent}");
         assert!(prompt.ends_with(&format!("</chronos-contract>\n\n{original}")), "original prompt was changed for {agent}");

@@ -1,5 +1,5 @@
 source = "skills/poteto-mode/references/bugbot-triage.md"
-version = "0.15.42"
+version = "0.15.48"
 
 [[pattern]]
 name = "Intentional UI or design-system visual changes"

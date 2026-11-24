@@ -514,7 +514,7 @@ tests = ["tests/pstack_skills.rs::chat_mode_can_load_teach"]
 id = "PO-79"
 disposition = "differ"
 owner = "briefs"
-reason = "Vendored Pstack 0.15.42 requires a single read-only explainer for how. Upstream changes are handled through the drift guard."
+reason = "Vendored Pstack 0.15.48 requires a single read-only explainer for how. Upstream changes are handled through the drift guard."
 
 [[entry]]
 id = "PO-80"

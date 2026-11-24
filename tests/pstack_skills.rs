@@ -145,9 +145,9 @@ fn vendored_hashes_match_source() {
     }
     for path in ["plugin.json", ".cursor-plugin/plugin.json"] {
         let plugin: Value = serde_json::from_slice(&fs::read(vendor.join(path)).unwrap()).unwrap();
-        assert_eq!(plugin["version"], "0.15.42");
+        assert_eq!(plugin["version"], "0.15.48");
     }
-    assert_eq!(manifest["version"], "0.15.42");
+    assert_eq!(manifest["version"], "0.15.48");
 }
 
 fn vendor_origin(path: &str) -> String {
@@ -319,8 +319,8 @@ fn mit_notice_shipped_with_vendored_copy() {
     let (_home, dir) = installed();
     let notice = fs::read_to_string(dir.join("pstack/NOTICE")).unwrap_or_default();
     assert!(
-        notice.contains("0.15.42") && notice.contains("Lauren Tan") && notice.contains("MIT"),
-        "installed notice names 0.15.42, Lauren Tan and MIT"
+        notice.contains("0.15.48") && notice.contains("Lauren Tan") && notice.contains("MIT"),
+        "installed notice names 0.15.48, Lauren Tan and MIT"
     );
     let license = fs::read_to_string(root().join("licenses/pstack-MIT.txt")).unwrap();
     assert!(notice
@@ -733,15 +733,42 @@ fn poteto_help_text_drives_axiom_help() {
         "help routes to a shipped principle and its source: {text}"
     );
     assert!(pstack::skill("poteto-help").is_ok());
+    let (_, output) = command("help", "What are the expert words for what I am building?");
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        text.starts_with("reframe:") && text.contains("pstack/skills/reframe/SKILL.md"),
+        "help routes a vocabulary question to /reframe (poteto-help 0.15.48): {text}"
+    );
 }
 
 #[test]
-fn only_help_sharpen_and_chat_teach_are_user_invocable() {
+fn every_worker_brief_carries_the_worker_md_rules() {
+    let rules = pstack::worker_rules();
+    assert!(rules.is_ok(), "worker.md must be embedded for worker briefs: {:?}", rules.as_ref().err());
+    let rules = rules.unwrap();
+    let vendored = fs::read_to_string(root().join("third_party/pstack/skills/poteto-mode/worker.md"))
+        .expect("Pstack 0.15.48 vendors worker.md");
+    let bullets: Vec<_> = vendored.lines().filter(|line| line.starts_with("- ")).collect();
+    assert!(bullets.len() >= 9, "worker.md carries its rule bullets");
+    for line in vendored.lines().filter(|line| !line.trim().is_empty()) {
+        assert!(rules.contains(line.trim_end()), "worker rules miss {line:?}");
+    }
+    assert!(
+        rules.starts_with("<worker-rules>\n") && rules.ends_with("\n</worker-rules>"),
+        "the rules are one delimited block: {rules}"
+    );
+}
+
+#[test]
+fn only_help_sharpen_reframe_and_chat_teach_are_user_invocable() {
     assert!(
         command("help", "Where do I start?").1.status.success(),
         "public help entry is wired"
     );
     assert!(command("sharpen", "Clarify reports").1.status.success());
+    let (effects, reframe) = command("reframe", "a tool that books meeting rooms");
+    assert!(reframe.status.success(), "reframe is a user command");
+    assert!(effects.is_empty(), "reframe answers without writing files: {effects}");
     for skill in ["architect", "teach", "how", "why", "interrogate", "poteto-mode"] {
         let (effects, refused) = command(skill, "Draft options");
         let stderr = String::from_utf8_lossy(&refused.stderr);
@@ -798,25 +825,28 @@ fn skill_and_select_are_the_only_paths_to_non_help_skills() {
     assert_eq!(
         callers,
         [
-            "src/bridge/codex_tool/services.rs: pstack::select(&pstack::UnitAttrs {",
+            "src/bridge/codex_tool/services.rs: let selected = pstack::select(&pstack::UnitAttrs {",
+            "src/bridge/codex_tool/services.rs: std::iter::once(pstack::worker_rules().expect(\"worker.md is embedded\"))",
             "src/bridge/codex_tool/services.rs: tdd_skill: || pstack::skill(\"tdd\"),",
             "src/cli/compose.rs: help: crate::engine::pstack::help_command,",
             "src/cli/compose.rs: sharpen: crate::engine::pstack::sharpen_command,",
             "src/engine/adjudicator.rs: pack.push_str(&format!(\"\\n{}\\nWhy record trail: {record}\", super::pstack::skill(\"why\")?));",
             "src/engine/arena.rs: super::pstack::role(\"architect-runner\")?,",
             "src/engine/arena.rs: super::pstack::role(\"judge\")?,",
-            "src/engine/arena.rs: super::pstack::skill(\"architect/references/design-red-flags.md\")?",
+            "src/engine/arena.rs: super::pstack::skill(\"architect\")?",
             "src/engine/finding_verification.rs: let instructions = super::pstack::skill(\"show-me-your-work\")?;",
             "src/engine/interjections.rs: .map(|p| super::pstack::resolve_principles(&p.prompt))",
             "src/engine/interjections.rs: let principles = super::pstack::resolve_principles(&next.wish);",
             "src/engine/lanes.rs: .or_else(|_| super::pstack::skill(lane.role()))?;",
             "src/engine/lanes.rs: let instructions = super::pstack::role(lane.role())",
             "src/engine/lanes.rs: super::pstack::skill(\"why\")?, plan[\"comment_review\"][\"trail\"])",
+            "src/hook/contract.rs: contract.push_str(&pstack::worker_rules().map_err(|e| e.message)?);",
             "src/hook/contract.rs: for selected in pstack::select(&attrs) {",
             "src/hook/contract.rs: let attrs = pstack::UnitAttrs {",
             "src/hook/contract.rs: let role_text = pstack::role(role).map_err(|e| e.message)?;",
             "src/hook/contract.rs: let skill = pstack::skill(\"poteto-mode\").map_err(|e| e.message)?;",
             "src/lib.rs: _ => return engine::pstack::skill(name),",
+            "src/modes/quick.rs: developer_instructions: Some(crate::engine::pstack::worker_rules()?),",
             "src/research_program/runner.rs: for id in crate::engine::pstack::principle_ids() {",
             "src/research_program/runner.rs: let leaf = crate::engine::pstack::skill(&format!(\"principle-{id}\"))?;",
             "src/review/candidate.rs: engine::pstack::role(\"judge\")?,",
@@ -907,7 +937,7 @@ fn embedded_sharpen_template_renders() {
 
 #[test]
 fn pstack_skills_map_satisfies_drift_guard_rules() {
-    const CONTRACT_RULINGS: [&str; 2] = ["R13", "R14"];
+    const CONTRACT_RULINGS: [&str; 3] = ["R13", "R14", "AM-2026-11-25-193"];
     let map = fs::read_to_string(root().join("engine/pstack-map/pstack-skills.toml")).unwrap();
     let field = |block: &str, key: &str| -> Option<String> {
         let pattern = Regex::new(&format!(r#"(?m)^{key}\s*=\s*"([^"]+)"\r?$"#)).unwrap();

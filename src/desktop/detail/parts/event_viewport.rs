@@ -39,13 +39,18 @@ impl EventViewport {
         }
 
         let top = self.list.logical_scroll_top();
-        let anchor = if same_session {
-            matching_row(&self.lines, lines, top.item_ix)
+        let (anchor, reveal) = if same_session {
+            (
+                matching_row(&self.lines, lines, top.item_ix),
+                self.reveal
+                    .and_then(|(index, _)| matching_row(&self.lines, lines, index))
+                    .map(|index| (index, false)),
+            )
         } else {
-            None
+            (None, None)
         };
 
-        self.reveal = None;
+        self.reveal = reveal;
         self.list.reset_with_uniform_height(count, row_height);
         if let Some(item_ix) = anchor {
             self.list.scroll_to(ListOffset { item_ix, offset_in_item: top.offset_in_item });
@@ -220,6 +225,28 @@ mod accept {
             Some((8, false)),
             "a pending reveal must keep its event when newer events are spliced in above it"
         );
+    }
+
+    #[test]
+    fn detail_event_viewport_pending_reveal_follows_its_row_when_a_full_log_rotates() {
+        let wish = "wish".into();
+        let rows: Vec<_> = (0..2_003).map(|index| row(index.to_string())).collect();
+        let mut viewport = EventViewport::new();
+        viewport.sync(&wish, &rows[..2_000], components::LOG_HEIGHT);
+        viewport.reveal_when_measured(5);
+        let revealed = event_at(&rows[..2_000], 5);
+
+        let rotated = &rows[3..];
+        viewport.sync(&wish, rotated, components::LOG_HEIGHT);
+        assert_eq!(
+            viewport.reveal,
+            Some((8, false)),
+            "a pending reveal must keep its event, unmeasured, when a full log rotates"
+        );
+        assert_eq!(event_at(rotated, 8), revealed);
+
+        viewport.sync(&wish, &rows[2_001..], components::LOG_HEIGHT);
+        assert_eq!(viewport.reveal, None, "a reveal whose event rotated out must be dropped");
     }
 
     #[test]

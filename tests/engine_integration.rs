@@ -1286,7 +1286,7 @@ fn installed_pstack_drift_guard_checks_the_real_tree() {
     let findings = guard::check_tree(&root, &repo.join("engine/pstack-map"), &repo);
     assert!(
         findings.is_empty(),
-        "vendored Pstack 0.15.42 must pass the real drift checker: {findings:#?}"
+        "vendored Pstack 0.15.48 must pass the real drift checker: {findings:#?}"
     );
 }
 
@@ -1601,6 +1601,61 @@ fn red_witness_is_produced_by_the_tests_first_turn() {
     assert!(
         exit.is_some_and(|exit| exit.success()),
         "the real lock order must permit tests-first and shutdown: {}",
+        f.supervisor_diagnostics()
+    );
+}
+
+#[test]
+fn supervised_tests_first_and_implementation_threads_carry_the_worker_rules() {
+    let f = Fixture::new();
+    let gate = f.home.join("implement");
+    f.map(&block("m", "src/ tests/", "none", "echo accepted"));
+    let python = common::python().replace('\\', "/");
+    f.unit("one", "m", "pending", &format!(
+        "GOAL preserve the saved result\nRISK trivial\nSCOPE src/lib.rs tests/\nVERIFY echo verified\nCONTRACT fn fixture preserves the saved result\n  FAKE_MATRIX_STUB tests/matrix.py src/lib.rs\nTEST_MATRIX\nred | failure | tests/matrix.py::test_seed_result | requires the implementation | \"{python}\" tests/matrix.py\nCONTEXT\nFAKE_GATE {}\nFAKE_WRITE src/lib.rs\n",
+        gate.display(),
+    ));
+    let mut supervisor = f.supervisor(1);
+    let turns = wait_until(Instant::now() + Duration::from_secs(60), || {
+        let turns = f.turns();
+        (turns.len() >= 2 || supervisor.0.try_wait().unwrap().is_some()).then_some(turns)
+    });
+    let starts = rows(&f.home.join("codex.jsonl"))
+        .into_iter()
+        .filter(|row| row["method"] == "thread/start")
+        .collect::<Vec<_>>();
+    fs::write(gate, "release implementation").unwrap();
+    orch::supervise::stop(&f.store).unwrap();
+    let exit = wait_until(Instant::now() + Duration::from_secs(30), || {
+        supervisor.0.try_wait().unwrap()
+    });
+    assert!(
+        turns.as_ref().is_some_and(|turns| turns.len() >= 2
+            && turns[0]["params"]["input"][0]["text"]
+                .as_str()
+                .is_some_and(|input| input.starts_with("TESTS-FIRST\n"))),
+        "the tests-first turn and the implementation turn must both start: {}",
+        f.supervisor_diagnostics()
+    );
+    let bar = "- The bar in your kickoff is the whole bar. Add no check, gate, sign-off or review round above it.";
+    let rules = axiom::engine::pstack::worker_rules().unwrap();
+    assert!(rules.contains(bar), "worker.md carries the kickoff-bar rule");
+    assert!(starts.len() >= 2, "each turn opens its own thread: {starts:?}");
+    for start in &starts {
+        let developer = start["params"]["developerInstructions"].as_str().unwrap_or_default();
+        assert!(
+            developer.contains("<worker-rules>") && developer.contains(bar),
+            "every supervised thread carries the worker.md rules in developer instructions: {developer}"
+        );
+        assert_eq!(
+            developer.matches("<worker-rules>").count(),
+            1,
+            "the worker rules appear exactly once"
+        );
+    }
+    assert!(
+        exit.is_some_and(|exit| exit.success()),
+        "the supervisor must stop cleanly: {}",
         f.supervisor_diagnostics()
     );
 }

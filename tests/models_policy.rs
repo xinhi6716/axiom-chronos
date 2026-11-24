@@ -40,7 +40,7 @@ fn role_defaults_have_model_effort_and_fast_off() {
     let store = common::temp();
     let models = effective_models(None, store.path()).unwrap().models;
     let serialized = serde_json::to_value(&models).unwrap();
-    assert_eq!(serialized["defaults"], 2, "new defaults must be marked as version 2");
+    assert_eq!(serialized["defaults"], 3, "new defaults must be marked as version 3 (Pstack 0.15.48)");
     for role in [
         "core", "council_astra", "council_fable", "council_argon", "dispatcher",
         "engineer", "docs_writer", "reviewer",
@@ -142,8 +142,126 @@ fn setup_never_writes_claude_rules_or_agents_md() {
     let models = effective_models(None, home.path()).unwrap().models;
     save_global_models(home.path(), &models).unwrap();
     let saved: Value = serde_json::from_slice(&fs::read(model_file).unwrap()).unwrap();
-    assert_eq!(saved["models"]["defaults"], 2, "setup must persist the current defaults marker");
+    assert_eq!(saved["models"]["defaults"], 3, "setup must persist the current defaults marker");
     assert_eq!(fs::read_to_string(home.path().join("AGENTS.md")).unwrap(), "user rules");
     assert_eq!(fs::read_to_string(home.path().join("CLAUDE.md")).unwrap(), "user Claude settings");
     assert!(!home.path().join(".claude").exists());
+}
+
+#[test]
+fn fable_counts_as_the_claude_vendor_for_the_reviewer_check() {
+    let home = common::temp();
+    write_models(home.path(), json!({
+        "core": {"planning": "opus", "effort": "xhigh", "fast": false},
+        "reviewer": {"tier": "astra", "model": "claude-fable-5-2", "effort": "high", "fast": false}
+    }));
+    let result = effective_models(Some(home.path()), &home.path().join("store"));
+    assert!(
+        matches!(&result, Err(e) if e.message.contains("reviewer") && e.message.contains("family")),
+        "a Fable reviewer next to an Opus core is the same vendor and must be refused: {:?}",
+        result.as_ref().err()
+    );
+}
+
+#[test]
+fn claude_roles_default_to_opus_at_xhigh_and_neon_is_the_gemini_seat() {
+    let store = common::temp();
+    let effective = effective_models(None, store.path()).unwrap();
+    let models = serde_json::to_value(&effective.models).unwrap();
+    assert_eq!(models["defaults"], 3, "the 0.15.48 routing defaults are marker 3");
+    assert_eq!(
+        models["judgment_and_prose"],
+        json!({"model": "opus", "effort": "xhigh", "fast": false}),
+        "code, prose and judgment run on Opus at xhigh"
+    );
+    let core = &models["core"];
+    for stage in ["planning", "build", "escalation", "close"] {
+        assert_eq!(core[stage], "opus", "core {stage} runs on Opus");
+    }
+    assert_eq!(core["effort"], "xhigh", "core Claude stages run at xhigh");
+    assert_eq!(
+        models["council_argon"],
+        json!({"model": "gemini-4-neon-xhigh", "effort": "xhigh", "fast": false}),
+        "the Neon seat defaults to gemini-4-neon-xhigh"
+    );
+    assert_eq!(models["council_astra"]["effort"], "max", "owner rule: council Astra stays at max");
+    assert_eq!(models["reviewer"]["effort"], "max", "owner rule: the reviewer stays at max");
+}
+
+#[test]
+fn neon_allows_xhigh_but_other_gemini_and_max_stay_refused() {
+    let home = common::temp();
+    let store = home.path().join("store");
+    write_models(home.path(), json!({
+        "council_argon": {"model": "gemini-4-neon-xhigh", "effort": "xhigh", "fast": false}
+    }));
+    let neon = effective_models(Some(home.path()), &store);
+    assert!(neon.is_ok(), "Neon at xhigh is the council and arena seat: {:?}", neon.as_ref().err());
+    for (model, effort) in [("gemini-4-neon-xhigh", "max"), ("gemini-4-hydrogen", "xhigh")] {
+        write_models(home.path(), json!({
+            "council_argon": {"model": model, "effort": effort, "fast": false}
+        }));
+        let refused = effective_models(Some(home.path()), &store);
+        assert!(
+            matches!(&refused, Err(e) if e.message.contains("council_argon") && e.message.contains("Gemini")),
+            "{model} at {effort} must stay refused: {:?}",
+            refused.as_ref().map(|m| m.version.clone())
+        );
+    }
+}
+
+#[test]
+fn defaults_two_settings_load_and_migrate_to_the_new_routing() {
+    let home = common::temp();
+    let store = home.path().join("store");
+    write_models(home.path(), json!({
+        "defaults": 2,
+        "core": {"planning": "opus", "build": "sonnet", "escalation": "opus", "close": "opus", "effort": "high", "fast": false},
+        "judgment_and_prose": {"model": "opus", "effort": "high", "fast": false},
+        "council_argon": {"model": "gemini-4-neon-high", "effort": "high", "fast": false},
+        "council_fable": {"model": "claude-fable-5-2", "effort": "medium", "fast": false},
+        "architect_runners": ["opus", "gpt-6.2-astra"],
+        "budget": "unlimited",
+        "reflect_tooling": {"model": "opus", "effort": "high", "fast": false}
+    }));
+    let loaded = effective_models(Some(home.path()), &store);
+    assert!(loaded.is_ok(), "an existing defaults-2 models.json must still load: {:?}", loaded.as_ref().err());
+    let loaded = loaded.unwrap();
+    let models = serde_json::to_value(&loaded.models).unwrap();
+    assert_eq!(models["defaults"], 3, "loading migrates the marker");
+    assert_eq!(models["judgment_and_prose"]["effort"], "xhigh", "an untouched old default moves to the new one");
+    assert_eq!(models["core"]["build"], "opus", "the old Sonnet build default moves to Opus");
+    assert_eq!(models["core"]["effort"], "xhigh");
+    assert_eq!(models["council_argon"]["model"], "gemini-4-neon-xhigh", "a saved neon-high seat moves to neon-xhigh");
+    assert_eq!(models["council_fable"]["effort"], "medium", "a value the user chose is kept");
+    assert_eq!(models["budget"], "unlimited", "the user-selectable budget above xhigh stays (PB-12 ruling AM-2026-11-25-193)");
+    assert!(
+        loaded.notices.iter().any(|notice| notice.contains("judgment_and_prose"))
+            && loaded.notices.iter().any(|notice| notice.contains("council_argon")),
+        "every migrated role is named in a notice: {:?}",
+        loaded.notices
+    );
+    save_global_models(home.path(), &loaded.models).unwrap();
+    let saved: Value = serde_json::from_slice(&fs::read(home.path().join("settings/models.json")).unwrap()).unwrap();
+    assert_eq!(saved["models"]["defaults"], 3, "saving writes the migrated marker");
+}
+
+#[test]
+fn explicit_build_choice_on_a_defaults_two_store_policy_survives_load() {
+    let temp = common::temp();
+    let store = temp.path().join("store");
+    fs::create_dir_all(&store).unwrap();
+    fs::write(
+        store.join("policy.json"),
+        json!({"models": {"defaults": 2, "core": {"planning": "opus", "build": "sonnet",
+            "escalation": "opus", "close": "opus", "effort": "high", "fast": false}}})
+        .to_string(),
+    )
+    .unwrap();
+    axiom::engine::policy::set(&store, "models.core.build", "sonnet").unwrap();
+    let effective = effective_models(None, &store).unwrap();
+    assert_eq!(effective.models.core.build, "sonnet", "an explicit post-upgrade choice is kept");
+    assert_eq!(effective.models.core.effort, "xhigh", "untouched old defaults still move");
+    let saved: Value = serde_json::from_slice(&fs::read(store.join("policy.json")).unwrap()).unwrap();
+    assert_eq!(saved["models"]["defaults"], 3, "set persists the migrated marker");
 }

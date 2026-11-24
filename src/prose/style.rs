@@ -1,18 +1,16 @@
 use super::{text::*, Hit, Profile};
 
-const VOCABULARY: &str = "additionally|crucial|delve|enduring|enhance|fostering|garner|interplay|intricate|landscape|pivotal|showcase|tapestry|testament|underscore|vibrant";
+const VOCABULARY: &str = "additionally|crucial|delve|enhance|foster|fostering|landscape|pivotal|showcase|testament|underscore|vibrant";
 
 fn vocabulary(text: &str) -> bool {
     let ordinary = VOCABULARY
         .split('|')
-        .filter(|word| !matches!(*word, "landscape" | "tapestry"));
+        .filter(|word| *word != "landscape");
     rx!(r"\p{L}+")
         .find_iter(text)
         .any(|m| ordinary.clone().any(|word| word == m.as_str()))
-        || rx!(r"\b(?:\w+ landscape|tapestry of)\b").is_match(text)
-            && !rx!(
-                r"\b(?:painted landscape|natural landscape|woven tapestry|landscape painting)\b"
-            )
+        || rx!(r"\b\w+ landscape\b").is_match(text)
+            && !rx!(r"\b(?:painted landscape|natural landscape|landscape painting)\b")
             .is_match(text)
 }
 
@@ -104,7 +102,7 @@ fn english_lines(doc: &Markdown<'_>, out: &mut Vec<Hit>) {
             ),
             (
                 "22",
-                rx!(r"\b(?:great question|you['’]re absolutely right|you are absolutely right)\b"),
+                rx!(r"(?m)(?:^\s*(?:(?:great|good|excellent|fantastic|nice) (?:question|point|catch|idea)\b|(?:absolutely|exactly)(?:\s+right\b|\s*[.!,:]))|\byou(?:['’]re| are) (?:absolutely |completely |totally )?right\b)"),
             ),
             (
                 "23",
@@ -121,7 +119,7 @@ fn english_lines(doc: &Markdown<'_>, out: &mut Vec<Hit>) {
             (
                 "26",
                 rx!(
-                    r"\b(?:substrate|wedge in|attack vector|locus|vantage|nexus|a primitive|test harness|api surface|bedrock|scaffolding|modality|paradigm|gold-plating|ratchet budget|budget ratchet|the ratchet|evacuate (?:the )?code|endgame|north star|flywheel)\b"
+                    r"\b(?:substrate|wedge in|attack vector|nexus|a primitive|test harness|api surface|scaffolding|paradigm|ratchet budget|budget ratchet|the ratchet|north star|flywheel)\b"
                 ),
             ),
             (

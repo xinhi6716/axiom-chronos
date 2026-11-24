@@ -524,7 +524,7 @@ fn dropout_recorded_and_n_minus_1_proceeds() {
 }
 
 #[test]
-fn refused_seat_runs_on_family_default_and_is_recorded() {
+fn refused_seat_is_recorded_as_refused_not_rerun_on_a_family_default() {
     let case = Case::new(json!({"brief":"Explore"}), two(), "opus", json!([]));
     let out = case.start(
         "design",
@@ -532,22 +532,36 @@ fn refused_seat_runs_on_family_default_and_is_recorded() {
     );
     assert!(
         out.status.success(),
-        "rejected model retries on same-family default: {}",
+        "a refused seat without an advertised replacement leaves the other runner working: {}",
         detail(&out)
     );
-    let out = case.close(synthesis("candidate-0", &["candidate-0", "candidate-1"]));
+    let seat_models: Vec<_> = case
+        .calls("claude")
+        .iter()
+        .filter(|call| call["seat"] == "candidate-0" && call["event"] == "start")
+        .map(|call| call["model"].as_str().unwrap_or_default().to_owned())
+        .collect();
+    assert_eq!(
+        seat_models,
+        ["claude-unavailable"],
+        "a refused seat is never silently rerun on its family default (0.15.48 arena)"
+    );
+    let out = case.close(synthesis("candidate-1", &["candidate-1"]));
     assert!(
         out.status.success(),
-        "substituted candidate is usable: {}",
+        "the surviving candidate is usable: {}",
         detail(&out)
     );
     let record = case.record().unwrap();
-    assert_eq!(
-        record["candidates"][0]["seat"]["requested"],
-        "claude-unavailable"
+    let refused = &record["candidates"][0];
+    assert_eq!(refused["status"], "dropout", "the refused seat is recorded as a dropout");
+    assert_eq!(refused["seat"]["requested"], "claude-unavailable");
+    assert_eq!(refused["seat"]["model"], "claude-unavailable", "the record keeps the refused model");
+    assert!(
+        refused["error"].to_string().contains("model_not_found"),
+        "the refusal is recorded: {}",
+        refused["error"]
     );
-    assert_eq!(record["candidates"][0]["seat"]["model"], "opus");
-    assert_eq!(record["candidates"][0]["seat"]["family"], "claude");
 }
 
 #[test]

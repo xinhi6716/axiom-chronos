@@ -32,7 +32,6 @@ pub enum Playbook {
     Investigation,
     MultiPhasePlan,
     OpeningAPr,
-    Orchestrate,
     PauseSafely,
     PerfIssue,
     Prototype,
@@ -48,7 +47,7 @@ pub enum Playbook {
 
 macro_rules! sources {
     ($(($variant:path, $name:literal, $text:expr $(,)?)),+ $(,)?) => {
-        const PLAYBOOKS: [(Playbook, &str); 24] = [$(($variant, $name),)+ (Playbook::FigureItOut, "figure-it-out")];
+        const PLAYBOOKS: [(Playbook, &str); 23] = [$(($variant, $name),)+ (Playbook::FigureItOut, "figure-it-out")];
 
         fn source(p: Playbook) -> (&'static str, &'static str) {
             match p {
@@ -113,10 +112,6 @@ sources! {
     (
         Playbook::OpeningAPr, "opening-a-pr",
         include_str!("../../third_party/pstack/skills/poteto-mode/playbooks/opening-a-pr.md"),
-    ),
-    (
-        Playbook::Orchestrate, "orchestrate",
-        include_str!("../../third_party/pstack/skills/poteto-mode/playbooks/orchestrate.md"),
     ),
     (
         Playbook::PauseSafely, "pause-safely",

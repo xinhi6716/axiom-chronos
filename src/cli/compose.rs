@@ -57,6 +57,7 @@ pub fn compose() {
         });
         crate::orch::ext::install_setup(orch_upper);
         crate::install_cli_schedule_ports();
+        crate::install_cli_engine_commands();
         crate::research_program::install_domain();
         crate::install_council_transport();
         crate::prose::install_command_factory(|program| crate::base::proc::cmd(program));

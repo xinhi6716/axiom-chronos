@@ -345,7 +345,6 @@ fn playbook_signatures() {
         "Investigation",
         "MultiPhasePlan",
         "OpeningAPr",
-        "Orchestrate",
         "PauseSafely",
         "PerfIssue",
         "Prototype",
@@ -791,13 +790,14 @@ fn playbook_ids_round_trip() {
         (Babysit, "babysit"), (BugFix, "bug-fix"), (Eval, "eval"), (Feature, "feature"),
         (Hillclimb, "hillclimb"), (Investigation, "investigation"),
         (MultiPhasePlan, "multi-phase-plan"), (OpeningAPr, "opening-a-pr"),
-        (Orchestrate, "orchestrate"), (PauseSafely, "pause-safely"),
+        (PauseSafely, "pause-safely"),
         (PerfIssue, "perf-issue"), (Prototype, "prototype"), (Refactoring, "refactoring"),
         (RuntimeForensics, "runtime-forensics"), (SessionPickup, "session-pickup"),
         (Shipping, "shipping"), (TraceForensics, "trace-forensics"),
         (VisualParity, "visual-parity"), (WorktreeCleanup, "worktree-cleanup"), (FigureItOut, "figure-it-out"),
     ];
-    assert_eq!(cases.len(), 24);
+    assert_eq!(cases.len(), 23);
+    assert_eq!(parse("orchestrate"), None, "Orchestrate left upstream in 0.15.43");
     for (p, expected) in cases {
         assert_eq!(id(p), expected);
         assert_eq!(parse(id(p)), Some(p));

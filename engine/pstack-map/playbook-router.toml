@@ -163,6 +163,7 @@ state = "mechanism"
 adds_change = true
 code = ["src/playbook/gates.rs"]
 tests = [{ fn = "tests/playbook_router.rs::unresolved_playbook_step_blocks_done", first = "beta1-red", platforms = ["windows", "linux"] }]
+deviation = { reason = "Upstream 0.15.43 dropped the skip: <reason> rule; Potato PO-86 still requires a skipped step to keep its reason, so the step-journal gate stays.", evidence = ["tests/playbook_router.rs::unresolved_playbook_step_blocks_done"], ruling = "AM-2026-11-25-193" }
 
 [[entry]]
 id = "GD-08"
@@ -301,15 +302,6 @@ tests = [{ fn = "tests/playbook_reply.rs::each_reply_contract_refuses_a_missing_
 
 [[entry]]
 id = "PL-143"
-module = "playbook-router"
-today = "absent"
-state = "mechanism"
-adds_change = true
-code = ["engine/playbooks.toml", "src/playbook/reply.rs"]
-tests = [{ fn = "tests/playbook_reply.rs::each_reply_contract_refuses_a_missing_field", first = "beta1-red", platforms = ["windows", "linux"] }]
-
-[[entry]]
-id = "PL-144"
 module = "playbook-router"
 today = "absent"
 state = "mechanism"
