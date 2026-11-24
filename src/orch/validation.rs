@@ -315,6 +315,15 @@ pub fn run_once_checked(
     }
 }
 pub fn key_for(store: &Path, module: &str, repo: &Path) -> Res<ValidationKey> {
+    key_with(store, module, repo, None)
+}
+
+/// The key as it is now, taking the toolchain from `known` instead of asking rustc and cargo again.
+pub(crate) fn key_with_toolchain(store: &Path, module: &str, repo: &Path, known: &str) -> Res<ValidationKey> {
+    key_with(store, module, repo, Some(known))
+}
+
+fn key_with(store: &Path, module: &str, repo: &Path, known: Option<&str>) -> Res<ValidationKey> {
     let m = module_spec(store, module)?;
     if store.join("units.tsv").try_exists().map_err(io)? {
         for unit in super::read_units(store)?
@@ -324,14 +333,19 @@ pub fn key_for(store: &Path, module: &str, repo: &Path) -> Res<ValidationKey> {
             gates::check_unit_ceiling(store, repo, &unit.id)?;
         }
     }
-    #[cfg(test)]
-    toolchain_reads::add();
-    let (tree, toolchain) = std::thread::scope(|scope| {
-        let toolchain = scope.spawn(|| toolchain(repo));
-        let tree = tree_for(repo, &m.paths);
-        let toolchain = toolchain.join().map_err(|_| invalid("could not identify the toolchain: worker panicked"));
-        Ok::<_, Failure>((tree?, toolchain??))
-    })?;
+    let (tree, toolchain) = match known {
+        Some(known) => (tree_for(repo, &m.paths)?, known.to_owned()),
+        None => {
+            #[cfg(test)]
+            toolchain_reads::add();
+            std::thread::scope(|scope| {
+                let toolchain = scope.spawn(|| toolchain(repo));
+                let tree = tree_for(repo, &m.paths);
+                let toolchain = toolchain.join().map_err(|_| invalid("could not identify the toolchain: worker panicked"));
+                Ok::<_, Failure>((tree?, toolchain??))
+            })?
+        }
+    };
     Ok(ValidationKey {
         tree,
         command: m.accept_command,

@@ -199,11 +199,20 @@ impl SupervisorCtl for RealSupervisor {
 pub(crate) fn accept_run(store: &Path, module: &str, repo: &Path) -> Res<ShellRun> {
     let k = validation::key_for(store, module, repo)?;
     let mut ran = None;
+    let running = std::cell::Cell::new(false);
     let value = accept_once_checked(
         store,
         &k,
-        &|k| Ok(validation::key_for(store, module, repo)? == *k),
+        &|k| {
+            let now = if running.get() {
+                validation::key_for(store, module, repo)?
+            } else {
+                validation::key_with_toolchain(store, module, repo, &k.toolchain)?
+            };
+            Ok(now == *k)
+        },
         &mut || {
+            running.set(true);
             let (result, lane) = super::evidence::record_accept_with_lane(store, module, repo)?;
             let value = json!({
                 "exit_code": result.exit_code, "output": result.output,
