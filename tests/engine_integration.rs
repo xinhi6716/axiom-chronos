@@ -2663,17 +2663,17 @@ impl Drop for CliWish {
 }
 
 fn cli_wish(f: &mut Fixture, wish: &str) -> CliWish {
-    cli_wish_with(f, wish, PLANNING_DISPATCHER, &[])
+    cli_wish_with(f, wish, PLANNING_DISPATCHER, &[], 1)
 }
 
-fn cli_wish_with(f: &mut Fixture, wish: &str, script: &str, options: &[&str]) -> CliWish {
+fn cli_wish_with(f: &mut Fixture, wish: &str, script: &str, options: &[&str], slots: usize) -> CliWish {
     let dispatcher = f.home.join("dispatcher.py");
     fs::write(&dispatcher, script).unwrap();
     let flag = format!("--fake-log={}", f.home.join("dispatcher.jsonl").display());
     let python = common::compact_python(&f.home.join("fixture-python"));
     let out = f.cli()
         .env("AXIOM_CLAUDE_CMD", json!([python, "-I", dispatcher, flag]).to_string())
-        .env("AXIOM_CODEX_MAX_PARALLEL", "1")
+        .env("AXIOM_CODEX_MAX_PARALLEL", slots.to_string())
         .stdin(Stdio::null())
         .arg("wish").args(options).arg(wish)
         .output().unwrap();
@@ -2708,12 +2708,20 @@ fn pending_ids(store: &Path) -> Vec<String> {
 fn cli_wish_writes_one_planning_ticket_and_plans() {
     let mut f = Fixture::new();
     let _wish = cli_wish(&mut f, "Use autopilot-stack to plan this CLI fixture");
-    let planned = pending_ids(&f.store);
-    assert_eq!(planned, ["plan/start"],
-        "axiom wish must durably enqueue exactly one planning ticket before it returns");
+    let first = pending_ids(&f.store).first().cloned();
+    assert_eq!(first.as_deref(), Some("plan/start"),
+        "axiom wish must durably enqueue its planning ticket before it returns");
     let done = wait_until(hosted_deadline(), || decision_done(&f.store, "plan/start"));
     assert_eq!(done.as_ref().map(|data| data["status"].clone()), Some(json!("DONE")),
         "the supervisor started by axiom wish must apply the plan: {done:?}");
+    let events = base::events::read_events(&f.store, 0).unwrap();
+    let applied = events.iter().find(|event| event.kind == "supervisor_decision"
+        && event.data["id"] == "plan/start" && event.data["status"] == "DONE")
+        .map(|event| event.seq).expect("the plan/start DONE decision must be in the log");
+    let planned: Vec<_> = events.iter().filter(|event| event.seq < applied && event.kind.ends_with("_pending"))
+        .map(|event| event.data["id"].as_str().unwrap_or_default()).collect();
+    assert_eq!(planned, ["plan/start"],
+        "axiom wish must durably enqueue exactly one planning ticket before it returns");
     let plan = fs::read_to_string(f.store.join("astra/plan-final.md")).unwrap();
     assert!(plan.contains("### Cli17 Change the fixture"), "{plan}");
     let calls = rows(&f.home.join("dispatcher.jsonl"));
@@ -2787,7 +2795,9 @@ fn cli_wish_maps_through_the_map_arena_and_dispatches_every_module() {
     f.git(&["add", "."]);
     f.git(&["commit", "-qm", "extra"]);
     architect_roster(&f.home, &["claude-fable-5-2", "opus"]);
-    let _wish = cli_wish(&mut f, "Use autopilot-stack to map this CLI fixture across modules");
+    let _wish = cli_wish_with(
+        &mut f, "Use autopilot-stack to map this CLI fixture across modules", PLANNING_DISPATCHER, &[], 2,
+    );
     let mapped = wait_until(hosted_deadline() + Duration::from_secs(30), || decision_done(&f.store, "map/start"));
     assert_eq!(mapped.as_ref().map(|data| data["status"].clone()), Some(json!("DONE")),
         "a multi-module map must pass through the supervisor's closed map arena without owner input: {mapped:?}");
@@ -2929,7 +2939,7 @@ if 'Candidate tree: ' in prompt:
 "#;
     let dispatcher = PLANNING_DISPATCHER.replace("def reply(answer):", &format!("{reviewer}\ndef reply(answer):"));
     let _wish = cli_wish_with(
-        &mut f, "Use autopilot-stack to land this CLI fixture", &dispatcher, &["--land=true"],
+        &mut f, "Use autopilot-stack to land this CLI fixture", &dispatcher, &["--land=true"], 1,
     );
     orch::supervise::stop(&f.store).unwrap();
     wait_until(hosted_deadline(), || {
