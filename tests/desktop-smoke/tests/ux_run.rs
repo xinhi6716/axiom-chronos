@@ -922,7 +922,8 @@ fn checklist_end_and_down_past_the_last_visible_row_keep_the_cursor_row_whole(cx
     let home = checklist_paint(cx, w);
     let last_shown = home.units.iter().map(|(n, _)| *n).max().expect("the checklist paints unit rows");
     assert!(last_shown + 1 < LONG_CHECKLIST, "the fixture must scroll: {last_shown} of {LONG_CHECKLIST} shown");
-    for _ in 0..=last_shown {
+    let goal_and_module = 2;
+    for _ in 0..last_shown + goal_and_module {
         cx.update_window(w, |_, w, cx| w.press("down", cx)).unwrap();
     }
     let down = checklist_paint(cx, w);
