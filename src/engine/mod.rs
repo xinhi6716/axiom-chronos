@@ -104,6 +104,7 @@ const OWN_FILES: &[(&str, &str)] = &[
     ("pstack-map/ab-run.toml", include_str!("../../engine/pstack-map/ab-run.toml")),
     ("pstack-map/evolve-loop.toml", include_str!("../../engine/pstack-map/evolve-loop.toml")),
     ("pstack-map/formal-template.toml", include_str!("../../engine/pstack-map/formal-template.toml")),
+    ("pstack-map/formal-verify.toml", include_str!("../../engine/pstack-map/formal-verify.toml")),
     ("pstack-map/modes-live.toml", include_str!("../../engine/pstack-map/modes-live.toml")),
     ("pstack-map/race-dispatch.toml", include_str!("../../engine/pstack-map/race-dispatch.toml")),
     ("pstack-map/why-sources.toml", include_str!("../../engine/pstack-map/why-sources.toml")),

@@ -70,11 +70,26 @@ resolution = "manual_runner"
 runner = "release step (cargo test --locked --offline --manifest-path tests/desktop-smoke/Cargo.toml --test isolation -- --ignored --test-threads=1); evidence: accept-gate full evidence"
 
 [[ignore]]
+file = "tests/desktop-smoke/tests/layout_overlap.rs"
+test = "dump_observed"
+reason = "prints observed layout geometry for diagnostics without asserting a result"
+owner = "desk-run"
+resolution = "remove"
+
+[[ignore]]
 file = "tests/desktop-smoke/tests/perf_gates.rs"
 test = "evidence::final_perf_passes_for_every_gate"
 reason = "final performance run (perf-final) has not run yet; perf-final re-enables this test"
 owner = "perf-final"
 resolution = "remove"
+
+[[ignore]]
+file = "tests/desktop-smoke/tests/perf_run.rs"
+test = "launch_and_traversal_stay_inside_the_frame_budget_while_they_play"
+reason = "measures live launch and traversal animation frame budgets on a quiet Windows machine"
+owner = "perf-final"
+resolution = "manual_runner"
+runner = "perf-final, Windows, quiet machine (cargo test --locked --offline --manifest-path tests/desktop-smoke/Cargo.toml --test perf_run -- --ignored --exact launch_and_traversal_stay_inside_the_frame_budget_while_they_play --nocapture)"
 
 [[ignore]]
 file = "tests/desktop-smoke/tests/perf_run.rs"
@@ -99,6 +114,30 @@ reason = "launches release chronos.exe for performance pilot verification"
 owner = "perf-final"
 resolution = "manual_runner"
 runner = "perf-final, Windows, quiet machine (cargo test --locked --offline --manifest-path tests/desktop-smoke/Cargo.toml --test perf_run -- pilot::running_app_emits_interactive_and_event_records --ignored --exact); evidence: tests/desktop-smoke/perf/"
+
+[[ignore]]
+file = "tests/desktop-smoke/tests/polish_audit.rs"
+test = "capture_polish_audit_set"
+reason = "launches release chronos.exe in isolated homes to capture the polish audit PNG set"
+owner = "captures-final"
+resolution = "manual_runner"
+runner = "Windows, set DESK_POLISH_OUT and optionally DESK_POLISH_EXE (cargo test --locked --offline --manifest-path tests/desktop-smoke/Cargo.toml --test polish_audit -- --ignored --exact capture_polish_audit_set)"
+
+[[ignore]]
+file = "tests/formal_models.rs"
+test = "release_formal_sync_commit_current_on_release_tree"
+reason = "release_formal: release tree readiness after product merges; registry + CI handoff A3"
+owner = "formal-verify"
+resolution = "manual_runner"
+runner = "formal-verify on the release tree (cargo test --locked --offline --test formal_models -- --ignored --exact release_formal_sync_commit_current_on_release_tree)"
+
+[[ignore]]
+file = "tests/formal_verify.rs"
+test = "generated_unit_skill_accept"
+reason = "manual generated-unit ACCEPT; requires AXIOM_FORMAL_PROJECT and AXIOM_FORMAL_AREA"
+owner = "formal-verify"
+resolution = "manual_runner"
+runner = "formal-verify, set AXIOM_FORMAL_PROJECT and AXIOM_FORMAL_AREA (cargo test --locked --offline --test formal_verify -- --ignored --exact generated_unit_skill_accept)"
 
 [[ignore]]
 file = "tests/desktop-smoke/tests/png_capture.rs"

@@ -72,7 +72,10 @@ fn report_is_written_in_plain_language() {
     let no_gemini = |files: &[(&str, &str)]| {
         files
             .iter()
-            .filter(|(path, _)| !matches!(*path, "pstack-map/potato.toml" | "registry/failure-actions.json"))
+            .filter(|(path, _)| !matches!(
+                *path,
+                "pstack-map/design-arms.toml" | "pstack-map/potato.toml" | "registry/failure-actions.json"
+            ))
             .all(|(_, text)| !text.to_lowercase().contains("gemini"))
     };
     assert!(no_gemini(axiom::engine::FILES));

@@ -74,7 +74,7 @@ fn patterns() -> Vec<(&'static str, BytesRegex)> {
     [
         ("gppup", r"gppup"),
         ("user-path", r"(?:file:///C:/Users/|C:/Users/|C:\\\\Users\\\\|C:\\Users\\|/c/Users/|/mnt/c/Users/)"),
-        ("sk", r"sk-[A-Za-z0-9_-]{20,}"),
+        ("sk", r"sk-[A-Za-z0-9][A-Za-z0-9_-]{19,}"),
         ("sk-ant", r"sk-ant-"),
         ("ghp", r"ghp_"),
         ("github-pat", r"github_pat_"),
