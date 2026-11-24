@@ -20,6 +20,22 @@ pub use control::*;
 // orch::lock_store serializes store access, and orch::read_units reads running
 // work for the service. These support I/O and state handling, not pure display reads.
 
+// ---- Write traversal
+/// Notes in the shared book which units of the shown run are at work, and returns the writes of
+/// that run that still show with the frame's moment. The checklist reads the same book and
+/// moment, so both play one traversal.
+pub(crate) fn note_writes(state: &Entity<AppState>, cx: &mut App) -> (Vec<(SharedString, Instant)>, Instant) {
+    let now = crate::desktop::motion::now(cx);
+    let working = state.read(cx).run().map(|run| {
+        (run.session.clone(), run.units.iter().map(|u| (u.id.clone(), u.state == UnitState::Running)).collect::<Vec<_>>())
+    });
+    let book = cx.default_global::<crate::desktop::motion::Writes>();
+    let (moment, _) = book.moment(now);
+    let Some((session, working)) = working else { return (vec![], moment) };
+    book.observe(&session, working, moment);
+    (book.showing(&session, moment), moment)
+}
+
 // ---- Activity and events
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Projection {

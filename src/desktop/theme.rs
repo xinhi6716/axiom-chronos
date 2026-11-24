@@ -159,6 +159,24 @@ pub(crate) mod ornament_tokens {
     pub const HOURGLASS_BAR_RIGHT: f32 = 0.78;
 }
 
+/// Measurements for the drawn fields of the wish launch's constellation and the memory graph.
+pub(crate) mod field_tokens {
+    use gpui_kit::{px, Pixels};
+
+    /// Halves a side to centre a mark on its point.
+    pub const HALVE: f32 = 2.0;
+    /// Full opacity, from which a fade or a settle is taken away.
+    pub const OPAQUE: f32 = 1.0;
+    pub const TRANSPARENT: f32 = 0.0;
+    /// The stroke of the constellation's lines.
+    pub const HAIRLINE: f32 = 1.0;
+    /// A launch particle's opacity far from its star and once gathered into it.
+    pub const SPARK_ALPHA_FAR: f32 = 0.35;
+    pub const SPARK_ALPHA_NEAR: f32 = 0.9;
+    /// The stamp on the list row of the memory being read.
+    pub const OPEN_MARK: Pixels = px(2.0);
+}
+
 /// Controls and buttons: right angles, softened by a hair (PB-61, Vienna Secession).
 pub const RADIUS: Pixels = px(2.);
 /// Large panels and cards.
@@ -167,6 +185,8 @@ pub const RADIUS_CARD: Pixels = px(2.);
 pub const RADIUS_SMALL: Pixels = px(0.);
 pub const TARGET_MIN: Pixels = px(28.);
 pub const READ_WIDTH: Pixels = px(720.);
+/// The navigation rail along the window's left edge, in pixels.
+pub const RAIL_WIDTH: f32 = 80.0;
 pub const WIDE_BREAKPOINT: Pixels = px(1400.);
 
 pub fn columns_for(width: Pixels) -> usize {

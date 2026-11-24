@@ -37,7 +37,7 @@ impl Mesh {
         if width <= 0.0 || view_h <= 0.0 {
             return div().into_any_element();
         }
-        let (written, moment) = traverse::note_writes(&self.state, cx);
+        let (written, moment) = crate::desktop::model::facade::work::note_writes(&self.state, cx);
         if !written.is_empty() { motion::drew("write", cx); }
         let state = self.state.read(cx);
         let Some(run) = state.run() else {

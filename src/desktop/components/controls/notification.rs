@@ -4,7 +4,7 @@ use super::toolbar::Toolbar;
 use crate::desktop::components::tokens::{font, ButtonVariant, Tokens, TypeSize, NOTICE_MARK_SIZE};
 use crate::desktop::motion::{self, swing, Beat, Driver, Dur, Pace};
 use crate::desktop::theme;
-use gpui_kit::component::{notification::Notification as KitNotification, Icon, IconName, Sizable as _, WindowExt as _};
+use gpui_kit::component::{notification::Notification as KitNotification, Icon as KitIcon, IconName, Sizable as _, WindowExt as _};
 use gpui_kit::{
     div, radians, App, ElementId, Hsla, IntoElement, ParentElement, RenderOnce, SharedString, Styled,
     Transformation, Window,
@@ -69,7 +69,7 @@ impl Notification {
 impl Notification {
     fn into_toolbar(self, d: theme::Density, angle: f32) -> Toolbar {
         let (color, size) = self.resolved_style(d);
-        let bell = Icon::new(IconName::Bell)
+        let bell = KitIcon::new(IconName::Bell)
             .with_size(NOTICE_MARK_SIZE)
             .text_color(color)
             .transform(Transformation::rotate(radians(angle)));

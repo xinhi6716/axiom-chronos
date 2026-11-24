@@ -29,11 +29,9 @@ mod nodes;
 mod paint;
 mod scenes;
 mod stars;
-pub use stars::Stars;
 mod summary;
 mod text;
 mod traverse;
-pub(crate) use traverse::note_writes;
 
 /// Optional translation supplied by the desktop root.
 pub struct TitleSource(pub Rc<dyn Fn(&App, &SharedString) -> (SharedString, Option<SharedString>)>);
