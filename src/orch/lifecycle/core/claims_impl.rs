@@ -390,7 +390,7 @@ fn clear_claim(store: &Path, unit: &str, attempt_id: &str, settle_as: attempts::
         let cp = read_checkpoint(store,unit).ok();
         let pending = cp.as_ref().filter(|c| c.stage == "releasing" && c.unit == unit && c.attempt_id == attempt_id);
         if let Some(cp) = pending {
-            let guard = base::events::lock_within(store,"release_claim",std::time::Instant::now())?;
+            let guard = base::events::try_lock(store, "release_claim")?;
             return replay_release(store, cp, disk, guard);
         }
         let mut disk = check_owner(store, unit, attempt_id)?;
@@ -407,7 +407,7 @@ fn clear_claim(store: &Path, unit: &str, attempt_id: &str, settle_as: attempts::
             && derive_state(&evidence(store,unit)?,needs_accept(store,unit)?) == "verified";
         let finished = cp.as_ref().and_then(|c| c.finished.as_ref());
         let needs_events = !after_finish || finished.is_none() || verified_candidate;
-        let event_guard = needs_events.then(|| base::events::lock_within(store, "release_claim", std::time::Instant::now())).transpose()?;
+        let event_guard = needs_events.then(|| base::events::try_lock(store, "release_claim")).transpose()?;
         let end = finished.map_or(settle_as, hooks::finish_end);
         hooks::on_settle(store, cp.as_ref().map_or(attempt_id, Checkpoint::accounting_id), end, &attempts::Usage::default())?;
         #[cfg(test)]
@@ -719,7 +719,7 @@ pub(super) fn reconcile_releases_locked(store: &Path) -> Res<usize> {
         if claims.iter().any(|c| c.unit == cp.unit && c.attempt != cp.attempt_id) {
             continue;
         }
-        let guard = base::events::lock_within(store, "reconcile_releases", std::time::Instant::now())?;
+        let guard = base::events::try_lock(store, "reconcile_releases")?;
         replay_release(store, &cp, claims, guard)?;
         reconciled += 1;
     }

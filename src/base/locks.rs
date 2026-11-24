@@ -89,9 +89,19 @@ impl Drop for FileGuard {
 }
 
 pub fn file(path: &Path, rank: Rank, operation: &str, until: Instant) -> Res<FileGuard> {
-    let started = Instant::now();
     let deadline = rank.deadline().min(until);
-    let held = Held::enter(rank, deadline)?;
+    acquire_file(path, rank, operation, deadline, deadline)
+}
+
+pub(crate) fn try_file(path: &Path, rank: Rank, operation: &str) -> Res<FileGuard> {
+    acquire_file(path, rank, operation, Instant::now(), rank.deadline())
+}
+
+fn acquire_file(
+    path: &Path, rank: Rank, operation: &str, wait_until: Instant, held_until: Instant,
+) -> Res<FileGuard> {
+    let started = Instant::now();
+    let held = Held::enter(rank, held_until)?;
     let io = |e: std::io::Error| Failure::new("io", format!("{}: {e}", path.display()));
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(io)?;
@@ -103,7 +113,7 @@ pub fn file(path: &Path, rank: Rank, operation: &str, until: Instant) -> Res<Fil
             Ok(()) => break,
             Err(TryLockError::Error(e)) => return Err(io(e)),
             Err(TryLockError::WouldBlock) => {
-                let left = deadline.saturating_duration_since(Instant::now());
+                let left = wait_until.saturating_duration_since(Instant::now());
                 if left.is_zero() {
                     let record = fs::read_to_string(&holder).unwrap_or_default();
                     let pid = record.lines().find_map(|l| l.strip_prefix("pid=").and_then(|s| s.parse().ok()));

@@ -41,6 +41,10 @@ pub(crate) fn lock_within(store: &Path, op: &str, deadline: Instant) -> Res<Even
     let guard = base::locks::file(&store.join("events.lock"), base::locks::Rank::Events, op, deadline)?;
     Ok(EventLock { store: store.to_owned(), _guard: guard })
 }
+pub(crate) fn try_lock(store: &Path, op: &str) -> Res<EventLock> {
+    let guard = base::locks::try_file(&store.join("events.lock"), base::locks::Rank::Events, op)?;
+    Ok(EventLock { store: store.to_owned(), _guard: guard })
+}
 impl EventLock {
     pub(crate) fn verified_once(&self, module: &str, attempt: &str) -> Res<()> {
         let (events, len) = load(&self.store)?;
