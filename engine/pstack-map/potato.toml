@@ -932,7 +932,7 @@ id = "PO-143"
 disposition = "adopt"
 owner = "ro-sandbox"
 mechanism = "Council, reviewer and self-check providers launch with a staged packet under AppContainer or Landlock. Explicit opt-outs are recorded, and repeated sandbox unavailability halts the affected council."
-tests = ["tests/council_robust.rs::reading_member_started_through_readonly_sandbox", "tests/council_robust.rs::second_sandbox_degraded_round_alerts_owner", "tests/unit_dispatch.rs::tests_first_records_actual_turns_and_selfcheck_is_confined", "tests/ro_sandbox.rs::write_outside_policy_denied_linux", "tests/ro_sandbox.rs::write_outside_policy_denied_online_windows"]
+tests = ["tests/council_robust.rs::reading_member_started_through_readonly_sandbox", "tests/council_robust.rs::second_sandbox_degraded_round_alerts_owner", "tests/unit_dispatch.rs::tests_first_records_actual_turns_and_selfcheck_is_confined", "tests/ro_sandbox.rs::write_outside_policy_denied_linux", "tests/ro_sandbox.rs::write_outside_policy_denied_online_windows", "tests/fixtures/production_sandbox.rs::council_and_countersign_launches_use_declared_inputs_and_native_sandbox", "tests/fixtures/production_sandbox.rs::bridge_review_and_selfcheck_launch_with_only_the_verified_scope"]
 
 [[entry]]
 id = "PO-144"

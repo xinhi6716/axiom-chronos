@@ -308,7 +308,11 @@ pub fn council(b: &Bridge, a: &Value) -> Res<Value> {
                 .and_then(|(_, g)| g.cwd.map(PathBuf::from))
                 .or_else(|| b.project_cwd(project))
                 .unwrap_or_else(|| store.clone());
-            let codex = b.codex()?;
+            let scope = base::proc::ReadScope::new(b.home()?, &cwd);
+            let codex_scope = scope.clone();
+            let codex = b.codex()?.confined(Box::new(move |argv, args| {
+                council::sandbox_guard::launch_codex_required(argv, args, &codex_scope)
+            }));
             let path = plan_path.parent().unwrap().join("council.json");
             let council: council::Council = serde_json::from_slice(
                 &std::fs::read(&path).map_err(|e| Failure::new("io", e.to_string()))?,
@@ -337,7 +341,9 @@ pub fn council(b: &Bridge, a: &Value) -> Res<Value> {
                         reserved: adjudicator::is_reserved(&claim.text)
                             || adjudicator::is_reserved(reason),
                     };
-                    let verdict = dual_core::judge(codex.as_ref(), &store, &cwd, &d)?;
+                    let verdict = council::sandbox_guard::with_required_claude_review(&scope, || {
+                        dual_core::judge(&codex, &store, &cwd, &d)
+                    })?;
                     verdicts.push(json!({"id":id,"verdict":format!("{verdict:?}")}));
                 }
                 result["dual_core"] = json!(verdicts);
@@ -360,14 +366,9 @@ pub fn council(b: &Bridge, a: &Value) -> Res<Value> {
                         path: Some(path.clone()),
                         text: detail,
                     }];
-                    let outcome = adjudicator::adjudicate(
-                        codex.as_ref(),
-                        &store,
-                        &cwd,
-                        &case,
-                        evidence,
-                        false,
-                    )?;
+                    let outcome = council::sandbox_guard::with_required_claude_review(&scope, || {
+                        adjudicator::adjudicate(&codex, &store, &cwd, &case, evidence, false)
+                    })?;
                     match outcome {
                         Outcome::Ruled(ruling) => {
                             adjudicator::apply(&store, &case, &ruling)?;
