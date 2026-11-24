@@ -312,8 +312,8 @@ pub fn resume_built(store: &Path, unit: &str, repo: &Path) -> Res<bool> {
             .find(|c| c.unit == unit || overlaps(&brief.scope, &c.scope))
         {
             return Err(
-                if lock_claims()?
-                    .get(&key(store, &c.unit))
+                if leaf_for(store).lock("claims")?
+                    .get(&c.unit)
                     .is_some_and(|a| a.attempt_id == c.attempt)
                 {
                     Failure::new("busy", format!("scope busy: {unit}"))
@@ -390,7 +390,7 @@ fn clear_claim(store: &Path, unit: &str, attempt_id: &str, settle_as: attempts::
         let cp = read_checkpoint(store,unit).ok();
         let pending = cp.as_ref().filter(|c| c.stage == "releasing" && c.unit == unit && c.attempt_id == attempt_id);
         if let Some(cp) = pending {
-            let guard = base::events::lock_within(store,"release_claim",std::time::Instant::now())?;
+            let guard = base::events::try_lock(store, "release_claim")?;
             return replay_release(store, cp, disk, guard);
         }
         let mut disk = check_owner(store, unit, attempt_id)?;
@@ -407,7 +407,7 @@ fn clear_claim(store: &Path, unit: &str, attempt_id: &str, settle_as: attempts::
             && derive_state(&evidence(store,unit)?,needs_accept(store,unit)?) == "verified";
         let finished = cp.as_ref().and_then(|c| c.finished.as_ref());
         let needs_events = !after_finish || finished.is_none() || verified_candidate;
-        let event_guard = needs_events.then(|| base::events::lock_within(store, "release_claim", std::time::Instant::now())).transpose()?;
+        let event_guard = needs_events.then(|| base::events::try_lock(store, "release_claim")).transpose()?;
         let end = finished.map_or(settle_as, hooks::finish_end);
         hooks::on_settle(store, cp.as_ref().map_or(attempt_id, Checkpoint::accounting_id), end, &attempts::Usage::default())?;
         #[cfg(test)]
@@ -462,19 +462,13 @@ pub fn abort_unit(store: &Path, unit: &str, attempt_id: &str) -> bool {
     }
 }
 pub fn running() -> Vec<String> {
-    let active = match lock_claims() {
-        Ok(active) => active,
+    match claims_leaf::running_units() {
+        Ok(units) => units,
         Err(e) => {
             eprintln!("{e}");
-            return Vec::new();
+            Vec::new()
         }
-    };
-    let mut v: Vec<_> = active
-        .keys()
-        .map(|k| k.rsplit('|').next().unwrap_or(k).to_owned())
-        .collect();
-    v.sort();
-    v
+    }
 }
 pub fn ready_units(store: &Path) -> Res<Vec<String>> {
     Ok(Scan::new(store)?.ready()?.to_vec())
@@ -508,18 +502,19 @@ pub enum AutoAccept {
 }
 
 struct AcceptFlightGuard {
-    key: (PathBuf, String),
+    leaf: std::sync::Arc<claims_leaf::ClaimsLeaf>,
+    module: String,
     token: String,
 }
 impl Drop for AcceptFlightGuard {
     fn drop(&mut self) {
-        if let Ok(mut leaf) = lock_claims_op("accept_leave") {
+        if let Ok(mut leaf) = self.leaf.lock("accept_leave") {
             let matches = leaf
                 .accept_map()
-                .get(&self.key)
+                .get(&self.module)
                 .is_some_and(|holder| holder.token == self.token);
             if matches {
-                leaf.accept_map().remove(&self.key);
+                leaf.accept_map().remove(&self.module);
             }
         }
     }
@@ -574,19 +569,19 @@ pub fn accept_if_ready(store: &Path, unit: &str, repo: &Path) -> Res<AutoAccept>
     if !known_track(store, trigger)? {
         return Ok(skipped("not_module", String::new()));
     }
-    let store_key = std::fs::canonicalize(store).unwrap_or_else(|_| store.to_path_buf());
-    let flight_key = (store_key, trigger.track.clone());
+    let leaf = leaf_for(store);
     let holder = AcceptHolder::me(unit);
     let token = holder.token.clone();
     {
-        let mut leaf = lock_claims_op("accept_enter")?;
-        if let Some(existing) = leaf.accept_map().get(&flight_key) {
+        let mut leaf = leaf.lock("accept_enter")?;
+        if let Some(existing) = leaf.accept_map().get(&trigger.track) {
             return Ok(skipped("accept_running", existing.summary()));
         }
-        leaf.accept_map().insert(flight_key.clone(), holder);
+        leaf.accept_map().insert(trigger.track.clone(), holder);
     }
-    let _flight = AcceptFlightGuard {
-        key: flight_key,
+    let flight = AcceptFlightGuard {
+        leaf,
+        module: trigger.track.clone(),
         token,
     };
     let units = read_units(store)?;
@@ -602,8 +597,8 @@ pub fn accept_if_ready(store: &Path, unit: &str, repo: &Path) -> Res<AutoAccept>
                 continue;
             };
             if claim.unit == unit
-                && lock_claims_op("accept_check_owner")?
-                    .get(&key(store, unit))
+                && flight.leaf.lock("accept_check_owner")?
+                    .get(unit)
                     .is_some_and(|c| c.attempt_id == claim.attempt)
             {
                 continue;
@@ -719,7 +714,7 @@ pub(super) fn reconcile_releases_locked(store: &Path) -> Res<usize> {
         if claims.iter().any(|c| c.unit == cp.unit && c.attempt != cp.attempt_id) {
             continue;
         }
-        let guard = base::events::lock_within(store, "reconcile_releases", std::time::Instant::now())?;
+        let guard = base::events::try_lock(store, "reconcile_releases")?;
         replay_release(store, &cp, claims, guard)?;
         reconciled += 1;
     }

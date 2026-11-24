@@ -119,15 +119,26 @@ fn setup_preflight_pauses_and_retries() {
             .unwrap_or("")
             .contains("cache_build needs")));
     assert!(!marker.exists());
-    assert!(fs::read_to_string(store.join("events.jsonl"))
-        .unwrap()
-        .contains("disk_preflight_paused"));
+    let events = fs::read_to_string(store.join("events.jsonl")).unwrap();
+    assert!(events.contains("disk_preflight_paused"));
+    assert!(events.lines().any(|line| {
+        line.contains("disk_preflight_paused") && line.contains("verify-harness")
+    }));
+    let verifier = states.iter().find(|s| s.id == "verify-harness").unwrap();
+    assert!(verifier.reason.as_deref().unwrap().contains("setup_step needs"));
+    assert_eq!(setup::prove(&store, &repo).unwrap_err().kind, "disk_space");
     fs::write(
         std::env::var_os("AXIOM_FAKE_DISK").unwrap(),
         r#"{"free_bytes":1000000000000}"#,
     )
     .unwrap();
-    setup::start(&store, &repo).unwrap();
+    let retried = setup::start(&store, &repo).unwrap();
+    let verifier = retried.iter().find(|s| s.id == "verify-harness").unwrap();
+    assert_eq!(verifier.state, "missing");
+    assert_eq!(
+        verifier.reason.as_deref(),
+        Some("no verification skill or end-to-end harness detected")
+    );
     let deadline = Instant::now() + Duration::from_secs(15);
     while !marker.exists() && Instant::now() < deadline {
         thread::sleep(Duration::from_millis(20));

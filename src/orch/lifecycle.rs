@@ -14,7 +14,7 @@ use std::{
     collections::{BTreeSet, HashMap},
     path::{Path, PathBuf},
     rc::Rc,
-    sync::{Mutex, OnceLock},
+    sync::Mutex,
     time::Duration,
 };
 
@@ -235,9 +235,9 @@ pub(crate) fn checkpoint_routing(store: &Path, unit: &str, snapshot: &crate::cod
 }
 #[path = "lifecycle/core/claims_leaf.rs"]
 mod claims_leaf;
-use claims_leaf::{key, lock_claims, lock_claims_op, AcceptHolder, Claim};
+use claims_leaf::{leaf_for, AcceptHolder, Claim};
 fn discard_local(store: &Path, unit: &str, attempt: &str) -> Res<()> {
-    lock_claims()?.remove_matching(store, unit, attempt);
+    leaf_for(store).lock("claims")?.remove_matching(unit, attempt);
     Ok(())
 }
 fn check_owner(store: &Path, unit: &str, attempt: &str) -> Res<Vec<DiskClaim>> {
@@ -561,8 +561,8 @@ impl<'a> Scan<'a> {
             return Ok(waiting);
         }
         let ready = self.ready()?;
-        // Copy the attempts out so no file is read while the process-wide claims are locked.
-        let active: HashMap<String, String> = lock_claims()?
+        // Copy the attempts out so no file is read while the claims are locked.
+        let active: HashMap<String, String> = leaf_for(self.store).lock("claims")?
             .iter()
             .map(|(k, c)| (k.clone(), c.attempt_id.clone()))
             .collect();
@@ -581,7 +581,7 @@ impl<'a> Scan<'a> {
                 "unknown_track".into()
             } else if let Some(c) = disk.iter().find(|c| c.unit == u.id) {
                 if active
-                    .get(&key(self.store, &u.id))
+                    .get(&u.id)
                     .is_some_and(|a| *a == c.attempt)
                 {
                     "running".to_string()
@@ -724,19 +724,26 @@ mod checkpoint_fence_tests {
         let open = hooks::attempt_open("u", "sol", "a1", "claimed", &base::now_iso()).unwrap();
         hooks::on_claim(store, &open).unwrap();
         std::thread::scope(|threads| {
-            let leaf = lock_claims_op("receipt release fixture").unwrap();
+            let claims = leaf_for(store);
+            let leaf = claims.lock("receipt release fixture").unwrap();
             let (tx, rx) = std::sync::mpsc::channel();
             threads.spawn(move || tx.send(release_claim(store, "u", "a1")).unwrap());
             let deadline = std::time::Instant::now() + Duration::from_secs(2);
-            while !read_claims(store).unwrap().is_empty() {
-                assert!(std::time::Instant::now() < deadline, "release must reach the settled claim write");
+            while !read_checkpoint(store, "u").is_ok_and(|cp| cp.stage == "releasing") {
+                assert!(std::time::Instant::now() < deadline, "release must record the settled checkpoint");
                 std::thread::sleep(Duration::from_millis(2));
             }
-            let early = rx.recv_timeout(Duration::from_millis(40));
+            assert!(read_claims(store).unwrap().iter().any(|claim| claim.unit == "u"));
+            assert_eq!(
+                rx.recv_timeout(Duration::from_millis(40)),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout),
+                "settled release must wait for the contended claims leaf"
+            );
             drop(leaf);
-            let result = early.unwrap_or_else(|_| rx.recv_timeout(Duration::from_secs(2)).unwrap());
+            let result = rx.recv_timeout(Duration::from_secs(2)).unwrap();
             assert!(result.is_ok(), "settled release must retain the claims wait budget after probing events: {result:?}");
         });
         assert!(!checkpoint_path(store, "u").exists());
+        assert!(read_claims(store).unwrap().is_empty());
     }
 }
