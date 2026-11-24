@@ -75,16 +75,8 @@ mod p3 {
         let (store, repo, attempts) = fixture(t.path());
         let slow = t.path().join("slow");
         fs::create_dir(&slow).unwrap();
-        for args in [vec!["init", "-q"], vec!["config", "core.fsmonitor", ".git/slow-monitor"]] {
-            assert!(Command::new("git").args(args).current_dir(&slow).status().unwrap().success());
-        }
-        let hook = slow.join(".git/slow-monitor");
-        let stall = if change_evidence { "while ! test -f .git/proceed; do sleep .05; done" } else { "sleep 20" };
-        fs::write(&hook, format!("#!/bin/sh\nif mkdir .git/entered 2>/dev/null; then {stall}; fi\nexit 1\n")).unwrap();
-        #[cfg(unix)] {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        assert!(Command::new("git").args(["init", "-q"]).current_dir(&slow).status().unwrap().success());
+        let _release = super::slow_monitor(&slow, if change_evidence { super::MONITOR_WAIT_SECS } else { 20 });
         let (tx, rx) = mpsc::channel();
         thread::spawn({ let store = store.clone(); let slow = slow.clone(); move || {
             let _ = tx.send(orch::begin_unit(&store, "u0", "sol", &slow, false).map(|_| ()));
@@ -206,6 +198,45 @@ fn empty_store(root: &Path) -> std::path::PathBuf {
     fs::create_dir_all(store.join("inbox")).unwrap();
     store
 }
+
+/// Writes `.git/proceed` when dropped, so a stalled monitor hook ends on every exit path.
+#[must_use]
+struct ReleaseMonitor(std::path::PathBuf);
+
+impl Drop for ReleaseMonitor {
+    fn drop(&mut self) {
+        if self.0.join(".git").is_dir() {
+            let _ = fs::write(self.0.join(".git/proceed"), "go");
+        }
+    }
+}
+
+/// Installs a core.fsmonitor hook whose first call stalls until `.git/proceed` exists, the
+/// repository is gone, or at least `limit_secs` have passed; every call then fails so git falls back.
+fn slow_monitor(repo: &Path, limit_secs: u32) -> ReleaseMonitor {
+    assert!(Command::new("git")
+        .args(["config", "core.fsmonitor", ".git/slow-monitor"])
+        .current_dir(repo)
+        .status()
+        .unwrap()
+        .success());
+    let hook = repo.join(".git/slow-monitor");
+    fs::write(
+        &hook,
+        format!(
+            "#!/bin/sh\nif mkdir .git/entered 2>/dev/null; then\n  end=$(( $(date +%s) + {limit_secs} ))\n  while ! test -f .git/proceed; do\n    test -d .git || exit 1\n    test \"$(date +%s)\" -le \"$end\" || break\n    sleep .05\n  done\nfi\nexit 1\n"
+        ),
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    ReleaseMonitor(repo.to_path_buf())
+}
+
+const MONITOR_WAIT_SECS: u32 = 120;
 
 #[test]
 fn a_live_holder_is_waited_for() {
@@ -1158,23 +1189,7 @@ fn t3_slow_git_during_resumed_begin_and_accept_never_blocks_readers_or_second_ac
         assert!(Command::new("git").args(["init", "-q"]).current_dir(repo).status().unwrap().success());
     }
     let revision = completion_fixture::revision(&fast_repo);
-    assert!(Command::new("git")
-        .args(["config", "core.fsmonitor", ".git/slow-monitor"])
-        .current_dir(&slow_repo)
-        .status()
-        .unwrap()
-        .success());
-    let hook = slow_repo.join(".git/slow-monitor");
-    fs::write(
-        &hook,
-        "#!/bin/sh\nif mkdir .git/entered 2>/dev/null; then while ! test -f .git/proceed; do sleep .05; done; fi\nexit 1\n",
-    )
-    .unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    let _release = slow_monitor(&slow_repo, MONITOR_WAIT_SECS);
     assert_eq!(orch::run(&store, &["init".into()], false, false).exit_code, 0);
     let accept_entered = t.path().join("accept.entered");
     let accept_proceed = t.path().join("accept.proceed");
@@ -1505,23 +1520,7 @@ fn t8_crash_at_begin_and_release_points_reclaims_and_replays_once() {
     for repo in [&fast_repo, &slow_repo] {
         assert!(Command::new("git").args(["init", "-q"]).current_dir(repo).status().unwrap().success());
     }
-    assert!(Command::new("git")
-        .args(["config", "core.fsmonitor", ".git/slow-monitor"])
-        .current_dir(&slow_repo)
-        .status()
-        .unwrap()
-        .success());
-    let hook = slow_repo.join(".git/slow-monitor");
-    fs::write(
-        &hook,
-        "#!/bin/sh\nif mkdir .git/entered 2>/dev/null; then sleep 30; fi\nexit 1\n",
-    )
-    .unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    let _release = slow_monitor(&slow_repo, 30);
     fs::write(
         store.join("modules.md"),
         "## m0\nPURPOSE p\nPATHS a.txt\nDEPENDS none\nCONTRACT c\nACCEPT test `echo ok`\n\n## m1\nPURPOSE p\nPATHS b.txt\nDEPENDS none\nCONTRACT c\nACCEPT test `echo ok`\n",
