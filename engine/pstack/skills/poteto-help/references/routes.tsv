@@ -1,4 +1,5 @@
 phrases	target	wish
+expert words|expert terms|what is this called|reframe	reframe	Teach the expert words for what I am building, borrow terms from neighboring fields, and rewrite my description with them.
 prove this change works|prove the change works	prove-it-works	Exercise the changed workflow and show the observed output and tested revision.
 bisect|regression|fix a bug|fix this bug	bug-fix	Reproduce this regression on the current baseline. Show the failing test, isolate the cause, fix it, and rerun the same test.
 race|invariant|state machine|state chart	statechart	Model the relevant states and transitions, check the rules, and report the shortest trace for each broken rule.
