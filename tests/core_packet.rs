@@ -651,16 +651,22 @@ print(json.dumps([] if case == "empty" else [{"number": 7, "title": "Still repro
 
 #[test]
 fn core_session_map_has_owned_rows() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("engine/pstack-map/core-session.toml");
-    let map = fs::read_to_string(path).unwrap_or_default();
-    for id in [
-        "PM-30", "PL-093", "PL-110", "PR-12", "SK-26", "GD-22", "PL-050", "PL-089", "PL-112",
-        "PL-114", "PR-18", "GD-13", "GD-59", "GD-73", "PM-24", "PL-113", "GD-21", "GD-82",
+    let maps = Path::new(env!("CARGO_MANIFEST_DIR")).join("engine/pstack-map");
+    let core_session = [
+        "PL-093", "PL-110", "PR-12", "SK-26", "GD-22", "PL-050", "PL-089", "PL-112",
+        "PL-114", "PR-18", "GD-13", "GD-59", "GD-73", "PM-24", "PL-113", "GD-82",
+    ];
+    for (owner, ids) in [
+        ("core-session", core_session.as_slice()),
+        ("supervise", ["PM-30", "GD-21"].as_slice()),
     ] {
-        assert!(
-            map.contains(&format!("id = \"{id}\"")),
-            "record the adoption state of {id}"
-        );
+        let map = fs::read_to_string(maps.join(format!("{owner}.toml"))).unwrap();
+        for id in ids {
+            assert!(
+                map.contains(&format!("id = \"{id}\"")),
+                "record the adoption state of {id} in {owner}"
+            );
+        }
     }
 }
 
