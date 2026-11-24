@@ -420,8 +420,22 @@ pub fn check_tree(root: &Path, maps: &Path, repo: &Path) -> Vec<String> {
             }
         }
     }
+    let anchored: BTreeSet<&str> = main
+        .units
+        .values()
+        .flat_map(|unit| list(unit.get("rows")))
+        .chain(main.external.values().flat_map(|rows| list(Some(rows))))
+        .collect();
     let mut port_sources = BTreeSet::new();
     for (owner, fragment) in &fragments {
+        for entry in &fragment.entries {
+            let id = string(entry, "id");
+            if !anchored.contains(id) {
+                findings.push(format!(
+                    "orphaned entry {id} in {owner}.toml: no vendored unit links this row"
+                ));
+            }
+        }
         if owner != "pstack-drift-guard"
             && (!fragment.units.is_empty() || !fragment.metadata.is_empty())
         {

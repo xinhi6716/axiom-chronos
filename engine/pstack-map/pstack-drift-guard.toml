@@ -1038,7 +1038,7 @@ potato_contributions = [
 "package:README.md#license" = { rows = ["PK-09"], sha256 = "d6ead4a120036ff90fd2665ec1befd9687c25d2074e932f8f59eecddca113de8" }
 "package:.gitignore" = { rows = ["PK-13"], sha256 = "8ffe9de56bd30c1a95cd945262d6e3ac355ada4111551dde41f67851b9f1fc55" }
 "package:LICENSE" = { rows = ["PK-09"], sha256 = "bc957ca6bee02792566a1a028d105e02e247c6e77cf057061674273da77b200e" }
-"package:plugin.json" = { rows = ["PK-10"], sha256 = "007b81ad0923dee703af12393223d2af358740006ef086c499b2017b1acff8e3" }
+"package:plugin.json" = { rows = ["PK-10", "XC-02"], sha256 = "007b81ad0923dee703af12393223d2af358740006ef086c499b2017b1acff8e3" }
 "package:.cursor-plugin/plugin.json" = { rows = ["PK-11"], sha256 = "4b0f620c54b2ef28f89808d3e37ba74949bc24f9d5e05081f4a76ec4e3a942f6" }
 "package:assets/logo.png" = { rows = ["PK-12"], sha256 = "54d1461c40729f8ed8d2b46ee39e52d9941588a2b90dd285db962e1659714176" }
 "package:docs/guide/images/design.jpg" = { rows = ["PK-14"], sha256 = "6f2af8d8eabb14bd4bd9ddc4dfa72c0e385fcd8604b0b290e7c0e09a36b4c198" }
