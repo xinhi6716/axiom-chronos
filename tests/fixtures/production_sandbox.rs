@@ -23,7 +23,10 @@ impl Providers {
         for (name, source) in [("codex", codex), ("member", member)] {
             fs::write(f.home.join(format!("{name}.py")), format!("{PROBE}\n{source}")).unwrap();
         }
-        Self { python: common::python(), home: f.home.clone() }
+        Self {
+            python: common::compact_python(&f.home.join("fixture-python")),
+            home: f.home.clone(),
+        }
     }
 
     fn command(&self, source: &str, transcript: &str, flags: &[&str]) -> String {
