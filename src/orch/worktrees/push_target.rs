@@ -217,7 +217,22 @@ fn remote(cwd: &Path, config: &[&str], push: &Push) -> Res<String> {
                     break;
                 }
             }
-            chosen.unwrap_or_else(|| "origin".to_owned())
+            match chosen {
+                Some(remote) => remote,
+                None => {
+                    let out = git_with(cwd, config, &["remote"])?;
+                    if !out.status.success() {
+                        return refuse(format!("git remote failed: {}", String::from_utf8_lossy(&out.stderr).trim()));
+                    }
+                    let listed = String::from_utf8(out.stdout)
+                        .map_err(|_| Failure::new("push_target", "git remote listed a name that is not UTF-8"))?;
+                    let mut remotes = listed.lines();
+                    match (remotes.next(), remotes.next()) {
+                        (Some(only), None) => only.to_owned(),
+                        _ => "origin".to_owned(),
+                    }
+                }
+            }
         }
     };
     if repo.is_empty() || repo.starts_with('-') || repo.contains(['=', '\n', '\r']) {

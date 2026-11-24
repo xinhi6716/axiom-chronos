@@ -185,6 +185,7 @@ tests = [
   { fn = "tests/pstack_mechanisms.rs::push_check_pins_the_settings_that_widen_a_push", first = "beta1-red" },
   { fn = "tests/pstack_mechanisms.rs::push_check_pins_follow_tags_for_a_writer", first = "beta1-red" },
   { fn = "tests/pstack_mechanisms.rs::push_check_refuses_any_unexpected_ref_in_the_dry_run", first = "beta1-red" },
+  { fn = "tests/pstack_mechanisms.rs::push_check_uses_the_only_remote_before_origin", first = "beta1-red" },
 ]
 
 [[entry]]
