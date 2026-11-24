@@ -137,6 +137,9 @@ mod tests {
         if let Some(approvals) = &state.ux.seams.approvals {
             out.extend(approvals.pending().into_iter().flat_map(|c| [c.action, c.target, c.scope]));
         }
+        if let Some(routines) = &state.ux.seams.routines {
+            out.extend(routines.list().expect("the demo's routines").into_iter().map(|r| r.name.to_string()));
+        }
         out
     }
 
