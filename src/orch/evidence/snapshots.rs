@@ -647,6 +647,25 @@ mod tests {
     }
 
     #[test]
+    fn a_directory_at_commondir_is_left_to_git_and_fails_as_git_fails() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path().join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        git(&repo, &["init", "-q"]);
+        git(&repo, &["-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "base"]);
+        git(&repo, &["worktree", "add", "-q", "--detach", "../linked"]);
+        let commondir = repo.join(".git/worktrees/linked/commondir");
+        fs::remove_file(&commondir).unwrap();
+        fs::create_dir(&commondir).unwrap();
+        let snapshot = snapshot_in_worktree(&temp.path().join("linked"), &[]);
+        assert!(
+            snapshot.is_err(),
+            "git cannot read a commondir that is a directory, so an empty scope there is an error, never the \
+             linked worktree's own config read as if it had no commondir: {snapshot:?}"
+        );
+    }
+
+    #[test]
     fn an_unknown_object_format_fails_closed() {
         let temp = tempfile::tempdir().unwrap();
         git(temp.path(), &["init", "-q"]);
