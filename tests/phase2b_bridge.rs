@@ -932,11 +932,9 @@ impl WireFixture {
         axiom::bridge::server::call(&self.bridge, tool, &args)["structuredContent"].clone()
     }
     fn turns(&self) -> Vec<Value> {
-        fs::read_to_string(&self.log)
-            .unwrap_or_default()
-            .lines()
-            .map(|s| serde_json::from_str(s).unwrap())
-            .collect()
+        let text = fs::read_to_string(&self.log).unwrap_or_default();
+        let complete = &text[..text.rfind('\n').map_or(0, |end| end + 1)];
+        complete.lines().map(|s| serde_json::from_str(s).unwrap()).collect()
     }
     fn cycle_setup(&self) {
         fs::create_dir_all(self.repo.join("src")).unwrap();

@@ -27,10 +27,11 @@ impl FixtureLog {
         if let Some(pid) = record.get_mut("pid") {
             *pid = self.pid.into();
         }
+        let line = format!("{record}\n");
         let result = (|| -> std::io::Result<()> {
             let mut file = std::fs::OpenOptions::new().create(true).read(true).append(true).open(&self.path)?;
             file.lock()?;
-            writeln!(file, "{record}")
+            file.write_all(line.as_bytes())
         })();
         if let Err(err) = result {
             eprintln!("Could not record fixture transcript: {err}");
