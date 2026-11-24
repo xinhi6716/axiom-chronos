@@ -151,6 +151,15 @@ fn paper_test_rig_reads_preferences_from_its_own_data_home() {
     );
 }
 
+#[test]
+fn desktop_pass_model_defaults_are_the_paper_engine_defaults() {
+    assert_eq!(
+        crate::desktop::ux::seams::PassModels::default(),
+        paper::models::PassModels::default().into(),
+        "the desktop seam must offer the same per-pass models the paper engine runs by default"
+    );
+}
+
 fn requirements() -> Requirements {
     serde_json::from_str(include_str!(
         "../../../../tests/fixtures/paper/journals/requirements.json"

@@ -45,9 +45,12 @@ fn graph_nodes(window: &mut Window) -> Vec<gpui_kit::base::test_support::Element
     nodes
 }
 
+/// Renders a frame, then delivers the frame it asked for, as the platform's frame loop would.
 fn frame(cx: &mut TestAppContext, window: AnyWindowHandle) {
     cx.run_until_parked();
     cx.update_window(window, |_, window, cx| window.render_frame(cx)).unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| { window.simulate_next_frame(cx); window.render_frame(cx); }).unwrap();
     cx.run_until_parked();
 }
 

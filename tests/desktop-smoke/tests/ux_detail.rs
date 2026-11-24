@@ -255,7 +255,7 @@ fn an_approval_in_one_wish_keeps_another_wishs_live_overview(cx: &mut TestAppCon
     let approvals = Arc::new(FakeApprovals::new(vec![card(&s, "approve")]));
     s.ux.seams.approvals = Some(approvals.clone());
     let mut other = s.runs[0].clone();
-    let (w, state) = ux_support::open(cx, Lang::En, s, Screen::Run);
+    let (w, state) = ux_support::open_sized(cx, Lang::En, s, Screen::Run, gpui_kit::size(gpui_kit::px(1440.), gpui_kit::px(1200.)));
     click(cx, w, "approval-approve");
     press(cx, w, "enter");
     assert_eq!(approvals.executions("approve"), 1, "record a real approval before switching wishes");

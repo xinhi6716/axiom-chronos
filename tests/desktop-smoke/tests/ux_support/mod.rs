@@ -150,8 +150,17 @@ pub fn scenarios() -> Vec<Scenario> {
 pub fn open(
     cx: &mut TestAppContext,
     lang: Lang,
+    state: AppState,
+    screen: Screen,
+) -> (AnyWindowHandle, Entity<AppState>) {
+    open_sized(cx, lang, state, screen, size(px(1440.), px(900.)))
+}
+pub fn open_sized(
+    cx: &mut TestAppContext,
+    lang: Lang,
     mut state: AppState,
     screen: Screen,
+    window_size: gpui_kit::Size<gpui_kit::Pixels>,
 ) -> (AnyWindowHandle, Entity<AppState>) {
     cx.update(|cx| {
         gpui_kit::init(cx);
@@ -163,7 +172,7 @@ pub fn open(
     let state = cx.new(|_| state);
     let bounds = Bounds {
         origin: Point::default(),
-        size: size(px(1440.), px(900.)),
+        size: window_size,
     };
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
