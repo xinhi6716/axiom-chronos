@@ -1727,6 +1727,23 @@ fn push_check_dry_run_skips_the_pre_push_hook_until_the_approved_push() {
 }
 
 #[test]
+fn push_check_uses_the_only_remote_before_origin() {
+    let f = push_fixture();
+    push_git(&f.repo, &["remote", "rename", "origin", "up"]);
+    push_git(&f.repo, &["tag", "-a", "-m", "release", "v1"]);
+    assert_eq!(push_git(&f.repo, &["remote"]), "up");
+    let dry_run = push_git(&f.repo, &["push", "--dry-run", "--porcelain", "--tags"]);
+    assert!(dry_run.contains("refs/tags/v1:refs/tags/v1"), "{dry_run}");
+
+    let pushed = f.approved(&f.repo, &["push", "--tags"]);
+    assert!(
+        matches!(&pushed, Ok(done) if done.exit_code == 0)
+            && f.remote_refs("refs/tags").ends_with(" refs/tags/v1"),
+        "approved git push --tags must update the only remote, up: {pushed:?}"
+    );
+}
+
+#[test]
 fn push_check_resolves_the_remote_git_would_choose() {
     let f = push_fixture();
     let integration = format!("refs/heads/integration/{PUSH_WISH}");
