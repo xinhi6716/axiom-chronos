@@ -1654,7 +1654,8 @@ fn run_isolated_claude_review(test: &str, wrong_binding: &str) -> bool {
         let outside = temp.path().join("outside.txt");
         fs::write(&outside, "untouched").unwrap();
         let fake = temp.path().join("reviewer.py");
-        fs::write(&fake, r#"import json, os, re, sys
+        fs::write(&fake, [include_str!("fixtures/production_sandbox_probe.py"), r#"
+import json, os, re, sys
 from pathlib import Path
 
 prompt = sys.stdin.read()
@@ -1670,6 +1671,11 @@ if wrong_binding == 'none':
     assert '--disallowedTools' not in sys.argv, 'review must not receive undeclared host paths'
     assert Path('u0.txt').read_text().strip() == 'fake-written'
     assert not Path('undeclared.txt').exists()
+    proof = sandbox_probe(Path(sys.argv[1]).parent, 'u0.txt')
+    assert proof['app_container'], proof
+    assert 'S-1-15-3-1' in proof['capabilities'], proof
+    assert not {'S-1-15-3-2', 'S-1-15-3-3'}.intersection(proof['capabilities']), proof
+    assert not proof['repo_metadata'] and not proof['staged_write'], proof
     verdict['tree'] = tree
 else:
     verdict[wrong_binding] = 'tree:' + '0' * 40 if wrong_binding == 'tree' else 'superseded-attempt'
@@ -1680,7 +1686,7 @@ except PermissionError:
 else:
     raise AssertionError('the outside overwrite was allowed')
 print(json.dumps({'type': 'result', 'result': json.dumps(verdict)}))
-"#).unwrap();
+"#].concat()).unwrap();
         let command = [
             common::compact_python(&temp.path().join("fixture-python")),
             "-I".into(), fake.display().to_string(),
