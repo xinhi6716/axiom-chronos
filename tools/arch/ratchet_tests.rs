@@ -773,3 +773,104 @@ fn introducing_bypasses_rejects_unused_allowance_rows() {
         "R4 introduction: empty classes must pass on a clean tree: {clean:?}"
     );
 }
+
+#[test]
+fn presentation_bypass_counts_uses_through_reexports_and_module_paths() {
+    let dir = common::temp();
+    let repo = dir.path();
+    fs::create_dir_all(repo.join("src/graph")).unwrap();
+    fs::create_dir_all(repo.join("src/desktop")).unwrap();
+    fs::write(repo.join("src/lib.rs"), "pub mod desktop; pub mod graph;").unwrap();
+    fs::write(repo.join("src/graph/mod.rs"), "pub mod desktop;").unwrap();
+    fs::write(repo.join("src/graph/desktop.rs"), "pub struct GraphRef;\npub struct Neighbour;\n").unwrap();
+    fs::write(
+        repo.join("src/desktop/mod.rs"),
+        "pub mod model;\npub mod demo;\npub mod memory;\npub mod own;\n#[cfg(test)]\npub mod check;\nuse crate::graph::desktop::Neighbour as Hidden;\n",
+    )
+    .unwrap();
+    fs::write(repo.join("src/desktop/model.rs"), "pub use crate::graph::desktop::GraphRef;\n").unwrap();
+    fs::write(
+        repo.join("src/desktop/demo.rs"),
+        "pub fn sample() -> super::model::GraphRef {\n    super::model::GraphRef\n}\npub fn own() -> super::own::Own {\n    super::own::Own\n}\n",
+    )
+    .unwrap();
+    fs::write(repo.join("src/desktop/memory.rs"), "pub fn hidden() -> Option<super::Hidden> {\n    None\n}\n").unwrap();
+    fs::write(repo.join("src/desktop/own.rs"), "pub struct Own;\npub fn mk() -> crate::desktop::own::Own {\n    Own\n}\n").unwrap();
+    fs::write(
+        repo.join("src/desktop/check.rs"),
+        "use crate::desktop::model::GraphRef;\npub fn take(_: GraphRef) {}\n",
+    )
+    .unwrap();
+    let row = |file: &str| json!({
+        "from": "desktop", "to": "graph", "file": file, "uses": 1, "test_only": false, "owner": "desk-gates"
+    });
+    let mut baseline = json!({
+        "version": 1,
+        "commit": "1111111111111111111111111111111111111111",
+        "cycles": [], "sccs": [], "domain_edges": [], "big_files": [],
+        "fan_out": {"desktop": ["graph"]},
+        "presentation_bypass": [{
+            "from": "desktop", "to": "graph", "owners": ["desk-gates"],
+            "owner_files": {"desk-gates": ["src/desktop/mod.rs", "src/desktop/model.rs"]},
+            "rows": [row("src/desktop/mod.rs"), row("src/desktop/model.rs")]
+        }],
+        "research_bypass": []
+    });
+    let bp = repo.join("baseline.json");
+    fs::write(&bp, baseline.to_string()).unwrap();
+    git_init_and_commit(repo, "a graph type re-exported by desktop::model and reached through module paths");
+
+    let metrics = axiom::slop::edges(repo).expect("measure the re-export fixture");
+    let measured = bypass::classify_bypasses(repo, &metrics).expect("classify the re-export fixture");
+    let rows: Vec<(String, u64, bool)> = measured
+        .presentation
+        .get(&("desktop".to_owned(), "graph".to_owned()))
+        .into_iter()
+        .flatten()
+        .map(|(file, row)| (file.clone(), row.uses, row.test_only))
+        .collect();
+    assert_eq!(
+        rows,
+        vec![
+            ("src/desktop/check.rs".to_owned(), 1, true),
+            ("src/desktop/demo.rs".to_owned(), 2, false),
+            ("src/desktop/memory.rs".to_owned(), 1, false),
+            ("src/desktop/mod.rs".to_owned(), 1, false),
+            ("src/desktop/model.rs".to_owned(), 1, false),
+        ],
+        "AM-178: a graph type reached through desktop::model's re-export or a parent's import must count in the file that names the path"
+    );
+    assert_eq!(
+        measured.presentation.keys().collect::<Vec<_>>(),
+        vec![&("desktop".to_owned(), "graph".to_owned())],
+        "AM-178: desktop's own items reached through module paths are not bypasses"
+    );
+
+    let laundered = ratchet::check_repo(repo, &bp, &ratchet::CheckOptions::default());
+    assert!(
+        laundered.code == 1
+            && laundered.stdout.contains("rule: presentation_bypass\n")
+            && laundered.stdout.contains("src/desktop/demo.rs")
+            && laundered.stdout.contains("src/desktop/memory.rs")
+            && laundered.stdout.contains("src/desktop/check.rs")
+            && !laundered.stdout.contains("src/desktop/own.rs"),
+        "AM-178: uses through a re-export must not hide behind the re-exporting file's row: {laundered:?}"
+    );
+
+    let mut test_row = row("src/desktop/check.rs");
+    test_row["test_only"] = json!(true);
+    let mut demo_row = row("src/desktop/demo.rs");
+    demo_row["uses"] = json!(2);
+    baseline["presentation_bypass"][0]["owner_files"]["desk-gates"] = json!([
+        "src/desktop/check.rs", "src/desktop/demo.rs", "src/desktop/memory.rs", "src/desktop/mod.rs", "src/desktop/model.rs"
+    ]);
+    baseline["presentation_bypass"][0]["rows"] = json!([
+        test_row, demo_row, row("src/desktop/memory.rs"), row("src/desktop/mod.rs"), row("src/desktop/model.rs")
+    ]);
+    fs::write(&bp, baseline.to_string()).unwrap();
+    let allowed = ratchet::check_repo(repo, &bp, &ratchet::CheckOptions::default());
+    assert_eq!(
+        allowed.code, 0,
+        "AM-178: rows that cover every path into graph must pass: {allowed:?}"
+    );
+}
