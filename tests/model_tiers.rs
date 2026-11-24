@@ -1,5 +1,7 @@
 mod common;
 
+use axiom::base::models;
+
 struct RunFixture {
     _temp: tempfile::TempDir,
     repo: std::path::PathBuf,
@@ -54,7 +56,7 @@ impl RunFixture {
         let wrapper = temp.path().join("fake.py");
         fs::write(
             &wrapper,
-            "import os,runpy,sys\nos.environ['FAKE_CODEX_LOG']=sys.argv[1]\nos.environ['FAKE_CODEX_MODELS']='gpt-6.1-sol,gpt-6.1-terra,gpt-6-astra,gpt-6-terra,gpt-6-luna'\nsys.argv=sys.argv[2:]\nrunpy.run_path(sys.argv[0],run_name='__main__')\n",
+            "import os,runpy,sys\nos.environ['FAKE_CODEX_LOG']=sys.argv[1]\nos.environ['FAKE_CODEX_MODELS']='gpt-6.2-sol,gpt-6.2-astra,gpt-6.1-sol,gpt-6.1-terra,gpt-6-astra,gpt-6-terra,gpt-6-luna'\nsys.argv=sys.argv[2:]\nrunpy.run_path(sys.argv[0],run_name='__main__')\n",
         )
         .unwrap();
         let mut config = axiom::bridge::Config::from_home(Some(temp.path().into()));
@@ -109,8 +111,8 @@ fn check_run(tier: &str, model: &str) {
 }
 
 #[test]
-fn tier_sol_uses_gpt_6_1_sol() {
-    check_run("sol", "gpt-6.1-sol");
+fn tier_sol_uses_gpt_6_2_sol() {
+    check_run("sol", models::SOL);
 }
 
 #[test]
@@ -119,8 +121,8 @@ fn tier_terra_uses_gpt_6_1_terra() {
 }
 
 #[test]
-fn tier_astra_uses_gpt_6_astra() {
-    check_run("astra", "gpt-6-astra");
+fn tier_astra_uses_gpt_6_2_astra() {
+    check_run("astra", models::ASTRA);
 }
 
 #[test]
@@ -131,6 +133,6 @@ fn sol_is_not_astra_model() {
     let models = fixture.thread_models();
     assert!(!models.is_empty(), "codex_run must send thread/start");
     for model in models {
-        assert_ne!(model, "gpt-6-astra", "sol must never use the astra model");
+        assert_ne!(model, models::ASTRA, "sol must never use the astra model");
     }
 }
