@@ -1688,3 +1688,88 @@ fn push_check_refuses_any_unexpected_ref_in_the_dry_run() {
     assert_eq!(out["permissionDecision"], "deny", "the hook runs the same dry-run check as the approval entry: {out}");
     axiom::orch::worktrees::release_writer(&f.store, &f.repo, "a").unwrap();
 }
+
+#[test]
+fn push_check_dry_run_skips_the_pre_push_hook_until_the_approved_push() {
+    let f = push_fixture();
+    let log = f._tmp.path().join("pre-push.log");
+    let hooks = std::path::PathBuf::from(push_git(&f.repo, &["rev-parse", "--path-format=absolute", "--git-common-dir"])).join("hooks");
+    fs::create_dir_all(&hooks).unwrap();
+    let log_path = log.to_string_lossy().replace('\\', "/");
+    fs::write(hooks.join("pre-push"), format!("#!/bin/sh\ncat >/dev/null\necho \"$1\" >> '{log_path}'\n")).unwrap();
+    let runs = || fs::read_to_string(&log).map(|text| text.lines().count()).unwrap_or(0);
+    let own = format!("refs/heads/w/{PUSH_WISH}/a");
+
+    for (cwd, refspec) in [(&f.repo, "HEAD:refs/heads/feature".to_owned()), (&f.writer, format!("HEAD:{own}"))] {
+        let before = runs();
+        let event = json!({"hook_event_name":"PreToolUse","session_id":"s","cwd":cwd,
+            "tool_name":"mcp__plugin_chronos_bridge__approval",
+            "tool_input":{"project":"project","op":"request","reason":"push",
+                "action":{"command":["git","push","origin",&refspec],"cwd":cwd}}});
+        let checked = hook::handle(&event, Some(&f.home), false).unwrap_or_default()["hookSpecificOutput"].clone();
+        assert_ne!(checked["permissionDecision"], "deny", "the hook allows git push origin {refspec}: {checked}");
+        let pending = f.request(cwd, &["push", "origin", &refspec]).expect("the push is requested");
+        assert_eq!(runs(), before, "the dry-run check before approval must not run the pre-push hook for git push origin {refspec}");
+        f.approve(&pending);
+        let done = axiom::engine::approvals::execute(&f.store, &pending.id);
+        assert!(matches!(&done, Ok(done) if done.exit_code == 0), "the approved push runs: {done:?}");
+        assert_eq!(runs(), before + 1, "the approved push runs the pre-push hook exactly once for git push origin {refspec}: {done:?}");
+    }
+    axiom::orch::worktrees::release_writer(&f.store, &f.repo, "a").unwrap();
+}
+
+#[test]
+fn push_check_resolves_the_remote_git_would_choose() {
+    let f = push_fixture();
+    let integration = format!("refs/heads/integration/{PUSH_WISH}");
+    let base = push_git(&f.repo, &["rev-parse", "HEAD"]);
+    push_git(&f.repo, &["tag", "-a", "-m", "release", "v1"]);
+    let up = f._tmp.path().join("up.git");
+    push_git(f._tmp.path(), &["init", "--bare", "-b", "main", &up.to_string_lossy()]);
+    push_git(&f.repo, &["remote", "add", "up", &up.to_string_lossy()]);
+    push_git(&f.repo, &["push", "up", "HEAD:refs/heads/main"]);
+    push_git(&up, &["update-ref", &integration, &base]);
+    let tags = |dir: &Path| push_git(dir, &["for-each-ref", "--format=%(refname)", "refs/tags"]);
+
+    for args in [&["push", "--tags"][..], &["push", "--repo=origin", "--tags"], &["push", "--repo", "origin", "--tags"]] {
+        let pushed = f.approved(&f.repo, args);
+        assert!(
+            matches!(&pushed, Ok(done) if done.exit_code == 0) && tags(&f.remote) == "refs/tags/v1",
+            "git {args:?} pushes v1 to origin, the remote git chooses: {pushed:?}"
+        );
+        push_git(&f.remote, &["update-ref", "-d", "refs/tags/v1"]);
+    }
+
+    push_git(&f.repo, &["config", "remote.up.mirror", "true"]);
+    let layers: [&[(&str, &str)]; 3] = [
+        &[("branch.main.remote", "up")],
+        &[("branch.main.remote", "origin"), ("remote.pushDefault", "up")],
+        &[("branch.main.remote", "origin"), ("remote.pushDefault", "origin"), ("branch.main.pushRemote", "up")],
+    ];
+    for layer in layers {
+        for (key, value) in layer {
+            push_git(&f.repo, &["config", key, value]);
+        }
+        let pushed = f.approved(&f.repo, &["push", "--tags"]);
+        assert!(
+            matches!(&pushed, Ok(done) if done.exit_code == 0) && tags(&up) == "refs/tags/v1" && tags(&f.remote).is_empty(),
+            "with {layer:?} git push --tags goes to up: {pushed:?}"
+        );
+        assert_eq!(
+            push_git(&up, &["for-each-ref", "--format=%(refname) %(objectname)", &integration]), format!("{integration} {base}"),
+            "the mirror pin applies to up, the resolved remote, so {integration} survives with {layer:?}"
+        );
+        push_git(&up, &["update-ref", "-d", "refs/tags/v1"]);
+        for (key, _) in layer {
+            let _ = axiom::base::proc::cmd("git").current_dir(&f.repo).args(["config", "--unset", key]).output();
+        }
+    }
+
+    push_git(&f.repo, &["config", "remote.pushDefault", "a=b"]);
+    let unresolved = f.request(&f.repo, &["push", "--tags"]);
+    assert!(
+        matches!(&unresolved, Err(e) if e.kind == "push_target"),
+        "a remote that cannot be pinned is refused: {unresolved:?}"
+    );
+    axiom::orch::worktrees::release_writer(&f.store, &f.repo, "a").unwrap();
+}
