@@ -7,7 +7,7 @@ mod proof_fixture;
 #[path = "phase7/mod.rs"]
 mod phase7;
 
-use axiom::{bridge::{call, Bridge, Config}, orch, usage::review_stats};
+use axiom::{base::models, bridge::{call, Bridge, Config}, orch, usage::review_stats};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{fs, path::{Path, PathBuf}, process::{Command, Stdio}};
@@ -151,7 +151,7 @@ fn orch_ok(w: &phase7::Workload, args: &[&str]) -> orch::Output {
 fn wish_acceptance_items_present() {
     // Exercise brief routing, real matrix RED/GREEN and the routed default reviewer
     // through the bridge, inspecting the fake's actual turn/start messages.
-    for (tier, effort, model) in [("sol", "xhigh", "gpt-6-sol"), ("astra", "high", "gpt-6-astra")] {
+    for (tier, effort, model) in [("sol", "xhigh", models::SOL), ("astra", "high", models::ASTRA)] {
         let w = workload();
         let modules = fs::read_to_string(w.store.join("modules.md")).unwrap();
         let modules = modules.replace("ACCEPT test `echo ok`", "ACCEPT test `echo ok`\nROUTING\n  default sol/xhigh standard acceptance");
@@ -207,7 +207,7 @@ runpy.run_path(sys.argv[0],run_name='__main__')
             assert_eq!(threads[thread - 1]["params"]["model"], model, "{turn}");
             assert_eq!(turn["params"]["effort"], effort, "{turn}");
         }
-        assert!(threads.iter().any(|t| t["params"]["model"] == "gpt-6-astra"));
+        assert!(threads.iter().any(|t| t["params"]["model"] == models::ASTRA));
         let rows = orch::evidence(&w.store, "matrix").unwrap();
         assert!(rows.iter().any(|r| r.kind == "red" && r.exit_code == 1));
         assert!(rows.iter().any(|r| r.kind == "verify" && r.exit_code == 0 && r.command == verify));
