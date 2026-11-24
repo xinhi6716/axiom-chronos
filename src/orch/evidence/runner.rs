@@ -334,6 +334,11 @@ fn required_reviews(store: &Path) -> Res<Vec<&'static str>> {
 }
 
 pub fn record_verify(store: &Path, unit: &str, repo: &Path) -> Res<ShellRun> {
+    record_verify_tree(store, unit, repo).map(|(result, _)| result)
+}
+
+/// VERIFY, and the scope tree it found unchanged after the run (the tree its row records).
+pub(crate) fn record_verify_tree(store: &Path, unit: &str, repo: &Path) -> Res<(ShellRun, String)> {
     if let Some(u) = read_units(store)?.iter().find(|u| u.id == unit) {
         u.refuse_superseded()?;
     }
@@ -475,7 +480,7 @@ pub fn record_verify(store: &Path, unit: &str, repo: &Path) -> Res<ShellRun> {
     )?;
     if journey {
         proof_inputs::record_journey(store, unit, repo, &brief.verify, result.exit_code,
-            tree, &dir.join(format!("{unit}.verify.txt")))?;
+            tree.clone(), &dir.join(format!("{unit}.verify.txt")))?;
     }
-    Ok(result)
+    Ok((result, tree))
 }

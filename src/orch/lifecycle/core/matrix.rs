@@ -280,10 +280,11 @@ fn matrix_fence(store: &Path, unit: &str, attempt: &str) -> Res<(reservation::Fe
     Ok((reservation::Fence::read(store, &row)?, lease))
 }
 
-pub(crate) fn pins_after_verify(store: &Path, unit: &str, repo: &Path, attempt: Option<&str>) -> Res<()> {
+/// Runs the brief's pin rows after VERIFY; true when any ran (and so could have changed the scope).
+pub(crate) fn pins_after_verify(store: &Path, unit: &str, repo: &Path, attempt: Option<&str>) -> Res<bool> {
     let brief = unit_brief(store, unit)?;
     let pins: Vec<_> = crate::orch::brief_gate::matrix_rows(&brief).into_iter().filter(|r| r.kind == RowKind::Pin).collect();
-    if pins.is_empty() { return Ok(()); }
+    if pins.is_empty() { return Ok(false); }
     let current;
     let attempt = match attempt {
         Some(id) => id,
@@ -295,7 +296,7 @@ pub(crate) fn pins_after_verify(store: &Path, unit: &str, repo: &Path, attempt: 
             current.as_deref().ok_or_else(|| row_error("red_invalid", &pins[0], "has no current attempt for VERIFY"))?
         }
     };
-    run_head_rows(store, unit, repo, attempt, &brief, &pins)
+    run_head_rows(store, unit, repo, attempt, &brief, &pins).map(|()| true)
 }
 
 pub fn final_matrix(store: &Path, unit: &str, repo: &Path, attempt: &str) -> Res<()> {

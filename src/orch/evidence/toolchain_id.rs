@@ -143,7 +143,11 @@ impl Miss {
 
 /// The identity `store` recorded for `repo`'s toolchain, if no stamp changed since.
 pub(super) fn lookup(store: &Path, repo: &Path) -> Res<Lookup> {
-    let stamps = stamps(&Inputs::current(), repo)?;
+    let inputs = Inputs::current();
+    let stamps = stamps(&inputs, repo)?;
+    if chosen_by_path(&inputs, repo)? {
+        return Ok(Lookup::Unknown(Miss { stamps }));
+    }
     let recorded = match fs::read(store.join(RECORD)) {
         Ok(bytes) => serde_json::from_slice::<Value>(&bytes).ok(),
         Err(error) if error.kind() == ErrorKind::NotFound => None,
@@ -156,6 +160,41 @@ pub(super) fn lookup(store: &Path, repo: &Path) -> Res<Lookup> {
         Some(identity) => Lookup::Known(identity),
         None => Lookup::Unknown(Miss { stamps }),
     })
+}
+
+/// True when rustup may pick the toolchain by a directory path, whose binaries no stamp covers.
+/// Any slash in a toolchain value, and any `path` or slash in a toolchain file, counts: a false
+/// positive costs one `-V` pair, a miss reuses an identity no stamp guards.
+fn chosen_by_path(inputs: &Inputs, repo: &Path) -> Res<bool> {
+    let is_path = |value: &str| value.contains(['/', '\\']);
+    if inputs.env.iter().any(|(name, value)| {
+        *name == "RUSTUP_TOOLCHAIN" && value.as_ref().is_some_and(|v| is_path(&v.to_string_lossy()))
+    }) {
+        return Ok(true);
+    }
+    if let Some(home) = &inputs.rustup_home {
+        if let Some(settings) = read_optional(&home.join("settings.toml"))? {
+            if settings.lines().filter_map(|line| line.rsplit_once('=')).any(|(_, value)| is_path(value)) {
+                return Ok(true);
+            }
+        }
+    }
+    for dir in std::path::absolute(repo).map_err(io)?.ancestors() {
+        for name in ["rust-toolchain", "rust-toolchain.toml"] {
+            if read_optional(&dir.join(name))?.is_some_and(|text| text.contains("path") || is_path(&text)) {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+fn read_optional(path: &Path) -> Res<Option<String>> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(Some(String::from_utf8_lossy(&bytes).into_owned())),
+        Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => Ok(None),
+        Err(error) => Err(io(error)),
+    }
 }
 
 #[cfg(test)]
@@ -253,6 +292,47 @@ mod tests {
         for name in ["PATH", "RUSTUP_HOME", "CARGO_HOME", "RUSTUP_TOOLCHAIN"] {
             assert!(inputs.env.iter().any(|(n, _)| *n == name), "{name} is part of the toolchain stamps");
         }
+    }
+
+    #[test]
+    fn a_toolchain_chosen_by_path_is_read_every_time() {
+        let temp = tempfile::tempdir().unwrap();
+        let (store, repo) = (temp.path().join("store"), temp.path().join("repo"));
+        fs::create_dir_all(&repo).unwrap();
+        fs::write(repo.join("rust-toolchain.toml"), "[toolchain]\npath = \"../custom\"\n").unwrap();
+        let reads = std::cell::Cell::new(0);
+        let read = || {
+            reads.set(reads.get() + 1);
+            Ok(format!("rustc custom {}", reads.get()))
+        };
+        identify(&store, &repo, read).unwrap();
+        let second = identify(&store, &repo, read).unwrap();
+        assert_eq!(
+            (reads.get(), second.as_str()),
+            (2, "rustc custom 2"),
+            "a path toolchain's binaries are unstamped, so its identity is never cached"
+        );
+    }
+
+    #[test]
+    fn every_path_selection_of_the_toolchain_disables_the_record() {
+        let w = world();
+        let by_env = Inputs {
+            env: vec![("RUSTUP_TOOLCHAIN", Some(w.root.join("custom").into_os_string()))],
+            search: vec![],
+            rustup_home: None,
+        };
+        assert!(chosen_by_path(&by_env, &w.repo).unwrap(), "RUSTUP_TOOLCHAIN set to a directory picks an unstamped toolchain");
+        assert!(!chosen_by_path(&w.inputs, &w.repo).unwrap(), "a named toolchain stays cacheable");
+        let settings = w.root.join("rustup/settings.toml");
+        let named = "default_toolchain = \"stable\"\n[overrides]\n\"C:\\\\work\" = \"nightly\"\n";
+        fs::write(&settings, named).unwrap();
+        assert!(!chosen_by_path(&w.inputs, &w.repo).unwrap(), "an override directory names where it applies, not the toolchain");
+        fs::write(&settings, format!("{named}\"C:\\\\other\" = \"C:\\\\rust\\\\stage1\"\n")).unwrap();
+        assert!(chosen_by_path(&w.inputs, &w.repo).unwrap(), "a rustup override to a directory picks an unstamped toolchain");
+        fs::write(&settings, named).unwrap();
+        fs::write(w.root.join("work/rust-toolchain"), "[toolchain]\npath = \"/opt/rust\"\n").unwrap();
+        assert!(chosen_by_path(&w.inputs, &w.repo).unwrap(), "a parent rust-toolchain with a path picks an unstamped toolchain");
     }
 
     #[test]

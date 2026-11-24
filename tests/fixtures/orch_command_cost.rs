@@ -8,19 +8,27 @@ mod command_cost_fixture;
 pub fn p95_on_150_units(accept_only: bool) {
     use axiom::orch;
     use command_cost_fixture::{accept_receipts, commands, generate, label, UNITS};
-    use std::{collections::BTreeMap, io::Write, process::Command, time::{Duration, Instant}};
+    use std::{collections::{BTreeMap, BTreeSet}, io::Write, process::Command, time::{Duration, Instant}};
     const SAMPLES: usize = 30;
     let mut timings = BTreeMap::<String, Vec<Duration>>::new();
     let mut failures = Vec::new();
-    for sample in 1..=SAMPLES {
+    let samples: Vec<_> = (0..SAMPLES).map(|_| {
         let temp = tempfile::tempdir().unwrap();
         let fixture = generate(temp.path());
         assert_eq!(orch::read_units(&fixture.store).unwrap().len(), UNITS);
         if accept_only {
             accept_receipts(&fixture);
         }
+        (temp, fixture)
+    }).collect();
+    let distinct = |part: fn(&command_cost_fixture::Fixture) -> &std::path::Path| {
+        samples.iter().map(|(_, fixture)| part(fixture)).collect::<BTreeSet<_>>().len()
+    };
+    assert_eq!((distinct(|f| &f.repo), distinct(|f| &f.store)), (SAMPLES, SAMPLES),
+        "each sample must time its commands on its own fresh fixture and store");
+    for (sample, (temp, fixture)) in (1..=SAMPLES).zip(&samples) {
         let home = temp.path().join("home");
-        for args in commands(&fixture) {
+        for args in commands(fixture) {
             let is_accept = args[0] == "accept";
             if is_accept && !accept_only {
                 continue;
@@ -43,6 +51,7 @@ pub fn p95_on_150_units(accept_only: bool) {
             }
         }
     }
+    drop(samples);
     assert_eq!(timings.len(), if accept_only { 1 } else { 40 });
     for (command, mut samples) in timings {
         let raw: Vec<_> = samples.iter().map(Duration::as_micros).collect();

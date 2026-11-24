@@ -28,7 +28,11 @@ pub fn before_fix_route(
     brief_gate::fix_route(store, unit, fix_round, findings)
 }
 pub fn reviewer_start(store: &Path, unit: &UnitId, repo: &Path) -> Res<PackInfo> {
-    let tree = require_review_ready(store, unit.as_str(), repo)?;
+    reviewer_start_checked(store, unit, repo, None)
+}
+/// `reviewer_start` for a caller that just found the scope at `checked` with nothing run since.
+pub(crate) fn reviewer_start_checked(store: &Path, unit: &UnitId, repo: &Path, checked: Option<&str>) -> Res<PackInfo> {
+    let tree = review_ready(store, unit.as_str(), repo, checked)?;
     let pack = crate::orch::report::review_pack(store, unit.as_str(), repo)?;
     if pack.tree != tree {
         return Err(Failure::new("stale_review", "VERIFY changed while producing the review pack"));
@@ -60,6 +64,11 @@ pub fn before_review(store: &Path, unit: &str, repo: &Path) -> Res<Vec<Value>> {
     Ok(rows)
 }
 pub(crate) fn require_review_ready(store: &Path, unit: &str, repo: &Path) -> Res<String> {
+    review_ready(store, unit, repo, None)
+}
+/// The VERIFY tree a review may start on. The scope is snapshotted before the pre-review lint,
+/// unless `checked` is that tree (the caller's own snapshot, with nothing run since), and always after it.
+fn review_ready(store: &Path, unit: &str, repo: &Path, checked: Option<&str>) -> Res<String> {
     let brief = super::unit_brief(store, unit)?;
     proof::check_selfcheck(store, unit, &brief)?;
     let verify = || {
@@ -72,7 +81,7 @@ pub(crate) fn require_review_ready(store: &Path, unit: &str, repo: &Path) -> Res
     };
     let before = verify()?;
     let current = || super::snapshot(repo, &brief.scope) == before.1.commit;
-    if !current() {
+    if checked != Some(before.1.commit.as_str()) && !current() {
         return Err(Failure::new("stale_review", "working tree no longer matches VERIFY"));
     }
     refuse_lint(before_review(store, unit, repo)?)?;
