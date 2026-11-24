@@ -1,10 +1,12 @@
 use super::*;
 
 use super::{run_usage::*, structure::*};
+use std::time::UNIX_EPOCH;
 
 pub(super) fn unix_now() -> i64 {
-    app::unix(SystemTime::now())
-        .unwrap_or(0)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs())
         .min(i64::MAX as u64) as i64
 }
 
@@ -224,7 +226,11 @@ pub(super) fn map_wish(
     let started_unix = wish.runs.iter().filter_map(|r| r.started_unix).min();
     let first_stamp = wish.runs.iter().filter_map(|r| r.started.as_deref()).min();
     let end = if matches!(status, RunStatus::Active | RunStatus::LimitWait) {
-        app::unix(sources.now)
+        sources
+            .now
+            .duration_since(UNIX_EPOCH)
+            .ok()
+            .map(|elapsed| elapsed.as_secs())
     } else {
         wish.runs.iter().filter_map(|r| r.modified_unix).max()
     };

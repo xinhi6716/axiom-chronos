@@ -204,8 +204,10 @@ impl Engine {
                 if let Some(entry) = self.memory.iter_mut().find(|m| m.id == id) {
                     entry.body = text.trim().to_owned().into();
                     entry.corrected = true;
-                    entry.confirmed =
-                        confirmed_text(app::unix(SystemTime::now()).unwrap_or(0) as f64).into();
+                    let seconds = SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_or(0, |elapsed| elapsed.as_secs());
+                    entry.confirmed = confirmed_text(seconds as f64).into();
                 }
                 self.inbox.push(Update::Memory(self.memory.clone()));
                 self.inbox.push(Update::Corrected {
