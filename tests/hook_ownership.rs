@@ -163,6 +163,7 @@ fn dispatcher_cannot_register_foreign_track() {
 
 #[test]
 fn per_wish_store_state_is_protected() {
+    axiom::install_arena_records().unwrap();
     let d = tempfile::tempdir().unwrap();
     let h = d.path();
     let (g, store) = setup(h);

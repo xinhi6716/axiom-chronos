@@ -304,6 +304,7 @@ fn receipts_compute_write_and_digest() {
         serde_json::from_slice::<Value>(&fs::read(path).unwrap()).unwrap()["verified_units"],
         1
     );
+    axiom::install_arena_records().unwrap();
     for module in [None, Some("m")] {
         let digest = orch::report::digest(p, p, module).unwrap();
         assert!(

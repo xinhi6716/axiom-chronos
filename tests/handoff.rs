@@ -25,6 +25,7 @@ struct Run {
 /// A change goal for project `demo` with modules m1 and m2, and a dispatcher `d1` whose
 /// transcript lives where Claude Code keeps subagent transcripts.
 fn run() -> Run {
+    axiom::install_arena_records().unwrap();
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("home");
     let project = dir.path().join("demo");

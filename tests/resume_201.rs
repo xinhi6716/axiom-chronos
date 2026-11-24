@@ -330,6 +330,7 @@ fn snapshot(home: &Path, store: &Path, session_id: &str) -> BTreeMap<PathBuf, Ve
     out
 }
 fn bridge(home: &Path) -> Bridge {
+    axiom::install_arena_records().unwrap();
     let mut c = Config::from_home(Some(home.into()));
     let flag = format!("--fake-log={}", home.join("codex.log").display());
     c.codex = Ok(common::fake_codex(&[&flag]));

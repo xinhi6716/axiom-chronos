@@ -33,6 +33,7 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
+        axiom::install_arena_records().unwrap();
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("repo");
         let project = root.join("proj");
