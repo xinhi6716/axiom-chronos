@@ -152,7 +152,13 @@ impl Restore {
 pub fn levels(selected: bool, hovered: bool, focused: bool, lift: f32, glow: f32, reduce: bool) -> (f32, f32, bool) {
     (if reduce { hovered as u8 as f32 } else { lift }, if reduce { selected as u8 as f32 } else { glow }, selected && focused)
 }
-pub fn list_width(window: f32) -> f32 { (window * 0.34).clamp(360.0, 520.0) }
+/// The list takes three of the eight Secession columns of the page's measure.
+pub fn list_width(window: f32, d: Density) -> f32 {
+    let measure = window - crate::desktop::shell::RAIL_WIDTH - f32::from(theme::space(d, Step::Xl)) * 2.0;
+    crate::desktop::layout::grid::Eight::of(measure, d).map_or(LIST_MIN, |g| g.span(3)).clamp(LIST_MIN, LIST_MAX)
+}
+const LIST_MIN: f32 = 320.0;
+const LIST_MAX: f32 = 560.0;
 pub fn detail_width(d: Density) -> Pixels { theme::READ_WIDTH + theme::space(d, Step::Xl) * 2.0 }
 
 /// The outer option distinguishes leaving the saved value alone from clearing it.

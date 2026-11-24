@@ -37,6 +37,7 @@ const T: Table = &[
     ("Modules not known yet", "尚未對應模組"),
     ("No units yet", "尚無單元"),
     ("units", "單元"),
+    ("in use", "使用中"),
     ("Goals", "目標"),
     ("verified", "已驗收"),
     ("Not linked to a goal", "未對應目標"),
@@ -748,6 +749,7 @@ pub struct Todo {
     arrivals: Vec<(RowKey, Instant)>,
     glows: motion::Glows<GlowKey>,
     glow_levels: HashMap<GlowKey, f32>,
+    in_use: HashSet<SharedString>,
 }
 
 /// How far a new row slides in from the left as it fades in.

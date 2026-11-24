@@ -50,6 +50,7 @@ pub use settings::Store;
 #[doc(hidden)]
 pub use mini::{observe_next_placement_for_test as observe_next_mini_placement_for_test, PlacementCompletion as MiniPlacementCompletion};
 pub use shell::Shell;
+pub use motion::{writes::span as write_span, Drawn, ASSEMBLY_MAX, ASSEMBLY_MIN};
 pub use live::connect_service;
 use std::time::Duration;
 
@@ -280,6 +281,7 @@ pub fn run(options: Options) -> i32 {
         initial.scene = state_scene(&options);
         initial.reduce_motion = cx.reduce_motion();
         if options.demo {
+            demo::localize(&mut initial, *cx.global::<i18n::Lang>());
             if let Some(scene) = options.scene.as_deref() {
                 demo::apply_data_scene(&mut initial, scene);
             }

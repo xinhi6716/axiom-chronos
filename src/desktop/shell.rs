@@ -89,7 +89,7 @@ const SEARCH_HEIGHT: f32 = 26.0;
 const SEARCH_ICON_SIZE: f32 = 13.0;
 const STRIP_DIVIDER_HEIGHT: f32 = 12.0;
 const STRIP_DOT_SIZE: f32 = 6.0;
-const RAIL_WIDTH: f32 = 80.0;
+pub(crate) const RAIL_WIDTH: f32 = 80.0;
 const RAIL_DIVIDER_WIDTH: f32 = 60.0;
 const VISIBLE: f32 = 1.0;
 
@@ -288,9 +288,6 @@ impl Shell {
             .id(("nav-glow", target.slot()))
             .relative()
             .rounded(theme::RADIUS)
-            .when(lit > 0.01 && !ring, |this| {
-                this.shadow(ornament::gold_glow(&t, lit))
-            })
             .when(ring, |this| this.shadow(theme::focus_ring(&t)))
             .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                 if *hovered {
@@ -481,6 +478,7 @@ fn shows_underline(lit: f32) -> bool {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        cx.default_global::<motion::Writes>().begin_frame();
         let tokens = cx.tokens();
         let d = theme::density(cx);
         let chrome = chrome(settings::Store::current(cx).mode);
@@ -650,7 +648,7 @@ impl Render for Shell {
                                             .flex_shrink_0()
                                             .text_size(theme::font(d, TypeSize::Body))
                                             .font_medium()
-                                            .text_color(tokens.gold)
+                                            .text_color(tokens.text)
                                             .child("Axiom Chronos"),
                                     )
                                     .when(chrome.title_extras, |this| this.children(status))

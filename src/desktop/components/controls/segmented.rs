@@ -10,7 +10,7 @@ pub struct Segmented {
 impl Segmented {
     pub fn new(id: impl Into<ElementId>, tokens: &Tokens) -> Self {
         Self {
-            tabs: Tabs::new(id, tokens).rounded(Radius::Pill),
+            tabs: Tabs::new(id, tokens).rounded(Radius::Md),
         }
     }
     pub fn item(mut self, id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
@@ -46,15 +46,15 @@ mod tests {
                     .selected(selected)
                     .on_select(|_, _, _| {});
                 assert_eq!(segment.tabs.id, ElementId::from("segments"));
-                assert_eq!(segment.tabs.rounded, Radius::Pill);
+                assert_eq!(segment.tabs.rounded, Radius::Md, "segments keep right angles");
                 for (index, id) in ["one", "two"].into_iter().enumerate() {
                     let button = segment.tabs.item_button(index).unwrap();
                     assert_eq!(button.id, ElementId::from(id));
-                    assert_eq!(button.rounded, Radius::Pill);
+                    assert_eq!(button.rounded, Radius::Md);
                     assert_eq!(
                         button.variant,
                         if selected == index {
-                            ButtonVariant::Primary
+                            ButtonVariant::Secondary
                         } else {
                             ButtonVariant::Ghost
                         }

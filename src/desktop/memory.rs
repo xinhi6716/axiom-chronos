@@ -7,6 +7,7 @@ use super::components::{notify, Alert as ViewAlert, Button as ViewButton, Button
 use super::theme::{Step, TypeSize};
 use logic::{correction_problem, Corrections, Problem, MAX_CORRECTION_LINES};
 mod detail;
+mod graph;
 mod logic;
 #[cfg(test)] mod accept;
 use super::theme::Tokened as _;
@@ -79,7 +80,7 @@ const T: Table = &[
     ("The text is longer than {} lines.", "內容不能超過 {} 行。"),
     ("The text has not changed.", "內容還沒有修改。"),
     ("Correct this memory", "更正這筆記憶"),
-    ("Phase 6 memory and Obsidian features are unavailable", "第 6 階段的記憶與 Obsidian 功能尚未提供"),
+    ("Search, correct or delete what Chronos remembers", "可搜尋、更正或刪除 Chronos 記得的事"),
 ];
 
 /// "Last confirmed Nov 3, 05:15", written in the interface language.
@@ -164,6 +165,7 @@ pub struct MemoryView {
     painted_scroll: Rc<Cell<f32>>,
     offer: logic::UndoOffer,
     undo_len: usize,
+    reading: graph::Reading,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -226,7 +228,7 @@ impl MemoryView {
             restore: logic::Restore::default(), saved_selected, saved_scroll,
             last_scroll: Rc::new(Cell::new(saved_scroll)), scroll_ready: Rc::new(Cell::new(false)),
             restore_pending: Rc::new(Cell::new(false)), bounds, viewport: Rc::new(Cell::new(Bounds::default())),
-            painted_scroll: Rc::new(Cell::new(0.0)), offer: logic::UndoOffer::default(), undo_len: 0,
+            painted_scroll: Rc::new(Cell::new(0.0)), offer: logic::UndoOffer::default(), undo_len: 0, reading: Default::default(),
             _subscriptions,
         };
         this.undo_len = this.state.read(cx).undo.len();
@@ -480,11 +482,12 @@ impl MemoryView {
             let state = state.clone();
             let runner = runner.clone();
             let focus = focus.clone();
-            div().id(("memory-row-container", id as u64)).w_full().h_full()
+            div().id(("memory-row-container", id as u64)).w_full().h_full().flex().flex_row()
+                .child(div().id(("memory-row-mark", id as u64)).test_support().flex_none().w(graph::OPEN_MARK).h_full().when(selected == Some(row), |this| this.bg(t.gold)))
                 .on_prepaint(move |rect, _, _| { bounds.borrow_mut().insert(id, rect); })
                 .on_mouse_down(MouseButton::Right, move |_, window, cx| focus.focus(window, cx))
                 .context_menu(move |menu, _, cx| keys::context_menu(menu, target.clone(), state.clone(), runner.clone(), cx))
-                .child(item).into_any_element()
+                .child(div().flex_1().min_w_0().h_full().child(item)).into_any_element()
         })
     }
 
@@ -721,18 +724,19 @@ impl Render for MemoryView {
         let view = logic::screen_state(&panel);
         let no_rows = self.row_count(cx) == 0;
         self.sync_editing(window, cx);
+        let open = self.selected_entry(cx).cloned(); let reduce = self.state.read(cx).reduce_motion; self.reading.tick(open.as_ref(), reduce, window, cx);
         let handle = self.list.clone();
         let last = self.last_scroll.clone(); let ready = self.scroll_ready.clone();
         let viewport = self.viewport.clone(); let painted_scroll = self.painted_scroll.clone();
         let focus_pending = self.focus_pending.clone(); let focus = self.focus.clone();
         let editing = self.editing.is_some();
-        let width = px(logic::list_width(f32::from(window.viewport_size().width)));
-        let phase_six_note = tr(cx, T, "Phase 6 memory and Obsidian features are unavailable");
+        let width = px(logic::list_width(f32::from(window.viewport_size().width), d));
+        let can_do = tr(cx, T, "Search, correct or delete what Chronos remembers");
         v_flex().key_context("MemoryScreen").on_action(cx.listener(Self::focus_search))
             .size_full().min_h_0().pt(theme::space(d, Step::Lg)).px(theme::space(d, Step::Xl)).pb(theme::space(d, Step::Lg)).gap(theme::space(d, Step::Lg))
             .child(ornament::page_title(&t, tr(cx, T, "What Chronos has learned")).flex_none())
             .child(div().text_size(theme::font(d, TypeSize::Caption)).text_color(t.muted)
-                .child(phase_six_note.test_text(phase_six_note)))
+                .child(can_do.test_text(can_do)))
             .when(view == logic::ScreenState::Loading, |this| this.child(ornament::empty_state(&t, tr(cx, T, "Loading memories").into(), "".into()).size_full()))
             .when(matches!(view, logic::ScreenState::Failed | logic::ScreenState::Stale), |this| {
                 let message = match &panel { PanelState::Failed(message) | PanelState::Stale(message) => message.clone(), _ => unreachable!() };

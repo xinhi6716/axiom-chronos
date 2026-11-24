@@ -22,6 +22,8 @@ pub fn family(provider: ModelProvider, model: &str) -> (Celestial, &'static str)
 pub struct Group {
     pub provider: ModelProvider,
     pub glyph: Celestial,
+    /// The model family the glyph stands for, shown beside it so the counter reads without a key.
+    pub label: String,
     pub count: u64,
     pub tooltip: String,
 }
@@ -29,18 +31,20 @@ pub struct Group {
 pub fn groups<'a>(models: impl Iterator<Item = &'a RunningModel>, lang: Lang) -> Vec<Group> {
     let mut counts = BTreeMap::<(ModelProvider, Celestial), BTreeMap<&str, u64>>::new();
     for model in models.filter(|m| m.count > 0 && !m.model.is_empty()) {
-        *counts.entry((model.provider, family(model.provider, &model.model).0)).or_default()
-            .entry(&model.model).or_default() += model.count;
+        let count = counts.entry((model.provider, family(model.provider, &model.model).0)).or_default()
+            .entry(&model.model).or_default();
+        *count = count.saturating_add(model.count);
     }
     counts.into_iter().map(|((provider, glyph), models)| {
         let name = match provider { ModelProvider::Codex => "Codex", ModelProvider::Claude => "Claude", ModelProvider::Gemini => "Gemini" };
-        let count = models.values().sum();
+        let count = models.values().fold(0u64, |sum, n| sum.saturating_add(*n));
+        let label = models.keys().next().map(|m| i18n::translate(lang, T, family(provider, m).1).to_owned()).unwrap_or_default();
         let tooltip = models.into_iter().map(|(model, count)| {
             let family = i18n::translate(lang, T, family(provider, model).1);
             let full = format!("{model} ({family})");
             i18n::fill(i18n::translate(lang, T, "{} · {} · {} running"), &[&full, name, &count.to_string()])
         }).collect::<Vec<_>>().join("\n");
-        Group { provider, glyph, count, tooltip }
+        Group { provider, glyph, label, count, tooltip }
     }).collect()
 }
 
@@ -77,6 +81,17 @@ mod tests {
         assert!(zh[2].tooltip.contains("未知模型"));
         assert!(zh[0].tooltip.ends_with("2 個執行中"));
         for (en,zh) in T { assert!(!zh.is_empty()); assert_eq!(en.matches("{}").count(),zh.matches("{}").count()); }
+    }
+    #[test]
+    fn each_counter_names_its_family_and_huge_reported_counts_do_not_wrap() {
+        let models = [(ModelProvider::Codex, "gpt-6.1-terra", 12), (ModelProvider::Claude, "claude-opus-5", 1),
+            (ModelProvider::Codex, "odd-model", u64::MAX), (ModelProvider::Codex, "other-odd", 5)]
+            .map(|(provider, model, count)| RunningModel { provider, model: model.into(), count });
+        let en = groups(models.iter(), Lang::En);
+        assert_eq!(en.iter().map(|g| g.label.as_str()).collect::<Vec<_>>(), vec!["terra", "Unknown", "opus"]);
+        assert_eq!(en[1].count, u64::MAX, "a sum past the largest count stays at it");
+        let zh = groups(models.iter(), Lang::ZhTw);
+        assert_eq!(zh.iter().map(|g| g.label.as_str()).collect::<Vec<_>>(), vec!["terra", "未知模型", "opus"]);
     }
 }
 

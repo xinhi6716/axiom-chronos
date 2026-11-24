@@ -73,9 +73,9 @@ pub enum Radius {
 
 pub fn radius(value: Radius) -> Pixels {
     px(match value {
-        Radius::Sm => 2.,
-        Radius::Md => 4.,
-        Radius::Lg => 8.,
+        Radius::Sm => 0.,
+        Radius::Md => 2.,
+        Radius::Lg => 2.,
         Radius::Pill => 999.,
     })
 }
@@ -180,6 +180,11 @@ pub struct ButtonColors {
     pub hover: Hsla,
     pub pressed: Hsla,
 }
+/// A disabled button of any variant: no fill, a hairline border and muted text, so it reads as
+/// unavailable without the weight of a filled block.
+pub fn disabled_button_colors(t: &Tokens) -> (Hsla, Hsla, Hsla) {
+    (t.surface.opacity(0.), t.muted, t.border)
+}
 pub fn button_colors(variant: ButtonVariant, t: &Tokens) -> ButtonColors {
     use crate::desktop::motion::mix;
     let (background, foreground) = match variant {
@@ -213,3 +218,17 @@ pub fn button_colors(variant: ButtonVariant, t: &Tokens) -> ButtonColors {
         pressed,
     }
 }
+
+pub const SWITCH_TRACK_WIDTH: Pixels = px(30.);
+pub const SWITCH_TRACK_HEIGHT: Pixels = px(16.);
+pub const SWITCH_KNOB: Pixels = px(12.);
+pub const SWITCH_INSET: Pixels = px(2.);
+pub const TAB_INDICATOR_HEIGHT: Pixels = px(2.);
+pub const TICK_STROKE: Pixels = px(1.2);
+/// The check glyph's size inside a drawing mark, as a share of the mark.
+pub const TICK_GLYPH: f32 = 0.62;
+pub const NOTICE_MARK_SIZE: Pixels = px(14.);
+pub const TRAILING_MAX_SHARE: f32 = 0.6;
+pub const ROW_LABEL_SHARE: f32 = 0.45;
+/// A short value field at the right end of a settings row.
+pub const SETTINGS_FIELD_WIDTH: Pixels = px(160.);

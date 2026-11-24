@@ -268,27 +268,20 @@ pub fn approval_card(
         .id("approval-card")
         .test_support()
         .gap(theme::space(d, Step::Sm))
-        .child(marked(
-            "approval-action",
-            format!("{}: {}", tr("Action"), card.action),
-        ))
-        .child(marked(
-            "approval-target",
-            format!("{}: {}", tr("Target"), card.target),
-        ))
-        .child(marked(
-            "approval-scope",
-            format!("{}: {}", tr("Scope"), card.scope),
-        ))
-        .child(marked("approval-cost", format!("{}: {}", tr("Cost"), cost)))
+        .child(h_flex().flex_wrap().gap_x(theme::space(d, Step::Lg))
+            .child(marked("approval-action", format!("{}: {}", tr("Action"), card.action)))
+            .child(marked("approval-target", format!("{}: {}", tr("Target"), card.target))))
+        .child(h_flex().flex_wrap().gap_x(theme::space(d, Step::Lg))
+            .child(marked("approval-scope", format!("{}: {}", tr("Scope"), card.scope)))
+            .child(marked("approval-cost", format!("{}: {}", tr("Cost"), cost))))
         .child(marked("approval-reason-label", tr("Reason").to_owned()))
-        .child(
-            TextField::new("approval-reason", reason, &cx.tokens())
-                .disabled(locked),
-        )
         .child(
             h_flex()
                 .gap(theme::space(d, Step::Sm))
+                .child(div().flex_1().min_w_0().child(
+                    TextField::new("approval-reason", reason, &cx.tokens())
+                        .disabled(locked),
+                ))
                 .child(
                     Button::new("approval-approve", tr("Approve"), &cx.tokens()).tooltip(tr("Approve"))
                         .disabled(locked)

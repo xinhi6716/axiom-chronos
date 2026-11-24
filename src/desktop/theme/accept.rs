@@ -1,5 +1,5 @@
 use super::{both, columns_for, focus_ring, font, lift_shadow, selection_glow, space, row_height,
-    Density, Hsla, Rgba, Step, TypeSize, RADIUS, RADIUS_SMALL, READ_WIDTH, TARGET_MIN, WIDE_BREAKPOINT};
+    Density, Hsla, Rgba, Step, TypeSize, RADIUS, RADIUS_CARD, RADIUS_SMALL, READ_WIDTH, TARGET_MIN, WIDE_BREAKPOINT};
 use gpui_kit::px;
 
 #[test]
@@ -56,9 +56,12 @@ fn scales() {
     assert_eq!(Density::default(), Density::Comfortable);
     assert_eq!(columns_for(px(1399.)), 1);
     assert_eq!(columns_for(px(1400.)), 2);
-    assert!(RADIUS <= px(4.));
-    assert_eq!(RADIUS, px(4.));
-    assert_eq!(RADIUS_SMALL, px(2.));
+    assert!(RADIUS <= px(2.), "controls, tags and buttons keep right angles, 0-2 px (PB-61 round 3)");
+    assert!(RADIUS_CARD <= px(2.), "large panels keep at most 2 px (PB-61 round 3)");
+    assert!(RADIUS_SMALL <= RADIUS);
+    assert_eq!(crate::desktop::components::radius(crate::desktop::components::Radius::Md), RADIUS);
+    assert_eq!(crate::desktop::components::radius(crate::desktop::components::Radius::Lg), RADIUS_CARD);
+    assert!(crate::desktop::components::radius(crate::desktop::components::Radius::Sm) <= px(2.));
     assert_eq!(TARGET_MIN, px(28.));
     assert_eq!(READ_WIDTH, px(720.));
     assert_eq!(WIDE_BREAKPOINT, px(1400.));

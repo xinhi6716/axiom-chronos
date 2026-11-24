@@ -23,6 +23,7 @@ use gpui_kit::component::ElementExt as _;
 pub(super) const CHECKLIST_WIDTH: f32 = 300.0;
 pub(super) const CHECKLIST_RANGE: std::ops::Range<f32> = 240.0..480.0;
 pub(super) const GRAPH_MIN: f32 = 320.0;
+pub(super) const CONTENT_MIN_HEIGHT: f32 = 280.0;
 pub(super) const DETAILS_WIDTH: f32 = 380.0;
 pub(super) const DETAILS_RANGE: std::ops::Range<f32> = 300.0..560.0;
 
@@ -112,15 +113,35 @@ impl RunView {
         }
     }
 
+    /// Ends a playing launch; the shell calls it first for Esc, wherever focus sits in the window.
+    pub(crate) fn skip_launch(&mut self, cx: &mut Context<Self>) {
+        if self.assembly.take().is_some() {
+            cx.stop_propagation();
+            cx.notify();
+        }
+    }
+
+    fn columns_available(&self, window: &Window) -> f32 {
+        let measured = self.columns_width.get();
+        if measured.is_finite() && measured > 0. { measured } else { f32::from(window.viewport_size().width) }
+    }
+
     fn overview_status(&self, run: &Run, text: status::PanelText, height: Pixels, cx: &App) -> impl IntoElement {
         h_flex().flex_none().w_full().h(height).overflow_hidden()
             .child(div().flex_1().min_w_0().h_full().child(self.brief(run, cx)))
-            .child(div().flex_1().min_w_0().h_full().overflow_y_scrollbar().child(status::panel(text, cx)))
+            .map(|this| if text.unavailable.is_some() {
+                this.child(div().flex_none().max_w(relative(AUXILIARY_MAX_SHARE)).h_full().child(status::panel(text, cx)))
+            } else {
+                this.child(div().flex_1().min_w_0().h_full().overflow_y_scrollbar().child(status::panel(text, cx)))
+            })
     }
 }
 
 impl Render for RunView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if cx.default_global::<motion::Writes>().take_began() > 0 {
+            crate::desktop::data::motion_started("write");
+        }
         self.sync_status(window, cx);
         let t = cx.tokens();
         let entity = self.state.clone();
@@ -177,58 +198,76 @@ impl Render for RunView {
             driver.finish(window);
             return result;
         }
-        let available = f32::from(window.viewport_size().width);
+        let window_width = f32::from(window.viewport_size().width);
+        let available = self.columns_available(window);
         if !self.restored && (!available.is_finite() || available <= 0.) {
             driver.finish(window);
             return div().size_full().into_any_element();
         }
         let widths = self.current_widths(available, cx);
         self.restored = true;
-        let graph = self.graph_column(run, &mut driver, cx).into_any_element();
-        let details = self.details_column(run, &state.selection, cx).into_any_element();
-        let checklist = column(self.todo.clone()).bg(t.surface).into_any_element();
-        let split = split(available, widths);
-        let arrangement = layout::split::arrange(layout::Breakpoint::of(available), &split);
-        let (checklist, graph, details) = match arrangement {
-            layout::split::Arrangement::Side if run.modules.is_empty() => {
-                (self.with_overview(checklist, run, &state.selection, &mut driver, cx), graph, details)
-            }
-            layout::split::Arrangement::Side => {
-                (checklist, self.with_overview(graph, run, &state.selection, &mut driver, cx), details)
-            }
-            _ => {
-                (checklist, graph, self.with_overview(details, run, &state.selection, &mut driver, cx))
-            }
-        };
-        let checklist = panel("run.checklist", checklist);
-        let graph = panel("run.graph", graph);
-        let details = panel("run.details", details);
-        let panes = if arrangement == layout::split::Arrangement::Side {
-            let sizes = split.sizes(available, None);
-            let checklist_width = sizes[0];
-            let details_width = sizes[2];
-            let left = cx.weak_entity();
-            let right = cx.weak_entity();
-            h_flex().size_full().min_h_0().overflow_hidden()
-                .child(div().id("run.checklist").test_support().flex_none().w(px(checklist_width)).h_full().min_h_0().child(checklist))
-                .child(crate::desktop::components::SplitHandle::new("run-split-left", &t).on_resize(move |delta, _, cx| {
-                    let _ = left.update(cx, |this, cx| { this.resize_columns(0, delta.as_f32(), available, cx); cx.notify(); });
-                }))
-                .child(div().flex_1().min_w_0().h_full().min_h_0().child(graph))
-                .child(crate::desktop::components::SplitHandle::new("run-split-right", &t).on_resize(move |delta, _, cx| {
-                    let _ = right.update(cx, |this, cx| { this.resize_columns(1, delta.as_f32(), available, cx); cx.notify(); });
-                }))
-                .child(div().id("run.details").test_support().flex_none().w(px(details_width)).h_full().min_h_0().child(details)).into_any_element()
-        } else {
-            let labels = [("Checklist", "清單"), ("Graph", "執行圖"), ("Details", "詳細資訊")];
-            let tabs = h_flex().flex_none().w_full().children(labels.into_iter().enumerate().map(|(index, (en, zh))| {
-                Button::new(("run-pane", index), if lang == Lang::En { en } else { zh }, &t)
-                    .variant(ButtonVariant::Ghost).selected(self.active_column == index)
-                    .on_click(cx.listener(move |this, _, _, cx| { this.active_column = index; cx.notify(); }))
-            }));
-            let pane = match self.active_column { 1 => graph, 2 => details, _ => checklist };
-            v_flex().size_full().child(tabs).child(div().flex_1().min_h_0().w_full().child(pane)).into_any_element()
-        };
+        if state.ux.launches.is_due(&run.session) && self.played.insert(run.session.clone()) && assembly::may_play(cx) {
+            self.assembly = assembly::Plan::of(run, state.ux.launches.facts(&run.session), lang)
+                .map(|plan| assembly::Playing { session: run.session.clone(), plan, since: motion::now(cx) });
+            if self.assembly.is_some() { crate::desktop::data::motion_started("launch"); }
+        }
+        let launch = self.assembly.as_ref().filter(|p| p.session == run.session)
+            .and_then(|p| p.frame(motion::now(cx), motion::lands_at_once(cx)).map(|f| (p.plan.clone(), f)));
+        if launch.is_none() { self.assembly = None; }
+        driver.keep(launch.is_some());
+        let launching = launch.is_some();
+        let cards = self.mesh.clone().downcast::<crate::desktop::mesh::Mesh>().ok().and_then(|mesh| mesh.read(cx).stars(&run.session));
+        let stars = self.landing.settled((self.columns_width.get(), self.overview_height.get(), self.overview_snap.peek()), cards).filter(|_| launching);
+        let covered = launch.as_ref().is_some_and(|(_, f)| assembly::covers(f));
+        let laid_out = self.landing.corner();
+        let panes = (!(covered && stars.is_some())).then(|| {
+            let graph = self.graph_column(run, &mut driver, cx).into_any_element();
+            let details = self.details_column(run, &state.selection, cx).into_any_element();
+            let checklist = column(self.todo.clone()).bg(t.surface).into_any_element();
+            let split = split(available, widths);
+            let arrangement = layout::split::arrange(layout::Breakpoint::of(window_width), &split);
+            let (checklist, graph, details) = match arrangement {
+                layout::split::Arrangement::Side if run.modules.is_empty() => {
+                    (self.with_overview(checklist, run, &state.selection, &mut driver, cx), graph, details)
+                }
+                layout::split::Arrangement::Side => {
+                    (checklist, self.with_overview(graph, run, &state.selection, &mut driver, cx), details)
+                }
+                _ => {
+                    (checklist, graph, self.with_overview(details, run, &state.selection, &mut driver, cx))
+                }
+            };
+            let checklist = panel("run.checklist", checklist);
+            let graph = panel("run.graph", graph);
+            let details = panel("run.details", details);
+            let panes = if arrangement == layout::split::Arrangement::Side {
+                let sizes = split.sizes(available, None);
+                let checklist_width = sizes[0];
+                let details_width = sizes[2];
+                let left = cx.weak_entity();
+                let right = cx.weak_entity();
+                h_flex().size_full().min_h_0().overflow_hidden()
+                    .child(div().id("run.checklist").test_support().flex_none().w(px(checklist_width)).h_full().min_h_0().child(checklist))
+                    .child(crate::desktop::components::SplitHandle::new("run-split-left", &t).on_resize(move |delta, _, cx| {
+                        let _ = left.update(cx, |this, cx| { this.resize_columns(0, delta.as_f32(), available, cx); cx.notify(); });
+                    }))
+                    .child(div().id("run-graph-column").test_support().flex_1().min_w_0().h_full().min_h_0().child(graph))
+                    .child(crate::desktop::components::SplitHandle::new("run-split-right", &t).on_resize(move |delta, _, cx| {
+                        let _ = right.update(cx, |this, cx| { this.resize_columns(1, delta.as_f32(), available, cx); cx.notify(); });
+                    }))
+                    .child(div().id("run.details").test_support().flex_none().w(px(details_width)).h_full().min_h_0().child(details)).into_any_element()
+            } else {
+                let labels = [("Checklist", "清單"), ("Graph", "執行圖"), ("Details", "詳細資訊")];
+                let tabs = h_flex().flex_none().w_full().children(labels.into_iter().enumerate().map(|(index, (en, zh))| {
+                    Button::new(("run-pane", index), if lang == Lang::En { en } else { zh }, &t)
+                        .variant(ButtonVariant::Ghost).selected(self.active_column == index)
+                        .on_click(cx.listener(move |this, _, _, cx| { this.active_column = index; cx.notify(); }))
+                }));
+                let pane = match self.active_column { 1 => graph, 2 => details, _ => checklist };
+                v_flex().size_full().child(tabs).child(div().id("run-pane").test_support().flex_1().min_h_0().w_full().child(pane)).into_any_element()
+            };
+            panes
+        });
         let result = v_flex()
             .size_full()
             .child(self.overview_status(run, status_text, heights.brief, cx))
@@ -247,6 +286,10 @@ impl Render for RunView {
                     .when_some(heartbeat, |this, pulse| this.child(activity::heartbeat(pulse, now, lang, &t, d)))))))
             .child(
                 div().flex_1().min_h_0().w_full()
+                    .on_prepaint({ let measured = self.columns_width.clone(); move |bounds, window, _| {
+                        let width = f32::from(bounds.size.width);
+                        if measured.replace(width) != width { window.request_animation_frame(); }
+                    } })
                     .key_context("RunColumns")
                     .track_focus(&self.columns_focus)
                     .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
@@ -255,7 +298,7 @@ impl Render for RunView {
                         let key = format!("alt-{}{}", if m.shift { "shift-" } else { "" }, event.keystroke.key);
                         match key.as_str() {
                             "alt-left" | "alt-right" | "alt-shift-left" | "alt-shift-right" | "alt-0" => {
-                                let available = f32::from(window.viewport_size().width);
+                                let available = this.columns_available(window);
                                 let current = this.current_widths(available, cx);
                                 if let Some(next) = step_widths(current, &key, available) { this.remember_widths(next, cx); cx.notify(); }
                                 cx.stop_propagation();
@@ -263,9 +306,18 @@ impl Render for RunView {
                             _ => {}
                         }
                     }))
-                    .child(
-                    panes
-                ),
+                    .child(div().relative().size_full()
+                        .map(|this| match (covered, panes) {
+                            (false, Some(panes)) => this.child(div().id("run-panes").test_support().size_full().on_prepaint(laid_out).child(panes)),
+                            (true, Some(panes)) => this.child(div().size_full().invisible().on_prepaint(laid_out).child(panes)),
+                            (_, None) => this,
+                        })
+                        .when_some(launch, |this, (plan, frame)| {
+                            let weak = cx.weak_entity();
+                            this.child(assembly::overlay(&plan, &frame, stars, &t, d, cx, move |_, cx| {
+                                let _ = weak.update(cx, |this, cx| { this.assembly = None; cx.notify(); });
+                            }))
+                        })),
             )
             .child(
                 div()
@@ -291,6 +343,7 @@ impl Render for RunView {
                 if idle_focus { this.columns_focus.focus(window, cx); }
             });
         }
+        if launching { motion::drew("launch", cx); }
         driver.finish(window);
         result
     }

@@ -21,6 +21,9 @@ pub(super) const fn right(width: f32) -> Col {
     Col { width: Some(width), right: true }
 }
 
+/// A figure column of a cost table; the name column takes the rest, so model names are not cut short.
+const FIGURE_WIDTH: f32 = 96.;
+
 pub(super) const RUN_COLS: [Col; 7] = [left(144.), left(120.), grow(), right(88.), right(72.), right(104.), right(104.)];
 
 fn sized<E: Styled>(element: E, col: Col, d: theme::Density) -> E {
@@ -66,11 +69,8 @@ fn cost_table(id: &'static str, name_label: &'static str, rows: &[CostRow], cx: 
             (logic::model_label(&row.name).into(), row.name.clone())
         }
     };
-    let cols = if roles {
-        vec![grow(), Col { width: None, right: true }, Col { width: None, right: true }, Col { width: None, right: true }, Col { width: None, right: true }]
-    } else {
-        vec![grow(), Col { width: None, right: true }, Col { width: None, right: true }, Col { width: None, right: true }, Col { width: None, right: true }, Col { width: None, right: true }, Col { width: None, right: true }]
-    };
+    let figures = if roles { 4 } else { 6 };
+    let cols: Vec<Col> = std::iter::once(grow()).chain(std::iter::repeat(right(FIGURE_WIDTH)).take(figures)).collect();
     let labels: &[&str] = if roles { &[name_label, "API cost", "Input", "Cached", "Output"] }
         else { &[name_label, "Input", "Cached input", "Cache writes", "Output", "Total", "API cost"] };
     BaseTable::new(id)

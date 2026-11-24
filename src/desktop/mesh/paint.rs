@@ -97,6 +97,17 @@ pub(super) fn wire_layers(t: &Tokens, state: UnitState, lit: Lit, dark: bool) ->
     }
 }
 
+/// A traversed edge's strokes as (width, opacity at full glow), widest first.
+const TRAIL_STROKES_DARK: [(f32, f32); 3] = [(7.0, 0.10), (3.5, 0.28), (1.8, 1.0)];
+const TRAIL_STROKES_LIGHT: [(f32, f32); 2] = [(3.5, 0.2), (1.8, 1.0)];
+
+/// The strokes of a traversed edge at `level` (0..1): the selection's gold, brighter while lit.
+pub(super) fn trail_layers(t: &Tokens, level: f32, dark: bool) -> Vec<(f32, Hsla)> {
+    let level = if level.is_finite() { level.clamp(0.0, 1.0) } else { 0.0 };
+    let strokes: &[(f32, f32)] = if dark { &TRAIL_STROKES_DARK } else { &TRAIL_STROKES_LIGHT };
+    strokes.iter().map(|(width, alpha)| (*width, t.gold.opacity(alpha * level))).collect()
+}
+
 fn dashed(state: UnitState, lit: Lit) -> bool {
     state == UnitState::Pending && lit == Lit::No
 }
@@ -233,6 +244,8 @@ pub(super) struct Backdrop {
     pub(super) orbit_in: f32,
     /// Radians the hourglass has turned. 0 at rest.
     pub(super) turn: f32,
+    /// Paths a traversal is lighting, with how strongly each shows.
+    pub(super) paths: Vec<(super::traverse::LitPath, f32)>,
 }
 
 impl Backdrop {
@@ -295,6 +308,9 @@ impl Backdrop {
                 self.paint_particles(window, origin, wire, *fade);
             }
         }
+        for (path, strength) in &self.paths {
+            self.paint_path(window, origin, view_h, path, *strength);
+        }
         let center = Pt { x: origin.x + core.x, y: origin.y + core.y };
         let core_r = graph.core_radius(view);
         let breath = self.time.map_or(0.5, ornament::breath);
@@ -302,6 +318,26 @@ impl Backdrop {
         soft_glow(window, point(px(center.x), px(center.y)), core_r * 0.96, core_r * 1.1, halo);
         let phase = 0.0;
         paint_emblem(window, center, core_r, &self.t, phase, self.orbit_in, self.turn);
+    }
+
+    fn paint_path(&self, window: &mut Window, origin: Pt, view_h: f32, path: &super::traverse::LitPath, strength: f32) {
+        let graph = &self.graph;
+        let Some(module) = graph.module_of(path.to).and_then(|m| graph.modules.iter().find(|b| b.index == m)) else { return };
+        let mut wires = vec![graph.core_wire(module, view_h, &self.view)];
+        if let Some(chip) = graph.chips.iter().find(|c| c.node == path.to) {
+            wires.push(graph.chip_wire(chip, &self.view));
+        }
+        for (i, wire) in wires.iter().enumerate() {
+            let level = path.edges[i] * strength;
+            if level <= 0.0 { continue; }
+            let layers = trail_layers(&self.t, level, self.dark);
+            paint_wire(window, origin, wire, UnitState::Running, Lit::Selected, &layers, 1.0);
+            if let Some(head) = path.heads[i] {
+                let at = pt(origin, wire.at(head));
+                soft_glow(window, at, 2.4, 8.0, self.t.gold.opacity(PARTICLE_GLOW_ALPHA_3 * strength));
+                disc(window, at, 2.0, self.t.gold.opacity(strength));
+            }
+        }
     }
 
     fn paint_particles(&self, window: &mut Window, origin: Pt, wire: &Wire, fade_out: f32) {

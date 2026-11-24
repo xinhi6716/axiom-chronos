@@ -4,7 +4,7 @@ use super::evolve::EvolvePanel;
 use super::model::{panel_state, AppState, FeedKind, ModelCost, Note, PanelState, Run, RunStatus, Screen, Usage};
 use super::{ornament, theme, viz};
 use super::model::facade::{settings, usage as usage_data};
-use super::components::{Alert, Button, ButtonVariant, EmptyState, Icon, IconColor, Select, Tag, Tabs, TextField, TagTone};
+use super::components::{Alert, Button, ButtonVariant, EmptyState, Icon, IconColor, Odometer, Select, Tag, Tabs, TextField, TagTone};
 use super::theme::{Step, TypeSize};
 use std::{cell::Cell, rc::Rc};
 mod logic;
@@ -27,10 +27,14 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use std::collections::BTreeMap;
 
+/// The cost-by-model table has more columns than the role table, so it spans five of the eight.
+const MODEL_SPAN: u8 = 5;
 const TEXT: i18n::Table = &[
     ("All wishes", "全部願望"),
     ("Search wishes", "搜尋願望"),
     ("Compare with…", "比較…"),
+    ("Wish", "願望"),
+    ("Compare with", "比較對象"),
     ("Incomplete", "資料不完整"),
     ("Difference", "差額"),
     ("Summary board", "摘要看板"),
@@ -145,7 +149,7 @@ fn panel_title(t: Tokens, text: &str) -> Div {
     ornament::section_label(&t, text)
 }
 
-fn tile(t: Tokens, d: theme::Density, label: &str, value: String, color: Hsla, note: Option<(String, Hsla)>) -> Div {
+fn tile(t: Tokens, d: theme::Density, label: &str, value: impl IntoElement, color: Hsla, note: Option<(String, Hsla)>) -> Div {
     v_flex()
         .flex_1()
         .min_w_0()
@@ -163,6 +167,8 @@ fn tile(t: Tokens, d: theme::Density, label: &str, value: String, color: Hsla, n
         )
 }
 
+fn cost_meter(cost: Dollars) -> Odometer { Odometer::new("usage-cost", cost.known, fmt_dollars(cost), move |v| fmt_dollars(Dollars { known: Some(v), ..cost })) }
+fn count_meter(id: &'static str, count: TokenCount) -> Odometer { let missing = count.missing; Odometer::new(id, count.value.map(|v| v as f64), count.label(), move |v| fmt_count(v.round() as u64, true, missing)) }
 fn totals(summary: &Summary, cx: &App) -> Div {
     let t = cx.tokens();
     let limit = fmt_limit();
@@ -192,10 +198,10 @@ fn totals(summary: &Summary, cx: &App) -> Div {
         }
     });
     let tiles = [
-        tile(t, theme::density(cx), tr(cx, TEXT, "Cost at API prices"), fmt_dollars(summary.cost), t.gold, None),
-        tile(t, theme::density(cx), tr(cx, TEXT, "Input"), summary.input.label(), t.text, None),
-        tile(t, theme::density(cx), tr(cx, TEXT, "Cached"), summary.cached.label(), t.text, None),
-        tile(t, theme::density(cx), tr(cx, TEXT, "Output"), summary.output.label(), t.text, None),
+        tile(t, theme::density(cx), tr(cx, TEXT, "Cost at API prices"), cost_meter(summary.cost), t.gold, None),
+        tile(t, theme::density(cx), tr(cx, TEXT, "Input"), count_meter("usage-input", summary.input), t.text, None),
+        tile(t, theme::density(cx), tr(cx, TEXT, "Cached"), count_meter("usage-cached", summary.cached), t.text, None),
+        tile(t, theme::density(cx), tr(cx, TEXT, "Output"), count_meter("usage-output", summary.output), t.text, None),
         tile(
             t,
             theme::density(cx),
@@ -467,34 +473,6 @@ impl UsageView {
         self.choices = Self::choices(sessions, cx);
     }
 
-    fn scope_bar(&self, cx: &App) -> Div {
-        let t = cx.tokens();
-        let mut bar = h_flex().w_full().gap(theme::space(theme::density(cx), Step::Md));
-        for index in 0..2 {
-            let query = self.queries[index].trim().to_lowercase();
-            let selected = if index == 0 { &settings::Store::current(cx).ux.usage_wish } else { &settings::Store::current(cx).ux.usage_compare };
-            let choices: Vec<_> = self.choices.iter().filter(|choice| choice.id.is_empty()
-                || selected.as_deref() == Some(choice.id.as_ref())
-                || choice.label.to_lowercase().contains(&query) || choice.id.to_lowercase().contains(&query)).cloned().collect();
-            let current = selected.as_ref().and_then(|id| choices.iter().position(|choice| choice.id.as_ref() == id)).unwrap_or(0);
-            let mut picker = Select::new(("usage-picker", index), &t).selected(current);
-            for (option, choice) in choices.iter().enumerate() {
-                let label = if index == 1 && option == 0 { tr(cx, TEXT, "Compare with…").into() } else { choice.label.clone() };
-                picker = picker.option(("usage-option", option), label);
-            }
-            let state = self.state.clone();
-            picker = picker.on_select(move |option, _, cx| {
-                if let Some(choice) = choices.get(option) {
-                    let value = (!choice.id.is_empty()).then(|| choice.id.clone());
-                    state.update(cx, |state, cx| if index == 0 { state.show_usage_for(value, cx); } else { state.set_usage_compare(value, cx); });
-                }
-            });
-            bar = bar.child(v_flex().id(if index == 0 { "usage-wish-picker" } else { "usage-compare" }).flex_1().min_w_0()
-                .child(TextField::new(("usage-search", index), &self.searches[index], &t)).child(picker));
-        }
-        bar
-    }
-
     fn warning_summary(&self, count: usize, cx: &mut Context<Self>) -> impl IntoElement {
         let t = cx.tokens();
         let label = logic::warning_summary_text(count, |key| tr(cx, TEXT, key));
@@ -592,7 +570,7 @@ impl UsageView {
                             .text_color(if over { t.fail } else { t.muted })
                             .when(over, |peak| peak.child(Icon::new("usage-context-warning", IconName::TriangleAlert, &t).size(Step::Md).color(IconColor::Warning)))
                             .child(fmt_tokens(row.peak)), theme::density(cx)))
-                    .child(data_cell(6, RUN_COLS[6], div().min_w_0().truncate().text_color(t.muted).child(row.started.clone()), theme::density(cx)))
+                    .child(data_cell(6, RUN_COLS[6], div().min_w_0().truncate().text_color(t.muted).child(crate::desktop::model::facade::work::started_label(&row.started, *cx.global::<i18n::Lang>())), theme::density(cx)))
             })))
     }
 
@@ -729,7 +707,7 @@ impl Render for UsageView {
                                     .child(div().truncate().text_size(theme::font(theme::density(cx), TypeSize::Caption)).text_color(t.muted).child(subtitle)),
                             )
                             .child(h_flex().gap(theme::space(theme::density(cx), Step::Md)).flex_none().when(wish.is_none(), |bar| bar.child(self.scope_tabs(scope, current.is_some(), cx))).child(self.evolve.clone())
-                                .child(Button::new("action:usage.make-wish", tr(cx, TEXT, "Make a wish"), &t).gold_leaf()
+                                .child(Button::new("action:usage.make-wish", tr(cx, TEXT, "Make a wish"), &t).variant(ButtonVariant::Secondary)
                                     .on_click(cx.listener(|this, _, _, cx| this.state.update(cx, |state, cx| state.set_composing(true, cx)))))),
                     )
                     .when(matches!(panel_state, PanelState::Stale(_)), |view| { if let PanelState::Stale(message) = &panel_state { view.child(self.retry_note(message.clone(), cx)) } else { view } })
@@ -766,10 +744,17 @@ impl Render for UsageView {
                             .when(self.warnings_expanded, |group| group.child(warnings_panel(&summary, all_runs, cx))))
                     })
                     .child(
-                        div().flex().when(wide && has_roles, |v| v.flex_row()).when(!wide || !has_roles, |v| v.flex_col())
-                            .gap(theme::space(theme::density(cx), Step::Lg))
-                            .child(cost_panel("usage-models", "Cost by model", "Model", &summary.models, summary.unpriced, cx))
-                            .when(has_roles, |this| this.child(cost_panel("usage-roles", "Cost by role", "Role", &summary.roles, false, cx))),
+                        if wide && has_roles {
+                            crate::desktop::layout::grid::eight_row("usage-grid", theme::density(cx))
+                                .child(crate::desktop::layout::grid::span(0, MODEL_SPAN, cost_panel("usage-models", "Cost by model", "Model", &summary.models, summary.unpriced, cx)))
+                                .child(crate::desktop::layout::grid::span(1, crate::desktop::layout::grid::SECESSION_COLUMNS - MODEL_SPAN, cost_panel("usage-roles", "Cost by role", "Role", &summary.roles, false, cx)))
+                                .into_any_element()
+                        } else {
+                            v_flex().gap(theme::space(theme::density(cx), Step::Lg))
+                                .child(cost_panel("usage-models", "Cost by model", "Model", &summary.models, summary.unpriced, cx))
+                                .when(has_roles, |this| this.child(cost_panel("usage-roles", "Cost by role", "Role", &summary.roles, false, cx)))
+                                .into_any_element()
+                        },
                     )
                     .when(compact, |view| view.child(context_panel(&summary, all_runs, cx)))
                     .child(

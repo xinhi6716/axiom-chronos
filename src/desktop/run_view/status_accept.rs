@@ -172,7 +172,7 @@ fn status_missing_file_shows_not_available() {
                 let unavailable = text.unavailable.as_deref().unwrap_or_default();
                 match lang {
                     Lang::En => assert_eq!(
-                        unavailable, "status not available",
+                        unavailable, status::MISSING,
                         "{case}, warmed={warmed}"
                     ),
                     Lang::ZhTw => assert!(
@@ -180,7 +180,7 @@ fn status_missing_file_shows_not_available() {
                             && unavailable
                                 .chars()
                                 .any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c)),
-                        "{case}: status not available needs a zh-TW i18n counterpart"
+                        "{case}: the missing status needs a zh-TW i18n counterpart"
                     ),
                 }
                 assert!(
@@ -326,7 +326,7 @@ fn stale_status_file_is_unavailable_until_watch_refreshes_it() {
         let snapshot = feed.snapshot();
         let text = status::panel_text(&snapshot, Lang::En);
         assert_eq!(
-            text.unavailable.as_deref(), Some("status not available"),
+            text.unavailable.as_deref(), Some(status::MISSING),
             "{case}: a readable but out-of-date status file must be unavailable"
         );
         assert!(text.running.is_empty() && text.stuck.is_empty());

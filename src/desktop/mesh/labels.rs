@@ -27,7 +27,7 @@ pub(super) fn draw_labels(
         let (boxes, tooltip) = place(sizes, cx);
         div().size_full()
             .children(elements.into_iter().zip(boxes).filter_map(|(slot, rect)| {
-                let mut element = slot?;
+                let mut element = slot.filter(|_| rect.w > 0.0 && rect.h > 0.0)?;
                 Some(canvas(
                     move |bounds, window, cx| {
                         element.prepaint_at(bounds.origin, window, cx);
@@ -119,6 +119,7 @@ pub(super) fn label_boxes(graph: &Graph, view: View, core: Pt, panel: (f32, f32)
             _ => Pt { x: core.x - w / 2.0, y: core.y + radius + sizes[0].1 + TIP_EDGE * 2.0 },
         };
         let rect = free_box(at, panel, (w, h), &obstacles);
+        if i > 0 && obstacles.iter().any(|o| o.overlaps(&rect)) { return Rect::default(); }
         obstacles.push(rect);
         rect
     })

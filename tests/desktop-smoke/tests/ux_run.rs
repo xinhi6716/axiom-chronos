@@ -598,6 +598,15 @@ fn run_list_first_row_clear_of_filter_and_failed_tab_one_line(cx: &mut TestAppCo
     );
 }
 
+/// A missing status is no visible chip: a quiet mark whose tooltip and accessible name say what
+/// is missing.
+fn assert_status_missing_is_a_quiet_mark(cx: &mut TestAppContext, w: AnyWindowHandle, lines: &[ux_support::CaptureLine], case: &str) {
+    let text: Vec<_> = lines.iter().filter(|l| l.path.iter().any(|id| id == "run-status-feed")).map(|l| l.text.clone()).collect();
+    assert!(text.is_empty(), "{case}: a missing status shows no stray label: {text:?}");
+    let label = cx.update_window(w, |_, w, _| w.find("run-status-feed").label().map(str::to_owned)).unwrap();
+    assert!(label.as_deref().is_some_and(|l| l.contains("status.json")), "{case}: the mark names what is missing: {label:?}");
+}
+
 #[gpui_kit::test]
 fn run_status_degrades_independently_under_file_and_backend_faults(cx: &mut TestAppContext) {
     use axiom::{
@@ -646,11 +655,11 @@ fn run_status_degrades_independently_under_file_and_backend_faults(cx: &mut Test
         s.ux.wish_ids.insert(run.session.clone(), wish.into());
         let (window, _) = ux_support::open(cx, Lang::En, s, Screen::Run);
         let capture = ux_support::capture(cx, window);
-        let expected = if case == "ready" { "Remaining: 17 units, 3 modules" } else { "status not available" };
-        assert!(
-            ux_support::shows(&capture, "run-status-feed", expected),
-            "{case}: the Run status panel must show {expected:?}"
-        );
+        if case == "ready" {
+            assert!(ux_support::shows(&capture, "run-status-feed", "Remaining: 17 units, 3 modules"), "{case}: the Run status panel shows the status");
+        } else {
+            assert_status_missing_is_a_quiet_mark(cx, window, &capture, case);
+        }
         assert!(!ux_support::shows(&capture, "run-status-feed", "The project-level decoy"));
         assert!(has(cx, window, "action:run.make-wish"), "{case}: Run actions must remain usable");
         cx.update_window(window, |_, window, _| window.remove_window()).unwrap();
@@ -698,8 +707,7 @@ fn blocked_brief_and_watch_unavailable_remain_visible_in_run_and_focus(cx: &mut 
         assert!(has(cx, w, marker), "{name}: the requested view must be open");
         assert!(ux_support::shows(&lines, "run-brief-text", "Approve the migration"),
             "{name}: the blocked Run brief must retain its AppState reason");
-        assert!(ux_support::shows(&lines, "run-status-feed", "status not available"),
-            "{name}: the Watch feed must independently report unavailable");
+        assert_status_missing_is_a_quiet_mark(cx, w, &lines, name);
     }
 }
 
@@ -795,4 +803,40 @@ fn watch_notifies_for_each_history_entry_even_when_the_text_matches(cx: &mut Tes
     let updated = reread(cx);
     assert_eq!(updated.len(), 3, "a new matching incident must add one notification");
     assert!(first.iter().all(|old| updated.contains(old)), "the updated history must not replay old incidents");
+}
+
+/// English dates ("Nov 3, 05:15") and durations ("4 h 36 m", "<1 m") in a visible line.
+fn english_time(text: &str) -> bool {
+    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let number = |w: &str| w.trim_start_matches('<').trim_end_matches(',').parse::<u32>().is_ok();
+    words.windows(2).any(|p| (MONTHS.contains(&p[0]) && number(p[1])) || (number(p[0]) && matches!(p[1], "h" | "m")))
+}
+
+#[gpui_kit::test]
+fn a_zh_tw_demo_draws_run_and_memory_in_one_language(cx: &mut TestAppContext) {
+    let mut s = demo::state();
+    demo::localize(&mut s, Lang::ZhTw);
+    let runs = s.runs.len();
+    let (w, state) = ux_support::open(cx, Lang::ZhTw, s, Screen::Run);
+    let mut english = Vec::new();
+    let mut header = Vec::new();
+    for index in 0..runs {
+        state.update(cx, |s, cx| s.open_run(index, cx));
+        for _ in 0..3 { ux_support::capture(cx, w); }
+        let lines = ux_support::capture(cx, w);
+        english.extend(lines.iter().filter(|l| english_time(&l.text)).map(|l| format!("run {index}: {}", l.text)));
+        header.extend(lines.into_iter().map(|l| l.text).filter(|t| t.contains("小時") || t.starts_with("開始於")));
+    }
+    state.update(cx, |s, cx| s.set_view(Screen::Memory, cx));
+    for _ in 0..3 { ux_support::capture(cx, w); }
+    let lines = ux_support::capture(cx, w);
+    english.extend(lines.iter().filter(|l| english_time(&l.text)).map(|l| format!("memory: {}", l.text)));
+    let names: Vec<String> = lines.iter().filter(|l| l.path.iter().any(|p| p == "memory-graph-node")).map(|l| l.text.clone()).collect();
+    assert!(!names.is_empty(), "the Memory screen draws the first entry's graph names: {:?}", lines.iter().map(|l| (l.path.last().cloned(), l.text.clone())).collect::<Vec<_>>());
+    let cjk = |t: &str| t.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c));
+    english.extend(names.iter().filter(|t| !cjk(t) && !t.contains('/')).map(|t| format!("memory graph: {t}")));
+    assert!(english.is_empty(), "the zh-TW screens still draw English: {english:?}");
+    assert!(header.iter().any(|t| t == "4 小時 36 分"), "the Run header draws the elapsed time in zh-TW: {header:?}");
+    assert!(header.iter().any(|t| t == "開始於 11月3日 05:15"), "the Run header draws the start in zh-TW: {header:?}");
 }

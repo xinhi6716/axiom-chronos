@@ -69,7 +69,7 @@ pub(super) fn summary(run: &Run, t: &Tokens, cx: &App) -> impl IntoElement {
         _ => (tr(cx, TABLE, "Not run"), t.muted),
     };
     let cost: SharedString = run.usage.total_usd.map_or("—".into(), |usd| format!("${usd:.2}").into());
-    let time: SharedString = run.elapsed.clone().unwrap_or_else(|| "—".into());
+    let time: SharedString = run.elapsed.as_ref().map_or_else(|| "—".into(), |e| crate::desktop::i18n::elapsed_label(e, *cx.global::<crate::desktop::i18n::Lang>()));
     let open: Vec<&Unit> = run.units.iter().filter(|u| u.state != UnitState::Verified).collect();
     let shown = open.len().min(5);
     let report = match &run.report {

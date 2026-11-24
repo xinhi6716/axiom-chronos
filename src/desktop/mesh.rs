@@ -28,8 +28,12 @@ mod menu;
 mod nodes;
 mod paint;
 mod scenes;
+mod stars;
+pub use stars::Stars;
 mod summary;
 mod text;
+mod traverse;
+pub(crate) use traverse::note_writes;
 
 /// Optional translation supplied by the desktop root.
 pub struct TitleSource(pub Rc<dyn Fn(&App, &SharedString) -> (SharedString, Option<SharedString>)>);
@@ -148,6 +152,8 @@ pub struct Mesh {
     /// Nodes that appeared while the graph was on screen, and when; they fade in.
     arrivals: HashMap<Node, Instant>,
     blend_session: Option<SharedString>,
+    /// The node being read (opened), and the traversal lighting the path to it.
+    read: Option<(Node, motion::Trail)>,
 }
 
 impl Mesh {
@@ -205,6 +211,7 @@ impl Mesh {
             blends: HashMap::new(),
             arrivals: HashMap::new(),
             blend_session: None,
+            read: None,
         };
         let scene = this.state.read(cx).scene.clone();
         if let Some(scene) = scene {

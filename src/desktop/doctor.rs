@@ -336,7 +336,7 @@ impl DoctorView {
             (tr(cx, T, "Everything is ready").into(), t.ok)
         };
         let recheck = Button::new("recheck", if checking { tr(cx, T, "Checking…") } else { tr(cx, T, "Re-check") }, &t)
-                .gold_leaf()
+                .variant(ButtonVariant::Secondary)
                 .leading_icon(IconName::RefreshCw)
                 .loading(checking)
                 .on_click(cx.listener(|this, _, _, cx| this.start_recheck(cx)));
@@ -405,7 +405,7 @@ impl DoctorView {
                         .child(dollars.to_owned()).child(tokens))
             }))
             .child(preference_row(&t, d, tr(cx, T, "Maximum council rounds"), None,
-                TextField::new(("council-budget", logic::ROUNDS_INDEX), &self.budget_inputs[0], &t)))
+                div().w(super::components::SETTINGS_FIELD_WIDTH).child(TextField::new(("council-budget", logic::ROUNDS_INDEX), &self.budget_inputs[0], &t))))
             .child(div().text_size(theme::font(d,TypeSize::Caption)).text_color(t.muted).child(tr(cx,T,"Saved for the next wish. Advanced research stays off until you turn it on.")))
             .when_some(error,|this,error|this.child(div().id("council-budget-error").text_size(theme::font(d,TypeSize::Caption)).text_color(t.fail).child(error.clone().test_text(error)).test_support()))
     }
@@ -428,7 +428,7 @@ impl DoctorView {
             }).test_text(tr(cx, T, "Storage…")))))
             // ux: end
             .child(preference_row(&t, d, tr(cx, T, "Codex parallel limit"), None,
-                TextField::new("codex-parallel-limit", &self.codex_limit, &t)))
+                div().w(super::components::SETTINGS_FIELD_WIDTH).child(TextField::new("codex-parallel-limit", &self.codex_limit, &t))))
             .when_some(limit_error, |this, error| this.child(div().id("codex-parallel-error").text_size(theme::font(d, TypeSize::Caption)).text_color(t.fail).child(error.clone().test_text(error)).test_support()))
             .child(preference_row(&t, d, tr(cx, T, "Language"), None,
                 h_flex().id("language").children(languages.map(|(id, label, choice)| {
@@ -462,7 +462,7 @@ impl DoctorView {
                 let home = self.data_folder.clone();
                 let state = self.state.clone();
                 let feed = self.page_feed.clone();
-                Toggle::new("argon-every-round", tr(cx, T, "Argon every round"), &t)
+                Toggle::new("argon-every-round", tr(cx, T, "Argon every round"), &t).switch_only()
                     .checked(self.page_feed.snapshot().value.as_ref().is_some_and(|s| s.argon))
                     .on_change(move |on, _, cx| {
                         let home = home.clone(); let state = state.clone(); let feed = feed.clone();
@@ -480,25 +480,25 @@ impl DoctorView {
             }))
             .child(preference_row(&t, d, tr(cx, T, "Start at login"), None, {
                 let state = self.state.clone();
-                Toggle::new(LOGIN_START_ID, tr(cx, T, "Start at login"), &t)
+                Toggle::new(LOGIN_START_ID, tr(cx, T, "Start at login"), &t).switch_only()
                     .checked(settings::login_start(self.state.read(cx)))
                     .on_change(move |on, _, cx| state.update(cx, |state, cx| { settings::set_login_start(state, on); cx.notify(); }))
             }))
             .child(preference_row(&t, d, tr(cx, T, "Mini window always on top"), Some(tr(cx, T, "Keeps the mini window above other windows.")), {
                 let state = self.state.clone();
-                Toggle::new("mini-on-top", tr(cx, T, "Mini window always on top"), &t).checked(prefs.mini_on_top).on_change(move |on, _, cx| {
+                Toggle::new("mini-on-top", tr(cx, T, "Mini window always on top"), &t).switch_only().checked(prefs.mini_on_top).on_change(move |on, _, cx| {
                     record(&state, SettingPrior::MiniOnTop(Store::current(cx).mini_on_top), SettingPrior::MiniOnTop(on), cx, |cx| settings::set_mini_on_top(on, cx));
                 })
             }))
             .child(preference_row(&t, d, tr(cx, T, "Reduce motion"), Some(tr(cx, T, "Turns off the particles and transitions.")), {
                 let state = self.state.clone();
-                Toggle::new("reduce-motion", tr(cx, T, "Reduce motion"), &t).checked(reduce_motion).on_change(move |on, _, cx| {
+                Toggle::new("reduce-motion", tr(cx, T, "Reduce motion"), &t).switch_only().checked(reduce_motion).on_change(move |on, _, cx| {
                     record(&state, SettingPrior::ReduceMotion(Some(state.read(cx).reduce_motion)), SettingPrior::ReduceMotion(Some(on)), cx, |cx| settings::set_reduce_motion(on, &state, cx));
                 })
             }))
             .child(preference_row(&t, d, tr(cx, T, "Plain words"), Some(tr(cx, T, "Turns technical text into plain Traditional Chinese using Claude Haiku.")), {
                 let state = self.state.clone();
-                Toggle::new("plain-words", tr(cx, T, "Plain words"), &t).checked(prefs.plain_words).on_change(move |on, _, cx| {
+                Toggle::new("plain-words", tr(cx, T, "Plain words"), &t).switch_only().checked(prefs.plain_words).on_change(move |on, _, cx| {
                     record(&state, SettingPrior::PlainWords(Store::current(cx).plain_words), SettingPrior::PlainWords(on), cx, |cx| adapter::set_plain_words(on, cx));
                 })
             }))
@@ -592,13 +592,16 @@ fn version_row(t: &Tokens, d: Density, name: &'static str, version: Option<Strin
 }
 
 fn preference_row(t: &Tokens, d: Density, name: &'static str, description: Option<&'static str>, control: impl IntoElement) -> impl IntoElement {
-    v_flex()
+    h_flex()
         .id(name)
         .test_support()
+        .w_full()
+        .items_center()
         .py(theme::space(d, Step::Xs))
-        .gap(theme::space(d, Step::Xs))
+        .gap(theme::space(d, Step::Lg))
         .child(
             v_flex()
+                .flex_1()
                 .min_w_0()
                 .child(div().text_size(theme::font(d, TypeSize::Body)).child(name))
                 .when_some(description, |this, text| this.child(div().text_size(theme::font(d, TypeSize::Caption)).text_color(t.muted).child(text))),
@@ -629,8 +632,10 @@ impl Render for DoctorView {
                 logic::Card::Budgets => self.budgets(cx).into_any_element(),
                 logic::Card::Preferences => self.preferences(reduce_motion, cx).into_any_element(),
             }).collect::<Vec<_>>();
-            v_flex().flex_1().min_w_0().gap(theme::space(d, Step::Xl)).children(children)
+            v_flex().w_full().min_w_0().gap(theme::space(d, Step::Xl)).children(children)
         }).collect::<Vec<_>>();
+        let span = crate::desktop::layout::grid::SECESSION_COLUMNS / u8::try_from(cards.len().max(1)).unwrap_or(1);
+        let cards = cards.into_iter().enumerate().map(|(i, column)| crate::desktop::layout::grid::span(i, span, column));
         let content = div().id("settings.page").test_support().w_full().child(
             v_flex().w_full().max_w(theme::READ_WIDTH * if columns == 1 { 1.5 } else { 2.5 })
                 .p(theme::space(d, Step::Xl)).gap(theme::space(d, Step::Xl))
@@ -640,7 +645,7 @@ impl Render for DoctorView {
                 .child(extreme::settings_row(Store::current(cx).ux.extreme, self.page_feed.snapshot().value.as_ref().and_then(|s| s.fast_cost), *cx.global::<super::i18n::Lang>(), &t, d, {
                     let state = self.state.clone(); std::rc::Rc::new(move |on, _, cx| state.update(cx, |s, cx| s.set_extreme(on, cx)))
                 }))
-                .child(h_flex().items_start().gap(theme::space(d, Step::Xl)).children(cards)),
+                .child(crate::desktop::layout::grid::eight_row("settings-grid", d).children(cards)),
         )
         // ux: begin storage routing return
         .into_any_element();

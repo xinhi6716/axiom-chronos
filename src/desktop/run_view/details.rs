@@ -5,6 +5,7 @@ const ONE_LINE_CHARS: usize = 400;
 const TOOLTIP_CHARS: usize = 600;
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, IconName, Sizable as _, WindowExt as _};
 use gpui_kit::component::ElementExt as _;
+use gpui_kit::base::TestSupportExt as _;
 
 impl RunView {
     pub(super) fn with_overview(&self, content: AnyElement, run: &Run, selection: &Selection, driver: &mut motion::Driver, cx: &Context<Self>) -> AnyElement {
@@ -82,16 +83,24 @@ impl RunView {
                 live_cards.push(activity::who_running(rows, lang, &t, d, watch));
             }
         }
+        let snap = self.overview_snap.clone();
+        let shown = snap.begin();
+        let room = (height - columns::CONTENT_MIN_HEIGHT).max(0.0);
+        let region = snap.clone();
         v_flex()
             .size_full()
             .on_prepaint(move |bounds, window, _| {
                 let height = f32::from(bounds.size.height);
                 if measured_height.replace(height) != height { window.request_animation_frame(); }
             })
-            .when_some(board, |this, (layout, board)| this.child(div().id("overview-board").flex_none().w_full().max_h(px(layout.max_height)).min_h(px(layout.min_height)).when(layout.mode == BoardMode::Card, |this| this.p(theme::space(d, Step::Sm))).child(board)))
-            .when(!live_cards.is_empty(), |this| this.child(div().id("run-live-cards").flex_none().w_full().max_h(relative(AUXILIARY_MAX_SHARE)).overflow_y_scrollbar()
-                .child(v_flex().w_full().p(theme::space(d, Step::Sm)).gap(theme::space(d, Step::Sm)).children(live_cards))))
-            .child(div().flex_1().min_h_0().w_full().overflow_hidden().child(content))
+            .child(v_flex().id("run-overview").test_support().flex_initial().min_h_0().w_full().overflow_y_scrollbar()
+                .when_some(shown.filter(|_| room > 0.0), |this, shown| this.max_h(px(shown)))
+                .on_prepaint(move |bounds, window, _| region.region(f32::from(bounds.origin.y), room, window))
+                .when_some(board, |this, (layout, board)| this.child(div().id("overview-board").flex_none().w_full().max_h(px(layout.max_height)).min_h(px(layout.min_height)).when(layout.mode == BoardMode::Card, |this| this.p(theme::space(d, Step::Sm))).child(board).on_prepaint(snap.marker())))
+                .when(!live_cards.is_empty(), |this| this.child(div().id("run-live-cards").flex_none().w_full()
+                    .child(v_flex().w_full().p(theme::space(d, Step::Sm)).gap(theme::space(d, Step::Sm))
+                        .children(live_cards.into_iter().enumerate().map(|(i, card)| div().id(("run-live-card", i)).test_support().w_full().child(card).on_prepaint(snap.marker())))))))
+            .child(div().id("run-graph-area").test_support().flex_1().min_h(px(columns::CONTENT_MIN_HEIGHT)).w_full().overflow_hidden().child(content))
             .into_any_element()
     }
 
@@ -224,7 +233,7 @@ impl RunView {
 
     pub(super) fn header(&self, run: &Run, cx: &Context<Self>) -> impl IntoElement {
         let t = cx.tokens();
-        let elapsed = run.elapsed.clone().unwrap_or_else(|| UNKNOWN.into());
+        let elapsed = run.elapsed.as_ref().map_or_else(|| UNKNOWN.into(), |e| crate::desktop::i18n::elapsed_label(e, *cx.global::<Lang>()));
         let warnings = usage::warning_texts(run, *cx.global::<Lang>());
         let warning_count = warnings.len();
         h_flex()
@@ -238,10 +247,22 @@ impl RunView {
             .border_b_1()
             .border_color(t.border)
             .child(h_flex().flex_none().gap(theme::space(theme::density(cx), Step::Sm))
-                .child(Button::new("action:run.make-wish", tr(cx, TEXT, "Make a wish"), &t).gold_leaf()
+                .child(Button::new("action:run.make-wish", tr(cx, TEXT, "Make a wish"), &t).variant(ButtonVariant::Secondary)
                     .on_click({ let state = self.state.clone(); move |_, _, cx| state.update(cx, |s, cx| s.set_composing(true, cx)) }))
                 .child(Button::new("action:run.open-wishes", tr(cx, TEXT, "Open Wishes"), &t).variant(ButtonVariant::Ghost)
-                    .on_click({ let state = self.state.clone(); move |_, _, cx| state.update(cx, |s, cx| s.set_view(Screen::Wishes, cx)) })))
+                    .on_click({ let state = self.state.clone(); move |_, _, cx| state.update(cx, |s, cx| s.set_view(Screen::Wishes, cx)) }))
+                .when(run.is_live() && !run.modules.is_empty() && assembly::may_play(cx), |this| this.child(
+                    crate::desktop::components::IconButton::new("action:run.play-launch", IconName::Play, tr(cx, assembly::T, "Play the launch"), &t)
+                        .variant(ButtonVariant::Ghost)
+                        .tooltip(tr(cx, assembly::T, "Replays the start of this wish: its modules registering one by one."))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let lang = *cx.global::<Lang>();
+                            let state = this.state.read(cx);
+                            let Some(run) = state.run() else { return };
+                            this.assembly = assembly::Plan::of(run, state.ux.launches.facts(&run.session), lang).map(|plan| assembly::Playing { session: run.session.clone(), plan, since: motion::now(cx) });
+                            if this.assembly.is_some() { crate::desktop::data::motion_started("launch"); }
+                            cx.notify();
+                        })))))
             .child(
                 v_flex()
                     .flex_1()
@@ -258,11 +279,8 @@ impl RunView {
                             .text_color(t.muted)
                             .child(self.folder(run, cx))
                             .when(!run.started.is_empty(), |this| {
-                                this.child(
-                                    div()
-                                        .flex_none()
-                                        .child(format!("{} {}", tr(cx, TEXT, "Started"), run.started)),
-                                )
+                                let started = SharedString::from(format!("{} {}", tr(cx, TEXT, "Started"), work::started_label(&run.started, *cx.global::<Lang>())));
+                                this.child(div().flex_none().child(started.clone()).test_text(started))
                             })
                             .when(!run.hosted, |this| {
                                 this.child(

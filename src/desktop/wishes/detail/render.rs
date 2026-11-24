@@ -1,4 +1,5 @@
 use super::*;
+use gpui_kit::component::ElementExt as _;
 
 #[cfg(debug_assertions)]
 struct BuiltEventRows(std::rc::Rc<std::cell::Cell<usize>>);
@@ -56,20 +57,28 @@ impl Detail {
             if index == 0 {
                 this.overview_header(run, cx).into_any_element()
             } else {
-                this.event_item(run, index, cx)
+                div().w_full().child(this.event_item(run, index, cx)).on_prepaint(this.overview_snap.marker()).into_any_element()
             }
         });
-        self.event_viewport
-            .element(row_height, theme::space(density, Step::Lg), render_row)
+        let shown = self.overview_snap.begin();
+        let full = self.overview_snap.available();
+        let region = self.overview_snap.clone();
+        let list = self.event_viewport.element(row_height, theme::space(density, Step::Lg), render_row);
+        div().id("overview-region").size_full()
+            .child(div().w_full().overflow_hidden()
+                .map(|this| match shown.filter(|_| full > 0.0) { Some(shown) => this.h(px(shown)), None => this.size_full() })
+                .child(div().w_full().map(|this| if full > 0.0 { this.h(px(full)) } else { this.size_full() }).child(list)))
+            .on_prepaint(move |bounds, window, _| region.region(f32::from(bounds.origin.y), f32::from(bounds.size.height), window))
             .into_any_element()
     }
 
     fn overview_header(&self, run: &Run, cx: &Context<Self>) -> impl IntoElement {
         let t = cx.tokens();
         let lost = self.lost_in.as_ref() == Some(&run.session);
+        let whole = |section: AnyElement| div().w_full().child(section).on_prepaint(self.overview_snap.marker());
         v_flex()
             .gap(theme::space(theme::density(cx), Step::Xl))
-            .child(div().text_size(theme::font(theme::density(cx), TypeSize::Title)).font_weight(FontWeight::SEMIBOLD).child(tr(cx, TABLE, "Overview")))
+            .child(whole(div().text_size(theme::font(theme::density(cx), TypeSize::Title)).font_weight(FontWeight::SEMIBOLD).child(tr(cx, TABLE, "Overview")).into_any_element()))
             .when(lost, |this| {
                 this.child(quiet_line(tr(cx, TABLE, "The item you selected is no longer in this run."), &t))
             })
@@ -81,21 +90,22 @@ impl Detail {
                     .child(Icon::new(("detail-warning-icon", i), IconName::TriangleAlert, &t).size(Step::Md).color(IconColor::Warning))
                     .child(div().flex_1().min_w_0().child(SelectableText::new(("warning", i), warning)))
             }))
-            .child(self.running_section(run, cx))
-            .when(!run.needs.is_empty(), |this| this.child(self.needs_section(run, cx)))
+            .child(whole(self.running_section(run, cx).into_any_element()))
+            .when(!run.needs.is_empty(), |this| this.child(whole(self.needs_section(run, cx).into_any_element())))
             .when(self.state.read(cx).ux.seams.approvals.is_some(), |this| this.children(
                 self.approval_cards.iter().filter(|card| card.session == run.session.as_ref())
-                    .filter_map(|card| self.approval_reasons.get(&(card.action_id.clone(), card.version)).map(|reason| approvals::approval_card(&self.state, card, reason, cx)))
+                    .filter_map(|card| self.approval_reasons.get(&(card.action_id.clone(), card.version)).map(|reason| whole(approvals::approval_card(&self.state, card, reason, cx))))
             ))
-            .child(self.decisions_section(run, cx))
-            .child(
+            .child(whole(self.decisions_section(run, cx).into_any_element()))
+            .child(whole(
                 v_flex()
                     .gap(theme::space(theme::density(cx), Step::Sm))
                     .child(section_title("Recent events", &t, cx))
                     .when(run.log.is_empty(), |this| {
                         this.child(quiet_line(tr(cx, TABLE, "Nothing has been logged yet."), &t))
-                    }),
-            )
+                    })
+                    .into_any_element(),
+            ))
     }
 
     pub(super) fn running_section(&self, run: &Run, cx: &Context<Self>) -> impl IntoElement {
@@ -142,7 +152,7 @@ impl Detail {
         let unit = &run.units[index];
         let detail = format!("{} · {}", unit.id, attempts_text(unit.attempts, cx));
         let title = plain_text::plain(cx, &unit.title);
-        let tip = title.original.unwrap_or_else(|| title.shown.clone());
+        let tip = format!("{}\n{detail}", title.original.unwrap_or_else(|| title.shown.clone()));
         div().id(("unit-row-tooltip", index)).w_full().tooltip(tooltip_of(tip)).child(
             ListItem::new(("unit-row", index), title.shown, &t)
                 .leading(Icon::new(("detail-unit-icon", index), unit_icon(unit.state), &t).size(Step::Md).color(state_icon_color(unit.state)))

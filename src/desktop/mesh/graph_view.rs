@@ -4,6 +4,7 @@ use super::geometry::{CONTROLS_BAND, Rect, clamp_view, reveal_view};
 use super::labels::{self, label_boxes};
 use super::layout::{Node, initial_view, panel_layout, selected_node};
 use super::paint::Backdrop;
+use super::traverse;
 use super::text::{TABLE, current_stage, menu_label, stage_label};
 use crate::desktop::components::{Button, IconButton, PopupMenu};
 use crate::desktop::components::tokens::ButtonVariant;
@@ -36,6 +37,8 @@ impl Mesh {
         if width <= 0.0 || view_h <= 0.0 {
             return div().into_any_element();
         }
+        let (written, moment) = traverse::note_writes(&self.state, cx);
+        if !written.is_empty() { motion::drew("write", cx); }
         let state = self.state.read(cx);
         let Some(run) = state.run() else {
             return div().into_any_element();
@@ -67,10 +70,20 @@ impl Mesh {
         }
         self.view = clamp_view(self.view, graph.content(), width, view_h);
         self.track_blends(&graph, &run.session, state.reduce_motion, motion::now(cx));
+        let still = state.reduce_motion || motion::lands_at_once(cx);
+        let reading = selected_node(&selection).filter(|n| *n != Node::Core && graph.rect_of(*n).is_some());
+        if reading != self.read.map(|(n, _)| n) {
+            self.read = reading.map(|n| (n, motion::Trail::start(traverse::depth(n), motion::now(cx))));
+        }
         let mut frames = Driver::new(state.reduce_motion, cx);
         frames.view_visible(panel_visible(width, view_h, window.is_visible()));
         frames.keep(moving || self.ceremonies.playing(&run.session, state.reduce_motion, Instant::now()));
-        frames.keep(!self.blends.is_empty() || !self.arrivals.is_empty());
+        frames.keep(!self.blends.is_empty() || !self.arrivals.is_empty() || !written.is_empty());
+        if let Some((_, trail)) = &self.read { frames.track(trail); }
+        let read_now = frames.now();
+        let mut paths: Vec<(traverse::LitPath, f32)> = self.read.iter().map(|(n, trail)| (traverse::lit_path(trail, *n, read_now, still), 1.0)).collect();
+        let writes: Vec<(Node, Instant)> = written.iter().filter_map(|(unit, at)| run.units.iter().position(|u| &u.id == unit).map(|i| (Node::Unit(i), *at))).collect();
+        paths.extend(writes.iter().map(|(n, at)| (traverse::lit_path(&motion::writes::trail(*at), *n, moment, still), motion::writes::fade(*at, moment, still))));
         let view = self.view;
         if self.cursor.is_some_and(|n| n != Node::Core && graph.rect_of(n).is_none()) {
             self.cursor = None;
@@ -107,8 +120,14 @@ impl Mesh {
         let visible = graph.modules.iter().map(|m| (Node::Module(m.index), m.rect))
             .chain(graph.chips.iter().map(|c| (c.node, c.rect)))
             .filter(|(_, rect)| view.rect(*rect).overlaps(&reach));
+        let on_path = self.read.and_then(|(n, _)| match n { Node::Module(_) => None, _ => graph.module_of(n) });
         for (node, _) in visible {
-            let (select, over) = glow_targets(selected_node(&selection), hover, node);
+            let (mut select, mut over) = glow_targets(selected_node(&selection), hover, node);
+            if let Some((target, trail)) = &self.read {
+                if node == *target && !traverse::reached(trail, node, read_now, still) { select = 0.0; }
+                if Some(node) == on_path.map(Node::Module) && traverse::reached(trail, node, read_now, still) { over = over.max(motion::TRAIL_REST); }
+            }
+            over = over.max(traverse::write_glow(&graph, &writes, node, moment, still));
             self.select_glows.set(&node, select, frames.now(), reduced);
             self.hover_glows.set(&node, over, frames.now(), reduced);
             levels.insert(node, (self.select_glows.value(&node, &mut frames), self.hover_glows.value(&node, &mut frames)));
@@ -140,7 +159,11 @@ impl Mesh {
             hovered: hover,
             orbit_in: orbit_visibility(orbit_p),
             turn: hourglass_turn(turn_p),
+            paths,
         };
+        let trail_strip = writes.last().map(|(n, at)| (*n, motion::writes::trail(*at).reached(moment, still)))
+            .or_else(|| self.read.map(|(n, trail)| (n, trail.reached(read_now, still))))
+            .map(|(n, reached)| traverse::strip(&traverse::path_names(&graph, run, n), reached, &t, d));
         let this = cx.entity();
         // Keyboard users see what the cursor is on, as a pointer would by hovering.
         let tip_node = hover.or(self.cursor.filter(|_| ring.is_some()));
@@ -167,7 +190,7 @@ impl Mesh {
                     .into_any_element())
             } else { None };
             let caption = "C H R O N O S";
-            [Some(v_flex().id("mesh-caption").items_center()
+            [Some(v_flex().id("mesh-caption").test_support().items_center()
                 .child(div().text_size(theme::font(d, TypeSize::Caption)).text_color(t.gold).child(caption.test_text(caption)))
                 .child(div().text_size(theme::font(d, TypeSize::Caption)).text_color(t.status(status)).child(sub.clone().test_text(sub)))
                 .into_any_element()), research,
@@ -238,6 +261,7 @@ impl Mesh {
             )
             .child(layer)
             .child(self.view_controls(zoom_label, &t, cx))
+            .children(trail_strip)
             .when_some(self.menu.current(), |this, (target, position)| {
                 let close = cx.entity().downgrade();
                 let mut menu = PopupMenu::new("popup-menu", &t)
@@ -298,6 +322,7 @@ impl Mesh {
 
         h_flex()
             .id("mesh-view-controls")
+            .test_support()
             .absolute()
             .right(theme::space(d, SpaceStep::Md))
             .bottom(theme::space(d, SpaceStep::Md))

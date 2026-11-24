@@ -2,6 +2,9 @@
 use super::model::*;
 use super::i18n::Lang;
 use gpui_kit::*;
+#[path = "demo/zh_tw.rs"]
+mod zh_tw;
+pub use zh_tw::{localize, word};
 
 /// Translate only the fixed sentences written by the demo, never arbitrary summaries.
 pub fn board_sentence(text: &str, lang: Lang) -> Option<&'static str> {
@@ -329,7 +332,7 @@ pub fn state_at(now: i64) -> AppState {
         current: Some(0),
         selection: Selection::None,
         memory: vec![
-            MemoryEntry { id: 48, project: "sample-notes".into(), title: "Stop hook blocks idle turns".into(), body: "While a goal is active the Stop hook refuses to end the turn, so long waits turn into polling. A waiting status lets the session end.".into(), stale: false, wish: "把剩下的精讀改成背景批次".into(), confirmed: "Nov 8, 21:40".into(), corrected: false, graph: None },
+            MemoryEntry { id: 48, project: "sample-notes".into(), title: "Stop hook blocks idle turns".into(), body: "While a goal is active the Stop hook refuses to end the turn, so long waits turn into polling. A waiting status lets the session end.".into(), stale: false, wish: "把剩下的精讀改成背景批次".into(), confirmed: "Nov 8, 21:40".into(), corrected: false, graph: Some(sample_memory_graph()) },
             MemoryEntry { id: 41, project: "sample-lab".into(), title: "Page images beat tiled sheets".into(), body: "Single pages at 300 dpi, eight per call, cost less than 2x2 tiles because tiles are downscaled and need more tokens per page.".into(), stale: false, wish: "Read every PDF page and keep the original page numbers".into(), confirmed: "Nov 5, 09:12".into(), corrected: true, graph: None },
             MemoryEntry { id: 33, project: "sample-notes".into(), title: "CRLF breaks doc tests on Linux".into(), body: "Read documents tolerating CRLF and write them with LF.".into(), stale: true, wish: "Fix the failing Linux tests".into(), confirmed: "Oct 29, 14:03".into(), corrected: false, graph: None },
         ],
@@ -597,5 +600,21 @@ mod usage_tests {
         for model in state.runs.iter().flat_map(|run| &run.usage.models) {
             assert_eq!(model.total, Some(model.input.unwrap() + model.cached.unwrap() + model.cache_write.unwrap_or(0) + model.output.unwrap()));
         }
+    }
+}
+
+/// The demo's first memory and the notes it links to in the knowledge graph.
+fn sample_memory_graph() -> crate::graph::desktop::GraphRef {
+    let link = |key: &str, kind: &str, label: &str, edge: &str| crate::graph::desktop::Neighbour { key: key.into(), kind: kind.into(), label: label.into(), edge: edge.into(), outgoing: true };
+    crate::graph::desktop::GraphRef {
+        key: "entry:48".into(), kind: "entry".into(), source: None, status: "active".into(), revision: 1,
+        neighbours: vec![
+            link("file:hooks/stop.rs", "file", "hooks/stop.rs", "about"),
+            link("module:session/waiting", "module", "session waiting", "about"),
+            link("file:goal/status.rs", "file", "goal/status.rs", "about"),
+            link("entry:41", "entry", "Page images beat tiled sheets", "related"),
+            link("module:orch/turns", "module", "orch turns", "about"),
+        ],
+        omitted: 0,
     }
 }

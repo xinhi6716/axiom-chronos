@@ -3,6 +3,7 @@
 //! `cargo test --locked --offline --manifest-path tests/desktop-smoke/Cargo.toml --test perf_run -- pilot::running_app_emits_interactive_and_event_records --ignored --exact`
 //! `cargo test --locked --offline --manifest-path tests/desktop-smoke/Cargo.toml --test perf_run -- measure_before --ignored --exact`
 //! `cargo test --locked --offline --manifest-path tests/desktop-smoke/Cargo.toml --test perf_run -- measure_final --ignored --exact`
+//! `cargo test --locked --offline --manifest-path tests/desktop-smoke/Cargo.toml --test perf_run -- launch_and_traversal_stay_inside_the_frame_budget_while_they_play --ignored --exact --nocapture`
 #![cfg(windows)]
 #![allow(dead_code)]
 mod perf_support;
@@ -23,6 +24,15 @@ fn measure_final() {
     scenarios::measure("final");
 }
 
+/// Frame time while the launch and a write's traversal play, in an isolated real-app run.
+#[test]
+#[ignore]
+fn launch_and_traversal_stay_inside_the_frame_budget_while_they_play() {
+    for m in scenarios::motion() {
+        println!("{m}");
+    }
+}
+
 mod pilot {
     #[test]
     #[ignore]
@@ -35,6 +45,61 @@ mod harness {
     use super::{perf_support::results, scenarios, win};
     use serde_json::json;
     use std::time::{Duration, Instant};
+    #[test]
+    fn motion_records_are_parsed_and_malformed_ones_rejected() {
+        let log = scenarios::parse("{\"t\":\"motion\",\"name\":\"launch\",\"at_us\":5}
+", false).unwrap();
+        assert_eq!(log.motions.len(), 1);
+        assert!(scenarios::parse("{\"t\":\"motion\",\"name\":\"launch\"}
+", false).is_err());
+    }
+    fn frame(start_us: u64, cost_us: u64, motions: &[&str]) -> String {
+        let mut v = json!({"t":"frame","start_us":start_us,"cost_us":cost_us,"interval_us":16_000});
+        if !motions.is_empty() { v["motions"] = json!(motions); }
+        format!("{v}
+")
+    }
+    #[test]
+    fn the_motion_window_is_its_played_frames_and_a_slow_first_frame_fails() {
+        let budgets = super::release_support::load_matrix().budgets;
+        let log_with = |first_cost: u64| {
+            let mut text = frame(1_000_000, 50_000, &[]);
+            text += &frame(1_016_000, first_cost, &["launch"]);
+            for i in 0..70u64 { text += &frame(1_032_000 + i * 16_000, 3_000, &["launch"]); }
+            text += &frame(3_000_000, 60_000, &[]);
+            text += &frame(3_016_000, 3_000, &["write"]);
+            scenarios::parse(&text, false).unwrap()
+        };
+        let log = log_with(40_000);
+        let launch = scenarios::played(&log, "launch", 0);
+        assert_eq!(launch.len(), 71, "the launch window is its 71 played frames, no frame before or after");
+        assert_eq!(launch[0]["cost_us"], 40_000, "it starts at the first played frame");
+        let costs: Vec<f64> = launch.iter().map(|v| v["cost_us"].as_f64().unwrap() / 1000.0).collect();
+        let m = results::measurement("frame", "run", "launch", "raw", &costs, None, &budgets);
+        assert_eq!(m["result"], "fail", "a first played frame of 40 ms fails the launch: {m}");
+        let quiet = scenarios::played(&log_with(3_000), "launch", 0);
+        let costs: Vec<f64> = quiet.iter().map(|v| v["cost_us"].as_f64().unwrap() / 1000.0).collect();
+        let m = results::measurement("frame", "run", "launch", "raw", &costs, None, &budgets);
+        assert_eq!(m["result"], "pass", "the 60 ms frame after the last played one is not sampled: {m}");
+        assert_eq!(scenarios::played(&log, "write", 0).len(), 1);
+        assert!(scenarios::played(&log, "launch", 1_200_000).len() < 71, "frames before `after` are left out");
+    }
+    #[test]
+    fn a_motion_plays_through_only_with_enough_frames_over_its_whole_duration() {
+        let frames = |n: u64, step_us: u64| -> Vec<serde_json::Value> {
+            (0..n).map(|i| json!({"start_us": 1_000_000 + i * step_us, "cost_us": 1, "interval_us": step_us})).collect()
+        };
+        let second = Duration::from_secs(1);
+        assert!(scenarios::plays_through(&frames(31, 33_333), second).is_ok(), "30 fps through the whole second");
+        assert!(scenarios::plays_through(&frames(15, 70_000), second).unwrap_err().contains("did not play"), "too few frames");
+        assert!(scenarios::plays_through(&frames(25, 20_000), second).unwrap_err().contains("cut short"), "half the second");
+        assert!(scenarios::plays_through(&frames(61, 33_333), second).unwrap_err().contains("longer"), "two seconds of a one-second motion");
+    }
+    #[test]
+    fn a_malformed_motion_tag_on_a_frame_is_rejected() {
+        assert!(scenarios::parse("{\"t\":\"frame\",\"start_us\":1,\"cost_us\":1,\"interval_us\":1,\"motions\":\"launch\"}
+", false).is_err());
+    }
     #[test]
     fn parses_perf_records_and_pairs_by_sequence() {
         let text = concat!(

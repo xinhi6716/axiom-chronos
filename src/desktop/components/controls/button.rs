@@ -1,9 +1,10 @@
 //! Token-coloured, keyboard-operable button.
 use crate::desktop::components::tokens::{button_colors, radius, ButtonVariant, Radius, Tokens};
-use crate::desktop::motion::{self, Driver, Settling, Spring, SpringValue};
+use crate::desktop::motion::{self, Beat, Driver, FlightPose, Pace, Settling, Spring, SpringValue};
 use gpui_kit::base::TestTextExt as _;
 use gpui_kit::component::button::{Button as KitButton, ButtonCustomVariant, ButtonVariants as _};
 use gpui_kit::component::FocusableExt as _;
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::component::{Disableable as _, Selectable as _};
 use gpui_kit::{
     div, App, ClickEvent, ElementId, FocusHandle, InteractiveElement, IntoElement, MouseButton,
@@ -103,10 +104,10 @@ pub(super) fn test_interaction(tokens: &Tokens) {
 #[derive(IntoElement)]
 pub struct Button {
     pub(super) id: ElementId,
-    label: SharedString,
+    pub(super) label: SharedString,
     icon: Option<gpui_kit::component::IconName>,
     icon_only: bool,
-    accessibility_label: Option<SharedString>,
+    pub(super) accessibility_label: Option<SharedString>,
     disabled: bool,
     selected: bool,
     loading: bool,
@@ -120,6 +121,14 @@ pub struct Button {
     pub(super) tooltip: Option<SharedString>,
     pub(super) children: Vec<gpui_kit::AnyElement>,
     pub(super) toggled: Option<bool>,
+    launches: bool,
+    pub(super) caret: bool,
+    pub(super) label_share: Option<f32>,
+}
+
+/// Where a launching button's icon is drawn while its flight runs.
+pub(super) fn flight(beat: &Beat, now: Instant, reduce: bool) -> FlightPose {
+    FlightPose::at(beat.phase(now, reduce))
 }
 
 impl Button {
@@ -128,6 +137,19 @@ impl Button {
     }
     pub(super) fn accepts_click(&self) -> bool {
         !self.disabled && !self.loading
+    }
+    /// The background the button paints itself. The kit would draw a custom variant at a fifth of
+    /// its colour, which turns every token fill into a grey slab; gold leaf paints its own.
+    pub(super) fn fill(&self, pressed: gpui_kit::Hsla, background: gpui_kit::Hsla) -> Option<gpui_kit::Hsla> {
+        if self.disabled {
+            Some(crate::desktop::components::tokens::disabled_button_colors(&self.tokens).0)
+        } else if self.gold_leaf {
+            None
+        } else if self.selected {
+            Some(pressed)
+        } else {
+            Some(background)
+        }
     }
     pub(super) fn style(
         &self,
@@ -157,7 +179,7 @@ impl Button {
             loading: false,
             gold_leaf: false,
             min_size: None,
-            variant: ButtonVariant::Primary,
+            variant: ButtonVariant::Secondary,
             tokens: *tokens,
             focus: None,
             on_click: None,
@@ -165,7 +187,15 @@ impl Button {
             tooltip: None,
             children: Vec::new(),
             toggled: None,
+            launches: false,
+            caret: false,
+            label_share: None,
         }
+    }
+    /// A send button: on click its icon flies off and a fresh one settles back in its place.
+    pub fn launches(mut self) -> Self {
+        self.launches = true;
+        self
     }
     pub(super) fn icon_only(mut self, icon: gpui_kit::component::IconName) -> Self {
         self.icon = Some(icon);
@@ -258,6 +288,7 @@ impl RenderOnce for Button {
             colors.pressed,
             press,
         );
+        let fill = self.fill(colors.pressed, background);
         let variant = ButtonCustomVariant::new(cx)
             .color(background)
             .foreground(colors.foreground)
@@ -286,6 +317,7 @@ impl RenderOnce for Button {
             .focus_ring(false)
             .shadow(style.ring)
             .disabled(self.disabled)
+            .dropdown_caret(self.caret)
             .selected(self.selected)
             .loading(self.loading)
             .on_mouse_down(MouseButton::Left, move |_, _, cx| {
@@ -315,12 +347,37 @@ impl RenderOnce for Button {
         if self.gold_leaf {
             button = crate::desktop::theme::gold_leaf(button, &self.tokens);
         }
+        if let Some(fill) = fill {
+            button = button.bg(fill);
+        }
+        if self.disabled {
+            let (_, ink, edge) = crate::desktop::components::tokens::disabled_button_colors(&self.tokens);
+            button = button.text_color(ink).border_1().border_color(edge);
+        }
         if let Some(size) = self.min_size {
             button = button.min_w(size).min_h(size);
         }
         let has_icon = self.icon.is_some();
-        if let Some(icon) = self.icon {
-            button = button.icon(icon);
+        let mut launch = None;
+        match self.icon {
+            Some(icon) if self.launches && !self.icon_only => {
+                let beat = window.use_keyed_state((id.clone(), "flight"), cx, |_, _| Beat::new(Pace::Flight));
+                let mut driver = Driver::new(cx.reduce_motion(), cx);
+                driver.track(beat.read(cx));
+                let pose = flight(beat.read(cx), driver.now(), driver.reduce());
+                driver.finish(window);
+                button = button.child(
+                    gpui_kit::component::Icon::new(icon)
+                        .text_color(colors.foreground.opacity(pose.alpha))
+                        .transform(gpui_kit::Transformation::translate(gpui_kit::point(
+                            gpui_kit::px(pose.dx),
+                            gpui_kit::px(pose.dy),
+                        ))),
+                );
+                launch = Some(beat);
+            }
+            Some(icon) => button = button.icon(icon),
+            None => {}
         }
         if !self.icon_only {
             button = button.child(
@@ -328,6 +385,7 @@ impl RenderOnce for Button {
                     .min_w_0()
                     .whitespace_nowrap()
                     .text_ellipsis()
+                    .when_some(self.label_share, |label, share| label.flex_shrink_0().max_w(gpui_kit::relative(share)).overflow_hidden())
                     .child(self.label.clone().test_text(self.label)),
             );
         }
@@ -344,7 +402,17 @@ impl RenderOnce for Button {
             button = button.child(child);
         }
         if let Some(callback) = self.on_click.filter(|_| accepts_click) {
-            button = button.on_click(move |event, window, cx| callback(event, window, cx));
+            button = button.on_click(move |event, window, cx| {
+                if let Some(beat) = &launch {
+                    let now = motion::now(cx);
+                    let at_once = motion::lands_at_once(cx);
+                    beat.update(cx, |beat, cx| {
+                        beat.fire(now, at_once);
+                        cx.notify();
+                    });
+                }
+                callback(event, window, cx)
+            });
         }
         hover_container(id, button, move |on, _, cx| {
             let now = motion::now(cx);
@@ -381,6 +449,35 @@ mod tests {
         assert!(!disabled.tab_stop() && !disabled.accepts_click());
         let loading = Button::new("loading", "Loading", &t).loading(true);
         assert!(loading.tab_stop() && !loading.accepts_click());
+    }
+    #[test]
+    fn an_enabled_button_paints_its_token_fill_at_full_strength() {
+        for t in crate::desktop::theme::both() {
+            for variant in [ButtonVariant::Primary, ButtonVariant::Secondary, ButtonVariant::Danger] {
+                let colors = button_colors(variant, &t);
+                let button = Button::new("b", "B", &t).variant(variant);
+                assert_eq!(button.fill(colors.pressed, colors.background), Some(colors.background), "{variant:?} keeps its token fill");
+            }
+            assert_eq!(Button::new("plain", "P", &t).variant, ButtonVariant::Secondary, "gold is asked for, never a default");
+            let ghost = button_colors(ButtonVariant::Ghost, &t);
+            let chosen = Button::new("tab", "Tab", &t).variant(ButtonVariant::Ghost).selected(true);
+            assert_eq!(chosen.fill(ghost.pressed, ghost.background), Some(ghost.pressed), "a selected ghost keeps its chosen fill");
+            assert_eq!(Button::new("leaf", "L", &t).gold_leaf().fill(t.gold, t.gold), None, "gold leaf paints its own");
+            let disabled = Button::new("off", "O", &t).disabled(true);
+            assert_eq!(disabled.fill(t.gold, t.gold).map(|c| c.a), Some(0.0), "a disabled button has no fill");
+        }
+    }
+    #[test]
+    fn disabled_buttons_are_muted_outlines_not_filled_blocks() {
+        for t in crate::desktop::theme::both() {
+            let (fill, ink, edge) = crate::desktop::components::tokens::disabled_button_colors(&t);
+            assert_eq!(fill.a, 0.0, "a disabled button has no fill");
+            assert_eq!(ink, t.muted, "its label is the muted token");
+            assert_eq!(edge, t.border, "its outline is the border token");
+            for variant in [ButtonVariant::Primary, ButtonVariant::Secondary, ButtonVariant::Danger] {
+                assert_ne!(fill, button_colors(variant, &t).background, "{variant:?} disabled must not keep its fill");
+            }
+        }
     }
     #[test]
     fn identity_and_variant_are_preserved() {
@@ -454,5 +551,38 @@ mod tests {
             assert!(value.settled(now));
             assert_eq!(value.value(now), 0.0);
         }
+    }
+}
+
+#[cfg(test)]
+mod flight_tests {
+    use super::*;
+    use crate::desktop::motion::FrameAsk;
+
+    #[test]
+    fn a_launch_flies_off_and_lands_back_at_rest() {
+        let t = crate::desktop::theme::night();
+        assert!(Button::new("send", "Send", &t).launches().launches);
+        let start = Instant::now();
+        let mut beat = Beat::new(Pace::Flight);
+        assert_eq!(flight(&beat, start, false), FlightPose::REST, "at rest before any click");
+        beat.fire(start, false);
+        let away = flight(&beat, start + Pace::Flight.duration().mul_f32(0.4), false);
+        assert!(away.dy < 0.0 && away.alpha < 1.0, "the icon is on its way: {away:?}");
+        let end = start + Pace::Flight.duration();
+        assert_eq!(flight(&beat, end, false), FlightPose::REST);
+        let mut driver = Driver::at(end, false);
+        driver.track(&beat);
+        assert_eq!(driver.ask(true), FrameAsk::Idle);
+        assert!(Pace::Flight.duration() <= Pace::Flight.token().get());
+    }
+
+    #[test]
+    fn reduce_motion_keeps_the_icon_home() {
+        let start = Instant::now();
+        let mut beat = Beat::new(Pace::Flight);
+        beat.fire(start, true);
+        assert_eq!(flight(&beat, start, false), FlightPose::REST);
+        assert!(beat.settled(start, false));
     }
 }

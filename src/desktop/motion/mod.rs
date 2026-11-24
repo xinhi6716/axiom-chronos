@@ -17,10 +17,18 @@ use std::time::{Duration, Instant};
 
 #[cfg(test)]
 mod accept;
+mod moments;
 mod spring;
 mod tokens;
+mod drawn;
+pub mod trail;
+pub mod writes;
+pub use moments::{swing, wheels, Beat, Count, FlightPose, Knob, KnobPose, Slide, Tick};
 pub use spring::SpringValue;
-pub use tokens::{Dur, Ease, Spring};
+pub use tokens::{Dur, Ease, Spring, TICK_SHORT_LEG, ASSEMBLY_HANDOVER, ASSEMBLY_MAX, ASSEMBLY_MIN, ASSEMBLY_REGISTER, ASSEMBLY_STEP, TRAIL_MAX, TRAIL_REST};
+pub use drawn::{drew, Drawn};
+pub use trail::Trail;
+pub use writes::Writes;
 use tokens::SPIN_PERIOD;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,11 +63,25 @@ pub enum Pace {
     Open,
     /// The launch ritual.
     Launch,
+    /// A toggle's knob crossing its track.
+    Toggle,
+    /// A tab or segment indicator sliding to the new choice.
+    Slide,
+    /// A counter rolling to its new figure.
+    Count,
+    /// A checklist mark drawing itself.
+    Tick,
+    /// A sent message's arrow leaving and a fresh one settling back.
+    Flight,
+    /// An arriving notice's mark swinging to rest.
+    Swing,
+    /// A progress bar or ring flowing to its new share.
+    Flow,
 }
 
 impl Pace {
     #[cfg(test)]
-    pub const ALL: [Pace; 7] = [
+    pub const ALL: [Pace; 14] = [
         Pace::Close,
         Pace::Glow,
         Pace::Row,
@@ -67,6 +89,25 @@ impl Pace {
         Pace::Change,
         Pace::Open,
         Pace::Launch,
+        Pace::Toggle,
+        Pace::Slide,
+        Pace::Count,
+        Pace::Tick,
+        Pace::Flight,
+        Pace::Swing,
+        Pace::Flow,
+    ];
+
+    /// The micro-interactions; each finishes inside its token.
+    #[cfg(test)]
+    pub const MOMENTS: [Pace; 7] = [
+        Pace::Toggle,
+        Pace::Slide,
+        Pace::Count,
+        Pace::Tick,
+        Pace::Flight,
+        Pace::Swing,
+        Pace::Flow,
     ];
 
     pub const fn duration(self) -> Duration {
@@ -78,6 +119,8 @@ impl Pace {
             Pace::Change => 260,
             Pace::Open => 300,
             Pace::Launch => 2400,
+            Pace::Toggle | Pace::Slide | Pace::Tick => 220,
+            Pace::Count | Pace::Flight | Pace::Swing | Pace::Flow => 300,
         })
     }
 
@@ -87,6 +130,8 @@ impl Pace {
             Pace::Row | Pace::Screen | Pace::Change => Dur::Standard,
             Pace::Open => Dur::Gentle,
             Pace::Launch => Dur::Slow,
+            Pace::Toggle | Pace::Slide | Pace::Tick => Dur::Standard,
+            Pace::Count | Pace::Flight | Pace::Swing | Pace::Flow => Dur::Gentle,
         }
     }
 
@@ -205,6 +250,12 @@ pub fn now(cx: &App) -> Instant {
     cx.try_global::<Clock>()
         .and_then(|clock| clock.frozen)
         .unwrap_or_else(Instant::now)
+}
+
+/// Whether a state change should land at once: under reduce motion, or on a frozen demo clock,
+/// where a started animation could never finish and a capture must show the end state.
+pub fn lands_at_once(cx: &App) -> bool {
+    cx.reduce_motion() || is_frozen(cx)
 }
 
 pub fn is_frozen(cx: &App) -> bool {

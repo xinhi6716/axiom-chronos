@@ -521,11 +521,12 @@ impl Render for SessionPage {
                 .size_full()
                 .gap(theme::space(d, Step::Sm))
                 .p(theme::space(d, Step::Lg))
-                .child(
-                    Button::new(BACK_ID, tr("Back"), &tokens).on_click(move |_, _, cx| {
-                        state.update(cx, |state, cx| state.close_page(cx))
-                    }),
-                )
+                .child(h_flex().child(
+                    Button::new(BACK_ID, tr("Back"), &tokens)
+                        .variant(crate::desktop::components::ButtonVariant::Ghost)
+                        .leading_icon(gpui_kit::component::IconName::ChevronLeft)
+                        .on_click(move |_, _, cx| state.update(cx, |state, cx| state.close_page(cx))),
+                ))
                 .child(marked("session-connection", connection.to_owned()))
                 .child(marked("session-controller", controller))
                 .child(div().flex_1().min_h_0().child(panel))

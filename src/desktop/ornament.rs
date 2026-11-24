@@ -2,7 +2,7 @@
 //! divider, the state glyphs, the fixed star field and the portrait itself.
 //! The geometry functions are pure, so the drawing can be tested without a window.
 use super::model::UnitState;
-use crate::desktop::theme::{font, lift_shadow, ornament_tokens as ot, selection_glow, space, Density, Step, Tokens, TypeSize, RADIUS};
+use crate::desktop::theme::{font, lift_shadow, ornament_tokens as ot, selection_glow, space, Density, Step, Tokens, TypeSize, RADIUS_CARD};
 use gpui_kit::base::TestTextExt as _;
 use gpui_kit::*;
 use std::borrow::Cow;
@@ -52,11 +52,12 @@ static ICON: &[u8] = include_bytes!("../../assets/chronos.ico");
 /// How far the frame's second hairline sits inside the first.
 pub const FRAME_INSET: f32 = 3.0;
 /// Half the diagonal of a corner stud.
-pub const STUD: f32 = 3.0;
-/// Half the diagonal of the divider's central diamond, and the gap the lines leave around it.
-const DIVIDER_DIAMOND: f32 = 4.5;
-const DIVIDER_GAP: f32 = 9.0;
-pub const DIVIDER_H: f32 = 13.0;
+pub const STUD: f32 = 2.0;
+/// The side of one checkerboard cell of the divider.
+pub const CHECKER_CELL: f32 = 4.0;
+/// How far the divider's cells lean from the orbit line toward the muted type.
+const CHECKER_INK: f32 = 0.35;
+pub const DIVIDER_H: f32 = 12.0;
 
 /// Seconds per breath for everything that moves: within the 1.5 to 3 s the design allows.
 pub const BREATH_SECONDS: f32 = 2.4;
@@ -172,7 +173,7 @@ pub struct FrameGeometry {
     pub outer: Box2,
     /// The second hairline, or `None` when the frame is too small to hold it.
     pub inner: Option<Box2>,
-    /// Centres of the corner studs, clockwise from the top left.
+    /// Centres of the corner studs on the rounded corners' midpoints, clockwise from the top left.
     pub studs: [(f32, f32); 4],
 }
 
@@ -186,7 +187,8 @@ pub fn frame_geometry(outer: Box2) -> FrameGeometry {
     });
     // On the outer hairline's centre line, half a pixel inside the box.
     let (l, t, r, b) = (outer.x + 0.5, outer.y + 0.5, outer.x + outer.w - 0.5, outer.y + outer.h - 0.5);
-    FrameGeometry { outer, inner, studs: [(l, t), (r, t), (r, b), (l, b)] }
+    let k = f32::from(RADIUS_CARD) * (1.0 - std::f32::consts::FRAC_1_SQRT_2);
+    FrameGeometry { outer, inner, studs: [(l + k, t + k), (r - k, t + k), (r - k, b - k), (l + k, b - k)] }
 }
 
 fn diamond(window: &mut Window, (x, y): (f32, f32), half: f32, color: Hsla) {
@@ -201,14 +203,13 @@ fn diamond(window: &mut Window, (x, y): (f32, f32), half: f32, color: Hsla) {
     }
 }
 
-fn paint_frame(window: &mut Window, bounds: Bounds<Pixels>, line: Hsla, inner: Hsla, stud: Hsla, fill: Hsla) {
+fn paint_frame(window: &mut Window, bounds: Bounds<Pixels>, line: Hsla, inner: Hsla, stud: Hsla) {
     let g = frame_geometry(Box2::of(bounds));
-    window.paint_quad(outline(g.outer.bounds(), line, BorderStyle::Solid));
+    window.paint_quad(outline(g.outer.bounds(), line, BorderStyle::Solid).corner_radii(RADIUS_CARD));
     if let Some(box2) = g.inner {
-        window.paint_quad(outline(box2.bounds(), inner, BorderStyle::Solid));
+        window.paint_quad(outline(box2.bounds(), inner, BorderStyle::Solid).corner_radii((RADIUS_CARD - px(FRAME_INSET)).max(Pixels::ZERO)));
     }
     for center in g.studs {
-        diamond(window, center, STUD + 1.5, fill);
         diamond(window, center, STUD, stud);
     }
 }
@@ -218,8 +219,8 @@ fn paint_frame(window: &mut Window, bounds: Bounds<Pixels>, line: Hsla, inner: H
 /// Add padding and children to the returned element as to any `div`.
 pub fn frame(t: &Tokens, line: Hsla, fill: Hsla) -> Div {
     let (inner, stud) = (t.orbit, t.gold);
-    div().relative().bg(fill).child(
-        canvas(|_, _, _| (), move |bounds, _, window, _| paint_frame(window, bounds, line, inner, stud, fill))
+    div().relative().rounded(RADIUS_CARD).bg(fill).child(
+        canvas(|_, _, _| (), move |bounds, _, window, _| paint_frame(window, bounds, line, inner, stud))
             .absolute()
             .top_0()
             .left_0()
@@ -227,52 +228,49 @@ pub fn frame(t: &Tokens, line: Hsla, fill: Hsla) -> Div {
     )
 }
 
-/// The measured divider: two hairlines with a small diamond between them.
+/// The Secession divider: two rows of square cells in a checkerboard, as the 1900s print borders.
 #[derive(Clone, Debug, PartialEq)]
-pub struct DividerGeometry {
-    /// The hairlines as horizontal spans; empty when there is no room for them.
-    pub lines: Vec<(f32, f32)>,
-    pub center: (f32, f32),
-    pub half: f32,
+pub struct CheckerGeometry {
+    /// Each painted cell as (x, y, side), in the divider's own coordinates.
+    pub cells: Vec<(f32, f32, f32)>,
 }
 
-pub fn divider_geometry(width: f32, height: f32, margin: f32) -> DividerGeometry {
-    let center = (width / 2.0, height / 2.0);
-    let lines = [(margin, center.0 - DIVIDER_GAP), (center.0 + DIVIDER_GAP, width - margin)]
-        .into_iter()
-        .filter(|(a, b)| b - a >= 2.0)
+/// Whole cells only, centred across `width` between the margins, so both ends finish on a cell.
+pub fn checker_geometry(width: f32, height: f32, margin: f32) -> CheckerGeometry {
+    let room = width - margin * 2.0;
+    if !(room.is_finite() && height.is_finite()) || room < CHECKER_CELL * 2.0 || height < CHECKER_CELL * 2.0 {
+        return CheckerGeometry { cells: Vec::new() };
+    }
+    let columns = (room / CHECKER_CELL).floor() as usize;
+    let left = margin + (room - columns as f32 * CHECKER_CELL) / 2.0;
+    let top = ((height - CHECKER_CELL * 2.0) / 2.0).floor();
+    let cells = (0..2)
+        .flat_map(|row| (0..columns).filter(move |column| (column + row) % 2 == 0).map(move |column| (row, column)))
+        .map(|(row, column)| (left + column as f32 * CHECKER_CELL, top + row as f32 * CHECKER_CELL, CHECKER_CELL))
         .collect();
-    DividerGeometry { lines, center, half: DIVIDER_DIAMOND }
+    CheckerGeometry { cells }
 }
 
-fn paint_divider(window: &mut Window, bounds: Bounds<Pixels>, line: Hsla, gold: Hsla, margin: f32) {
+fn paint_divider(window: &mut Window, bounds: Bounds<Pixels>, ink: Hsla, margin: f32) {
     let o = Box2::of(bounds);
-    let g = divider_geometry(o.w, o.h, margin);
-    let y = (o.y + g.center.1).floor();
-    for (a, b) in &g.lines {
-        let bar = Bounds { origin: point(px(o.x + a), px(y)), size: size(px(b - a), ot::DIVIDER_LINE_HEIGHT) };
-        window.paint_quad(fill(bar, line));
+    for (x, y, side) in checker_geometry(o.w, o.h, margin).cells {
+        let cell = Bounds { origin: point(px((o.x + x).floor()), px((o.y + y).floor())), size: size(px(side), px(side)) };
+        window.paint_quad(fill(cell, ink));
     }
-    let (cx, cy) = (o.x + g.center.0, y + 0.5);
-    let mut b = PathBuilder::stroke(ot::DIVIDER_STROKE);
-    b.move_to(point(px(cx), px(cy - g.half)));
-    b.line_to(point(px(cx + g.half), px(cy)));
-    b.line_to(point(px(cx), px(cy + g.half)));
-    b.line_to(point(px(cx - g.half), px(cy)));
-    b.close();
-    if let Ok(path) = b.build() {
-        window.paint_path(path, gold);
-    }
-    diamond(window, (cx, cy), 1.4, gold);
 }
 
-/// A measured divider across the available width, leaving `margin` at each end.
+/// The checkerboard divider across the available width, leaving `margin` at each end.
 pub fn divider(t: &Tokens, margin: f32) -> impl IntoElement {
-    let (line, gold) = (t.orbit, t.gold);
-    canvas(|_, _, _| (), move |bounds, _, window, _| paint_divider(window, bounds, line, gold, margin))
+    let ink = checker_ink(t);
+    canvas(|_, _, _| (), move |bounds, _, window, _| paint_divider(window, bounds, ink, margin))
         .w_full()
         .h(px(DIVIDER_H))
         .flex_none()
+}
+
+/// The divider's cells: structure drawn in the type colour, quiet enough never to read as text.
+pub fn checker_ink(t: &Tokens) -> Hsla {
+    crate::desktop::motion::mix(t.orbit, t.muted, CHECKER_INK)
 }
 
 fn arc(cx: f32, cy: f32, r: f32, from_deg: f32, to_deg: f32, steps: usize) -> Vec<Point<Pixels>> {
@@ -506,13 +504,26 @@ pub fn section_caps(text: &str) -> String {
 }
 
 pub fn tracked(text: &str) -> String {
+    spaced(text, false)
+}
+
+/// A Secession heading: wide tracking for Latin letters and figures as well as for CJK.
+/// gpui has no letter spacing, so the tracking is a hair space between neighbouring glyphs.
+pub fn tracked_latin(text: &str) -> String {
+    spaced(text, true)
+}
+
+fn spaced(text: &str, latin: bool) -> String {
     let mut out = String::new();
-    let mut previous_cjk = false;
+    let mut previous: Option<char> = None;
     for c in text.chars() {
-        let cjk = is_cjk(c);
-        if previous_cjk && cjk { out.push('\u{200a}'); }
+        if let Some(p) = previous {
+            let both_cjk = is_cjk(p) && is_cjk(c);
+            let both_latin = latin && p.is_ascii_alphanumeric() && c.is_ascii_alphanumeric();
+            if both_cjk || both_latin { out.push('\u{200a}'); }
+        }
         out.push(c);
-        previous_cjk = cjk;
+        previous = Some(c);
     }
     out
 }
@@ -744,7 +755,7 @@ pub fn raised_card_shadows(t: &Tokens, lift: f32, selected: f32) -> Vec<BoxShado
 }
 
 pub fn raised_card(t: &Tokens, lift: f32, selected: f32) -> Div {
-    div().bg(t.raised).border_1().border_color(t.border).rounded(RADIUS).shadow(raised_card_shadows(t, lift, selected))
+    div().bg(t.raised).border_1().border_color(t.border).rounded(RADIUS_CARD).shadow(raised_card_shadows(t, lift, selected))
 }
 
 pub fn empty_state(t: &Tokens, title: SharedString, line: SharedString) -> Div {

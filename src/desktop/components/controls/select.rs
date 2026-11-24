@@ -123,8 +123,7 @@ impl RenderOnce for Select {
             menu_focus.focus(window, cx);
         };
         let click = state.clone();
-        let trigger = Button::new((self.id.clone(), "field"), label, &self.tokens)
-            .variant(ButtonVariant::Secondary)
+        let trigger = field((self.id.clone(), "field"), label, &self.tokens)
             .track_focus(&focus)
             .on_click(move |_, window, cx| {
                 show(&click, window, cx, selected);
@@ -196,9 +195,23 @@ impl RenderOnce for Select {
     }
 }
 
+/// The closed picker: a field showing the choice on the left and a caret on the right.
+fn field(id: impl Into<gpui_kit::ElementId>, label: gpui_kit::SharedString, tokens: &crate::desktop::components::tokens::Tokens) -> Button {
+    let mut button = Button::new(id, label, tokens).variant(ButtonVariant::Secondary);
+    button.caret = true;
+    button
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn the_closed_picker_reads_as_a_field_with_a_caret() {
+        let t = crate::desktop::theme::night();
+        let button = field("pick", "All wishes".into(), &t);
+        assert!(button.caret, "a picker shows a caret, so it does not read as a caption");
+        assert_eq!(button.variant, ButtonVariant::Secondary);
+    }
     #[test]
     fn selection_and_builder() {
         for t in crate::desktop::theme::both() {

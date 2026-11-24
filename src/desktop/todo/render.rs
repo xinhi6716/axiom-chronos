@@ -130,7 +130,10 @@ impl Todo {
                     .h(px(height))
                     .rounded(theme::RADIUS)
                     .shadow({ let mut shadows = theme::selection_glow(&t, glow); if ring { shadows.extend(theme::focus_ring(&t)); } shadows })
-                    .accessibility_label(format!("{}: {}", row.title, tr(cx, T, row.progress.label())))
+                    .accessibility_label(match target.as_ref() {
+                        Some(MenuTarget::Unit { unit, .. }) if self.in_use.contains(unit) => format!("{}: {} · {}", row.title, tr(cx, T, row.progress.label()), tr(cx, T, "in use")),
+                        _ => format!("{}: {}", row.title, tr(cx, T, row.progress.label())),
+                    })
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.activate(key, cx)))
                     .when_some(tooltip_text, |this, text| {
                         this.tooltip(move |window, cx| crate::desktop::components::tooltip("todo-tooltip", text.clone(), Some(theme::READ_WIDTH / 2.0), window, cx))
@@ -182,7 +185,13 @@ impl Todo {
                                     .left(px(tier.icon))
                                     .top(px(mark_top))
                                     .when(done, |this| this.opacity(COMPLETED_ROW_OPACITY))
-                                    .child(state_mark(row.progress, tier.size, live, &t)),
+                                    .child(crate::desktop::components::CheckMark::new(
+                                        gpui_kit::ElementId::Name(format!("todo-tick-{key:?}").into()),
+                                        row.progress == Progress::Done,
+                                        tier.size,
+                                        progress_color(&t, Progress::Done),
+                                        state_mark(row.progress, tier.size, live, &t),
+                                    )),
                             )
                             .child(
                                 v_flex()
@@ -299,7 +308,6 @@ impl Todo {
                     .w_full()
                     .h(px(PROGRESS_TRACK_HEIGHT))
                     .gap(theme::space(d, Step::Xs))
-                    .rounded_full()
                     .bg(t.border)
                     .children(segment(verified, t.ok))
                     .children(segment(review, t.review))
@@ -375,9 +383,16 @@ impl Todo {
 impl Render for Todo {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync(window, cx);
+        let (written, moment) = crate::desktop::mesh::note_writes(&self.state, cx);
         let t = cx.tokens();
         let d = theme::density(cx);
         let mut frames = Driver::new(self.state.read(cx).reduce_motion, cx);
+        frames.keep(!written.is_empty());
+        let still = self.state.read(cx).reduce_motion || motion::lands_at_once(cx);
+        let lit: HashMap<SharedString, f32> = written.iter()
+            .map(|(unit, at)| (unit.clone(), motion::writes::level(*at, motion::writes::WRITE_STEPS, moment, still)))
+            .filter(|(_, level)| *level > 0.0).collect();
+        self.in_use = lit.keys().cloned().collect();
         let glide = self.figures.map(|tween| frames.value(&tween));
         let arriving = self.arrivals.iter().any(|(_, at)| frames.now().saturating_duration_since(*at) < Pace::Row.duration());
         frames.keep(arriving);
@@ -388,7 +403,8 @@ impl Render for Todo {
                 for row in self.rows.iter() {
                     if let Some(key) = menu_target(run, row.key).as_ref().and_then(GlowKey::of) {
                         valid.insert(key.clone());
-                        self.glows.set(&key, glow_target(row.selected), frames.now(), state.reduce_motion);
+                        let write = match &key { GlowKey::Unit(_, unit) => lit.get(unit).copied().unwrap_or(0.0), GlowKey::Module(..) => 0.0 };
+                        self.glows.set(&key, glow_target(row.selected).max(write), frames.now(), state.reduce_motion);
                         self.glow_levels.insert(key.clone(), self.glows.value(&key, &mut frames));
                     }
                 }

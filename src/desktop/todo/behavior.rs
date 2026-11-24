@@ -37,6 +37,7 @@ impl Todo {
             arrivals: vec![],
             glows: motion::Glows::new(Pace::Glow),
             glow_levels: HashMap::new(),
+            in_use: HashSet::new(),
         };
         this.apply_scene(cx);
         this

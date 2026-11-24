@@ -190,7 +190,7 @@ fn plan_windows_and_running_models_are_painted_in_strip_order(cx: &mut TestAppCo
         assert!(first.bounds().origin.x > window.find("quota-codex").bounds().right());
         assert!(first.bounds().origin.x < window.find("codex-parallel").bounds().origin.x);
         let painted: Vec<_>=all.iter().filter(|t|t.path().contains(&models)&&t.visible()).map(|t|t.text()).collect();
-        assert_eq!(painted,vec!["2","12","1","·","1","4","2","·","1"]);
+        assert_eq!(painted,vec!["sol","2","terra","12","astra","1","·","opus","1","sonnet","4","haiku","2","·","gemini","1"], "each counter names its family before its count");
         assert!(all.iter().filter(|t|t.path().contains(&strip)&&t.visible()).all(|t|t.bounds().right()<=window.viewport_size().width));
     }).unwrap();
 }

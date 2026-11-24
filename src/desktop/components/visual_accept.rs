@@ -111,9 +111,29 @@ fn blocked_tooltip_uses_minimum_overlap_without_panicking() {
     }
 }
 
+/// The Run view's narrow centre column at 1100x700: no free room around the core for every label.
+const CROWDED_PANEL: (f32, f32) = (300.0, 200.0);
+
+#[test]
+fn a_crowded_graph_hides_a_label_rather_than_lay_it_over_a_node() {
+    let scene = visual_test_support::demo_scene(CROWDED_PANEL, LABEL_SIZES, AGREED_TIP_SIZE);
+    let shown: Vec<_> = scene.labels.iter().filter(|(_, r)| r.w > 0.0 && r.h > 0.0).collect();
+    assert!(shown.iter().any(|(name, _)| *name == "CHRONOS caption and status"), "the caption always shows");
+    assert!(shown.len() < scene.labels.len(), "this panel is too small for every label, so one steps aside");
+    for (name, rect) in shown.iter().skip(1) {
+        for (node, node_rect) in &scene.nodes {
+            assert!(!overlaps(*rect, *node_rect), "{name} lies on node {node}");
+        }
+        assert!(!overlaps(*rect, scene.module_list), "{name} lies on the module list");
+        for (other, other_rect) in shown.iter().filter(|(other, _)| other != name) {
+            assert!(!overlaps(*rect, *other_rect), "{name} lies on {other}");
+        }
+    }
+}
+
 const HEADINGS: [(&str, &str); 3] = [
-    ("Needs you 1", "NEEDS YOU 1"),
-    ("Cost by model", "COST BY MODEL"),
+    ("Needs you 1", "N\u{200a}E\u{200a}E\u{200a}D\u{200a}S Y\u{200a}O\u{200a}U 1"),
+    ("Cost by model", "C\u{200a}O\u{200a}S\u{200a}T B\u{200a}Y M\u{200a}O\u{200a}D\u{200a}E\u{200a}L"),
     ("需要你 1 個項目", "需\u{200a}要\u{200a}你 1 個\u{200a}項\u{200a}目"),
 ];
 

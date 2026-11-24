@@ -16,7 +16,7 @@ impl Chip {
         Self {
             button: Button::new(id, label, tokens)
                 .variant(ButtonVariant::Ghost)
-                .rounded(Radius::Pill),
+                .rounded(Radius::Md),
         }
     }
     pub fn variant(mut self, variant: ButtonVariant) -> Self {
@@ -56,7 +56,7 @@ mod tests {
             let control = Chip::new("control", "Label", &t).variant(ButtonVariant::Danger);
             let button = control.into_button();
             assert_eq!(button.id, ElementId::from("control"));
-            assert_eq!(button.rounded, Radius::Pill);
+            assert_eq!(button.rounded, Radius::Md, "tags keep right angles");
 
             assert_eq!(
                 button_colors(button.variant, &button.tokens).background,

@@ -111,6 +111,13 @@ impl Control {
         }
         let d = theme::density(cx);
         let blank = sendable(&self.input.read(cx).value(cx)).is_none();
+        let label = tr(cx, T, "Send");
+        let tokens = cx.tokens();
+        let send = if self.in_dialog {
+            Button::new("action:dialog.control.send", label, &tokens)
+        } else {
+            Button::new("action:run.control.send", label, &tokens)
+        };
         let _ = window;
         v_flex()
             .size_full()
@@ -138,8 +145,7 @@ impl Control {
                     .gap(theme::space(d, Step::Sm))
                     .child(self.entry_box(RUNNING_ENTRY_HEIGHT, cx))
                     .child(
-                        if self.in_dialog { Button::new("action:dialog.control.send", tr(cx, T, "Send"), &cx.tokens()) } else { Button::new("action:run.control.send", tr(cx, T, "Send"), &cx.tokens()) }
-                            .gold_leaf().leading_icon(IconName::ArrowUp)
+                        send.gold_leaf().leading_icon(IconName::ArrowUp).launches()
                             .disabled(blank || self.pending.is_some())
                             .on_click(cx.listener(|this, _, window, cx| this.send(window, cx))),
                     ),

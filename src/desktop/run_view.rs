@@ -10,6 +10,7 @@ use stages::{stage_name, stage_rail};
 mod details;
 mod status;
 mod adapter_status;
+mod assembly;
 use crate::desktop::components::{Button, ButtonVariant, Tag, Progress};
 use crate::desktop::{data, layout};
 use super::i18n::{fill, tr, translate, Lang, Table};
@@ -293,7 +294,7 @@ fn stat(id: &'static str, label: &'static str, value: SharedString, tip: Option<
         .flex_none()
         .items_end()
         .child(div().text_size(theme::font(theme::density(cx), TypeSize::Caption)).text_color(t.muted).child(tr(cx, TEXT, label)))
-        .child(div().text_size(theme::font(theme::density(cx), TypeSize::Body)).font_weight(FontWeight::MEDIUM).text_color(t.text).child(value))
+        .child(div().text_size(theme::font(theme::density(cx), TypeSize::Body)).font_weight(FontWeight::MEDIUM).text_color(t.text).child(value.clone()).test_text(value))
         .when_some(tip, |this, tip| this.tooltip(tooltip(tip)))
 }
 
@@ -624,7 +625,8 @@ pub struct RunView {
     hidden_summaries: HashSet<SharedString>,
     glows: motion::Glows<SharedString>,
     hovered: Option<SharedString>,
-    overview_height: std::rc::Rc<std::cell::Cell<f32>>,
+    overview_height: std::rc::Rc<std::cell::Cell<f32>>, columns_width: std::rc::Rc<std::cell::Cell<f32>>, landing: assembly::Landing, overview_snap: crate::desktop::layout::snap::Snap,
+    assembly: Option<assembly::Playing>, played: std::collections::HashSet<SharedString>,
 }
 
 impl RunView {
@@ -668,7 +670,7 @@ impl RunView {
             report_open: false,
             glows: motion::Glows::new(Pace::Glow),
             hovered: None,
-            overview_height: std::rc::Rc::new(std::cell::Cell::new(0.0)),
+            overview_height: std::rc::Rc::new(std::cell::Cell::new(0.0)), columns_width: std::rc::Rc::new(std::cell::Cell::new(0.0)), landing: Default::default(), overview_snap: crate::desktop::layout::snap::Snap::whole_or_absent(), assembly: None, played: Default::default(),
             state,
         };
         this.settle_first_day(cx);
@@ -781,7 +783,6 @@ impl RunView {
     }
 }
 
-
 #[cfg(test)]
 use stages::{stage_key, stage_tip, StageState, STAGE_NAMES};
 
@@ -795,6 +796,5 @@ use source_tests::production_source;
 
 #[cfg(test)]
 mod accept;
-
 #[cfg(test)]
 mod tests;
