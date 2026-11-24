@@ -199,21 +199,24 @@ fn the_constellation_lands_on_the_mesh_cards_at_their_zoom(cx: &mut TestAppConte
     let (window, _) = open(cx, false, |_| {});
     cx.update_window(window, |_, window, cx| window.click("mesh-zoom-in", cx)).unwrap();
     for _ in 0..3 { frame(cx, window); }
-    let cards = numbered(cx, window, "mesh-module-node");
+    let mut cards = numbered(cx, window, "mesh-module-node");
+    cards.sort_by_key(|(i, _)| *i);
     assert!(!cards.is_empty(), "the mesh draws its module cards before the launch");
     cx.update_window(window, |_, window, cx| window.click("action:run.play-launch", cx)).unwrap();
     frame(cx, window);
-    let landings = numbered(cx, window, "run-assembly-landing");
-    assert!(!landings.is_empty(), "the launch knows where the mesh draws its modules");
-    for (i, landing) in &landings {
-        let card = cards.iter().find(|(c, _)| c == i).unwrap_or_else(|| panic!("module {i} is drawn by the mesh")).1;
+    let mut landings = numbered(cx, window, "run-assembly-landing");
+    landings.sort_by_key(|(i, _)| *i);
+    assert_eq!(landings.iter().map(|(i, _)| *i).collect::<Vec<_>>(), cards.iter().map(|(i, _)| *i).collect::<Vec<_>>(),
+        "the launch lands one star on every module card the mesh draws, and on nothing else");
+    for ((i, landing), (_, card)) in landings.iter().zip(&cards) {
         let (lc, cc) = (landing.center(), card.center());
         assert!((f32::from(lc.x) - f32::from(cc.x)).abs() <= 1.0 && (f32::from(lc.y) - f32::from(cc.y)).abs() <= 1.0,
             "module {i} lands at {lc:?}, its card is at {cc:?}");
     }
     cx.update_window(window, |_, window, cx| window.click("run-assembly-skip", cx)).unwrap();
     frame(cx, window);
-    let back: Vec<_> = numbered(cx, window, "mesh-module-node").into_iter().map(|(i, b)| (i, b.center())).collect();
+    let mut back: Vec<_> = numbered(cx, window, "mesh-module-node").into_iter().map(|(i, b)| (i, b.center())).collect();
+    back.sort_by_key(|(i, _)| *i);
     assert_eq!(back, cards.iter().map(|(i, b)| (*i, b.center())).collect::<Vec<_>>(), "the cards come back where the stars landed");
 }
 
