@@ -1,6 +1,7 @@
 mod common;
 
 use axiom::{
+    base::models::ASTRA,
     bridge::{call, Bridge, Config},
     council::{self, Setup},
     engine::{
@@ -576,7 +577,7 @@ fn receipt_key(value: &Value) -> (String, u64, u64, u64) {
 
 fn expected_receipt(model: &str, input: u64, cached: u64, output: u64) -> Value {
     let rates = match model {
-        "gpt-6-astra" => Some((10.0, 1.0, 50.0)),
+        ASTRA => Some((8.0, 0.40, 40.0)),
         council::FABLE_MODEL => Some((8.0, 0.2, 40.0)),
         council::ARGON_MODEL => Some((3.0, 0.15, 15.0)),
         _ => None,
@@ -631,7 +632,7 @@ fn budget_json_keeps_tokens_and_usd_or_unknown() {
     let result = f.program("meter every turn");
     assert_eq!(result["complete"], true, "{result}");
     let budget = f.budget();
-    for model in ["gpt-6-astra", council::FABLE_MODEL, council::ARGON_MODEL] {
+    for model in [ASTRA, council::FABLE_MODEL, council::ARGON_MODEL] {
         assert!(
             budget.to_string().contains(model),
             "budget.json must retain the actual model, not just a provider name: {model}: {budget}"
@@ -668,7 +669,7 @@ fn budget_json_keeps_tokens_and_usd_or_unknown() {
             .map(|call| {
                 let u = &call["params"]["usage"];
                 expected_receipt(
-                    "gpt-6-astra",
+                    ASTRA,
                     u["inputTokens"].as_u64().unwrap(),
                     u["cachedInputTokens"].as_u64().unwrap(),
                     u["outputTokens"].as_u64().unwrap(),
@@ -719,7 +720,7 @@ fn budget_json_keeps_tokens_and_usd_or_unknown() {
             "missing price/unknown for {member}: {spend}"
         );
         let model = match member {
-            "astra" => "gpt-6-astra",
+            "astra" => ASTRA,
             "fable" => council::FABLE_MODEL,
             _ => council::ARGON_MODEL,
         };
@@ -815,7 +816,7 @@ fn budget_json_keeps_tokens_and_usd_or_unknown() {
         .collect();
     let astra_turns = receipts.iter().filter(|t| t["member"] == "astra").count();
     expected
-        .extend((0..astra_turns).map(|_| expected_receipt("gpt-6-astra", 240_000, 40_000, 10_000)));
+        .extend((0..astra_turns).map(|_| expected_receipt(ASTRA, 240_000, 40_000, 10_000)));
     assert_receipts(receipts, expected);
     assert_no_budget_cut(&f);
 }
@@ -1500,7 +1501,7 @@ fn astra_turn_without_usage_is_unknown_not_zero() {
     assert!(spend["priced_tokens"] != 0 || spend["input_tokens"].is_null(),
         "missing usage must not fabricate zero tokens: {spend}");
     let spends: Vec<_> = events::read_events(&f.store, 0).unwrap().into_iter()
-        .filter(|e| e.kind == kinds::ROLE_SPEND && e.data["model"] == "gpt-6-astra").collect();
+        .filter(|e| e.kind == kinds::ROLE_SPEND && e.data["model"] == ASTRA).collect();
     assert!(!spends.is_empty(), "missing usage still has a spend record");
     for event in spends {
         assert!(event.data.get("usd").is_some_and(Value::is_null) && marked(&event.data),

@@ -1,11 +1,13 @@
 mod common;
+#[path = "common/arena.rs"]
+mod arena_fixture;
 #[path = "../src/orch/lifecycle/core/completion_fixture.rs"]
 mod proof_fixture;
 
 #[path = "phase7/mod.rs"]
 mod phase7;
 
-use axiom::{bridge::{call, Bridge, Config}, orch, usage::review_stats};
+use axiom::{base::models, bridge::{call, Bridge, Config}, orch, usage::review_stats};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{fs, path::{Path, PathBuf}, process::{Command, Stdio}};
@@ -149,7 +151,7 @@ fn orch_ok(w: &phase7::Workload, args: &[&str]) -> orch::Output {
 fn wish_acceptance_items_present() {
     // Exercise brief routing, real matrix RED/GREEN and the routed default reviewer
     // through the bridge, inspecting the fake's actual turn/start messages.
-    for (tier, effort, model) in [("sol", "xhigh", "gpt-6-sol"), ("astra", "high", "gpt-6-astra")] {
+    for (tier, effort, model) in [("sol", "xhigh", models::SOL), ("astra", "high", models::ASTRA)] {
         let w = workload();
         let modules = fs::read_to_string(w.store.join("modules.md")).unwrap();
         let modules = modules.replace("ACCEPT test `echo ok`", "ACCEPT test `echo ok`\nROUTING\n  default sol/xhigh standard acceptance");
@@ -205,7 +207,7 @@ runpy.run_path(sys.argv[0],run_name='__main__')
             assert_eq!(threads[thread - 1]["params"]["model"], model, "{turn}");
             assert_eq!(turn["params"]["effort"], effort, "{turn}");
         }
-        assert!(threads.iter().any(|t| t["params"]["model"] == "gpt-6-astra"));
+        assert!(threads.iter().any(|t| t["params"]["model"] == models::ASTRA));
         let rows = orch::evidence(&w.store, "matrix").unwrap();
         assert!(rows.iter().any(|r| r.kind == "red" && r.exit_code == 1));
         assert!(rows.iter().any(|r| r.kind == "verify" && r.exit_code == 0 && r.command == verify));
@@ -217,19 +219,52 @@ runpy.run_path(sys.argv[0],run_name='__main__')
 #[test]
 fn wish_acceptance_fix_unit_escalation() {
     let w = workload();
-    let brief = w.store.join("fix-origin.md");
     let modules = fs::read_to_string(w.store.join("modules.md")).unwrap();
-    fs::write(w.store.join("modules.md"), modules.replace("ACCEPT test `echo ok`", "ACCEPT test `echo ok`\nROUTING\n  default sol/xhigh standard acceptance")).unwrap();
-    fs::write(&brief, "GOAL fix\nSCOPE missing.txt\nVERIFY echo ok\n").unwrap();
-    orch_ok(&w, &["unit","add","origin","--track","missing","--brief",brief.to_str().unwrap()]);
-    let out = orch_ok(&w, &["unit","add","fix1","--track","missing","--brief",brief.to_str().unwrap(),"--fixes","origin"]);
+    fs::write(w.store.join("modules.md"), format!("{modules}\n## escalation\nPURPOSE exercise fix routing\nPATHS escalation.txt tests/escalation/\nDEPENDS none\nCONTRACT test the result\nACCEPT test `echo ok`\nROUTING\n  default sol/xhigh standard fixture\n")).unwrap();
+    fs::write(w.repo.join("escalation.txt"), "stub\n").unwrap();
+    proof_fixture::baseline(&w.repo);
+    let write_brief = |unit, verify| {
+        let path = w.store.join(format!("{unit}.md"));
+        let test = format!("tests/escalation/{unit}.py");
+        let command = format!("\"{}\" {test}", common::python());
+        fs::write(&path, format!("GOAL fix\nSCOPE escalation.txt tests/escalation/\nVERIFY {verify}\nCONTRACT test the result\n  FAKE_MATRIX_STUB {test} escalation.txt\nTEST_MATRIX {unit} | failure | {test}::test_seed_result | checks required result | {command}\nCONTEXT\nFAKE_WRITE escalation.txt\n")).unwrap();
+        path.to_str().unwrap().to_owned()
+    };
+    let b = bridge(&w, "fix-turns.log");
+    let fail_on_sol = |unit| {
+        common::refresh_brief_receipts(&w.store, &w.store.join(format!("{unit}.md")));
+        let result = invoke(&b, "codex_run", json!({"project":w.project,"unit":unit,
+            "role":"sol","cwd":w.repo}));
+        assert_eq!(result["state"], "failed", "{unit} must fail VERIFY: {result}");
+        assert_eq!(result["model"], models::SOL, "{result}");
+        assert!(orch::evidence(&w.store, unit).unwrap().iter()
+            .any(|entry| entry.kind == "verify" && entry.exit_code == 1));
+        let tree = orch::snapshot(&w.repo, &orch::unit_brief(&w.store, unit).unwrap().scope);
+        fs::write(w.store.join(format!("reports/{unit}.verdict.json")), json!({
+            "unit": unit, "tree": tree, "verdict": "fail",
+            "findings": [{"class":"real_defect","severity":"major","text":"fixture VERIFY regression"}]
+        }).to_string()).unwrap();
+    };
+    let origin = write_brief("origin", "exit 1");
+    orch_ok(&w, &["unit", "add", "origin", "--track", "escalation", "--brief", &origin]);
+    fail_on_sol("origin");
+
+    let fix1 = write_brief("fix1", "exit 1");
+    let out = orch_ok(&w, &["unit", "add", "fix1", "--track", "escalation", "--brief", &fix1, "--fixes", "origin"]);
+    let value: Value = serde_json::from_str(&out.stdout).unwrap();
+    assert_eq!(value["routing"]["tier"], "sol");
+    assert_eq!(orch::fixed_unit(&w.store, "fix1").unwrap().as_deref(), Some("origin"));
+    assert!(orch::evidence(&w.store, "fix1").unwrap().iter().any(|e| e.kind == "fixes" && e.command == "origin"));
+    fail_on_sol("fix1");
+
+    let fix2 = write_brief("fix2", "echo ok");
+    let out = orch_ok(&w, &["unit", "add", "fix2", "--track", "escalation", "--brief", &fix2, "--fixes", "fix1"]);
     let value: Value = serde_json::from_str(&out.stdout).unwrap();
     assert_eq!(value["routing"]["tier"], "astra");
     assert_eq!(value["routing"]["effort"], "xhigh");
-    assert_eq!(orch::fixed_unit(&w.store,"fix1").unwrap().as_deref(), Some("origin"));
-    assert!(orch::evidence(&w.store,"fix1").unwrap().iter().any(|e| e.kind == "fixes" && e.command == "origin"));
-    orch_ok(&w, &["unit","add","fix2","--track","missing","--brief",brief.to_str().unwrap(),"--fixes","fix1"]);
-    let out = orch::run(&w.store, &vec!["unit","add","fix3","--track","missing","--brief",brief.to_str().unwrap(),"--fixes","fix2"].into_iter().map(str::to_owned).collect::<Vec<_>>(), true, false);
+    let fix3 = write_brief("fix3", "echo ok");
+    let out = orch::run(&w.store, &["unit", "add", "fix3", "--track", "escalation", "--brief", &fix3, "--fixes", "fix2"]
+        .into_iter().map(str::to_owned).collect::<Vec<_>>(), true, false);
     assert_ne!(out.exit_code, 0);
     assert!(out.stderr.contains("fix_rounds:"), "{}", out.stderr);
 }

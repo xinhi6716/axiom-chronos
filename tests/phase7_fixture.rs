@@ -1,4 +1,6 @@
 mod common;
+#[path = "common/arena.rs"]
+mod arena_fixture;
 #[path = "../src/orch/lifecycle/core/completion_fixture.rs"]
 mod proof_fixture;
 

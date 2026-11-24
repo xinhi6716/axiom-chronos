@@ -492,7 +492,7 @@ impl ToolFixture {
         let mut codex = common::fake("fake_codex");
         codex[0] = common::compact_python(&temp.path().join("fixture-python"));
         codex.push(format!("--fake-script={}", script.display()));
-        codex.push("--fake-models=gpt-6-luna,gpt-5.6-terra,gpt-6.9-terra,gpt-6.10-terra,gpt-6-astra,gpt-6-sol,gpt-6-terra-lite,gpt-6.2-astra".into());
+        codex.push("--fake-models=gpt-6-luna,gpt-5.6-terra,gpt-6.9-terra,gpt-6.10-terra,gpt-6-astra,gpt-6-sol,gpt-6-terra-lite,gpt-6.2-astra,gpt-6.2-sol".into());
         config.codex = Ok(codex);
         Self {
             _temp: temp,

@@ -1,5 +1,5 @@
 #![allow(dead_code)]
-use crate::proof_fixture;
+use crate::{arena_fixture, proof_fixture};
 use axiom::{
     bridge::{call, Bridge, Config},
     orch,
@@ -14,6 +14,8 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
+
+const NOVEL_SEED: &str = "vacuous";
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -199,10 +201,21 @@ impl Workload {
             self.claude("dispatcher", Some(unit), &format!("dispatcher-{unit}"), false);
         }
         let current = brief.to_path_buf();
-        for n in 0..=self.rules["max_fix_attempts"].as_u64().unwrap() {
+        let run = |round, stage: &str| {
             crate::common::refresh_brief_receipts(&self.store, &current);
-            let input=json!({"project":self.project,"unit":unit,"role":"sol","cwd":self.repo,"cycle":true,"track":unit,"brief_file":current});
-            let mut result = self.invoke("codex_run", input.clone());
+            if routed && unit == NOVEL_SEED
+                && !axiom::engine::arena::active(&self.store, unit)
+                    .unwrap()
+                    .is_some_and(|arena| arena.closed && arena.is_current())
+            {
+                let id = format!("{unit}-{round}-{stage}");
+                arena_fixture::close_design_with_id(&self.store, unit, &id);
+            }
+            self.invoke("codex_run", json!({"project":self.project,"unit":unit,"role":"sol",
+                "cwd":self.repo,"cycle":true,"track":unit,"brief_file":current}))
+        };
+        for n in 0..=self.rules["max_fix_attempts"].as_u64().unwrap() {
+            let mut result = run(n, "initial");
             if result["error"]["kind"] == "selfcheck_required" {
                 let pass = json!({"status":"pass","changed":false,"fixed":0,"findings":[]});
                 let text = fs::read_to_string(&current).unwrap();
@@ -216,8 +229,7 @@ impl Workload {
                 fs::write(&current, answered + "\n").unwrap();
                 let retried = self.orch(json!(["selfcheck", unit, "--repo", self.repo]));
                 assert_eq!(retried["selfcheck"], "pass", "{retried}");
-                crate::common::refresh_brief_receipts(&self.store, &current);
-                result = self.invoke("codex_run", input);
+                result = run(n, "selfcheck");
             }
             assert!(
                 result["status"] == "completed" || result["next"] == "fix",
@@ -311,7 +323,7 @@ fn workload(seeds: &Path, routed: bool) -> Workload {
         let test_path = format!(" tests/{name}.py");
         modules.push_str(&format!("## {name}\nPURPOSE fixture\nPATHS {name}.txt{test_path}\nDEPENDS none\nCONTRACT fixture\nACCEPT test `echo ok`\n"));
         {
-            let (tier,effort,risk)=if !routed {("terra","medium","trivial")} else if name=="vacuous" {("astra","high","novel")} else {("sol","xhigh","parser")};
+            let (tier,effort,risk)=if !routed {("terra","medium","trivial")} else if name == NOVEL_SEED {("astra","high","novel")} else {("sol","xhigh","parser")};
             modules.push_str(&format!("ROUTING\n  default {tier}/{effort} {risk} seed contract\n  {name} {tier}/{effort} {risk} seed contract\n"));
             // Keep the frozen seed verbatim as context. Its legacy matrix has no
             // file::case target; supply an executable matrix in the store only.

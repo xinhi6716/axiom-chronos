@@ -295,7 +295,11 @@ fn run_arena(
 }
 
 pub fn close_design(store: &Path, unit: &str) {
-    let closed = closed_arena(store, unit, unit, "design",
+    close_design_with_id(store, unit, unit);
+}
+
+pub fn close_design_with_id(store: &Path, unit: &str, id: &str) {
+    let closed = closed_arena(store, unit, id, "design",
         &[("opus", "Keep the shared boundary"), ("claude-fable-5-2", "Split the boundary")], &[]);
     assert!(closed.status.success(), "arena for {unit}: {}", String::from_utf8_lossy(&closed.stderr));
 }
