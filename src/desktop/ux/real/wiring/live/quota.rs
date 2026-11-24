@@ -149,14 +149,19 @@ mod tests {
             "test",
         )
         .unwrap();
+        pools::charge(home.path(), "gemini-4-neon-high", Some(275), None, "test").unwrap();
         pools::mark_exhausted(home.path(), Pool::Argon, 10_000, "test").unwrap();
         let statuses = pool_snapshot(home.path(), 1_000);
+        assert_eq!(statuses.iter().map(|status| status.pool).collect::<Vec<_>>(), Pool::ALL);
         assert_eq!(statuses[0].used_tokens, Some(12_300));
         assert_eq!(statuses[0].cost_usd, None);
+        assert_eq!(statuses[1].used_tokens, Some(0));
         assert_eq!(statuses[1].exhausted_until_ms, Some(10_000));
+        assert_eq!(statuses[2].used_tokens, Some(275));
+        assert_eq!(statuses[2].exhausted_until_ms, None);
         std::fs::write(home.path().join("usage/pools.jsonl"), "bad json\n").unwrap();
         let statuses = pool_snapshot(home.path(), 1_000);
-        assert_eq!(statuses.len(), 2);
+        assert_eq!(statuses.len(), Pool::ALL.len());
         for (status, pool) in statuses.iter().zip(Pool::ALL) {
             assert_eq!(status.pool, pool);
             assert_eq!(status.used_tokens, None);

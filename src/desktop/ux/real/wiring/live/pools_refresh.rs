@@ -69,13 +69,14 @@ fn pools_refresh_publishes_charged_pool() {
 }
 
 #[test]
-fn pools_refresh_keeps_hydrogen_flash_and_argon_separate() {
+fn pools_refresh_keeps_hydrogen_flash_argon_and_neon_separate() {
     with_app(|cx| {
         let home = tempfile::tempdir().unwrap();
         for (model, tokens) in [
             (pools::HYDROGEN_XHIGH, 100),
             ("gemini-3.8-flash", 25),
             ("gemini-4-argon-high", 900),
+            ("gemini-4-neon-high", 275),
         ] {
             pools::charge(home.path(), model, Some(tokens), None, "test").unwrap();
         }
@@ -90,9 +91,10 @@ fn pools_refresh_keeps_hydrogen_flash_and_argon_separate() {
             cx,
         );
 
-        assert_eq!(cx.try_global::<PoolStrip>().unwrap().0.len(), 2);
+        assert_eq!(cx.try_global::<PoolStrip>().unwrap().0.len(), Pool::ALL.len());
         assert_eq!(used_tokens(cx, Pool::HydrogenFlash), Some(125));
         assert_eq!(used_tokens(cx, Pool::Argon), Some(900));
+        assert_eq!(used_tokens(cx, Pool::Neon), Some(275));
 
         pools::charge(home.path(), "gemini-4-argon-high", Some(50), None, "test").unwrap();
         apply_batch(
@@ -106,6 +108,7 @@ fn pools_refresh_keeps_hydrogen_flash_and_argon_separate() {
 
         assert_eq!(used_tokens(cx, Pool::HydrogenFlash), Some(125));
         assert_eq!(used_tokens(cx, Pool::Argon), Some(950));
+        assert_eq!(used_tokens(cx, Pool::Neon), Some(275));
     });
 }
 
