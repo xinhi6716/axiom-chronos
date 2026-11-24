@@ -34,11 +34,15 @@ values fail. Other owner fragments cannot supply the global crosswalk.
 
 Each PM-42 `[[rust_port]]` has `upstream` relative to the Pstack root, the raw
 `sha256` of that upstream test file, a `port` Rust test reference and `state`.
-Only `ported` passes the guard. All four upstream files are mandatory when PM-42
-is mapped. The three watch-pr sources link to the reviewed suites executed by
+Only `ported` passes the guard. All three watch-pr upstream files are mandatory
+when PM-42 is mapped. They link to the reviewed suites executed by
 `cargo test --locked --offline --test no_silent_waits watch_pr_port_tests::watch_pr_`.
-PM-42 names all eight watch cases for release evidence. The check-plan port
-remains `planned` pending the briefs plan lint.
+PM-42 names all eight watch cases for release evidence. Pstack 0.15.43 deleted
+check-plan.test.ts, so no check-plan port remains; the Rust plan lint stays a
+Chronos check (PL-053, AM-2026-11-25-193).
+
+Every map entry must be linked by a unit that still exists. An entry whose units
+upstream removed fails as orphaned until it is re-pointed or retired.
 
 For the upstream gate, CI first obtains the current manifest from
 `https://raw.githubusercontent.com/cursor/plugins/main/pstack/plugin.json` using
@@ -84,7 +88,9 @@ any readiness row without a corresponding approved planned map entry. The
 validator reads standalone four-column Markdown tables under the matching H2.
 Code blocks and raw HTML containers cannot supply release evidence.
 
-The source matrix and independent 944-unit Appendix A fixture are frozen inputs.
+The source matrix and the 809-unit fixture `units-0.15.48.txt` are frozen inputs.
+Core ruling AM-2026-11-25-193 regenerated them for Pstack 0.15.48 and added the
+SK-59 (reframe) and SK-60 (worker.md) rows.
 PB-11's separate Potato check runs with `cargo test --locked --offline --test
 potato_map`. It expects the core-generated `engine/pstack-map/potato.toml` with
 146 `[[entry]]` records. Adopted or adapted rows link an existing test under
