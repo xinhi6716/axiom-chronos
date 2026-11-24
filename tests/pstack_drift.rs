@@ -1888,3 +1888,20 @@ fn real_tree_kept_map_arena_is_a_recorded_am193_deviation() {
         "the deviation names the architect_runners test"
     );
 }
+
+#[test]
+#[ignore]
+fn real_tree_bugbot_registry_names_the_vendored_version() {
+    let repo = repo();
+    let registry = fs::read_to_string(repo.join("engine/registry/bugbot-patterns.toml")).unwrap();
+    let source = registry
+        .lines()
+        .find_map(|line| line.strip_prefix("source = \""))
+        .and_then(|value| value.strip_suffix('"'))
+        .expect("the registry names its vendored source");
+    assert!(real_root(&repo).join(source).is_file(), "{source} is vendored");
+    assert!(
+        registry.lines().any(|line| line == format!("version = \"{VERSION}\"")),
+        "the Bugbot registry is seeded from Pstack {VERSION}"
+    );
+}
