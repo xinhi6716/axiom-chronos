@@ -340,6 +340,38 @@ mod tests {
     }
 
     #[test]
+    fn whole_rows_keep_a_bottom_aligned_last_row_at_fractional_scale() {
+        let mut heights = vec![49., 29.];
+        heights.extend([41.; 60]);
+        let handle = VirtualListHandle::variable(heights);
+        handle.set_offset(2538f32 - 392.8f32);
+        assert_eq!(
+            handle.whole_rows(handle.offset(), 392.8).0.end,
+            62,
+            "a last row bottom-aligned by f32 scrolling must stay whole at 125% scale"
+        );
+    }
+
+    #[test]
+    fn whole_rows_height_never_exceeds_the_viewport() {
+        assert_eq!(
+            VirtualListHandle::variable(vec![393.]).whole_rows(0., 392.8),
+            (0..1, 392.8),
+            "a row within the slack is shown in the viewport, not past it"
+        );
+    }
+
+    #[test]
+    fn whole_rows_keep_rows_that_overhang_by_less_than_the_slack() {
+        let handle = VirtualListHandle::variable(vec![200., 193.]);
+        assert_eq!(
+            handle.whole_rows(0., 392.8),
+            (0..2, 392.8),
+            "rows overhanging by less than half a pixel must both stay"
+        );
+    }
+
+    #[test]
     fn scroll_to_a_small_positive_last_row() {
         for (height, viewport) in [(1., 1.), (10., 5.)] {
             let mut handle = VirtualListHandle::variable(vec![height, f32::EPSILON / 4.]);
