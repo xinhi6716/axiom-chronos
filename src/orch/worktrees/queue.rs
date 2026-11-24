@@ -10,6 +10,7 @@ use std::{
 
 const CONFLICT_HOLD: &str = "merge_conflict_hold";
 const CONFLICT_LIMIT: usize = 3;
+const CANDIDATE_REVIEW_FAILED: &str = "candidate_review_failed";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -43,6 +44,8 @@ struct Row {
     wait_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     retry: Option<Retry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    candidate_verdict: Option<Value>,
 }
 
 fn rows(store: &Path) -> Res<Vec<Row>> {
@@ -99,6 +102,7 @@ fn record(store: &Path, row: &Row) -> Res<Value> {
 
 mod recovery;
 mod retry;
+mod review;
 use recovery::{landing_ref, reconcile, record_after, wait_event};
 use retry::{close_deferred, Retry};
 
@@ -124,10 +128,14 @@ fn red_kind(row: &Row) -> Option<&str> {
 }
 
 fn rejected(row: &Row) -> bool {
-    matches!(
-        red_kind(row),
-        Some("build_red" | "gate_red" | CANDIDATE_MOVED)
-    )
+    red_kind(row).is_some_and(|kind| {
+        matches!(kind, "build_red" | "gate_red" | CANDIDATE_MOVED | CANDIDATE_REVIEW_FAILED)
+            || registry_rejected(kind)
+    })
+}
+
+fn registry_rejected(kind: &str) -> bool {
+    matches!(kind, "registry_conflict" | "registry_invalid")
 }
 
 pub fn enqueue(
@@ -223,6 +231,7 @@ fn enqueue_candidate(
         reason: None,
         wait_id: None,
         retry: None,
+        candidate_verdict: None,
     };
     if let Some(previous) = previous {
         close_deferred(store, previous)?;
@@ -335,7 +344,8 @@ fn next_row(
         }
         let runnable = match row.state {
             State::Queued | State::Building => true,
-            State::Red => !rejected(row),
+            State::Red => !rejected(row) || (row.pre_ref != current && red_kind(row)
+                .is_some_and(|kind| kind == CANDIDATE_REVIEW_FAILED || registry_rejected(kind))),
             State::Gated => land,
             State::Conflict => {
                 conflict_count(history, row) < CONFLICT_LIMIT && row.pre_ref != current
@@ -599,6 +609,7 @@ fn merge_in_space(
     row.pre_ref = current;
     row.reason = None;
     row.land_commit = None;
+    row.candidate_verdict = None;
     row.wait_id = Some(id.clone());
     record(store, &row)?;
     if existing.is_none() {
@@ -611,6 +622,7 @@ fn merge_in_space(
             merge(&checkout.path, &row.tip)?;
             let head = commit(&checkout.path, "HEAD")?;
             row.candidate_tree = git(&checkout.path, &["rev-parse", "HEAD^{tree}"])?;
+            review::require_unrejected_tree(&history, &mut row)?;
             disk(space, &checkout.path)?;
             build(&checkout.path, &row.candidate_tree)?;
             clean_checkout(&checkout.path, &head)?;
@@ -621,7 +633,7 @@ fn merge_in_space(
             if let Some(gate) = gate {
                 gate(store, &checkout.path, &row.candidate_tree)?;
             } else {
-                review_candidate(&ctx, store, &checkout.path, &head, &row)?;
+                review::check(&ctx, store, &checkout.path, &head, &mut row)?;
                 validation::integration_gate(store, &checkout.path, &row.candidate_tree)?;
             }
             clean_checkout(&checkout.path, &head)?;
@@ -632,7 +644,7 @@ fn merge_in_space(
             Err(e) => {
                 row.state = match e.kind.as_str() {
                     "merge_conflict" => State::Conflict,
-                    "build_red" | "gate_red" => State::Red,
+                    "build_red" | "gate_red" | CANDIDATE_REVIEW_FAILED => State::Red,
                     _ => return Err(e),
                 };
                 let kind = if row.state == State::Conflict
@@ -685,7 +697,7 @@ fn merge_in_space(
         Ok(())
     })();
     if let (Some(inputs), Err(error)) = (inputs, result.as_ref()) {
-        if error.kind != CANDIDATE_MOVED {
+        if error.kind != CANDIDATE_MOVED && !registry_rejected(&error.kind) {
             if row.land_commit.is_none() {
                 row.state = State::Building;
             }
@@ -693,6 +705,11 @@ fn merge_in_space(
             record(store, &row)?;
         }
     }
+    let rejection = if red_kind(&row) == Some(CANDIDATE_REVIEW_FAILED) {
+        Some(record_after(store, &history, &row)?)
+    } else {
+        None
+    };
     if row.retry.is_none() {
         wait_event(store, &row, &id, "wait_finished")?;
     }
@@ -703,7 +720,10 @@ fn merge_in_space(
             supervise::record_blocked(store, &row.module, &row.branch, &row.tip, &Failure::new(kind, message))?;
         }
     }
-    let outcome = finish_merge(store, &history, row, result)?;
+    let outcome = match rejection {
+        Some(recorded) => Some(recorded),
+        None => finish_merge(store, &history, row, result)?,
+    };
     git(
         repo,
         &["update-ref", "--no-deref", "-d", &landing_ref(&ctx)],
@@ -733,32 +753,12 @@ fn finish_merge(
             record(store, &moved(row, &error))?;
             Err(error)
         }
+        Err(error) if registry_rejected(&error.kind) => {
+            row.state = State::Red;
+            row.reason = Some(error.to_string());
+            record_after(store, history, &row)?;
+            Err(error)
+        }
         Err(error) => Err(error),
     }
-}
-
-fn writer_model(store: &Path, row: &Row) -> Res<String> {
-    let invalid = || Failure::new("integration_gate", "candidate verdict requires a current writer receipt");
-    let unit = read_units(store)?.into_iter().find(|unit| {
-        unit.track == row.module && unit.branch == row.branch && unit.sha == row.tip
-            && unit.state == "verified" && unit.superseded_by().is_none()
-    }).ok_or_else(invalid)?;
-    super::super::evidence(store, &unit.id)?.into_iter().rfind(|record| record.kind == "run")
-        .filter(|record| record.exit_code == 0 && base::family_of(&record.command) != base::Family::Unknown)
-        .map(|record| record.command)
-        .ok_or_else(invalid)
-}
-
-fn review_candidate(ctx: &Context, store: &Path, checkout: &Path, head: &str, row: &Row) -> Res<()> {
-    validation::require_integration_suite(store, checkout, &row.candidate_tree)?;
-    let writer = writer_model(store, row)?;
-    let verdict = super::super::ext::candidate_review(
-        &ctx.home, store, checkout, &row.pre_ref, &row.candidate_tree, &writer,
-    )?;
-    clean_checkout(checkout, head)?;
-    if writer_model(store, row)? != writer {
-        return Err(Failure::new("integration_gate", "candidate writer changed during review"));
-    }
-    let bytes = serde_json::to_vec(&verdict).map_err(io)?;
-    base::atomic_write(&store.join("evidence/candidate-verdict.json"), &bytes).map_err(io)
 }

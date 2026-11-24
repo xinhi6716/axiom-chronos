@@ -839,6 +839,28 @@ fn failed_candidate_review_cannot_be_rerolled() {
     assert_eq!(waits[1].kind, "wait_finished");
     assert_eq!(waits[1].data["id"], waits[0].data["id"]);
     assert_eq!(waits[1].data["outcome"], "candidate_review_failed");
+
+    git(&f.repo, &["commit", "--allow-empty", "-m", "same integration tree"]);
+    let same_tree_head = git(&f.repo, &["rev-parse", "HEAD"]);
+    git(&f.repo, &["update-ref", INTEGRATION, &same_tree_head]);
+    let still_rejected = wt::merge_next(&f.store, &f.repo).unwrap().unwrap();
+    assert_eq!(still_rejected["candidate_verdict"], *verdict);
+    assert_eq!(git(&f.repo, &["rev-parse", INTEGRATION]), same_tree_head);
+
+    let changed_head = Fixture::commit(&f.repo, "integration-base.txt", "integration changed");
+    git(&f.repo, &["update-ref", INTEGRATION, &changed_head]);
+    git(&f.repo, &["switch", "-c", "updated-candidate"]);
+    git(&f.repo, &["merge", "--no-ff", "--no-edit", "good"]);
+    let changed_tree = git(&f.repo, &["rev-parse", "HEAD^{tree}"]);
+    assert_ne!(changed_tree, verdict["tree"].as_str().unwrap());
+    proof_fixture::full_passes(&f.store, &f.repo, axiom::base::now_iso);
+    git(&f.repo, &["switch", "main"]);
+    let landed = wt::merge_next(&f.store, &f.repo).unwrap().unwrap();
+    assert_eq!(landed["state"], "merged");
+    assert_eq!(landed["candidate_tree"], changed_tree);
+    let calls = axiom::base::events::read_events(&f.store, 0).unwrap().into_iter()
+        .filter(|e| e.data["call"] == "candidate_review").count();
+    assert_eq!(calls, 2, "a changed tree may request a new review once");
 }
 
 #[test]
@@ -1005,9 +1027,9 @@ fn committed_registry_change_is_checked_against_the_trusted_queue_base() {
     assert!(matches!(&result, Err(error) if error.kind == "registry_conflict"
         && error.message.contains("ci_suites")),
         "the committed candidate cannot delete CI gates from its trusted queue base: {result:?}");
-    assert!(wt::merge_next(&f.store, &f.repo).unwrap_or_else(|error| {
-        panic!("a committed registry rejection must stay terminal until the candidate or base changes: {error}");
-    }).is_none());
+    let retry = wt::merge_next(&f.store, &f.repo);
+    assert!(matches!(retry, Ok(None)),
+        "a committed registry rejection must stay terminal until the candidate or base changes: {retry:?}");
     assert_eq!(git(&f.repo, &["rev-parse", INTEGRATION]), f.initial);
 }
 

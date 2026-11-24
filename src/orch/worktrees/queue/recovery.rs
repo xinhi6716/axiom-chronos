@@ -9,15 +9,20 @@ pub(super) fn record_after(store: &Path, history: &[Row], row: &Row) -> Res<Valu
 
 pub(super) fn wait_event(store: &Path, row: &Row, id: &str, kind: &str) -> Res<()> {
     let pid = std::process::id();
+    let mut data = json!({
+        "site": "merge_queue", "id": id, "attempt": id, "branch": row.branch,
+        "tip": row.tip, "pid": pid, "pid_start": forensics::process_start_token(pid),
+    });
+    if kind == "wait_finished" && red_kind(row) == Some(CANDIDATE_REVIEW_FAILED) {
+        data["outcome"] = json!(CANDIDATE_REVIEW_FAILED);
+        data["tree"] = json!(row.candidate_tree);
+    }
     events::append_event(
         store,
         kind,
         Some(&row.module),
         None,
-        json!({
-            "site": "merge_queue", "id": id, "attempt": id, "branch": row.branch,
-            "tip": row.tip, "pid": pid, "pid_start": forensics::process_start_token(pid),
-        }),
+        data,
     )?;
     Ok(())
 }

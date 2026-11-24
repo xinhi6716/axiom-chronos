@@ -65,12 +65,18 @@ pub(crate) fn review(
         return Err(candidate_error(format!("candidate verdict tree {} differs from {tree}", answer["tree"])));
     }
     answer["unit"] = json!("integration");
-    let verdict = orch::parse_verdict(&answer.to_string())?;
-    if verdict.verdict != "pass" || !orch::passes(&verdict, &BTreeSet::new()) {
-        return Err(candidate_error(format!("candidate verdict is not passing for {tree}")));
+    let verdict = orch::parse_verdict(&answer.to_string())
+        .map_err(|error| candidate_error(format!("missing candidate verdict: {}", error.message)))?;
+    if !matches!(verdict.verdict.as_str(), "pass" | "fail") {
+        return Err(candidate_error("missing candidate verdict: expected pass or fail"));
     }
-    Ok(json!({"tree":tree,"verdict":"pass","reviewer":reviewer,"worker":worker,
-        "receipt_seq":receipt.seq}))
+    let mut record = json!({"tree":tree,"verdict":"pass","reviewer":reviewer,"worker":worker,
+        "receipt_seq":receipt.seq});
+    if verdict.verdict == "fail" || !orch::passes(&verdict, &BTreeSet::new()) {
+        record["verdict"] = json!("fail");
+        record["findings"] = answer["findings"].take();
+    }
+    Ok(record)
 }
 
 fn candidate_error(message: impl Into<String>) -> Failure {

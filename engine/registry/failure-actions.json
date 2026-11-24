@@ -312,6 +312,7 @@
     "fulltest_failed": "Fix the failing platform checks and rerun fulltest on that tree.",
     "gap": "Find the missing sequence record before accepting the reconstructed history.",
     "gate_red": "Resolve the recorded CI failure and queue a new candidate tree.",
+    "candidate_review_failed": "Resolve the independent review findings recorded in the merge queue and queue a changed candidate.",
     "git_failed": "Correct the Git error in stderr before rerunning the command.",
     "git_timeout": "Check for a blocked Git operation before retrying the request.",
     "git": "Check the named Git command, repository path and stderr.",
