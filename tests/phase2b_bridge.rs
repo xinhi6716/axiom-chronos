@@ -14,6 +14,8 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::{Command, Output},
+    thread,
+    time::{Duration, Instant},
 };
 
 const WISH: &str = "w-1234567890123-abcdef";
@@ -1043,6 +1045,7 @@ fn zero_council_budget_calls_members_and_records_spend() {
 
 #[test]
 fn council_open_dispute_is_adjudicated_and_dual_core_judges_ruling() {
+    proof_fixture::compose();
     let f = WireFixture::new(json!([
         {"match":"AXIOM-ENGINE adjudicator council_dispute","reply":{"decision":"answer","reason":"evidence supports it","evidence":["E1"],"answer":"keep it"}},
         {"match":"AXIOM-ENGINE co_core council_ruling","reply":{"choice":"upheld","reason":"agreed"}}
@@ -1067,16 +1070,20 @@ fn council_open_dispute_is_adjudicated_and_dual_core_judges_ruling() {
             .any(|e| e.kind == kinds::DUAL_CORE && e.data["kind"] == "council_ruling"),
         "{result}"
     );
-    let co_core = f
-        .turns()
-        .into_iter()
-        .find(|v| {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let co_core = loop {
+        let found = f.turns().into_iter().find(|v| {
             v["method"] == "turn/start"
                 && v["params"]["input"]
                     .to_string()
                     .contains("AXIOM-ENGINE co_core council_ruling")
-        })
-        .unwrap();
+        });
+        if found.is_some() || Instant::now() >= deadline {
+            break found;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    .expect("the co_core council_ruling turn must reach the confined fake's transcript within 10 s");
     let prompt = co_core["params"]["input"].to_string();
     assert!(
         prompt.contains("first claim") && prompt.contains("supported"),
