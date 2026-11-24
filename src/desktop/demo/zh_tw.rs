@@ -59,6 +59,7 @@ const WORDS: &[(&str, &str)] = &[
     ("Reader and analysis pipeline", "閱讀與分析流程"),
     ("Keep source papers local", "原始論文留在本機"),
     ("All verification checks pass", "所有驗證檢查都通過"),
+    ("Review the day's changes", "檢閱當天的變更"),
 ];
 
 fn zh(text: &str) -> Option<&'static str> {

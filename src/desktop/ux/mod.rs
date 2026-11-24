@@ -201,7 +201,7 @@ impl Seams {
             }]))),
             routines: Some(Arc::new(FakeRoutines::new(vec![RoutineRow {
                 id: "nightly-review".into(),
-                name: "Review the day's changes".into(),
+                name: w("Review the day's changes").into(),
                 enabled: true,
                 schedule: "every 60 min".into(),
                 next_run_ms: None,
