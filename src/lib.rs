@@ -156,3 +156,7 @@ fn install_cli_schedule_ports() {
         },
     });
 }
+
+fn install_cli_engine_commands() {
+    seams::install_reframe(engine::pstack_reframe::command).expect("install the reframe command");
+}

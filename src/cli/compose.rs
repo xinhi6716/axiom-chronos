@@ -20,8 +20,6 @@ pub fn compose() {
             help: crate::engine::pstack::help_command,
             sharpen: crate::engine::pstack::sharpen_command,
         });
-        crate::seams::install_reframe(crate::engine::pstack_reframe::command)
-            .expect("reframe seam installed once during composition");
         crate::session::run::install_owner_lint(|text| {
             crate::prose::lint(text, crate::prose::Profile::Owner)
                 .into_iter()
@@ -59,6 +57,7 @@ pub fn compose() {
         });
         crate::orch::ext::install_setup(orch_upper);
         crate::install_cli_schedule_ports();
+        crate::install_cli_engine_commands();
         crate::research_program::install_domain();
         crate::install_council_transport();
         crate::prose::install_command_factory(|program| crate::base::proc::cmd(program));
