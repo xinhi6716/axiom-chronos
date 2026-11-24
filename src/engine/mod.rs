@@ -15,6 +15,7 @@ pub mod policy;
 pub mod self_check;
 pub mod pstack;
 pub mod pstack_files;
+pub mod pstack_reframe;
 pub mod lanes;
 pub mod arena;
 

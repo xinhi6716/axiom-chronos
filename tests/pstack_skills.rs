@@ -736,6 +736,34 @@ fn poteto_help_text_drives_axiom_help() {
 }
 
 #[test]
+fn every_worker_brief_carries_the_worker_md_rules() {
+    let rules = pstack::worker_rules();
+    assert!(rules.is_ok(), "worker.md must be embedded for worker briefs: {:?}", rules.as_ref().err());
+    let rules = rules.unwrap();
+    let vendored = fs::read_to_string(root().join("third_party/pstack/skills/poteto-mode/worker.md"))
+        .expect("Pstack 0.15.48 vendors worker.md");
+    let bullets: Vec<_> = vendored.lines().filter(|line| line.starts_with("- ")).collect();
+    assert!(bullets.len() >= 9, "worker.md carries its rule bullets");
+    for line in vendored.lines().filter(|line| !line.trim().is_empty()) {
+        assert!(rules.contains(line.trim_end()), "worker rules miss {line:?}");
+    }
+    let brief = pstack::worker_brief("GOAL: fix the counter
+SCOPE: src/counter.rs");
+    assert!(brief.is_ok(), "a worker brief is built: {:?}", brief.as_ref().err());
+    let brief = brief.unwrap();
+    assert!(
+        brief.starts_with(&rules) && brief.ends_with("GOAL: fix the counter
+SCOPE: src/counter.rs"),
+        "the brief opens with the worker rules and keeps the unit brief whole: {brief}"
+    );
+    assert_eq!(
+        pstack::worker_brief(&brief).unwrap(),
+        brief,
+        "a brief that already carries the rules is not wrapped twice"
+    );
+}
+
+#[test]
 fn only_help_sharpen_and_chat_teach_are_user_invocable() {
     assert!(
         command("help", "Where do I start?").1.status.success(),

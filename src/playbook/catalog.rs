@@ -165,6 +165,15 @@ fn load_from(catalog: &'static str) -> Res<Vec<Entry>> {
     Ok(entries)
 }
 
+pub(super) struct Catalog {
+    entries: Vec<Entry>,
+    broken: Vec<(Playbook, Failure)>,
+}
+
+fn load_catalog(_catalog: &'static str) -> Res<Catalog> {
+    Err(Failure::new("not_implemented", "per-playbook catalog isolation"))
+}
+
 pub fn catalog() -> Res<&'static [Entry]> {
     #[cfg(test)]
     if let Some(result) = tests::installed() {
@@ -211,6 +220,85 @@ mod tests {
                 .into_boxed_str(),
         );
         load_from(text).map(|entries| &*Box::leak(entries.into_boxed_slice()))
+    }
+
+    const BABYSIT_BULLETS: &str = "### Babysit
+
+**You own the merge frontier.**
+
+- Declare the mode.
+- Use `gh` by default.
+- Never rebase.
+- Order: conflicts, threads, CI.
+- Triage Bugbot skeptically.
+- Owner approval is a wait.
+";
+    const OPENING_PARAGRAPHS: &str = "### Opening a PR
+
+Invoked at the end of every other playbook.
+
+Work from a git worktree off trunk.
+
+Title: `type(scope): subject`.
+
+Stack follow-ups by base branch.
+";
+
+    #[test]
+    fn babysit_bullets_and_opening_a_pr_paragraphs_are_steps() {
+        assert_eq!(
+            todos(Playbook::Babysit, BABYSIT_BULLETS),
+            [
+                "- Declare the mode.",
+                "- Use `gh` by default.",
+                "- Never rebase.",
+                "- Order: conflicts, threads, CI.",
+                "- Triage Bugbot skeptically.",
+                "- Owner approval is a wait.",
+            ],
+            "Babysit's 0.15.48 steps are its bullets"
+        );
+        assert_eq!(
+            todos(Playbook::OpeningAPr, OPENING_PARAGRAPHS),
+            [
+                "Work from a git worktree off trunk.",
+                "Title: `type(scope): subject`.",
+                "Stack follow-ups by base branch.",
+            ],
+            "Opening a PR's 0.15.48 steps are its paragraphs after the lead line"
+        );
+    }
+
+    #[test]
+    fn one_unparseable_playbook_leaves_the_others_in_the_catalog() {
+        let text: &'static str = Box::leak(
+            CATALOG
+                .replacen(
+                    "steps = [\"reproduce:red\"",
+                    "steps = [\"extra:journal\", \"reproduce:red\"",
+                    1,
+                )
+                .into_boxed_str(),
+        );
+        assert_ne!(text, CATALOG, "the fixture must damage bug-fix");
+        let loaded = load_catalog(text);
+        assert!(
+            loaded.is_ok(),
+            "one playbook's step mismatch must not fail the whole catalog: {:?}",
+            loaded.as_ref().err()
+        );
+        let loaded = loaded.unwrap();
+        assert!(
+            loaded.entries.iter().all(|entry| entry.playbook != Playbook::BugFix),
+            "the damaged playbook is not served"
+        );
+        assert_eq!(loaded.entries.len() + 1, PLAYBOOKS.len(), "every other playbook is served");
+        assert!(
+            loaded.broken.iter().any(|(playbook, failure)| *playbook == Playbook::BugFix
+                && failure.kind == "invalid_playbook_catalog"
+                && failure.message.contains("bug-fix")),
+            "the damaged playbook fails explicitly and names itself"
+        );
     }
 
     #[test]

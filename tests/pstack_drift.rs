@@ -1064,6 +1064,17 @@ fn fixture_unit_without_row_or_unknown_row_fails() {
 }
 
 #[test]
+fn fixture_entry_whose_units_are_gone_fails_as_orphaned() {
+    let mut fixture = Fixture::new();
+    fixture.clean();
+    for (rows, _) in fixture.crosswalk.values_mut() {
+        *rows = vec!["PK-10".into()];
+    }
+    fixture.save_map();
+    finding(&fixture.check(), &[ROW, "orphaned entry"]);
+}
+
+#[test]
 fn fixture_mechanism_needs_beta1_red_test() {
     let mut fixture = Fixture::new();
     fixture.clean();

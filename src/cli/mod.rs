@@ -497,6 +497,7 @@ pub fn main(args: Vec<OsString>) -> i32 {
         },
         "hook" if rest.is_empty() => hook::main_stdin(),
         "status" => status::command(rest),
+        "reframe" => crate::engine::pstack_reframe::command(rest),
         "supervise" | "forensics" | "pause" | "resume" => scaffold_command(cmd, rest),
         "orch" => orch_command(rest),
         "bench" => bench::command(rest),

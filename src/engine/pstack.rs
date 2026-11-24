@@ -45,6 +45,16 @@ pub fn role(name: &str) -> Res<String> {
         .ok_or_else(|| Failure::new("unknown_role", format!("unknown role: {name}")))
 }
 
+/// Pstack's worker.md operator rules, carried by every Chronos worker brief.
+pub fn worker_rules() -> Res<String> {
+    Err(Failure::new("not_implemented", "worker.md rules"))
+}
+
+/// A worker brief that opens with the worker.md rules.
+pub fn worker_brief(_brief: &str) -> Res<String> {
+    Err(Failure::new("not_implemented", "worker.md brief"))
+}
+
 pub fn select(a: &UnitAttrs) -> Vec<Selected> {
     let mut selected: Vec<Selected> = Vec::new();
     for rule in rules().iter().filter(|rule| rule.applies(a)) {

@@ -554,6 +554,7 @@ fn read_global(home: &Path) -> Res<Option<GlobalModels>> {
 pub struct EffectiveModels {
     pub models: Models,
     pub version: String,
+    pub notices: Vec<String>,
 }
 pub fn effective_models(home: Option<&Path>, store: &Path) -> Res<EffectiveModels> {
     let policy = load(store)?;
@@ -561,6 +562,7 @@ pub fn effective_models(home: Option<&Path>, store: &Path) -> Res<EffectiveModel
         return Ok(EffectiveModels {
             models,
             version: format!("policy:{}", policy.version),
+            notices: Vec::new(),
         });
     }
     if let Some(home) = home {
@@ -568,12 +570,14 @@ pub fn effective_models(home: Option<&Path>, store: &Path) -> Res<EffectiveModel
             return Ok(EffectiveModels {
                 models: global.models,
                 version: format!("global:{}", global.version),
+                notices: Vec::new(),
             });
         }
     }
     Ok(EffectiveModels {
         models: Models::default(),
         version: "default:0".into(),
+        notices: Vec::new(),
     })
 }
 pub fn save_global_models(home: &Path, models: &Models) -> Res<u64> {
