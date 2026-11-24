@@ -1715,6 +1715,12 @@ fn push_check_dry_run_skips_the_pre_push_hook_until_the_approved_push() {
         assert!(matches!(&done, Ok(done) if done.exit_code == 0), "the approved push runs: {done:?}");
         assert_eq!(runs(), before + 1, "the approved push runs the pre-push hook exactly once for git push origin {refspec}: {done:?}");
     }
+    let before = runs();
+    let pending = f.request(&f.repo, &["push", "--verify", "origin", "HEAD:refs/heads/verified"]).expect("the push is requested");
+    assert_eq!(runs(), before, "a --verify in the request must not turn the hook back on for the dry-run check");
+    f.approve(&pending);
+    let done = axiom::engine::approvals::execute(&f.store, &pending.id);
+    assert_eq!(runs(), before + 1, "the approved --verify push runs the pre-push hook exactly once: {done:?}");
     axiom::orch::worktrees::release_writer(&f.store, &f.repo, "a").unwrap();
 }
 
@@ -1765,6 +1771,15 @@ fn push_check_resolves_the_remote_git_would_choose() {
         }
     }
 
+    push_git(&f.repo, &["checkout", "--detach"]);
+    push_git(&f.repo, &["config", "branch.main.pushRemote", "up"]);
+    let detached = f.approved(&f.repo, &["push", "--tags"]);
+    assert!(
+        matches!(&detached, Ok(done) if done.exit_code == 0) && tags(&f.remote) == "refs/tags/v1" && tags(&up).is_empty(),
+        "a detached HEAD has no branch settings, so git push --tags goes to origin: {detached:?}"
+    );
+    push_git(&f.repo, &["checkout", "main"]);
+    push_git(&f.repo, &["config", "--unset", "branch.main.pushRemote"]);
     push_git(&f.repo, &["config", "remote.pushDefault", "a=b"]);
     let unresolved = f.request(&f.repo, &["push", "--tags"]);
     assert!(

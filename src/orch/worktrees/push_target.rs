@@ -49,6 +49,8 @@ fn push_args(args: &[String]) -> Res<Option<Invocation<'_>>> {
 #[derive(Default)]
 struct Push<'a> {
     repo: Option<&'a str>,
+    repo_option: Option<&'a str>,
+    verify: Vec<usize>,
     refspecs: Vec<(usize, &'a str)>,
     multi: Vec<&'static str>,
 }
@@ -77,9 +79,16 @@ fn parse(args: &[String]) -> Res<Push<'_>> {
         } else if let Some(long) = arg.strip_prefix("--") {
             let (name, value) = long.split_once('=').map_or((long, None), |(n, v)| (n, Some(v)));
             match name {
+                "verify" if value.is_none() => push.verify.push(index),
                 _ if value.is_none() && FLAGS.contains(&arg) => {}
                 "force-with-lease" | "signed" => {}
-                "repo" | "push-option" => {
+                "repo" => {
+                    push.repo_option = Some(match value {
+                        Some(repo) => repo,
+                        None => next_value(&mut iter, arg)?,
+                    });
+                }
+                "push-option" => {
                     if value.is_none() {
                         next_value(&mut iter, arg)?;
                     }
@@ -179,14 +188,51 @@ fn destination(text: &str) -> Res<Dst> {
     }
 }
 
-fn targets(cwd: &Path, config: &[&str], push: &Push) -> Res<Vec<Target>> {
+fn last_value(cwd: &Path, config: &[&str], key: &str) -> Res<Option<String>> {
+    Ok(config_values(cwd, config, key)?.pop().filter(|value| !value.is_empty()))
+}
+
+fn remote(cwd: &Path, config: &[&str], push: &Push) -> Res<String> {
+    let repo = match push.repo.or(push.repo_option) {
+        Some(repo) => repo.to_owned(),
+        None => {
+            let out = git_with(cwd, config, &["symbolic-ref", "--quiet", "HEAD"])?;
+            let branch = match out.status.code() {
+                Some(0) => String::from_utf8_lossy(&out.stdout).trim().strip_prefix("refs/heads/").map(str::to_owned),
+                Some(1) => None,
+                _ => return refuse(format!("the current branch could not be read, so the push remote is unknown: {}", String::from_utf8_lossy(&out.stderr).trim())),
+            };
+            let mut keys = Vec::new();
+            if let Some(branch) = &branch {
+                keys.push(format!("branch.{branch}.pushRemote"));
+            }
+            keys.push("remote.pushDefault".to_owned());
+            if let Some(branch) = &branch {
+                keys.push(format!("branch.{branch}.remote"));
+            }
+            let mut chosen = None;
+            for key in keys {
+                if let Some(value) = last_value(cwd, config, &key)? {
+                    chosen = Some(value);
+                    break;
+                }
+            }
+            chosen.unwrap_or_else(|| "origin".to_owned())
+        }
+    };
+    if repo.is_empty() || repo.starts_with('-') || repo.contains(['=', '\n', '\r']) {
+        return refuse(format!("the push remote {repo:?} cannot be pinned with git -c"));
+    }
+    Ok(repo)
+}
+
+fn targets(cwd: &Path, config: &[&str], push: &Push, repo: &str) -> Res<Vec<Target>> {
     if push.refspecs.is_empty() {
         if push.has("tags") && !["all", "branches", "mirror", "delete"].iter().any(|o| push.has(o)) {
             return Ok(Vec::new());
         }
         return refuse("git push without a refspec updates whatever push.default, branch.*.merge and remote.*.push choose; name <src>:refs/heads/<branch>");
     }
-    let repo = push.repo.unwrap_or_default();
     push.refspecs
         .iter()
         .map(|&(index, refspec)| {
@@ -245,25 +291,24 @@ fn session_writer(session: &Path) -> Option<(PathBuf, String)> {
     })
 }
 
-fn pinned_args(invocation: &Invocation, push: &Push, targets: &[Target], dry_run: bool) -> Res<Vec<String>> {
-    let repo = push.repo.ok_or_else(|| Failure::new("push_target", "git push must name the remote, so the push check can pin its settings"))?;
-    if repo.is_empty() || repo.contains(['=', '\n', '\r']) {
-        return refuse(format!("the remote {repo:?} cannot be pinned with git -c"));
-    }
+fn pinned_args(invocation: &Invocation, push: &Push, repo: &str, targets: &[Target], dry_run: bool) -> Vec<String> {
     let mut args = invocation.prefix.to_vec();
     for pin in [format!("remote.{repo}.mirror=false")].into_iter().chain(PINS.map(str::to_owned)) {
         args.extend(["-c".to_owned(), pin]);
     }
     args.push("push".to_owned());
     if dry_run {
-        args.extend(["--dry-run".to_owned(), "--porcelain".to_owned()]);
+        args.extend(["--dry-run".to_owned(), "--porcelain".to_owned(), "--no-verify".to_owned()]);
     }
     let mut rest = invocation.push.to_vec();
     for (index, refspec) in targets.iter().filter_map(|t| t.pinned.as_ref()) {
         rest[*index] = refspec.clone();
     }
-    args.extend(rest);
-    Ok(args)
+    args.extend(rest.into_iter().enumerate().filter(|(index, _)| !dry_run || !push.verify.contains(index)).map(|(_, arg)| arg));
+    if push.repo.is_none() {
+        args.push(repo.to_owned());
+    }
+    args
 }
 
 fn update_set(command: &str, args: &[String], cwd: &Path) -> Res<Vec<(char, String)>> {
@@ -301,15 +346,16 @@ fn check(writer: Option<(&Path, String)>, command: &str, invocation: &Invocation
         if let Some(option) = push.multi.iter().find(|o| matches!(**o, "all" | "branches" | "mirror")) {
             return refuse(format!("git push --{option} can move integration refs; only the merge queue advances integration"));
         }
-        let targets = targets(cwd, &invocation.config, &push)?;
+        let repo = remote(cwd, &invocation.config, &push)?;
+        let targets = targets(cwd, &invocation.config, &push, &repo)?;
         if targets.iter().any(|target| integration(&target.dst)) {
             return refuse("only the merge queue advances integration refs");
         }
-        let updates = update_set(command, &pinned_args(invocation, &push, &targets, true)?, cwd)?;
+        let updates = update_set(command, &pinned_args(invocation, &push, &repo, &targets, true), cwd)?;
         if let Some((_, dst)) = updates.iter().find(|(_, dst)| integration(&Dst::Full(dst.clone()))) {
             return refuse(format!("git push would update {dst}; only the merge queue advances integration refs"));
         }
-        return pinned_args(invocation, &push, &targets, false);
+        return Ok(pinned_args(invocation, &push, &repo, &targets, false));
     };
     base::require_slug("unit", &unit).map_err(|_| Failure::new("push_target", "the writer path does not name a unit"))?;
     let root = writer_path(store, &unit);
@@ -322,21 +368,22 @@ fn check(writer: Option<(&Path, String)>, command: &str, invocation: &Invocation
     if let Some(option) = push.multi.first() {
         return refuse(format!("a managed writer may push only {assigned}, not git push --{option}"));
     }
-    let targets = targets(cwd, &invocation.config, &push)?;
+    let repo = remote(cwd, &invocation.config, &push)?;
+    let targets = targets(cwd, &invocation.config, &push, &repo)?;
     for target in &targets {
         let own = matches!(&target.dst, Dst::Full(full) if full.eq_ignore_ascii_case(&assigned));
         if target.delete || !own {
             return refuse(format!("a managed writer may push only {assigned}; integration advances through the merge queue"));
         }
     }
-    let updates = update_set(command, &pinned_args(invocation, &push, &targets, true)?, cwd)?;
+    let updates = update_set(command, &pinned_args(invocation, &push, &repo, &targets, true), cwd)?;
     if updates.is_empty() {
         return refuse(format!("git push --dry-run names no ref, so it cannot show that only {assigned} moves"));
     }
     if let Some((flag, dst)) = updates.iter().find(|(flag, dst)| *flag == '-' || !dst.eq_ignore_ascii_case(&assigned)) {
         return refuse(format!("git push would {} {dst}; a managed writer may update only {assigned}", if *flag == '-' { "delete" } else { "update" }));
     }
-    pinned_args(invocation, &push, &targets, false)
+    Ok(pinned_args(invocation, &push, &repo, &targets, false))
 }
 
 pub fn check_git_write(store: &Path, command: &str, args: &[String], cwd: &Path) -> Res<Vec<String>> {
