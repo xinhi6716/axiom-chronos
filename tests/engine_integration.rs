@@ -2906,6 +2906,10 @@ fn cli_wish_verified_writer_lands_without_unit_set() {
     fs::write(registry,
         r#"{"version":1,"includes":["tests/desktop-smoke/release-gates.json"],"entries":[],"ci_suites":["git diff --check"]}"#
     ).unwrap();
+    let builds = f.home.join("landing-builds");
+    fs::write(f.repo.join("build.rs"), format!(
+        "use std::io::Write;\nfn main() {{\n    let mut log = std::fs::OpenOptions::new().create(true).append(true).open({builds:?}).unwrap();\n    writeln!(log, \"build\").unwrap();\n}}\n"
+    )).unwrap();
     f.git(&["add", "."]);
     f.git(&["commit", "-qm", "fixture gates"]);
     let baseline = f.git(&["rev-parse", "HEAD"]);
@@ -2962,18 +2966,28 @@ if 'Candidate tree: ' in prompt:
     assert!(start.status.success(), "the CLI wish supervisor must restart: {}", detail(&start));
     let supervisor_log = || fs::read_to_string(f.store.join("supervise.log")).unwrap_or_default();
     let integration = format!("refs/heads/integration/{}", f.store.file_name().unwrap().to_string_lossy());
-    let retries = wait_until(hosted_deadline(), || {
-        let events = base::events::read_events(&f.store, 0).unwrap();
-        let attempts = events.iter().filter(|event| event.kind == "wait_finished"
-            && event.data["site"] == "merge_queue" && event.data["tip"] == tip).count();
-        (attempts >= 2).then_some(events)
-    }).unwrap_or_else(|| panic!("the supervisor must retry while FULL TEST evidence is missing: {}",
-        supervisor_log()));
-    let failures: Vec<_> = retries.iter().filter(|event| event.kind == "land_blocked"
-        && event.data["tip"] == tip).map(|event| &event.data).collect();
-    assert_eq!(failures.iter().filter(|data| data["kind"] == "integration_gate").count(), 1,
-        "retrying the missing FULL TEST must publish one land_blocked event: {failures:?}; {}",
-        supervisor_log());
+    let events = || base::events::read_events(&f.store, 0).unwrap();
+    let is_wait = |event: &base::events::Event| {
+        event.kind == "wait_started" && event.data["site"] == "merge_queue" && event.data["tip"] == tip
+    };
+    wait_until(hosted_deadline(), || events().into_iter().find(|event| {
+        event.kind == "land_blocked" && event.data["kind"] == "integration_gate" && event.data["tip"] == tip
+    })).unwrap_or_else(|| panic!("the supervisor must report missing FULL TEST evidence: {}", supervisor_log()));
+    let queue = || rows(&f.store.join("merge-queue.jsonl"));
+    let build_count = || fs::read_to_string(&builds).unwrap().lines().count();
+    let activity = || (queue().len(), events().iter().filter(|event| is_wait(event)).count(), build_count());
+    let initial_activity = activity();
+    assert_eq!((initial_activity.1, initial_activity.2), (1, 1));
+    let repeated = wait_until(Instant::now() + Duration::from_secs(5), || {
+        let current = activity();
+        (current != initial_activity).then_some(current)
+    });
+    assert!(repeated.is_none(),
+        "unchanged landing inputs must create no new queue rows, waits or builds: {initial_activity:?} -> {repeated:?}");
+    let start = events().iter().find(|event| is_wait(event)).unwrap().ts_ms;
+    let alerts = orch::watch::tick_at(&f.store, u64::try_from(start).unwrap() + 91_000, |_| Some(true)).unwrap();
+    assert!(alerts.iter().any(|alert| alert["kind"] == "alert" && alert["what"] == "merge_queue"),
+        "the candidate awaiting evidence must still alert after the merge_queue deadline: {alerts:?}");
     assert_eq!(f.git(&["rev-parse", &integration]), baseline);
     proof_fixture::full_passes(&f.store, &writer.path, base::now_iso);
     let merged = wait_until(hosted_deadline(), || {
@@ -2986,4 +3000,6 @@ if 'Candidate tree: ' in prompt:
     assert_ne!(landed, baseline);
     assert_eq!(f.git(&["merge-base", &landed, &tip]), tip);
     assert_eq!(f.git(&["show", &format!("{landed}:src/lib.rs")]), "pub fn fixture() -> u32 { 42 }");
+    assert_eq!(queue().iter().filter(|row| row["state"] == "merged" && row["tip"] == tip).count(), 1);
+    assert_eq!(build_count(), 2, "the evidence change must trigger exactly one retry");
 }
