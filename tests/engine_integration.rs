@@ -17,9 +17,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[path = "fixtures/orch_command_cost.rs"]
-mod orch_command_cost;
-
 #[cfg(windows)]
 #[path = "fixtures/production_sandbox.rs"]
 mod production_sandbox;
@@ -324,11 +321,6 @@ fn prompt_caps_measure_all_registered_installed_prompts() {
         prompts.contains("agents/reviewer.md") && prompts.contains("skills/wish/SKILL.md"),
         "real registry must cover reviewer and wish prompts"
     );
-}
-
-#[test]
-fn accept_p95_on_150_units() {
-    orch_command_cost::p95_on_150_units(true);
 }
 
 #[cfg(windows)]

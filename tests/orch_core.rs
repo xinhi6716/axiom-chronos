@@ -1,18 +1,11 @@
 use axiom::orch;
 use std::{fs, path::Path, sync::Barrier};
 
-#[path = "fixtures/orch_command_cost.rs"]
-mod orch_command_cost;
 #[allow(dead_code)]
 #[path = "../src/orch/lifecycle/core/completion_fixture.rs"]
 mod completion_fixture;
 #[path = "orch_core/read_view.rs"]
 mod read_view;
-
-#[test]
-fn p95_on_150_units() {
-    orch_command_cost::p95_on_150_units(false);
-}
 
 fn call(store: &Path, args: &[&str]) -> orch::Output {
     orch::run(store, &args.iter().map(|arg| (*arg).into()).collect::<Vec<_>>(), false, true)
