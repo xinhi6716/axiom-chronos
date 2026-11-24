@@ -26,7 +26,7 @@ impl Todo {
             rebuild: Some(Rebuild::Data),
             session: None,
             selection: Selection::None,
-            viewport: Rc::new(Cell::new((0.0, 0.0))),
+            rows_area: Rc::new(Cell::new((0.0, 0.0))),
             list_bounds: Rc::new(Cell::new(Bounds::default())),
             row_bounds: Rc::default(),
             measured: (0.0, 0.0),
@@ -59,8 +59,8 @@ impl Todo {
 
     pub(super) fn target_visible(&self, scroll: f32) -> Option<bool> {
         let index = follow_target(&self.rows)?;
-        let viewport = self.viewport.get().1;
-        Some(is_visible(row_top(&self.rows, index), self.rows[index].height(), scroll, viewport))
+        let rows_height = self.rows_area.get().1;
+        Some(is_visible(row_top(&self.rows, index), self.rows[index].height(), scroll, rows_height))
     }
 
     /// Brings the data, the rows and the scroll position up to date before drawing.
@@ -94,7 +94,7 @@ impl Todo {
         }
         self.live = live;
 
-        if self.viewport.get() != self.measured || self.measured_density != Some(theme::density(cx)) {
+        if self.rows_area.get() != self.measured || self.measured_density != Some(theme::density(cx)) {
             self.request(Rebuild::Viewport);
         }
         if self.rebuild.is_none() {
@@ -132,7 +132,7 @@ impl Todo {
                 row.original = plain.original;
             }
         }
-        self.measured = self.viewport.get();
+        self.measured = self.rows_area.get();
         let width = if self.measured.0 > 0.0 { self.measured.0 } else { FALLBACK_WIDTH };
         let density = theme::density(cx);
         self.measured_density = Some(density);
@@ -162,7 +162,7 @@ impl Todo {
             self.arrivals.clear();
         }
 
-        let viewport = self.measured.1;
+        let rows_height = self.measured.1;
         let mut scroll = self.scroll_pos();
         if matches!(rebuild, Rebuild::Data | Rebuild::Manual | Rebuild::Viewport) {
             scroll = anchored_scroll(&self.rows, &rows, scroll);
@@ -176,14 +176,14 @@ impl Todo {
         self.scroll = VirtualListHandle::variable(rows.iter().map(Row::height).collect());
         self.rows = Rc::new(rows);
 
-        if viewport > 0.0 {
+        if rows_height > 0.0 {
             let content = content_height(&self.rows);
             match rebuild {
                 Rebuild::Reveal => {
                     if let Some(index) = self.rows.iter().position(|r| r.selected) {
                         let (top, height) = (row_top(&self.rows, index), self.rows[index].height());
-                        if !is_visible(top, height, scroll, viewport) {
-                            scroll = centered_scroll(top, height, viewport, content);
+                        if !is_visible(top, height, scroll, rows_height) {
+                            scroll = centered_scroll(top, height, rows_height, content);
                         }
                         if let Some(visible) = self.target_visible(scroll) {
                             self.follow = visible;
@@ -199,10 +199,10 @@ impl Todo {
                     if self.follow {
                         if let Some(index) = follow_target(&self.rows) {
                             let (top, height) = (row_top(&self.rows, index), self.rows[index].height());
-                            if rebuild == Rebuild::Viewport && is_visible(top, height, 0.0, viewport) {
+                            if rebuild == Rebuild::Viewport && is_visible(top, height, 0.0, rows_height) {
                                 scroll = 0.0;
-                            } else if !is_visible(top, height, scroll, viewport) {
-                                scroll = centered_scroll(top, height, viewport, content);
+                            } else if !is_visible(top, height, scroll, rows_height) {
+                                scroll = centered_scroll(top, height, rows_height, content);
                             }
                         }
                     }
@@ -268,9 +268,9 @@ impl Todo {
 
     fn move_cursor(&mut self, index: usize, cx: &mut Context<Self>) {
         self.cursor = Some(self.rows[index].key);
-        let viewport = self.viewport.get().1;
+        let rows_height = self.rows_area.get().1;
         let (top, height) = (row_top(&self.rows, index), self.rows[index].height());
-        let scroll = nearest_scroll(top, height, self.scroll_pos(), viewport).max(0.0);
+        let scroll = nearest_scroll(top, height, self.scroll_pos(), rows_height).max(0.0);
         self.set_scroll(scroll);
         if let Some(visible) = self.target_visible(scroll) {
             self.follow = visible;
@@ -286,10 +286,10 @@ impl Todo {
         let Some(current) = self.cursor_index() else { return };
         let row_count = self.rows.len();
         let page = |this: &Self, down: bool| {
-            let viewport = this.viewport.get().1;
+            let rows_height = this.rows_area.get().1;
             let mut index = current;
             let mut travelled = 0.0;
-            while travelled + this.rows[index].height() < viewport {
+            while travelled + this.rows[index].height() < rows_height {
                 travelled += this.rows[index].height();
                 match this.step_cursor(index, down) {
                     Some(next) => index = next,
