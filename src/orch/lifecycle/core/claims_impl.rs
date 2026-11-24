@@ -20,12 +20,13 @@ impl PreparedTree {
         let bytes = std::fs::read(&path).map_err(|e| Failure::new("io", e.to_string()))?;
         let text = std::str::from_utf8(&bytes).map_err(|e| Failure::new("io", e.to_string()))?;
         let brief = parse_brief(text).map_err(|e| Failure::new("invalid_argument", format!("brief {path} {e}")))?;
-        let dirty = need_dirty.then(|| dirty(repo));
-        let tree = match &dirty {
-            Some(Ok(_)) => crate::orch::evidence::snapshots::snapshot_in_worktree(repo, &brief.scope)
-                .unwrap_or_default(),
-            _ => snapshot(repo, &brief.scope),
-        };
+        let (tree, dirty) = std::thread::scope(|scope| {
+            let dirty = need_dirty.then(|| base::locks::child_allowed().map(|()| scope.spawn(|| dirty(repo))));
+            let tree = snapshot(repo, &brief.scope);
+            let dirty = dirty.map(|status| status.and_then(|status| status.join()
+                .unwrap_or_else(|_| Err(Failure::new("process", "git status worker panicked")))));
+            (tree, dirty)
+        });
         Ok(Self { path, bytes, brief, tree, dirty })
     }
 
