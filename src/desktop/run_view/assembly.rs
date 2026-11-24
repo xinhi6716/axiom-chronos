@@ -3,16 +3,16 @@
 //! segmented strip fills, and warm particles gather into a constellation for each module before
 //! settling onto the very cards the Run mesh draws, and handing over to the live Run view.
 //!
-//! It plays once per wish start (see `ux::launch`) and can be replayed on a running wish. A click,
+//! It plays once per wish start (see `ux::seams::launch`) and can be replayed on a running wish. A click,
 //! the Skip button or Esc ends it at once; under reduced motion or a frozen clock it never plays,
 //! so captures and tests always see the Run view itself.
 use crate::desktop::i18n::{self, Lang, Table};
-use crate::desktop::mesh::Stars;
-use crate::desktop::model::Run;
+use crate::desktop::model::{Run, Stars};
 use crate::desktop::motion::{self, ease_out, lerp, seg, smooth, ASSEMBLY_HANDOVER, ASSEMBLY_MAX, ASSEMBLY_MIN, ASSEMBLY_REGISTER, ASSEMBLY_STEP};
 use crate::desktop::ornament;
 use crate::desktop::theme::{self, Density, Step, Tokens, TypeSize, STAMP_GOLD};
-use crate::desktop::ux::launch::LaunchFacts;
+use crate::desktop::theme::field_tokens::{HAIRLINE, HALVE, OPAQUE, SPARK_ALPHA_FAR, SPARK_ALPHA_NEAR};
+use crate::desktop::ux::seams::launch::LaunchFacts;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -235,11 +235,11 @@ fn paint_field(window: &mut Window, bounds: Bounds<Pixels>, plan: &Plan, f: &Fra
     let n = plan.entries.len();
     let (lands, core) = landing(plan, stars);
     let square = |window: &mut Window, (x, y): (f32, f32), side: f32, color: Hsla| {
-        let b = Bounds { origin: point(px(ox + x - side / 2.0), px(oy + y - side / 2.0)), size: size(px(side), px(side)) };
+        let b = Bounds { origin: point(px(ox + x - side / HALVE), px(oy + y - side / HALVE)), size: size(px(side), px(side)) };
         window.paint_quad(fill(b, color));
     };
     let strokes = |window: &mut Window, segments: &mut dyn Iterator<Item = ((f32, f32), (f32, f32))>, color: Hsla| {
-        let mut path = PathBuilder::stroke(px(1.0));
+        let mut path = PathBuilder::stroke(px(HAIRLINE));
         let mut any = false;
         for (a, b) in segments {
             path.move_to(point(px(ox + a.0), px(oy + a.1)));
@@ -249,7 +249,7 @@ fn paint_field(window: &mut Window, bounds: Bounds<Pixels>, plan: &Plan, f: &Fra
         if let (true, Ok(path)) = (any, path.build()) { window.paint_path(path, color); }
     };
     let stars_now: Vec<(f32, f32)> = (0..f.registered).map(|i| star_at(i, n, w, h, f.settle, lands[i])).collect();
-    strokes(window, &mut stars_now.windows(2).map(|pair| (pair[0], pair[1])), line.opacity(LINE_ALPHA * (1.0 - f.settle)));
+    strokes(window, &mut stars_now.windows(2).map(|pair| (pair[0], pair[1])), line.opacity(LINE_ALPHA * (OPAQUE - f.settle)));
     if let Some(core) = core {
         strokes(window, &mut stars_now.iter().map(|s| (core, *s)), line.opacity(LINE_ALPHA * f.settle));
     }
@@ -257,7 +257,7 @@ fn paint_field(window: &mut Window, bounds: Bounds<Pixels>, plan: &Plan, f: &Fra
         let color = warm[i % 2];
         for spark in 0..SPARKS {
             let at = spark_at(i, spark, n, (w, h), *gather, f.settle, lands[i]);
-            square(window, at, SPARK_SIDE, color.opacity(lerp(0.35, 0.9, *gather)));
+            square(window, at, SPARK_SIDE, color.opacity(lerp(SPARK_ALPHA_FAR, SPARK_ALPHA_NEAR, *gather)));
         }
         if i < f.registered {
             square(window, stars_now[i], STAR_SIDE, STAMP_GOLD.opacity(*gather));
@@ -286,7 +286,7 @@ pub fn overlay(plan: &Plan, f: &Frame, stars: Option<Stars>, t: &Tokens, d: Dens
     let field_plan = plan.clone();
     let landings = div().absolute().top_0().left_0().size_0().children(
         stars.iter().flat_map(|s| plan.entries.iter().filter_map(move |e| s.module(e.index).map(|at| (e.index, at)))).map(|(i, (x, y))| {
-            div().id(("run-assembly-landing", i)).test_support().absolute().left(px(x - STAR_SIDE / 2.0)).top(px(y - STAR_SIDE / 2.0)).size(px(STAR_SIDE))
+            div().id(("run-assembly-landing", i)).test_support().absolute().left(px(x - STAR_SIDE / HALVE)).top(px(y - STAR_SIDE / HALVE)).size(px(STAR_SIDE))
         }));
     let on_skip = std::rc::Rc::new(on_skip);
     let skip = on_skip.clone();
@@ -300,7 +300,7 @@ pub fn overlay(plan: &Plan, f: &Frame, stars: Option<Stars>, t: &Tokens, d: Dens
     });
     let field_layer = canvas(|_, _, _| (), move |bounds, _, window, _| paint_field(window, bounds, &field_plan, &field, stars.as_ref(), warm, line)).absolute().inset_0();
     div().id("run-assembly").test_support().absolute().inset_0().flex().flex_col()
-        .bg(t.canvas.opacity(VEIL)).opacity(1.0 - f.fade)
+        .bg(t.canvas.opacity(VEIL)).opacity(OPAQUE - f.fade)
         .child(field_layer)
         .child(landings)
         .p(theme::space(d, Step::Xl)).gap(theme::space(d, Step::Lg))
@@ -349,7 +349,7 @@ mod tests {
     use super::*;
     use std::prelude::v1::test;
     use crate::desktop::demo;
-    use crate::desktop::ux::launch::ModuleFacts;
+    use crate::desktop::ux::seams::launch::ModuleFacts;
 
     fn run() -> Run {
         let state = demo::state();

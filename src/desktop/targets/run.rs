@@ -24,3 +24,9 @@ pub(crate) fn detail_view(state: gpui_kit::Entity<AppState>, window: &mut gpui_k
 pub(crate) fn mesh_view(state: gpui_kit::Entity<AppState>, window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) -> gpui_kit::AnyView {
  cx.new(|cx| crate::desktop::mesh::Mesh::new(state, window, cx)).into()
 }
+
+/// Where the module graph last drew its cards for `session` (group mesh), which the wish launch
+/// lands on; `None` when `mesh` is not the module graph or has not drawn that run.
+pub(crate) fn mesh_stars(mesh: &gpui_kit::AnyView, session: &gpui_kit::SharedString, cx: &gpui_kit::App) -> Option<crate::desktop::model::Stars> {
+ mesh.clone().downcast::<crate::desktop::mesh::Mesh>().ok().and_then(|mesh| mesh.read(cx).stars(session))
+}

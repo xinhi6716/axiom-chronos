@@ -34,7 +34,10 @@ pub(super) fn read_memory(home: &Path) -> Res<Vec<MemoryEntry>> {
         .flatten()
         .filter_map(|entry| entry["id"].as_i64())
         .collect();
-    let graph = crate::graph::desktop::memory_refs(home, &ids);
+    let graph: BTreeMap<i64, _> = crate::graph::desktop::memory_refs(home, &ids)
+        .into_iter()
+        .map(|(id, read)| (id, super::graph_view(read)))
+        .collect();
     let text = |entry: &Value, key: &str| -> SharedString {
         entry[key].as_str().unwrap_or("").to_owned().into()
     };

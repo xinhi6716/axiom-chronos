@@ -2,7 +2,6 @@ pub mod activity;
 pub mod celestial;
 pub mod composer;
 pub mod events;
-pub mod launch;
 pub mod prefs;
 pub mod real;
 pub mod seams;
@@ -202,7 +201,7 @@ impl Seams {
             }]))),
             routines: Some(Arc::new(FakeRoutines::new(vec![RoutineRow {
                 id: "nightly-review".into(),
-                name: "Review the day's changes".into(),
+                name: w("Review the day's changes").into(),
                 enabled: true,
                 schedule: "every 60 min".into(),
                 next_run_ms: None,
@@ -232,7 +231,7 @@ pub struct UxState {
     pub extreme_flash: Option<Instant>,
     pub composer_prefill: Option<String>,
     pub clock_ms: Option<i64>,
-    pub launches: launch::Launches,
+    pub launches: seams::launch::Launches,
 }
 pub(crate) fn wall_ms() -> i64 {
     SystemTime::now()

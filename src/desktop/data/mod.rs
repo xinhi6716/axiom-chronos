@@ -43,4 +43,6 @@ pub use outboxes::{approval_outbox_for, interjection_outbox_for, unit_action_out
 /// `Projection::apply` in `desktop/live/feed.rs::Feed::poll`.
 pub use super::perf::event_received;
 /// Call when an animation a frame-time scenario measures begins: the wish launch, a write's traversal.
-pub use super::perf::motion_started;
+pub fn motion_started(name: &str) {
+    super::perf::motion_started(name);
+}

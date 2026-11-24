@@ -1,6 +1,7 @@
 //! Connects the screens to the service and local read-only data on a worker thread.
 use crate::desktop::model::*;
 use crate::desktop::ux::seams::BackgroundService;
+use crate::service::protocol::{GraphRef, Neighbour};
 use crate::{
     app::{self, Poller, Snapshot},
     base::{self, Failure, Res},
@@ -195,7 +196,7 @@ enum Update {
         open: Option<String>,
     },
     Memory(Vec<MemoryEntry>),
-    MeshGraph(BTreeMap<String, crate::graph::desktop::GraphRef>),
+    MeshGraph(BTreeMap<String, GraphRef>),
     Corrected {
         id: i64,
         prior: MemoryPrior,
@@ -709,7 +710,7 @@ struct Engine {
     reported: HashSet<String>,
     feed_sent: Vec<(FeedKind, Option<String>)>,
     sent: Option<Vec<Run>>,
-    mesh_graph_sent: BTreeMap<String, crate::graph::desktop::GraphRef>,
+    mesh_graph_sent: BTreeMap<String, GraphRef>,
     live_models: Vec<RunningModel>,
     renamed: Vec<(String, String)>,
     open: Option<String>,
@@ -717,4 +718,21 @@ struct Engine {
     /// Helper threads answer on the same channel, which also wakes the loop.
     commands: mpsc::Sender<Command>,
     inbox: Inbox,
+}
+
+/// The desktop's copy of a graph read: the one place the real wiring names the graph's own type.
+fn graph_view(read: crate::graph::desktop::GraphRef) -> GraphRef {
+    GraphRef {
+        key: read.key,
+        kind: read.kind,
+        source: read.source,
+        status: read.status,
+        revision: read.revision,
+        neighbours: read
+            .neighbours
+            .into_iter()
+            .map(|n| Neighbour { key: n.key, kind: n.kind, label: n.label, edge: n.edge, outgoing: n.outgoing })
+            .collect(),
+        omitted: read.omitted,
+    }
 }

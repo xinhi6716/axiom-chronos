@@ -154,7 +154,7 @@ pub fn levels(selected: bool, hovered: bool, focused: bool, lift: f32, glow: f32
 }
 /// The list takes three of the eight Secession columns of the page's measure.
 pub fn list_width(window: f32, d: Density) -> f32 {
-    let measure = window - crate::desktop::shell::RAIL_WIDTH - f32::from(theme::space(d, Step::Xl)) * 2.0;
+    let measure = window - theme::RAIL_WIDTH - f32::from(theme::space(d, Step::Xl)) * 2.0;
     crate::desktop::layout::grid::Eight::of(measure, d).map_or(LIST_MIN, |g| g.span(3)).clamp(LIST_MIN, LIST_MAX)
 }
 const LIST_MIN: f32 = 320.0;

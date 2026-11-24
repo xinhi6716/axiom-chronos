@@ -383,7 +383,7 @@ impl Todo {
 impl Render for Todo {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync(window, cx);
-        let (written, moment) = crate::desktop::mesh::note_writes(&self.state, cx);
+        let (written, moment) = crate::desktop::model::facade::work::note_writes(&self.state, cx);
         let t = cx.tokens();
         let d = theme::density(cx);
         let mut frames = Driver::new(self.state.read(cx).reduce_motion, cx);

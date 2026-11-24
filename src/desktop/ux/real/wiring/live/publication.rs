@@ -173,6 +173,7 @@ impl Engine {
                 .flat_map(|snapshot| &snapshot.wishes)
                 .filter_map(|wish| wish.store.as_deref())
                 .flat_map(|store| crate::graph::desktop::module_refs(&self.home, store))
+                .map(|(key, read)| (key, super::graph_view(read)))
                 .collect();
             if self.mesh_graph_sent != graph {
                 self.mesh_graph_sent = graph;

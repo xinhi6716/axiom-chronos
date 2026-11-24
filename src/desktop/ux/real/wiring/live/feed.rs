@@ -36,7 +36,7 @@ pub(super) struct Row {
     usage: Option<UsageSession>,
     wish_id: Option<String>,
     amendments: Option<Vec<String>>,
-    launch: Option<ux::launch::Seen>,
+    launch: Option<ux::seams::launch::Seen>,
 }
 
 #[derive(Default)]
@@ -160,7 +160,7 @@ impl Feed {
                         activity = events;
                     }
                 }
-                launch = Some(ux::launch::Seen {
+                launch = Some(ux::seams::launch::Seen {
                     facts: self.maps.facts(store),
                     claimed: activity.iter().any(|e| e.kind == crate::base::events::MODULE_CLAIMED),
                     first,

@@ -110,7 +110,7 @@ fn list_width_is_clamped_and_grows_with_window() {
     for d in [Density::Comfortable, Density::Dense] {
         assert_eq!(list_width(500.0, d), 320.0);
         assert_eq!(list_width(4000.0, d), 560.0);
-        let measure = 1200.0 - crate::desktop::shell::RAIL_WIDTH - f32::from(theme::space(d, Step::Xl)) * 2.0;
+        let measure = 1200.0 - theme::RAIL_WIDTH - f32::from(theme::space(d, Step::Xl)) * 2.0;
         let grid = crate::desktop::layout::grid::Eight::of(measure, d).unwrap();
         assert_eq!(list_width(1200.0, d), grid.span(3), "the list is three of eight columns");
     }

@@ -1,5 +1,6 @@
 //! What the screens draw and the commands they send. Screens never read `~/.axiom` or start processes.
 use super::i18n::{translate, Lang, Table};
+use crate::service::protocol::GraphRef;
 use crate::base::{Failure, Res};
 use gpui_kit::*;
 use std::collections::{BTreeMap, HashMap};
@@ -11,6 +12,7 @@ pub mod facade;
 mod undo;
 mod menu;
 mod board;
+mod stars;
 #[path = "model/parts/run.rs"]
 mod run;
 #[path = "model/parts/wish_text.rs"]
@@ -19,6 +21,7 @@ pub use feed::{FeedKind, FeedStatus, PanelState, panel_state};
 pub use undo::*;
 pub use menu::*;
 pub use board::*;
+pub use stars::Stars;
 pub use run::*;
 pub use wish_text::{clean_wish, plain_line};
 #[doc(hidden)]
@@ -60,7 +63,7 @@ pub struct MemoryEntry {
     pub confirmed: SharedString,
     /// A person rewrote the text, so it is no longer what the engine first wrote.
     pub corrected: bool,
-    pub graph: Option<crate::graph::desktop::GraphRef>,
+    pub graph: Option<GraphRef>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -229,7 +232,7 @@ pub struct AppState {
     pub evolve: EvolveState,
     pub view: Screen,
     pub runs: Vec<Run>,
-    pub mesh_graph: BTreeMap<String, crate::graph::desktop::GraphRef>,
+    pub mesh_graph: BTreeMap<String, GraphRef>,
     pub current: Option<usize>,
     pub selection: Selection,
     pub memory: Vec<MemoryEntry>,

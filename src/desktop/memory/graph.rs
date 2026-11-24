@@ -5,8 +5,8 @@
 //! the path stays softly lit; under reduced motion or a frozen clock it is drawn at rest at once.
 use super::*;
 use crate::desktop::motion::{self, Driver, Trail};
+use crate::desktop::theme::field_tokens::{self, HALVE, TRANSPARENT};
 use crate::desktop::theme::Tokens;
-use crate::graph::desktop::GraphRef;
 use std::f32::consts::{PI, TAU};
 use std::time::Instant;
 
@@ -30,7 +30,7 @@ const NAME_LINE: f32 = 1.4;
 const NAMED_MAX: usize = 8;
 const NAME_WIDTH: f32 = 112.0;
 /// The stamp on the list row of the memory being read.
-pub(super) const OPEN_MARK: Pixels = px(2.0);
+pub(super) const OPEN_MARK: Pixels = field_tokens::OPEN_MARK;
 
 /// The traversal of the open memory's graph, keyed by the memory and its graph revision.
 #[derive(Default)]
@@ -49,19 +49,20 @@ pub(super) fn has_room(window_height: f32) -> bool {
     window_height.is_finite() && window_height >= GRAPH_ROOM
 }
 
-fn links(entry: &MemoryEntry) -> Option<&GraphRef> {
-    entry.graph.as_ref().filter(|g| !g.neighbours.is_empty())
+/// Whether the memory has links in the graph, so there is a path to light.
+fn linked(entry: &MemoryEntry) -> bool {
+    entry.graph.as_ref().is_some_and(|g| !g.neighbours.is_empty())
 }
 
 impl Reading {
     /// Starts a traversal when another memory is opened or the open one's graph is rewritten.
     pub(super) fn follow(&mut self, entry: Option<&MemoryEntry>, now: Instant) -> bool {
-        let key = entry.and_then(|e| links(e).map(|g| (e.id, g.revision)));
+        let key = entry.filter(|e| linked(e)).and_then(|e| e.graph.as_ref().map(|g| (e.id, g.revision)));
         if key == self.key {
             return false;
         }
         self.key = key;
-        self.trail = entry.and_then(links).map_or_else(Trail::default, |g| Trail::start(g.neighbours.len(), now));
+        self.trail = entry.filter(|e| linked(e)).and_then(|e| e.graph.as_ref()).map_or_else(Trail::default, |g| Trail::start(g.neighbours.len(), now));
         true
     }
 
@@ -123,7 +124,7 @@ fn paint_field(window: &mut Window, bounds: Bounds<Pixels>, lit: &Lit, t: &Token
         if let Ok(path) = path.build() { window.paint_path(path, color); }
     };
     let square = |window: &mut Window, (x, y): (f32, f32), side: f32, color: Hsla| {
-        window.paint_quad(gpui_kit::fill(Bounds { origin: point(px(x - side / 2.0), px(y - side / 2.0)), size: size(px(side), px(side)) }, color));
+        window.paint_quad(gpui_kit::fill(Bounds { origin: point(px(x - side / HALVE), px(y - side / HALVE)), size: size(px(side), px(side)) }, color));
     };
     for i in 0..n {
         let end = at(spot(i, n));
@@ -141,7 +142,7 @@ fn paint_field(window: &mut Window, bounds: Bounds<Pixels>, lit: &Lit, t: &Token
 
 /// The graph of the open memory, or nothing when it has no links.
 pub(super) fn panel(entry: &MemoryEntry, reading: &Reading, reduce: bool, cx: &App) -> Option<AnyElement> {
-    let graph = links(entry).filter(|_| has_room(reading.room))?;
+    let graph = entry.graph.as_ref().filter(|_| linked(entry) && has_room(reading.room))?;
     let (t, d) = (cx.tokens(), theme::density(cx));
     let n = graph.neighbours.len();
     let still = reduce || motion::lands_at_once(cx);
@@ -154,7 +155,7 @@ pub(super) fn panel(entry: &MemoryEntry, reading: &Reading, reduce: bool, cx: &A
         if i > 0 { strip = strip.child(div().text_color(t.muted).child("›")); }
         strip = strip.child(div().id(("memory-graph-stage", i)).test_support()
             .text_color(if i <= current { t.text } else { t.muted })
-            .border_b_2().border_color(if i == current { t.gold } else { t.surface.opacity(0.0) })
+            .border_b_2().border_color(if i == current { t.gold } else { t.surface.opacity(TRANSPARENT) })
             .child(tr(cx, G, name)));
     }
     strip = strip.child(div().flex_1()).child(div().text_color(t.muted).child(format!("{} {linked}/{n}", tr(cx, G, "Linked notes"))));
@@ -163,7 +164,7 @@ pub(super) fn panel(entry: &MemoryEntry, reading: &Reading, reduce: bool, cx: &A
         let (x, y) = spot(i, n);
         let name: SharedString = if neighbour.label.trim().is_empty() { neighbour.key.clone().into() } else { neighbour.label.clone().into() };
         div().id(("memory-graph-node", i)).test_support().absolute().left(relative(x)).top(relative(y))
-            .ml(px(-NAME_WIDTH / 2.0)).mt(px(name_offset(y, line))).w(px(NAME_WIDTH)).flex().justify_center()
+            .ml(px(-NAME_WIDTH / HALVE)).mt(px(name_offset(y, line))).w(px(NAME_WIDTH)).flex().justify_center()
             .child(div().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap()
                 .text_size(theme::font(d, TypeSize::Caption))
                 .text_color(if lit.reached > i + 1 { t.text } else { t.muted })
@@ -180,11 +181,11 @@ pub(super) fn panel(entry: &MemoryEntry, reading: &Reading, reduce: bool, cx: &A
 
 #[cfg(test)]
 mod tests {
-    use super::{has_room, links, name_offset, spot, stage, Reading, GRAPH_ROOM, NAMED_MAX, NODE};
+    use super::{has_room, linked, name_offset, spot, stage, Reading, GRAPH_ROOM, NAMED_MAX, NODE};
     use crate::desktop::model::MemoryEntry;
     use crate::desktop::motion::{TRAIL_MAX, TRAIL_REST};
     use crate::desktop::motion::Settling as _;
-    use crate::graph::desktop::{GraphRef, Neighbour};
+    use crate::service::protocol::{GraphRef, Neighbour};
     use std::prelude::v1::test;
     use std::time::Instant;
 
@@ -225,7 +226,7 @@ mod tests {
         assert!(reading.follow(None, start));
         assert_eq!(reading.trail.reached(start, false), 0, "nothing open, nothing lit");
         assert!(!reading.follow(Some(&entry(9, 1, 0)), start), "a memory without links has no traversal");
-        assert!(links(&entry(9, 1, 0)).is_none());
+        assert!(!linked(&entry(9, 1, 0)));
     }
 
     #[test]

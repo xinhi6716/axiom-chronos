@@ -29,6 +29,44 @@ pub(crate) fn record_memory_correction(home: &Path, record: &crate::base::graph_
     write(home, record)
 }
 
+/// One module of a wish's module map, as its store's modules.md records it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MapModule {
+    pub id: String,
+    /// The map's KIND, or `None` when the map leaves it out.
+    pub kind: Option<String>,
+    /// The map's SHARED_OWNER, or `None` when the map leaves it out.
+    pub shared_owner: Option<String>,
+}
+
+/// Who holds one module claim in a wish's store. Either field is empty when the claim does not
+/// record it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ClaimHolder {
+    pub pid: String,
+    pub attempt: String,
+}
+
+/// Reads of a wish's store for the screens, which may not depend on the orchestrator.
+#[derive(Clone, Copy)]
+pub struct StoreReads {
+    /// Parses the text of a modules.md.
+    pub map: fn(&str) -> Result<Vec<MapModule>, String>,
+    /// Reads the claims a store holds now.
+    pub claims: fn(&Path) -> Res<Vec<ClaimHolder>>,
+}
+static STORE_READS: OnceLock<StoreReads> = OnceLock::new();
+
+pub(crate) fn install_store_reads(reads: StoreReads) {
+    STORE_READS.get_or_init(|| reads);
+}
+
+pub fn store_reads() -> Res<StoreReads> {
+    STORE_READS.get().copied().ok_or_else(|| {
+        Failure::new("seam_not_installed", "Install the store reads during composition")
+    })
+}
+
 pub(crate) fn install_codex_launcher(launch: CodexLauncher) {
     CODEX_LAUNCHER.get_or_init(|| launch);
 }

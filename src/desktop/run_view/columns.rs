@@ -216,7 +216,7 @@ impl Render for RunView {
         if launch.is_none() { self.assembly = None; }
         driver.keep(launch.is_some());
         let launching = launch.is_some();
-        let cards = self.mesh.clone().downcast::<crate::desktop::mesh::Mesh>().ok().and_then(|mesh| mesh.read(cx).stars(&run.session));
+        let cards = crate::desktop::targets::run::mesh_stars(&self.mesh, &run.session, cx);
         let stars = self.landing.settled((self.columns_width.get(), self.overview_height.get(), self.overview_snap.peek()), cards).filter(|_| launching);
         let covered = launch.as_ref().is_some_and(|(_, f)| assembly::covers(f));
         let laid_out = self.landing.corner();

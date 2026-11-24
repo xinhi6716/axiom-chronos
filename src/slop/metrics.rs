@@ -33,6 +33,8 @@ pub fn edges(repo: &Path) -> Res<Value> {
     index.resolve_files(&parsed);
 
     let mut uses = BTreeMap::new();
+    let mut local = Vec::new();
+    let mut bound = BTreeMap::new();
     let mut binaries = BTreeMap::new();
     let mut exports = BTreeMap::new();
     let mut big_files = Vec::new();
@@ -72,6 +74,12 @@ pub fn edges(repo: &Path) -> Res<Value> {
                     .map(|line| format!("{file}:{line}")),
             );
         }
+        local.extend(scan.local.into_iter().filter(|edge| !edge.binary));
+        for binding in scan.bindings {
+            let mut key = binding.module;
+            key.push(binding.name);
+            bound.insert(key, binding.target);
+        }
         for edge in scan.edges {
             let key = (&edge.file, edge.line, &edge.symbol);
             if edge.binary {
@@ -97,6 +105,7 @@ pub fn edges(repo: &Path) -> Res<Value> {
             }
         }
     }
+    let reexport_uses = through_bindings(local, &bound, &index)?;
     let mut grouped = BTreeMap::<_, (BTreeSet<_>, bool)>::new();
     for edge in uses.values() {
         let (files, test) = grouped
@@ -162,7 +171,50 @@ pub fn edges(repo: &Path) -> Res<Value> {
         "uses": uses.into_values().collect::<Vec<_>>(),
         "bin_uses": binaries.into_values().collect::<Vec<_>>(),
         "reexports": exports.into_values().collect::<Vec<_>>(),
+        "reexport_uses": reexport_uses,
     }))
+}
+
+/// Same-module paths that reach another top module through `use` bindings (re-exports and imports
+/// seen from child modules). They never enter `uses`, which keeps measure.py parity.
+/// A binding named like a real module only stands for a value at the end of a path; before more
+/// segments the name is the module (types and modules share one namespace).
+fn through_bindings(
+    local: Vec<Edge>,
+    bound: &BTreeMap<Vec<String>, Vec<String>>,
+    index: &ast::Index,
+) -> Res<Vec<Edge>> {
+    let mut out = BTreeMap::new();
+    for mut edge in local {
+        let mut pieces: Vec<String> = edge.symbol.split("::").map(str::to_owned).collect();
+        let mut seen = BTreeSet::new();
+        while pieces.first() == Some(&edge.from) {
+            let Some((n, target)) = (2..=pieces.len())
+                .rev()
+                .filter(|&n| n == pieces.len() || !index.is_module(&pieces[..n]))
+                .find_map(|n| bound.get(&pieces[..n]).map(|target| (n, target)))
+            else {
+                break;
+            };
+            if !seen.insert(pieces[..n].to_vec()) {
+                return Err(error(
+                    "slop_metrics",
+                    format!("{}:{}: cyclic use binding {}", edge.file, edge.line, edge.symbol),
+                ));
+            }
+            pieces = target.iter().chain(&pieces[n..]).cloned().collect();
+        }
+        let Some(to) = pieces.first().filter(|to| **to != edge.from) else {
+            continue;
+        };
+        edge.to = to.clone();
+        edge.symbol = pieces.join("::");
+        edge.via = "reexport";
+        out.entry((edge.file.clone(), edge.line, edge.symbol.clone()))
+            .and_modify(|old: &mut Edge| old.test_only &= edge.test_only)
+            .or_insert(edge);
+    }
+    Ok(out.into_values().collect())
 }
 
 fn reachable<'a>(node: &'a str, links: &BTreeMap<&'a str, Vec<&'a str>>) -> BTreeSet<&'a str> {

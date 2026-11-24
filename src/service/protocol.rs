@@ -104,3 +104,26 @@ mod tests {
         assert_eq!(e.data["text"], "hi");
     }
 }
+
+/// One neighbour of a graph node, as the desktop shows it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Neighbour {
+    pub key: String,
+    pub kind: String,
+    pub label: String,
+    pub edge: String,
+    pub outgoing: bool,
+}
+
+/// A memory's or a module's place in the knowledge graph, as the live reader publishes it to the
+/// desktop. The composition boundary copies the graph's own read into this plain record.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GraphRef {
+    pub key: String,
+    pub kind: String,
+    pub source: Option<String>,
+    pub status: String,
+    pub revision: i64,
+    pub neighbours: Vec<Neighbour>,
+    pub omitted: usize,
+}

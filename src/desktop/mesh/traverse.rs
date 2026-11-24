@@ -2,7 +2,6 @@
 //! the wires from the core to it glow edge by edge, the node lights as the path reaches it, and a
 //! strip names the path and advances with it. At rest the path stays softly lit.
 use super::layout::{Graph, Node};
-use crate::desktop::model::{AppState, UnitState};
 use crate::desktop::motion::{self, Trail, TRAIL_REST};
 use crate::desktop::theme::{self, Density, Step, Tokens, TypeSize};
 use gpui_kit::base::{TestSupportExt as _, TestTextExt as _};
@@ -41,21 +40,6 @@ pub(super) fn lit_path(trail: &Trail, to: Node, now: Instant, reduce: bool) -> L
 /// Whether the light has reached `node`, so it may light up.
 pub(super) fn reached(trail: &Trail, node: Node, now: Instant, reduce: bool) -> bool {
     trail.reached(now, reduce) > depth(node)
-}
-
-/// Notes in the shared book which units of the shown run are at work, and returns the writes of
-/// that run that still show with the frame's moment. The checklist reads the same book and
-/// moment, so both play one traversal.
-pub(crate) fn note_writes(state: &Entity<AppState>, cx: &mut App) -> (Vec<(SharedString, Instant)>, Instant) {
-    let now = motion::now(cx);
-    let working = state.read(cx).run().map(|run| {
-        (run.session.clone(), run.units.iter().map(|u| (u.id.clone(), u.state == UnitState::Running)).collect::<Vec<_>>())
-    });
-    let book = cx.default_global::<motion::Writes>();
-    let (moment, _) = book.moment(now);
-    let Some((session, working)) = working else { return (vec![], moment) };
-    book.observe(&session, working, moment);
-    (book.showing(&session, moment), moment)
 }
 
 /// How brightly a write lights `node`: the written unit once the light reaches it, its module

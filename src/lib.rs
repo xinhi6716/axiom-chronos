@@ -41,11 +41,23 @@ pub mod verify_harness;
 pub mod slop;
 pub mod sandbox;
 
-/// Installs the built-in graph transaction adapter for direct library use.
-/// An explicitly installed adapter takes precedence.
+/// Installs the built-in graph transaction adapter, the memory correction and the store reads
+/// the screens use, for direct library use. An explicitly installed graph adapter takes precedence.
 pub fn compose_graph() {
     crate::seams::install_default_graph_tx(&crate::graph::store::GraphTxAdapter);
     crate::seams::install_memory_correction(|home, record| memory::Memory::open(home)?.record(record));
+    crate::seams::install_store_reads(crate::seams::StoreReads {
+        map: |text| {
+            orch::parse_map(text).map(|map| {
+                map.modules.into_iter().map(|m| crate::seams::MapModule { id: m.id, kind: m.kind, shared_owner: m.shared_owner }).collect()
+            })
+        },
+        claims: |store| {
+            orch::store::read_claims(store).map(|claims| {
+                claims.into_iter().map(|c| crate::seams::ClaimHolder { pid: c.pid, attempt: c.attempt }).collect()
+            })
+        },
+    });
 }
 
 fn install_council_transport() {

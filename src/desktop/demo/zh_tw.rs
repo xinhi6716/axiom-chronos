@@ -59,6 +59,7 @@ const WORDS: &[(&str, &str)] = &[
     ("Reader and analysis pipeline", "閱讀與分析流程"),
     ("Keep source papers local", "原始論文留在本機"),
     ("All verification checks pass", "所有驗證檢查都通過"),
+    ("Review the day's changes", "檢閱當天的變更"),
 ];
 
 fn zh(text: &str) -> Option<&'static str> {
@@ -136,6 +137,9 @@ mod tests {
         out.extend(state.checks.iter().filter(|c| c.detail.contains(' ') && !version(&c.detail)).map(|c| c.detail.to_string()));
         if let Some(approvals) = &state.ux.seams.approvals {
             out.extend(approvals.pending().into_iter().flat_map(|c| [c.action, c.target, c.scope]));
+        }
+        if let Some(routines) = &state.ux.seams.routines {
+            out.extend(routines.list().expect("the demo's routines").into_iter().map(|r| r.name.to_string()));
         }
         out
     }

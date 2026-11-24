@@ -3,7 +3,7 @@
 //! lands on the mesh's own cards, and Esc ends it wherever focus sits; a unit that starts work
 //! lights the mesh, its checklist row and the stage strip from one shared moment.
 use axiom::desktop::model::{AppState, Screen, Selection, UnitState};
-use axiom::desktop::ux::launch::{LaunchFacts, Seen};
+use axiom::desktop::ux::seams::launch::{LaunchFacts, Seen};
 use axiom::desktop::{demo, i18n, settings, theme, Drawn, Shell, Store, ASSEMBLY_MAX};
 use gpui_kit::component::ThemeMode;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};

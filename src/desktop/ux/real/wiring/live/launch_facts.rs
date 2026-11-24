@@ -1,7 +1,7 @@
 //! Reads what the wish launch shows from a wish's store: the module map's KIND and SHARED_OWNER,
 //! and the workers holding claims. A file that cannot be read gives `None`, never an empty or
 //! zero answer.
-use crate::desktop::ux::launch::{LaunchFacts, ModuleFacts};
+use crate::desktop::ux::seams::launch::{LaunchFacts, ModuleFacts};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -21,9 +21,9 @@ impl MapCache {
             }
         }
         let modules = std::fs::read_to_string(&path).ok()
-            .and_then(|text| crate::orch::parse_map(&text).ok())
-            .filter(|map| !map.modules.is_empty())
-            .map(|map| map.modules.into_iter().map(|m| ModuleFacts {
+            .and_then(|text| (crate::seams::store_reads().ok()?.map)(&text).ok())
+            .filter(|modules| !modules.is_empty())
+            .map(|modules| modules.into_iter().map(|m| ModuleFacts {
                 id: m.id.into(),
                 kind: m.kind.map(Into::into),
                 owner: m.shared_owner.map(Into::into),
@@ -43,7 +43,7 @@ impl MapCache {
 
 /// Distinct workers among the claims: by process id where the claim records one, else by attempt.
 fn workers(store: &Path) -> Option<usize> {
-    let claims = crate::orch::store::read_claims(store).ok()?;
+    let claims = (crate::seams::store_reads().ok()?.claims)(store).ok()?;
     let ids: HashSet<String> = claims.into_iter()
         .map(|c| if c.pid.is_empty() { format!("attempt:{}", c.attempt) } else { format!("pid:{}", c.pid) })
         .collect();
@@ -73,9 +73,10 @@ ACCEPT test, `cargo test`
 
     #[test]
     fn kind_owner_and_workers_come_from_the_map_and_the_claims() {
+        crate::compose_graph();
         let store = tempfile::tempdir().unwrap();
-        let map = crate::orch::parse_map(MAP).expect("a valid map for the test");
-        assert_eq!(map.modules.len(), 2);
+        let map = (crate::seams::store_reads().unwrap().map)(MAP).expect("a valid map for the test");
+        assert_eq!(map.len(), 2);
         std::fs::write(store.path().join("modules.md"), MAP).unwrap();
         std::fs::write(store.path().join("claims.tsv"),
             "unit\tattempt\tscope\tstarted\tmodule\twish\tpid\tpeers\nu1\ta1\tsrc\t1\tcore\tw\t41\t\nu2\ta2\tsrc\t1\tcore\tw\t41\t\nu3\ta3\tsrc\t1\tui\tw\t42\t\n").unwrap();
@@ -91,6 +92,7 @@ ACCEPT test, `cargo test`
 
     #[test]
     fn an_unreadable_map_or_claims_file_is_unknown_not_empty() {
+        crate::compose_graph();
         let store = tempfile::tempdir().unwrap();
         std::fs::write(store.path().join("modules.md"), "not a map").unwrap();
         std::fs::create_dir(store.path().join("claims.tsv")).unwrap();

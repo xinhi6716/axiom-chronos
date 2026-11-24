@@ -53,16 +53,36 @@ fn record_use(map: &mut ClassMap, from: &str, to: &str, file: &str, test_only: b
     Ok(())
 }
 
+/// Which measured paths a classification counts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reach {
+    /// Every path that reaches another module, including those that go through a `use` binding
+    /// in the importer's own module (AM-2026-11-24-178). The live gate uses this.
+    ThroughBindings,
+    /// Only direct cross-module paths, as the R4 and AM-169 evidence was recorded.
+    DirectOnly,
+}
+
 pub fn classify_bypasses(repo: &Path, metrics: &Value) -> Result<MeasuredBypasses, String> {
+    classify_bypasses_with(repo, metrics, Reach::ThroughBindings)
+}
+
+pub fn classify_bypasses_with(repo: &Path, metrics: &Value, reach: Reach) -> Result<MeasuredBypasses, String> {
     let commit = metrics["commit"]
         .as_str()
         .ok_or_else(|| "metrics missing commit string".to_owned())?;
     let uses = metrics["uses"]
         .as_array()
         .ok_or_else(|| "metrics missing uses array".to_owned())?;
+    let through: &[Value] = match reach {
+        Reach::ThroughBindings => metrics["reexport_uses"]
+            .as_array()
+            .ok_or_else(|| "metrics missing reexport_uses array".to_owned())?,
+        Reach::DirectOnly => &[],
+    };
     let mut definitions = ProtocolDefinitions::load(repo, commit)?;
     let mut out = MeasuredBypasses::default();
-    for item in uses {
+    for item in uses.iter().chain(through) {
         let from = item["from"].as_str().ok_or("use missing from")?;
         let to = item["to"].as_str().ok_or("use missing to")?;
         let file = item["file"].as_str().ok_or("use missing file")?;

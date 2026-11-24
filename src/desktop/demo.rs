@@ -604,9 +604,9 @@ mod usage_tests {
 }
 
 /// The demo's first memory and the notes it links to in the knowledge graph.
-fn sample_memory_graph() -> crate::graph::desktop::GraphRef {
-    let link = |key: &str, kind: &str, label: &str, edge: &str| crate::graph::desktop::Neighbour { key: key.into(), kind: kind.into(), label: label.into(), edge: edge.into(), outgoing: true };
-    crate::graph::desktop::GraphRef {
+fn sample_memory_graph() -> crate::service::protocol::GraphRef {
+    let link = |key: &str, kind: &str, label: &str, edge: &str| crate::service::protocol::Neighbour { key: key.into(), kind: kind.into(), label: label.into(), edge: edge.into(), outgoing: true };
+    crate::service::protocol::GraphRef {
         key: "entry:48".into(), kind: "entry".into(), source: None, status: "active".into(), revision: 1,
         neighbours: vec![
             link("file:hooks/stop.rs", "file", "hooks/stop.rs", "about"),
