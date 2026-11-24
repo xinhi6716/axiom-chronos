@@ -92,7 +92,7 @@ pub(super) fn clipped(text: &str, max_chars: usize) -> String {
 }
 
 pub(super) fn stamp_of(unix: i64) -> String {
-    session::log_stamp(unix, session::local_offset_secs(unix))
+    crate::desktop::model::facade::usage::log_stamp(unix, crate::base::clock::local_offset_secs(unix))
 }
 
 /// `HH:MM` local time.
