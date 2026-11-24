@@ -153,9 +153,11 @@ fn paper_test_rig_reads_preferences_from_its_own_data_home() {
 
 #[test]
 fn desktop_pass_model_defaults_are_the_paper_engine_defaults() {
+    let engine = paper::models::PassModels::default();
+    assert_eq!(engine.gemini_revise, crate::usage::pools::HYDROGEN_XHIGH);
     assert_eq!(
         crate::desktop::ux::seams::PassModels::default(),
-        paper::models::PassModels::default().into(),
+        engine.into(),
         "the desktop seam must offer the same per-pass models the paper engine runs by default"
     );
 }
@@ -342,13 +344,6 @@ fn models_round_trip_and_changed_model_rejects_old_estimate() {
     assert_eq!(paper.models(SESSION).unwrap(), saved.into());
 }
 
-#[test]
-fn gemini_pass_defaults_to_hydrogen() {
-    assert_eq!(
-        paper::models::PassModels::default().gemini_revise,
-        crate::usage::pools::HYDROGEN_XHIGH
-    );
-}
 #[test]
 fn second_write_is_busy() {
     let mut curl = hold_curl_for_test();
