@@ -1,0 +1,480 @@
+{
+  "presentation_bypass": [
+    {
+      "file": "src/cli/workshop.rs",
+      "from": "cli",
+      "owner": "arch-layers",
+      "test_only": false,
+      "to": "workshop",
+      "uses": 21
+    },
+    {
+      "file": "src/desktop/ux/real/wiring/live/feed.rs",
+      "from": "desktop",
+      "owner": "arch-live",
+      "test_only": false,
+      "to": "app",
+      "uses": 1
+    },
+    {
+      "file": "src/desktop/ux/real/wiring/live/mapping.rs",
+      "from": "desktop",
+      "owner": "arch-live",
+      "test_only": false,
+      "to": "app",
+      "uses": 3
+    },
+    {
+      "file": "src/desktop/ux/real/wiring/live/models.rs",
+      "from": "desktop",
+      "owner": "arch-live",
+      "test_only": false,
+      "to": "app",
+      "uses": 1
+    },
+    {
+      "file": "src/desktop/ux/real/wiring/live/run_usage.rs",
+      "from": "desktop",
+      "owner": "arch-live",
+      "test_only": false,
+      "to": "app",
+      "uses": 6
+    },
+    {
+      "file": "src/desktop/ux/real/wiring/live/structure.rs",
+      "from": "desktop",
+      "owner": "arch-live",
+      "test_only": false,
+      "to": "app",
+      "uses": 18
+    },
+    {
+      "file": "src/desktop/ux/real/wiring/live/tests.rs",
+      "from": "desktop",
+      "owner": "arch-live",
+      "test_only": true,
+      "to": "app",
+      "uses": 1
+    },
+    {
+      "file": "src/desktop/ux/real/wiring/live/tests/memory.rs",
+      "from": "desktop",
+      "owner": "arch-live",
+      "test_only": true,
+      "to": "app",
+      "uses": 2
+    },
+    {
+      "file": "src/desktop/ux/real/wiring/live/tests/projection.rs",
+      "from": "desktop",
+      "owner": "arch-live",
+      "test_only": true,
+      "to": "app",
+      "uses": 5
+    },
+    {
+      "file": "src/desktop/ux/real/wiring/live/tests/quota.rs",
+      "from": "desktop",
+      "owner": "arch-live",
+      "test_only": true,
+      "to": "app",
+      "uses": 1
+    },
+    {
+      "file": "src/desktop/ux/real/wiring/live/tests/usage.rs",
+      "from": "desktop",
+      "owner": "arch-live",
+      "test_only": true,
+      "to": "app",
+      "uses": 16
+    },
+    {
+      "file": "src/desktop/ux/real/wiring/live/worker.rs",
+      "from": "desktop",
+      "owner": "arch-live",
+      "test_only": false,
+      "to": "app",
+      "uses": 1
+    },
+    {
+      "file": "src/desktop/ux/real/wiring/live/board.rs",
+      "from": "desktop",
+      "owner": "arch-live",
+      "test_only": false,
+      "to": "board",
+      "uses": 26
+    },
+    {
+      "file": "src/desktop/ux/real/wiring/live/commands.rs",
+      "from": "desktop",
+      "owner": "arch-live",
+      "test_only": false,
+      "to": "evolve",
+      "uses": 8
+    },
+    {
+      "file": "src/desktop/ux/real/wiring/live/tests/commands.rs",
+      "from": "desktop",
+      "owner": "arch-live",
+      "test_only": true,
+      "to": "evolve",
+      "uses": 8
+    },
+    {
+      "file": "src/desktop/ux/real/wiring/live/ui_updates.rs",
+      "from": "desktop",
+      "owner": "arch-live",
+      "test_only": false,
+      "to": "evolve",
+      "uses": 7
+    },
+    {
+      "file": "src/desktop/ux/real/wiring/live/worker.rs",
+      "from": "desktop",
+      "owner": "arch-live",
+      "test_only": false,
+      "to": "evolve",
+      "uses": 1
+    },
+    {
+      "file": "src/desktop/ux/real/wiring/live/service_events.rs",
+      "from": "desktop",
+      "owner": "arch-live",
+      "test_only": false,
+      "to": "host",
+      "uses": 23
+    },
+    {
+      "file": "src/desktop/ux/real/wiring/live/tests/commands.rs",
+      "from": "desktop",
+      "owner": "arch-live",
+      "test_only": true,
+      "to": "host",
+      "uses": 5
+    },
+    {
+      "file": "src/desktop/ux/real/wiring/live/tests/memory.rs",
+      "from": "desktop",
+      "owner": "arch-live",
+      "test_only": true,
+      "to": "host",
+      "uses": 1
+    },
+    {
+      "file": "src/desktop/ux/real/wiring/live/tests/quota.rs",
+      "from": "desktop",
+      "owner": "arch-live",
+      "test_only": true,
+      "to": "host",
+      "uses": 5
+    },
+    {
+      "file": "src/desktop/ux/real/wiring/live/accept.rs",
+      "from": "desktop",
+      "owner": "arch-live",
+      "test_only": true,
+      "to": "memory",
+      "uses": 2
+    },
+    {
+      "file": "src/desktop/ux/real/wiring/live/commands.rs",
+      "from": "desktop",
+      "owner": "arch-live",
+      "test_only": false,
+      "to": "memory",
+      "uses": 4
+    },
+    {
+      "file": "src/desktop/ux/real/wiring/live/mapping.rs",
+      "from": "desktop",
+      "owner": "arch-live",
+      "test_only": false,
+      "to": "memory",
+      "uses": 1
+    },
+    {
+      "file": "src/desktop/ux/real/wiring/live/tests.rs",
+      "from": "desktop",
+      "owner": "arch-live",
+      "test_only": true,
+      "to": "memory",
+      "uses": 1
+    },
+    {
+      "file": "src/desktop/ux/real/wiring/live/tests/memory.rs",
+      "from": "desktop",
+      "owner": "arch-live",
+      "test_only": true,
+      "to": "memory",
+      "uses": 1
+    },
+    {
+      "file": "src/desktop/research/accept.rs",
+      "from": "desktop",
+      "owner": "research-fixes",
+      "test_only": true,
+      "to": "research_workspace",
+      "uses": 5
+    },
+    {
+      "file": "src/desktop/research/actions_accept.rs",
+      "from": "desktop",
+      "owner": "research-fixes",
+      "test_only": true,
+      "to": "research_workspace",
+      "uses": 19
+    },
+    {
+      "file": "src/desktop/research/adapter/accept.rs",
+      "from": "desktop",
+      "owner": "research-fixes",
+      "test_only": true,
+      "to": "research_workspace",
+      "uses": 4
+    },
+    {
+      "file": "src/desktop/research/adapter/display.rs",
+      "from": "desktop",
+      "owner": "research-fixes",
+      "test_only": false,
+      "to": "research_workspace",
+      "uses": 32
+    },
+    {
+      "file": "src/desktop/research/adapter/persistence_accept.rs",
+      "from": "desktop",
+      "owner": "research-fixes",
+      "test_only": true,
+      "to": "research_workspace",
+      "uses": 8
+    },
+    {
+      "file": "src/desktop/research/adapter/session.rs",
+      "from": "desktop",
+      "owner": "research-fixes",
+      "test_only": false,
+      "to": "research_workspace",
+      "uses": 21
+    },
+    {
+      "file": "src/desktop/research/adapter/worker.rs",
+      "from": "desktop",
+      "owner": "research-fixes",
+      "test_only": false,
+      "to": "research_workspace",
+      "uses": 37
+    },
+    {
+      "file": "src/desktop/ux/real/wiring/live/commands.rs",
+      "from": "desktop",
+      "owner": "arch-live",
+      "test_only": false,
+      "to": "service",
+      "uses": 1
+    },
+    {
+      "file": "src/desktop/ux/real/wiring/live/mapping.rs",
+      "from": "desktop",
+      "owner": "arch-live",
+      "test_only": false,
+      "to": "service",
+      "uses": 1
+    },
+    {
+      "file": "src/desktop/ux/real/wiring/live/accept.rs",
+      "from": "desktop",
+      "owner": "arch-live",
+      "test_only": true,
+      "to": "session",
+      "uses": 4
+    },
+    {
+      "file": "src/desktop/ux/real/wiring/live/pools_refresh.rs",
+      "from": "desktop",
+      "owner": "arch-live",
+      "test_only": true,
+      "to": "session",
+      "uses": 1
+    },
+    {
+      "file": "src/desktop/ux/real/wiring/live/tests.rs",
+      "from": "desktop",
+      "owner": "arch-live",
+      "test_only": true,
+      "to": "session",
+      "uses": 2
+    },
+    {
+      "file": "src/desktop/ux/real/wiring/live/tests/background.rs",
+      "from": "desktop",
+      "owner": "arch-live",
+      "test_only": true,
+      "to": "session",
+      "uses": 2
+    },
+    {
+      "file": "src/desktop/ux/real/wiring/live/tests/memory.rs",
+      "from": "desktop",
+      "owner": "arch-live",
+      "test_only": true,
+      "to": "session",
+      "uses": 2
+    },
+    {
+      "file": "src/desktop/ux/real/wiring/live/worker.rs",
+      "from": "desktop",
+      "owner": "arch-live",
+      "test_only": false,
+      "to": "session",
+      "uses": 1
+    },
+    {
+      "file": "src/desktop/ux/real/wiring/live/mapping.rs",
+      "from": "desktop",
+      "owner": "arch-live",
+      "test_only": false,
+      "to": "usage",
+      "uses": 6
+    },
+    {
+      "file": "src/desktop/ux/real/wiring/live/pools_refresh.rs",
+      "from": "desktop",
+      "owner": "arch-live",
+      "test_only": true,
+      "to": "usage",
+      "uses": 38
+    },
+    {
+      "file": "src/desktop/ux/real/wiring/live/publication.rs",
+      "from": "desktop",
+      "owner": "arch-live",
+      "test_only": false,
+      "to": "usage",
+      "uses": 2
+    },
+    {
+      "file": "src/desktop/ux/real/wiring/live/quota_state.rs",
+      "from": "desktop",
+      "owner": "arch-live",
+      "test_only": false,
+      "to": "usage",
+      "uses": 3
+    },
+    {
+      "file": "src/desktop/ux/real/wiring/live/run_usage.rs",
+      "from": "desktop",
+      "owner": "arch-live",
+      "test_only": false,
+      "to": "usage",
+      "uses": 10
+    },
+    {
+      "file": "src/desktop/ux/real/wiring/live/service_events.rs",
+      "from": "desktop",
+      "owner": "arch-live",
+      "test_only": false,
+      "to": "usage",
+      "uses": 6
+    },
+    {
+      "file": "src/desktop/ux/real/wiring/live/tests/projection.rs",
+      "from": "desktop",
+      "owner": "arch-live",
+      "test_only": true,
+      "to": "usage",
+      "uses": 1
+    },
+    {
+      "file": "src/desktop/ux/real/wiring/live/tests/quota.rs",
+      "from": "desktop",
+      "owner": "arch-live",
+      "test_only": true,
+      "to": "usage",
+      "uses": 7
+    },
+    {
+      "file": "src/desktop/ux/real/wiring/live/worker.rs",
+      "from": "desktop",
+      "owner": "arch-live",
+      "test_only": false,
+      "to": "usage",
+      "uses": 5
+    }
+  ],
+  "research_bypass": [
+    {
+      "file": "src/desktop/research/accept.rs",
+      "from": "desktop",
+      "owner": "research-fixes",
+      "test_only": true,
+      "to": "research_workspace",
+      "uses": 5
+    },
+    {
+      "file": "src/desktop/research/actions_accept.rs",
+      "from": "desktop",
+      "owner": "research-fixes",
+      "test_only": true,
+      "to": "research_workspace",
+      "uses": 19
+    },
+    {
+      "file": "src/desktop/research/adapter/accept.rs",
+      "from": "desktop",
+      "owner": "research-fixes",
+      "test_only": true,
+      "to": "research_workspace",
+      "uses": 4
+    },
+    {
+      "file": "src/desktop/research/adapter/display.rs",
+      "from": "desktop",
+      "owner": "research-fixes",
+      "test_only": false,
+      "to": "research_workspace",
+      "uses": 32
+    },
+    {
+      "file": "src/desktop/research/adapter/persistence_accept.rs",
+      "from": "desktop",
+      "owner": "research-fixes",
+      "test_only": true,
+      "to": "research_workspace",
+      "uses": 8
+    },
+    {
+      "file": "src/desktop/research/adapter/session.rs",
+      "from": "desktop",
+      "owner": "research-fixes",
+      "test_only": false,
+      "to": "research_workspace",
+      "uses": 21
+    },
+    {
+      "file": "src/desktop/research/adapter/worker.rs",
+      "from": "desktop",
+      "owner": "research-fixes",
+      "test_only": false,
+      "to": "research_workspace",
+      "uses": 37
+    },
+    {
+      "file": "src/research_program/adjudication.rs",
+      "from": "research_program",
+      "owner": "council-followup",
+      "test_only": false,
+      "to": "council",
+      "uses": 4
+    },
+    {
+      "file": "src/research_program/budget.rs",
+      "from": "research_program",
+      "owner": "council-followup",
+      "test_only": false,
+      "to": "usage",
+      "uses": 5
+    }
+  ],
+  "measured_commit": "9feb3643fa82759ed6effb92fcd8593a0b85cf4b",
+  "source": "AM-2026-11-24-180 (ruling-r4 integrator refresh); arch-close owns removal"
+}
