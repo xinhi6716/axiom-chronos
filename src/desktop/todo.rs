@@ -734,8 +734,9 @@ pub struct Todo {
     rebuild: Option<Rebuild>,
     session: Option<SharedString>,
     selection: Selection,
-    /// The list's width and height at the last prepaint.
-    viewport: Rc<Cell<(f32, f32)>>,
+    /// The list's width at the last prepaint, and the height its rows get inside the list's inset
+    /// (`VirtualList::inset_rows_height`): every reveal and visibility check measures against it.
+    rows_area: Rc<Cell<(f32, f32)>>,
     list_bounds: Rc<Cell<Bounds<Pixels>>>,
     row_bounds: Rc<RefCell<HashMap<RowKey, Bounds<Pixels>>>>,
     measured: (f32, f32),

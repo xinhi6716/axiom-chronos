@@ -495,7 +495,7 @@ impl WishesView {
     fn reveal_selected(&mut self, cx: &App) {
         let Some(index) = self.selected(cx) else { return };
         if let Some(row) = self.rows.iter().position(|row| *row == LedgerRow::Card(index)) {
-            self.list.scroll_to(row, f32::from(self.viewport.get().size.height));
+            self.list.scroll_to(row, VirtualList::framed_rows_height(self.viewport.get().size.height));
         }
     }
 

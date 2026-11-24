@@ -335,16 +335,17 @@ impl Todo {
     fn render_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = cx.tokens();
         let d = theme::density(cx);
-        let viewport = self.viewport.clone();
+        let rows_area = self.rows_area.clone();
         let list_bounds = self.list_bounds.clone();
         let painted = self.painted_scroll.clone();
         let handle = self.scroll.clone();
         let show_jump = !self.follow && self.target_visible(self.scroll_pos()) == Some(false);
         let inset = theme::space(d, Step::Xs);
-        let available = px(viewport.get().1) - inset * 2.;
+        let available = px(rows_area.get().1);
         self.row_bounds.borrow_mut().clear();
         div()
             .id("todo-list")
+            .test_support()
             .relative()
             .flex_1()
             .min_h_0()
@@ -370,9 +371,9 @@ impl Todo {
             .on_prepaint(move |bounds, window, _| {
                 list_bounds.set(bounds);
                 painted.set(handle.offset());
-                let size = (f32::from(bounds.size.width), f32::from(bounds.size.height));
-                if viewport.get() != size {
-                    viewport.set(size);
+                let size = (f32::from(bounds.size.width), VirtualList::inset_rows_height(bounds.size.height, inset));
+                if rows_area.get() != size {
+                    rows_area.set(size);
                     window.request_animation_frame();
                 }
             })

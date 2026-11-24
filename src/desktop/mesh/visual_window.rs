@@ -53,13 +53,13 @@ fn open_graph(cx: &mut TestAppContext, width: f32, height: f32, core: Arc<Counti
 fn section_heading_renders_tracked_text_in_both_languages() {
     use axiom::desktop::components::section_heading;
     use gpui_kit::{
-        div, Context, HeadlessAppContext, InteractiveElement as _, IntoElement, ParentElement as _,
+        div, Context, FontWeight, HeadlessAppContext, InteractiveElement as _, IntoElement, ParentElement as _,
         Render, Styled as _, TestSupportExt as _, Window,
     };
 
     const HEADINGS: [(&str, &str); 3] = [
-        ("Needs you 1", "NEEDS YOU 1"),
-        ("Cost by model", "COST BY MODEL"),
+        ("Needs you 1", "N\u{200a}E\u{200a}E\u{200a}D\u{200a}S Y\u{200a}O\u{200a}U 1"),
+        ("Cost by model", "C\u{200a}O\u{200a}S\u{200a}T B\u{200a}Y M\u{200a}O\u{200a}D\u{200a}E\u{200a}L"),
         ("需要你 1 個項目", "需\u{200a}要\u{200a}你 1 個\u{200a}項\u{200a}目"),
     ];
 
@@ -72,7 +72,7 @@ fn section_heading_renders_tracked_text_in_both_languages() {
                 HEADINGS.into_iter().enumerate().flat_map(|(index, (label, expected))| {
                     [
                         section_heading(&tokens, label).id(("section-heading", index)).test_support(),
-                        div().text_size(caption).child(expected).id(("reference-heading", index)).test_support(),
+                        div().text_size(caption).font_weight(FontWeight::SEMIBOLD).child(expected).id(("reference-heading", index)).test_support(),
                     ]
                 }),
             )

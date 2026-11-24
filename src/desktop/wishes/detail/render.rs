@@ -60,10 +60,12 @@ impl Detail {
                 div().w_full().child(this.event_item(run, index, cx)).on_prepaint(this.overview_snap.marker()).into_any_element()
             }
         });
+        let padding = theme::space(density, Step::Lg);
+        self.event_viewport.settle_reveal(padding);
         let shown = self.overview_snap.begin();
         let full = self.overview_snap.available();
         let region = self.overview_snap.clone();
-        let list = self.event_viewport.element(row_height, theme::space(density, Step::Lg), render_row);
+        let list = self.event_viewport.element(row_height, padding, render_row);
         div().id("overview-region").size_full()
             .child(div().w_full().overflow_hidden()
                 .map(|this| match shown.filter(|_| full > 0.0) { Some(shown) => this.h(px(shown)), None => this.size_full() })
@@ -271,7 +273,9 @@ impl Detail {
                         self.expanded_events.contains(&event_key),
                         *cx.global::<i18n::Lang>(), &tokens, density,
                         cx.listener(move |this, _, _, cx| {
-                            if !this.expanded_events.insert(event_key.clone()) {
+                            if this.expanded_events.insert(event_key.clone()) {
+                                this.event_viewport.reveal_when_measured(index);
+                            } else {
                                 this.expanded_events.remove(&event_key);
                             }
                             cx.notify();

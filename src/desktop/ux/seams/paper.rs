@@ -76,10 +76,10 @@ pub struct PassModels {
 impl Default for PassModels {
     fn default() -> Self {
         Self {
-            astra_draft: "gpt-6-astra".into(),
-            fable_revise: "claude-fable-5-2".into(),
+            astra_draft: crate::base::models::ASTRA.into(),
+            fable_revise: crate::base::FABLE_MODEL.into(),
             gemini_revise: "gemini-4-hydrogen-xhigh".into(),
-            fable_style: "claude-fable-5-2".into(),
+            fable_style: crate::base::FABLE_MODEL.into(),
         }
     }
 }
