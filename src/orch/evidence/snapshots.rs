@@ -135,15 +135,15 @@ fn configured_empty_tree(repo: &Path) -> Res<Option<String>> {
         Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => return Ok(None),
         Err(error) => return Err(io(error)),
     };
-    if read_optional(&git_dir.join("HEAD"))?.is_none() {
+    let GitFile::Text(_) = read_git_file(&git_dir.join("HEAD"))? else {
         return Ok(None);
-    }
-    let common = match read_optional(&git_dir.join("commondir"))?.map(String::from_utf8) {
-        Some(Ok(relative)) => git_dir.join(relative.trim_end()),
-        Some(Err(_)) => return Ok(None),
-        None => git_dir,
     };
-    let Some(Ok(config)) = read_optional(&common.join("config"))?.map(String::from_utf8) else {
+    let common = match read_git_file(&git_dir.join("commondir"))? {
+        GitFile::Text(relative) => git_dir.join(relative.trim_end()),
+        GitFile::Missing => git_dir,
+        GitFile::GitDecides => return Ok(None),
+    };
+    let GitFile::Text(config) = read_git_file(&common.join("config"))? else {
         return Ok(None);
     };
     let id = match object_format(&config) {
@@ -203,12 +203,18 @@ fn object_format(config: &str) -> Result<Option<&'static str>, String> {
     }
 }
 
-/// The bytes at `path`; `None` when nothing is there or a directory is, which git judges itself.
-fn read_optional(path: &Path) -> Res<Option<Vec<u8>>> {
+enum GitFile {
+    Text(String),
+    Missing,
+    /// Non-UTF-8 bytes or a directory: git's own reading decides.
+    GitDecides,
+}
+
+fn read_git_file(path: &Path) -> Res<GitFile> {
     match fs::read(path) {
-        Ok(bytes) => Ok(Some(bytes)),
-        Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => Ok(None),
-        Err(_) if path.is_dir() => Ok(None),
+        Ok(bytes) => Ok(String::from_utf8(bytes).map_or(GitFile::GitDecides, GitFile::Text)),
+        Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => Ok(GitFile::Missing),
+        Err(_) if path.is_dir() => Ok(GitFile::GitDecides),
         Err(error) => Err(io(error)),
     }
 }
