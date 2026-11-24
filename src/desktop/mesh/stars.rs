@@ -11,6 +11,11 @@ pub struct Stars {
 }
 
 impl Stars {
+    /// The same stars measured from `origin` instead of the window's corner.
+    pub fn from_origin(self, (x, y): (f32, f32)) -> Stars {
+        Stars { core: (self.core.0 - x, self.core.1 - y), modules: self.modules.into_iter().map(|(i, (mx, my))| (i, (mx - x, my - y))).collect() }
+    }
+
     pub fn module(&self, index: usize) -> Option<(f32, f32)> {
         self.modules.iter().find(|(i, _)| *i == index).map(|(_, at)| *at)
     }

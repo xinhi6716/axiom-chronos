@@ -625,7 +625,7 @@ pub struct RunView {
     hidden_summaries: HashSet<SharedString>,
     glows: motion::Glows<SharedString>,
     hovered: Option<SharedString>,
-    overview_height: std::rc::Rc<std::cell::Cell<f32>>, columns_width: std::rc::Rc<std::cell::Cell<f32>>, overview_snap: crate::desktop::layout::snap::Snap,
+    overview_height: std::rc::Rc<std::cell::Cell<f32>>, columns_width: std::rc::Rc<std::cell::Cell<f32>>, panes_at: std::rc::Rc<std::cell::Cell<(f32, f32)>>, overview_snap: crate::desktop::layout::snap::Snap,
     assembly: Option<assembly::Playing>, played: std::collections::HashSet<SharedString>,
 }
 
@@ -670,7 +670,7 @@ impl RunView {
             report_open: false,
             glows: motion::Glows::new(Pace::Glow),
             hovered: None,
-            overview_height: std::rc::Rc::new(std::cell::Cell::new(0.0)), columns_width: std::rc::Rc::new(std::cell::Cell::new(0.0)), overview_snap: crate::desktop::layout::snap::Snap::whole_or_absent(), assembly: None, played: Default::default(),
+            overview_height: std::rc::Rc::new(std::cell::Cell::new(0.0)), columns_width: std::rc::Rc::new(std::cell::Cell::new(0.0)), panes_at: Default::default(), overview_snap: crate::desktop::layout::snap::Snap::whole_or_absent(), assembly: None, played: Default::default(),
             state,
         };
         this.settle_first_day(cx);

@@ -187,17 +187,16 @@ pub fn spark_at(index: usize, spark: usize, n: usize, (w, h): (f32, f32), gather
     (lerp(sx * w, near.0, gather), lerp(sy * h, near.1, gather))
 }
 
-/// The landing points of the modules and of the core, in the field's own pixels.
-fn landing(plan: &Plan, stars: Option<&Stars>, origin: (f32, f32)) -> (Vec<Option<(f32, f32)>>, Option<(f32, f32)>) {
-    let local = |(x, y): (f32, f32)| (x - origin.0, y - origin.1);
-    let modules = plan.entries.iter().map(|e| stars.and_then(|s| s.module(e.index)).map(local)).collect();
-    (modules, stars.map(|s| local(s.core)))
+/// The landing points of the modules and of the core; `stars` are measured from the field's corner.
+fn landing(plan: &Plan, stars: Option<&Stars>) -> (Vec<Option<(f32, f32)>>, Option<(f32, f32)>) {
+    let modules = plan.entries.iter().map(|e| stars.and_then(|s| s.module(e.index))).collect();
+    (modules, stars.map(|s| s.core))
 }
 
 fn paint_field(window: &mut Window, bounds: Bounds<Pixels>, plan: &Plan, f: &Frame, stars: Option<&Stars>, warm: [Hsla; 2], line: Hsla) {
     let (ox, oy, w, h) = (f32::from(bounds.origin.x), f32::from(bounds.origin.y), f32::from(bounds.size.width), f32::from(bounds.size.height));
     let n = plan.entries.len();
-    let (lands, core) = landing(plan, stars, (ox, oy));
+    let (lands, core) = landing(plan, stars);
     let square = |window: &mut Window, (x, y): (f32, f32), side: f32, color: Hsla| {
         let b = Bounds { origin: point(px(ox + x - side / 2.0), px(oy + y - side / 2.0)), size: size(px(side), px(side)) };
         window.paint_quad(fill(b, color));
@@ -240,7 +239,7 @@ fn tag(text: SharedString, t: &Tokens, d: Density) -> Div {
         .text_size(theme::font(d, TypeSize::Caption)).text_color(t.muted).child(text)
 }
 
-/// The launch drawn over the Run columns; `on_skip` ends it.
+/// The launch drawn over the Run columns, with `stars` measured from their corner; `on_skip` ends it.
 pub fn overlay(plan: &Plan, f: &Frame, stars: Option<Stars>, t: &Tokens, d: Density, cx: &App, on_skip: impl Fn(&mut Window, &mut App) + 'static) -> impl IntoElement {
     let n = plan.entries.len();
     let total_units: usize = plan.entries.iter().map(|e| e.units).sum();
@@ -248,10 +247,10 @@ pub fn overlay(plan: &Plan, f: &Frame, stars: Option<Stars>, t: &Tokens, d: Dens
     let line = t.orbit;
     let field = f.clone();
     let field_plan = plan.clone();
-    let landings = anchored().position(point(px(0.0), px(0.0))).child(div().relative().size_0().children(
+    let landings = div().absolute().top_0().left_0().size_0().children(
         stars.iter().flat_map(|s| plan.entries.iter().filter_map(move |e| s.module(e.index).map(|at| (e.index, at)))).map(|(i, (x, y))| {
             div().id(("run-assembly-landing", i)).test_support().absolute().left(px(x - STAR_SIDE / 2.0)).top(px(y - STAR_SIDE / 2.0)).size(px(STAR_SIDE))
-        })));
+        }));
     let on_skip = std::rc::Rc::new(on_skip);
     let skip = on_skip.clone();
     let shown = roster(f);
@@ -390,7 +389,7 @@ mod tests {
         let field = (600.0, 400.0);
         let origin = (300.0, 120.0);
         let stars = Stars { core: (340.0, 320.0), modules: vec![(0, (512.5, 161.0)), (1, (512.5, 205.0))] };
-        let (lands, core) = landing(&p, Some(&stars), origin);
+        let (lands, core) = landing(&p, Some(&stars.from_origin(origin)));
         assert_eq!(lands[0], Some((212.5, 41.0)), "window pixels of the card, in the field's own pixels");
         assert_eq!(core, Some((40.0, 200.0)));
         assert_eq!(lands[2], None, "a module the mesh did not draw has nowhere to land");

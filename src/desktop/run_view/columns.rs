@@ -215,6 +215,9 @@ impl Render for RunView {
         if launch.is_none() { self.assembly = None; }
         driver.keep(launch.is_some());
         let launching = launch.is_some();
+        let stars = launch.as_ref().and_then(|_| self.mesh.clone().downcast::<crate::desktop::mesh::Mesh>().ok()?.read(cx).stars(&run.session)).map(|s| s.from_origin(self.panes_at.get()));
+        let panes_at = self.panes_at.clone();
+        let laid_out = move |bounds: Bounds<Pixels>, _: &mut Window, _: &mut App| panes_at.set((f32::from(bounds.origin.x), f32::from(bounds.origin.y)));
         let graph = self.graph_column(run, &mut driver, cx).into_any_element();
         let details = self.details_column(run, &state.selection, cx).into_any_element();
         let checklist = column(self.todo.clone()).bg(t.surface).into_any_element();
@@ -299,11 +302,13 @@ impl Render for RunView {
                         }
                     }))
                     .child(div().relative().size_full()
-                        .when(!launch.as_ref().is_some_and(|(_, f)| assembly::covers(f)), |this| this
-                            .child(div().id("run-panes").test_support().size_full().child(panes)))
+                        .map(|this| match (launch.as_ref().is_some_and(|(_, f)| assembly::covers(f)), stars.is_some()) {
+                            (false, _) => this.child(div().id("run-panes").test_support().size_full().on_prepaint(laid_out).child(panes)),
+                            (true, false) => this.child(div().size_full().invisible().on_prepaint(laid_out).child(panes)),
+                            (true, true) => this,
+                        })
                         .when_some(launch, |this, (plan, frame)| {
                             let weak = cx.weak_entity();
-                            let stars = self.mesh.clone().downcast::<crate::desktop::mesh::Mesh>().ok().and_then(|mesh| mesh.read(cx).stars(&run.session));
                             this.child(assembly::overlay(&plan, &frame, stars, &t, d, cx, move |_, cx| {
                                 let _ = weak.update(cx, |this, cx| { this.assembly = None; cx.notify(); });
                             }))
