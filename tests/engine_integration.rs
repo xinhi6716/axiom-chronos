@@ -1286,7 +1286,7 @@ fn installed_pstack_drift_guard_checks_the_real_tree() {
     let findings = guard::check_tree(&root, &repo.join("engine/pstack-map"), &repo);
     assert!(
         findings.is_empty(),
-        "vendored Pstack 0.15.42 must pass the real drift checker: {findings:#?}"
+        "vendored Pstack 0.15.48 must pass the real drift checker: {findings:#?}"
     );
 }
 

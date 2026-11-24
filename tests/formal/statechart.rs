@@ -1,7 +1,7 @@
 //! Statechart in Rust (PB-8, SK-37, GD-54): from a checked state graph, write chart.mmd
 //! (Mermaid) and the report (the shortest path to each broken rule, states in the reader's
 //! words, what the model leaves out, the rerun command). A Rust port of
-//! Pstack 0.15.42 skills/statechart/scripts (passes/reach.ts, passes/label.ts,
+//! Pstack 0.15.48 skills/statechart/scripts (passes/reach.ts, passes/label.ts,
 //! passes/regions.ts, passes/lift.ts, backends/mermaid.ts, backends/report.ts).
 
 use crate::checker::{Model, Outcome};

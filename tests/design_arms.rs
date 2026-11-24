@@ -546,6 +546,12 @@ fn refused_seat_is_recorded_as_refused_not_rerun_on_a_family_default() {
         ["claude-unavailable"],
         "a refused seat is never silently rerun on its family default (0.15.48 arena)"
     );
+    let out = case.close(synthesis("candidate-1", &["candidate-1"]));
+    assert!(
+        out.status.success(),
+        "the surviving candidate is usable: {}",
+        detail(&out)
+    );
     let record = case.record().unwrap();
     let refused = &record["candidates"][0];
     assert_eq!(refused["status"], "dropout", "the refused seat is recorded as a dropout");
@@ -555,12 +561,6 @@ fn refused_seat_is_recorded_as_refused_not_rerun_on_a_family_default() {
         refused["error"].to_string().contains("model_not_found"),
         "the refusal is recorded: {}",
         refused["error"]
-    );
-    let out = case.close(synthesis("candidate-1", &["candidate-1"]));
-    assert!(
-        out.status.success(),
-        "the surviving candidate is usable: {}",
-        detail(&out)
     );
 }
 

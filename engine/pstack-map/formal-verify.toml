@@ -1,4 +1,4 @@
-# formal-verify: upstream Pstack 0.15.42 files and their Rust ports (PB-8, SK-37, SK-52).
+# formal-verify: upstream Pstack 0.15.48 files and their Rust ports (PB-8, SK-37, SK-52).
 # sha256 covers the raw vendored bytes. Corpus comparisons normalize line endings.
 
 [[rust_port]]
@@ -70,7 +70,7 @@ not_ported = "the PROPERTY lines (TLA+ temporal properties); the count line is c
 
 [[rust_port]]
 upstream = "skills/statechart/SKILL.md"
-sha256 = "ad52026c7d5511695399935ad43430ff1dddc637ed98e2734b1b895bbf928516"
+sha256 = "1506472e37093fe004130d22a103916e4a6558348b8ad2b785a682f69f013c2c"
 port = "tests/formal_models.rs::fixture_statechart_report_names_broken_rule_path"
 state = "ported"
 decision = "adapt"

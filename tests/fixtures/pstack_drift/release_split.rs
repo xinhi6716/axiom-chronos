@@ -566,6 +566,8 @@ fn fixture_release_split_maps_have_one_pm22_and_pm42_owner() {
         assert!(pm22["tests"].as_array().unwrap().iter().any(|test| test["fn"] == reference),
             "PM-22 must retain {reference} evidence");
     }
-    assert_eq!(plan_ports.len(), 1, "check-plan requires one Rust port");
-    assert_eq!(plan_ports[0]["port"], "tests/module_map.rs::check_plan_markdown_port");
+    assert!(
+        plan_ports.is_empty(),
+        "upstream deleted check-plan.test.ts in 0.15.43, so no Rust port may still claim it (AM-2026-11-25-193)"
+    );
 }

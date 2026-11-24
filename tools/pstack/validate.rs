@@ -52,6 +52,15 @@ fn exists(repo: &Path, reference: &str) -> bool {
 }
 
 fn approved_deviation(id: &str, state: &str, ruling: &str) -> bool {
+    if ruling == "AM-2026-11-25-193" {
+        // The Pstack 0.15.48 sync: enforced mechanisms whose upstream text was removed, the
+        // Potato-backed skip gate, owner model rules and the reframe command.
+        return matches!(
+            id,
+            "GD-06" | "PK-15" | "PL-020" | "PL-053" | "PL-067" | "PL-075" | "PL-076" | "PL-079"
+                | "PL-086" | "PL-087" | "SK-03" | "SK-04" | "SK-39"
+        ) && matches!(state, "planned" | "mechanism" | "skill");
+    }
     if ruling != "R13" {
         return false;
     }
@@ -382,7 +391,6 @@ pub fn check_tree(root: &Path, maps: &Path, repo: &Path) -> Vec<String> {
         "watch-pr/cli.test.ts",
         "watch-pr/github.test.ts",
         "watch-pr/policy.test.ts",
-        "check-plan.test.ts",
     ];
     if main
         .units

@@ -208,7 +208,37 @@ state = "mechanism"
 adds_change = true
 code = ["src/engine/pstack.rs::select"]
 tests = [
-  { fn = "tests/pstack_skills.rs::only_help_sharpen_and_chat_teach_are_user_invocable", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/pstack_skills.rs::only_help_sharpen_reframe_and_chat_teach_are_user_invocable", first = "beta1-red", platforms = ["windows", "linux"] },
   { fn = "tests/pstack_skills.rs::skill_and_select_are_the_only_paths_to_non_help_skills", first = "beta1-red", platforms = ["windows", "linux"] },
 ]
-deviation = { reason = "No user-invoked upstream slash commands; direct use is help, sharpen, and chat teach.", evidence = ["tests/pstack_skills.rs::only_help_sharpen_and_chat_teach_are_user_invocable"], ruling = "R13" }
+deviation = { reason = "No user-invoked upstream slash commands; direct use is help, sharpen, reframe, and chat teach.", evidence = ["tests/pstack_skills.rs::only_help_sharpen_reframe_and_chat_teach_are_user_invocable"], ruling = "AM-2026-11-25-193" }
+
+[[entry]]
+id = "SK-59"
+module = "pstack-skills"
+today = "absent"
+state = "mechanism"
+adds_change = true
+code = ["src/engine/pstack_reframe.rs::command", "src/engine/pstack_reframe.rs::check"]
+tests = [
+  { fn = "tests/pstack_reframe.rs::axiom_reframe_answers_with_the_template_and_starts_no_work", first = "beta1-red", platforms = ["windows"] },
+  { fn = "tests/pstack_reframe.rs::axiom_reframe_check_runs_the_checker_on_files", first = "beta1-red", platforms = ["windows"] },
+  { fn = "tests/pstack_reframe.rs::reframe_checker_accepts_a_complete_answer", first = "beta1-red", platforms = ["windows"] },
+  { fn = "tests/pstack_reframe.rs::reframe_checker_refuses_the_wrong_number_of_terms_or_fields", first = "beta1-red", platforms = ["windows"] },
+  { fn = "tests/pstack_reframe.rs::reframe_checker_refuses_a_term_without_anchor_link_or_ask", first = "beta1-red", platforms = ["windows"] },
+  { fn = "tests/pstack_reframe.rs::reframe_checker_refuses_a_field_without_its_break_point", first = "beta1-red", platforms = ["windows"] },
+  { fn = "tests/pstack_reframe.rs::reframe_checker_refuses_an_ambiguous_answer_without_candidates", first = "beta1-red", platforms = ["windows"] },
+  { fn = "tests/pstack_reframe.rs::reframe_checker_cuts_a_citation_without_a_link_receipt", first = "beta1-red", platforms = ["windows"] },
+]
+
+[[entry]]
+id = "SK-60"
+module = "pstack-skills"
+today = "absent"
+state = "mechanism"
+adds_change = true
+code = ["src/engine/pstack.rs::worker_rules", "src/engine/pstack.rs::worker_brief", "src/hook/contract.rs::load", "src/bridge/codex_tool.rs"]
+tests = [
+  { fn = "tests/pstack_skills.rs::every_worker_brief_carries_the_worker_md_rules", first = "beta1-red", platforms = ["windows"] },
+  { fn = "tests/hook.rs::dispatcher_agent_prompt_gets_selected_skill_text", first = "pre-existing", platforms = ["windows"] },
+]

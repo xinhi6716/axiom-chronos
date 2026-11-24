@@ -9,17 +9,6 @@ use std::{
 pub const MAP_SUBJECT: &str = "map";
 pub const DEFAULT_PANEL: [&str; 2] = ["opus", "gpt-6.2-astra"];
 
-pub(crate) fn default_runner(family: &str) -> Option<&'static str> {
-    DEFAULT_PANEL
-        .into_iter()
-        .find(|model| runner_family(model) == family)
-        .or_else(|| match family {
-            "claude-fable" => Some(super::FABLE_MODEL),
-            "gemini" => Some("gemini-4-neon-high"),
-            _ => None,
-        })
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ArenaKind {
     Design,

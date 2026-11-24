@@ -14,7 +14,7 @@ use std::{
     sync::{Mutex, MutexGuard},
 };
 
-const VERSION: &str = "0.15.42";
+const VERSION: &str = "0.15.48";
 const ROW: &str = "XC-02";
 const FULL_DEVIATION_ROW: &str = "PL-072";
 const PARTIAL_DEVIATION_ROW: &str = "PK-11";
@@ -26,10 +26,10 @@ const BASE_FILES: &[(&str, &str)] = &[
     ("skills/demo/SKILL.md", SKILL),
     ("README.md", README),
     ("LICENSE", LICENSE),
-    ("plugin.json", r#"{"name":"fixture","version":"0.15.42"}"#),
+    ("plugin.json", r#"{"name":"fixture","version":"0.15.48"}"#),
     (
         ".cursor-plugin/plugin.json",
-        r#"{"name":"fixture","version":"0.15.42"}"#,
+        r#"{"name":"fixture","version":"0.15.48"}"#,
     ),
 ];
 
@@ -948,14 +948,14 @@ fn fixture_version_mismatch_plugin_json_fails() {
     let path = fixture.maps.join("pstack-drift-guard.toml");
     let map = fs::read_to_string(&path)
         .unwrap()
-        .replace("pstack_version = \"0.15.42\"", "pstack_version = \"0.0.0\"");
+        .replace("pstack_version = \"0.15.48\"", "pstack_version = \"0.0.0\"");
     fs::write(path, map).unwrap();
     finding(&fixture.check(), &["pstack-drift-guard.toml"]);
     fixture.save_map();
     let source = fixture.root.join("SOURCE.json");
     let text = fs::read_to_string(&source)
         .unwrap()
-        .replace("\"version\":\"0.15.42\"", "\"version\":\"0.0.0\"");
+        .replace("\"version\":\"0.15.48\"", "\"version\":\"0.0.0\"");
     fs::write(source, text).unwrap();
     finding(&fixture.check(), &["SOURCE.json"]);
 }
@@ -1231,7 +1231,7 @@ fn fixture_real_root_absent_fails_never_skips() {
 }
 
 fn frozen_units() -> BTreeSet<String> {
-    let path = repo().join("tests/fixtures/pstack_drift/units-0.15.42.txt");
+    let path = repo().join("tests/fixtures/pstack_drift/units-0.15.48.txt");
     let text = fs::read_to_string(&path);
     assert!(
         text.is_ok(),
@@ -1246,8 +1246,8 @@ fn frozen_units() -> BTreeSet<String> {
         .collect();
     assert_eq!(
         lines.len(),
-        944,
-        "{} must contain exactly 944 non-empty unit lines",
+        809,
+        "{} must contain exactly 809 non-empty unit lines",
         path.display()
     );
     assert!(
@@ -1259,14 +1259,14 @@ fn frozen_units() -> BTreeSet<String> {
     let unique: BTreeSet<_> = lines.into_iter().map(str::to_owned).collect();
     assert_eq!(
         unique.len(),
-        944,
+        809,
         "Appendix A fixture must have no duplicate ids"
     );
     unique
 }
 
 #[test]
-fn fixture_units_fixture_has_944_unique_lines() {
+fn fixture_units_fixture_has_809_unique_lines() {
     frozen_units();
 }
 
@@ -1274,7 +1274,7 @@ fn fixture_units_fixture_has_944_unique_lines() {
 fn fixture_map_parser_subset() {
     let valid = r#"
 # A hash inside a string is not a comment.
-pstack_version = "0.15.42"
+pstack_version = "0.15.48"
 rulings = ["R13", "R14"] # outside comment
 [units]
 "skill:demo#scope" = { rows = ["XC-02", "PK-10"], sha256 = "abc#def" }
@@ -1452,7 +1452,7 @@ fn release_pstack_adoption_lists_deviations() {
 
 #[test]
 fn fixture_upstream_equal_older_numeric_and_invalid() {
-    for upstream in ["0.15.42", "0.15.9"] {
+    for upstream in ["0.15.48", "0.15.9"] {
         assert!(
             guard::upstream_check(VERSION, &format!("{{\"version\":\"{upstream}\"}}")).is_ok(),
             "upstream equal or older must pass: {upstream}"
@@ -1465,7 +1465,7 @@ fn fixture_upstream_equal_older_numeric_and_invalid() {
         );
     }
     assert!(
-        guard::upstream_check("bad", "{\"version\":\"0.15.42\"}").is_err(),
+        guard::upstream_check("bad", "{\"version\":\"0.15.48\"}").is_err(),
         "invalid local version must fail"
     );
 }
@@ -1549,7 +1549,6 @@ fn fixture_pm42_requires_sha_linked_rust_ports() {
         "watch-pr/cli.test.ts",
         "watch-pr/github.test.ts",
         "watch-pr/policy.test.ts",
-        "check-plan.test.ts",
     ];
     for source in sources {
         let path = format!("skills/poteto-mode/scripts/{source}");
@@ -1644,7 +1643,7 @@ fn fixture_duplicate_heading_text_changes_its_hash() {
 }
 
 #[test]
-fn fixture_machine_fragment_944_crosswalk_and_amendments() {
+fn fixture_machine_fragment_809_crosswalk_and_amendments() {
     let text = fs::read_to_string(repo().join("engine/pstack-map/pstack-drift-guard.toml"));
     assert!(text.is_ok(), "the module must ship its own machine map");
     let map = guard::parse_map(&text.unwrap()).unwrap();
@@ -1693,8 +1692,8 @@ fn fixture_machine_fragment_944_crosswalk_and_amendments() {
     );
     assert_eq!(
         map.ports.len(),
-        4,
-        "PM-42 needs all four upstream source hashes"
+        3,
+        "PM-42 needs all three upstream watch-pr source hashes (check-plan.test.ts left upstream in 0.15.43)"
     );
     for port in &map.ports {
         assert_eq!(port["sha256"].as_str().unwrap().len(), 64);

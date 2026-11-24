@@ -200,7 +200,7 @@ fn every_vendored_unslop_rule_id_detected_or_judgment() {
         .lines()
         .filter_map(|line| {
             let (id, title) = line.split_once(". ")?;
-            (id.parse::<usize>().is_ok() && title.starts_with("**")).then_some(id)
+            (id.parse::<usize>().is_ok() && !title.trim().is_empty()).then_some(id)
         })
         .collect::<std::collections::BTreeSet<_>>();
     let mut accounted = std::collections::BTreeSet::new();

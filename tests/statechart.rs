@@ -1,4 +1,4 @@
-//! The tool-independent cases of Pstack 0.15.42's statechart suite, ported as Rust golden
+//! The tool-independent cases of Pstack 0.15.48's statechart suite, ported as Rust golden
 //! tests (PB-8, SK-37, SK-52). Each test names its upstream case; engine/pstack-map/
 //! formal-verify.toml maps the upstream files, with their sha256, to this port. The corpus
 //! goldens in tests/formal/golden/statechart are byte copies (LF) of the upstream files.

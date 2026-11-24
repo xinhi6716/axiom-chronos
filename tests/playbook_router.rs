@@ -40,11 +40,11 @@ fn playbooks_toml_equals_vendored_dir() {
         .filter(|path| path.extension().is_some_and(|ext| ext == "md"))
         .map(|path| path.file_stem().unwrap().to_string_lossy().into_owned())
         .collect();
-    assert_eq!(expected.len(), 23);
+    assert_eq!(expected.len(), 22, "Pstack 0.15.48 vendors 22 playbooks");
     expected.push("figure-it-out".into());
     expected.sort();
     let result = playbook::catalog();
-    assert!(result.is_ok(), "24 real-source catalog entries: {result:?}");
+    assert!(result.is_ok(), "23 real-source catalog entries: {result:?}");
     let entries = result.unwrap();
     let mut actual: Vec<_> = entries.iter().map(|e| playbook::id(e.playbook)).collect();
     actual.sort();

@@ -47,12 +47,20 @@ pub fn role(name: &str) -> Res<String> {
 
 /// Pstack's worker.md operator rules, carried by every Chronos worker brief.
 pub fn worker_rules() -> Res<String> {
-    Err(Failure::new("not_implemented", "worker.md rules"))
+    let text = asset("pstack/skills/poteto-mode/worker.md")
+        .map(|text| text.replace("\r\n", "\n"))
+        .filter(|text| !text.trim().is_empty())
+        .ok_or_else(|| Failure::new("unknown_skill", "worker.md is not installed"))?;
+    Ok(format!("<worker-rules>\n{}\n</worker-rules>", text.trim_end()))
 }
 
-/// A worker brief that opens with the worker.md rules.
-pub fn worker_brief(_brief: &str) -> Res<String> {
-    Err(Failure::new("not_implemented", "worker.md brief"))
+/// A worker brief that opens with the worker.md rules, once.
+pub fn worker_brief(brief: &str) -> Res<String> {
+    let rules = worker_rules()?;
+    if brief.starts_with(&rules) {
+        return Ok(brief.to_owned());
+    }
+    Ok(format!("{rules}\n{brief}"))
 }
 
 pub fn select(a: &UnitAttrs) -> Vec<Selected> {

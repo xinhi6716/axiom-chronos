@@ -57,6 +57,7 @@ state = "mechanism"
 adds_change = true
 code = ["src/orch/brief_gate.rs::check_brief", "src/orch/findings.rs::plan_lint"]
 tests = [{ fn = "tests/brief_gate.rs::invariant_without_negative_control_refused", first = "beta1-red" }, { fn = "tests/module_map.rs::check_plan_markdown_port", first = "beta1-red" }]
+deviation = { reason = "enforced mechanism kept; upstream text removed in 0.15.43: check-plan.mjs left upstream; Chronos keeps its Rust plan lint (PK-08) for the plan file of multi-phase-plan step 3.", evidence = ["tests/module_map.rs::check_plan_markdown_port"], ruling = "AM-2026-11-25-193" }
 
 [[entry]]
 id = "PM-01"

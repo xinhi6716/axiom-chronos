@@ -50,6 +50,7 @@ state = "mechanism"
 adds_change = true
 code = ["src/orch/watch.rs"]
 tests = [{ fn = "tests/no_silent_waits.rs::failed_workers_get_cause_specific_fenced_recommendations", first = "beta1-red" }, { fn = "tests/no_silent_waits.rs::two_distinct_failed_fixes_rebrief_across_attempts", first = "beta1-red" }]
+deviation = { reason = "enforced mechanism kept; upstream text removed in 0.15.43: Orchestrate left upstream; stalls are still judged by side effects.", evidence = ["tests/no_silent_waits.rs::failed_workers_get_cause_specific_fenced_recommendations"], ruling = "AM-2026-11-25-193" }
 
 [[entry]]
 id = "SK-27"

@@ -22,6 +22,7 @@ state = "mechanism"
 adds_change = true
 code = ["src/hook/pre_tool.rs::handle", "src/hook/policy.rs::dispatcher_brief"]
 tests = [{ fn = "tests/pstack_mechanisms.rs::dispatcher_edit_of_project_file_denied", first = "beta1-red" }]
+deviation = { reason = "enforced mechanism kept; upstream text removed in 0.15.43: Orchestrate left upstream; the dispatcher still never edits project files.", evidence = ["tests/pstack_mechanisms.rs::dispatcher_edit_of_project_file_denied"], ruling = "AM-2026-11-25-193" }
 
 [[entry]]
 id = "PL-080"

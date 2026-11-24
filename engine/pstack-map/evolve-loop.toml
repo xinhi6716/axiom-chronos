@@ -42,7 +42,7 @@ release = "3.1"
 ruling = "PB-51"
 code = ["src/evolve/reflect.rs"]
 tests = [
-  { fn = "tests/evolve_reflect.rs::reflect_runs_three_lenses_on_two_families", first = "beta1-red" },
+  { fn = "tests/evolve_reflect.rs::reflect_runs_one_pass_without_subagents", first = "beta1-red" },
   { fn = "tests/evolve_reflect.rs::mechanizable_item_routed_to_backlog", first = "beta1-red" },
   { fn = "tests/evolve_reflect.rs::accepted_edit_not_applied_without_approval", first = "beta1-red" },
 ]
@@ -69,7 +69,7 @@ tests = [
   { fn = "tests/evolve_reflect.rs::finding_routed_to_unused_target_rejected", first = "beta1-red" },
   { fn = "tests/evolve_reflect.rs::backlog_item_without_mechanism_refused", first = "beta1-red" },
   { fn = "tests/evolve_reflect.rs::reflect_summary_rendered_from_json", first = "beta1-red" },
-  { fn = "tests/evolve_reflect.rs::reflect_summary_lists_each_rejection_with_reason_and_new_skills", first = "beta1-red" },
+  { fn = "tests/evolve_reflect.rs::reflect_summary_lists_each_rejection_with_reason", first = "beta1-red" },
 ]
 
 [[entry]]

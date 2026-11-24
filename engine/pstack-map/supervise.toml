@@ -30,6 +30,7 @@ tests = [
   { fn = "tests/supervise.rs::second_start_returns_live_pid_after_parent_has_exited", first = "beta1-red" },
   { fn = "tests/supervise.rs::killed_launcher_leaves_real_units_progressing", first = "beta1-red" },
 ]
+deviation = { reason = "enforced mechanism kept; upstream text removed in 0.15.43: Babysit dropped one babysitter per stack; the supervisor keeps a single live owner per run.", evidence = ["tests/supervise.rs::second_start_returns_live_pid_after_parent_has_exited"], ruling = "AM-2026-11-25-193" }
 
 [[entry]]
 id = "GD-71"
@@ -194,6 +195,7 @@ tests = [
   { fn = "tests/supervise.rs::refill_uses_a_fresh_thread_on_an_idle_transport", first = "beta1-red" },
   { fn = "tests/supervise.rs::eligible_slot_idle_and_refill", first = "beta1-red" },
 ]
+deviation = { reason = "enforced mechanism kept; upstream text removed in 0.15.43: Orchestrate left upstream; the pool keeps rolling refill of free slots.", evidence = ["tests/supervise.rs::slot_refilled_on_settle_within_target"], ruling = "AM-2026-11-25-193" }
 
 [[entry]]
 id = "PM-30"
@@ -230,6 +232,7 @@ tests = [
   { fn = "tests/supervise.rs::killed_launcher_leaves_real_units_progressing", first = "pre-existing" },
 ]
 remaining = "Standalone wish startup and engine-owned batch handoff still need integration with authoritative planning and the supervised batch lifecycle."
+deviation = { reason = "enforced mechanism kept; upstream text removed in 0.15.43: Orchestrate left upstream; the supervisor keeps no polling or relay by the core. Listed for 3.1.", evidence = ["tests/supervise.rs::killed_launcher_leaves_real_units_progressing"], ruling = "AM-2026-11-25-193" }
 
 [[entry]]
 id = "PM-25"

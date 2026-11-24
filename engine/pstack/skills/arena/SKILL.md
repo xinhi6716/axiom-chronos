@@ -14,7 +14,7 @@ Every candidate gets the same prompt, so the prompt is the contract.
 
 1. State the artifact each candidate is producing.
 2. Derive the rubric, 3-6 concrete gradeable criteria for what success looks like on *this* task. It is the picker's tool in Phase D. Candidates only see the task.
-3. Use the engine-provided design arena runner assignments.
+3. Use the engine-provided design arena runner assignments. A refused runner is recorded as refused, or replaced by a same-family model the refusal advertises; it is never rerun on a family default.
 4. Give each candidate its own output location (a git worktree where possible, otherwise `/tmp/arena-<slug>/candidate-<n>/`), per the **separate-before-serializing-shared-state** principle skill.
 
 ## Phase B: Fan out
@@ -25,7 +25,7 @@ If a candidate produces no output, proceed with N-1 and note the dropout.
 
 ## Phase C: Cross-judge
 
-After the candidates complete, the engine assigns a cross-vendor judge. Give the judge the rubric and candidate paths, and record the verdict or why judging did not run.
+After the candidates complete, the engine assigns a cross-vendor judge, and Fable counts as Claude for that check. Give the judge the rubric and candidate paths, and record the verdict or why judging did not run.
 
 ## Phase D: Pick a base
 

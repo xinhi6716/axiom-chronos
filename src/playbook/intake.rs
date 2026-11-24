@@ -218,7 +218,7 @@ pub(super) fn classify(wish: &str, mode: &str) -> Option<Playbook> {
         (AutopilotFull, &["autopilot full", "autopilot-full"]),
         (AutopilotStack, &["autopilot stack", "autopilot-stack"]),
         (
-            Orchestrate,
+            FigureItOut,
             &["orchestrate", "standing program", "standing project"],
         ),
         (
