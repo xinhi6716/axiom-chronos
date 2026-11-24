@@ -44,6 +44,8 @@ const WORDS: &[(&str, &str)] = &[
     ("CRLF breaks doc tests on Linux", "CRLF 讓 Linux 上的文件測試失敗"),
     ("Read documents tolerating CRLF and write them with LF.", "讀取文件時容許 CRLF，寫出時一律用 LF。"),
     ("Fix the failing Linux tests", "修好失敗的 Linux 測試"),
+    ("session waiting", "工作階段等待"),
+    ("orch turns", "編排回合"),
     ("Not installed (optional)", "未安裝（選用）"),
     ("SQLite 3.46.0 with trigram", "SQLite 3.46.0（含 trigram）"),
     ("Review the reader pipeline", "審查閱讀流程"),
@@ -101,7 +103,7 @@ pub fn localize(state: &mut AppState, lang: Lang) {
         rewrite(&mut m.title);
         rewrite(&mut m.body);
         rewrite(&mut m.wish);
-        m.graph.iter_mut().flat_map(|g| g.neighbours.iter_mut()).filter(|n| n.kind == "entry").for_each(|n| rewrite_string(&mut n.label));
+        m.graph.iter_mut().flat_map(|g| g.neighbours.iter_mut()).filter(|n| n.kind != "file").for_each(|n| rewrite_string(&mut n.label));
     }
     state.checks.iter_mut().for_each(|c| rewrite(&mut c.detail));
     state.ux.seams = crate::desktop::ux::Seams::for_runs(&state.runs, lang);

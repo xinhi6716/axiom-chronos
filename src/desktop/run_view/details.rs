@@ -233,7 +233,7 @@ impl RunView {
 
     pub(super) fn header(&self, run: &Run, cx: &Context<Self>) -> impl IntoElement {
         let t = cx.tokens();
-        let elapsed = run.elapsed.clone().unwrap_or_else(|| UNKNOWN.into());
+        let elapsed = run.elapsed.as_ref().map_or_else(|| UNKNOWN.into(), |e| crate::desktop::i18n::elapsed_label(e, *cx.global::<Lang>()));
         let warnings = usage::warning_texts(run, *cx.global::<Lang>());
         let warning_count = warnings.len();
         h_flex()
@@ -279,7 +279,7 @@ impl RunView {
                             .text_color(t.muted)
                             .child(self.folder(run, cx))
                             .when(!run.started.is_empty(), |this| {
-                                let started = SharedString::from(format!("{} {}", tr(cx, TEXT, "Started"), run.started));
+                                let started = SharedString::from(format!("{} {}", tr(cx, TEXT, "Started"), work::started_label(&run.started, *cx.global::<Lang>())));
                                 this.child(div().flex_none().child(started.clone()).test_text(started))
                             })
                             .when(!run.hosted, |this| {

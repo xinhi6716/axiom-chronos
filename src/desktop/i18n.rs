@@ -146,8 +146,19 @@ pub fn fill(template: &str, values: &[&str]) -> String {
 
 /// An elapsed time written like "4 h 36 m", "36 m", "1 h" or "<1 m", as `lang` writes it;
 /// anything else stays as written.
-pub fn elapsed_label(elapsed: &SharedString, _lang: Lang) -> SharedString {
-    elapsed.clone()
+pub fn elapsed_label(elapsed: &SharedString, lang: Lang) -> SharedString {
+    let number = |w: &str| w.parse::<u64>().ok();
+    let zh = match elapsed.split_whitespace().collect::<Vec<_>>().as_slice() {
+        ["<1", "m"] => Some("不到 1 分鐘".to_owned()),
+        [m, "m"] => number(m).map(|m| format!("{m} 分鐘")),
+        [h, "h"] => number(h).map(|h| format!("{h} 小時")),
+        [h, "h", m, "m"] => number(h).zip(number(m)).map(|(h, m)| format!("{h} 小時 {m} 分")),
+        _ => None,
+    };
+    match (lang, zh) {
+        (Lang::ZhTw, Some(zh)) => zh.into(),
+        _ => elapsed.clone(),
+    }
 }
 
 /// The system's language: English only when the system says so, Traditional Chinese otherwise.

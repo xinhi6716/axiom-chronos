@@ -570,7 +570,7 @@ impl UsageView {
                             .text_color(if over { t.fail } else { t.muted })
                             .when(over, |peak| peak.child(Icon::new("usage-context-warning", IconName::TriangleAlert, &t).size(Step::Md).color(IconColor::Warning)))
                             .child(fmt_tokens(row.peak)), theme::density(cx)))
-                    .child(data_cell(6, RUN_COLS[6], div().min_w_0().truncate().text_color(t.muted).child(row.started.clone()), theme::density(cx)))
+                    .child(data_cell(6, RUN_COLS[6], div().min_w_0().truncate().text_color(t.muted).child(crate::desktop::model::facade::work::started_label(&row.started, *cx.global::<i18n::Lang>())), theme::density(cx)))
             })))
     }
 
