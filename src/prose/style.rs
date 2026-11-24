@@ -102,7 +102,7 @@ fn english_lines(doc: &Markdown<'_>, out: &mut Vec<Hit>) {
             ),
             (
                 "22",
-                rx!(r"(?m)(?:^\s*(?:(?:great|good|excellent|fantastic|nice) (?:question|point|catch|idea)|absolutely|exactly)\b|\byou(?:['’]re| are) (?:absolutely |completely |totally )?right\b)"),
+                rx!(r"(?m)(?:^\s*(?:(?:great|good|excellent|fantastic|nice) (?:question|point|catch|idea)\b|(?:absolutely|exactly)(?:\s+right\b|\s*[.!,:]))|\byou(?:['’]re| are) (?:absolutely |completely |totally )?right\b)"),
             ),
             (
                 "23",
