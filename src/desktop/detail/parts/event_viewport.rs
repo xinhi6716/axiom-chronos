@@ -39,13 +39,18 @@ impl EventViewport {
         }
 
         let top = self.list.logical_scroll_top();
-        let anchor = if same_session {
-            matching_row(&self.lines, lines, top.item_ix)
+        let (anchor, reveal) = if same_session {
+            (
+                matching_row(&self.lines, lines, top.item_ix),
+                self.reveal
+                    .and_then(|(index, _)| matching_row(&self.lines, lines, index))
+                    .map(|index| (index, false)),
+            )
         } else {
-            None
+            (None, None)
         };
 
-        self.reveal = None;
+        self.reveal = reveal;
         self.list.reset_with_uniform_height(count, row_height);
         if let Some(item_ix) = anchor {
             self.list.scroll_to(ListOffset { item_ix, offset_in_item: top.offset_in_item });
