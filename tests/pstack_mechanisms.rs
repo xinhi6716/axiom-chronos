@@ -1551,3 +1551,124 @@ fn managed_writer_session_identity_gates_approval_requests() {
     assert_ne!(outside["permissionDecision"], "deny", "an outside session keeps the general approval path: {outside}");
     axiom::orch::worktrees::release_writer(&f.store, &f.repo, "a").unwrap();
 }
+
+#[test]
+fn push_check_pins_the_settings_that_widen_a_push() {
+    let f = push_fixture();
+    let integration = format!("refs/heads/integration/{PUSH_WISH}");
+    let base = push_git(&f.repo, &["rev-parse", "HEAD"]);
+    push_git(&f.repo, &["push", "origin", "HEAD:refs/heads/main"]);
+    push_git(&f.remote, &["update-ref", &integration, &base]);
+    push_git(&f.repo, &["tag", "-a", "-m", "release", "v1"]);
+
+    push_git(&f.repo, &["config", "remote.origin.mirror", "true"]);
+    let mirrored = f.approved(&f.repo, &["push", "origin", "--tags"]);
+    assert_eq!(
+        f.remote_refs(&integration), format!("{integration} {base}"),
+        "remote.origin.mirror=true turns git push --tags into a mirror push that deletes {integration}: {mirrored:?}"
+    );
+    push_git(&f.repo, &["config", "--unset", "remote.origin.mirror"]);
+    push_git(&f.remote, &["update-ref", "-d", "refs/tags/v1"]);
+    let pending = f.request(&f.repo, &["push", "origin", "--tags"]).expect("an outside --tags push names only tags");
+    f.approve(&pending);
+    push_git(&f.repo, &["config", "remote.origin.mirror", "true"]);
+    let late = axiom::engine::approvals::execute(&f.store, &pending.id);
+    assert_eq!(
+        f.remote_refs(&integration), format!("{integration} {base}"),
+        "remote.origin.mirror=true set after the request must not reach the executed push: {late:?}"
+    );
+    push_git(&f.repo, &["config", "--unset", "remote.origin.mirror"]);
+    push_git(&f.remote, &["update-ref", "-d", "refs/tags/v1"]);
+    axiom::orch::worktrees::release_writer(&f.store, &f.repo, "a").unwrap();
+}
+
+#[test]
+fn push_check_pins_follow_tags_for_a_writer() {
+    let f = push_fixture();
+    push_git(&f.repo, &["tag", "-a", "-m", "release", "v1"]);
+    push_git(&f.repo, &["config", "push.followTags", "true"]);
+    let own = format!("refs/heads/w/{PUSH_WISH}/a");
+    let pushed = f.approved(&f.writer, &["push", "origin", &format!("HEAD:{own}")]);
+    assert_eq!(
+        f.remote_refs("refs/tags"), "",
+        "push.followTags=true adds v1 to a writer push that may update only {own}: {pushed:?}"
+    );
+    assert!(
+        matches!(&pushed, Ok(done) if done.exit_code == 0) && !f.remote_refs(&own).is_empty(),
+        "the writer's own branch still lands under the pinned settings: {pushed:?}"
+    );
+    axiom::orch::worktrees::release_writer(&f.store, &f.repo, "a").unwrap();
+}
+
+#[test]
+fn push_check_refuses_any_unexpected_ref_in_the_dry_run() {
+    let f = push_fixture();
+    let fake = f._tmp.path().join("fake-git");
+    fs::create_dir_all(&fake).unwrap();
+    let git = fake.join("git.cmd");
+    fs::write(&git, "@echo off\r\necho %* | findstr /C:\"--dry-run\" >nul\r\nif errorlevel 1 (\r\n  echo ran> \"%~dp0executed\"\r\n  exit /b 0\r\n)\r\ntype \"%~dp0porcelain.txt\"\r\nset /p code=<\"%~dp0code.txt\"\r\nexit /b %code%\r\n").unwrap();
+    let dry_run = |lines: &[&str], code: i32| {
+        let mut text = String::from("To fake\r\n");
+        for line in lines {
+            text.push_str(line);
+            text.push_str("\r\n");
+        }
+        text.push_str("Done\r\n");
+        fs::write(fake.join("porcelain.txt"), text).unwrap();
+        fs::write(fake.join("code.txt"), code.to_string()).unwrap();
+    };
+    let executed = fake.join("executed");
+    let action = |cwd: &Path, refspec: &str| axiom::engine::approvals::Action {
+        command: git.to_string_lossy().into_owned(),
+        args: vec!["push".into(), "origin".into(), refspec.into()],
+        cwd: cwd.to_string_lossy().into_owned(),
+    };
+    let request = |cwd: &Path, refspec: &str| {
+        axiom::engine::approvals::request(&f.store, action(cwd, refspec), "push", axiom::engine::approvals::Origin::Person)
+    };
+    let own = format!("refs/heads/w/{PUSH_WISH}/a");
+    let own_line = format!("*\trefs/heads/w/{PUSH_WISH}/a:{own}\t[new branch]");
+    let integration_line = format!("*\trefs/heads/main:refs/heads/integration/{PUSH_WISH}\t[new branch]");
+
+    dry_run(&[&own_line], 0);
+    let control = request(&f.writer, &format!("HEAD:{own}")).expect("a dry run that updates only the writer's branch is allowed");
+    f.approve(&control);
+    let ran = axiom::engine::approvals::execute(&f.store, &control.id);
+    assert!(matches!(&ran, Ok(done) if done.exit_code == 0) && executed.is_file(), "the approved push runs the action's git: {ran:?}");
+    fs::remove_file(&executed).unwrap();
+
+    let refusals: [(&Path, String, Vec<String>, i32, &str); 5] = [
+        (&f.repo, "HEAD:refs/heads/feature".into(), vec!["*\tHEAD:refs/heads/feature\t[new branch]".into(), integration_line.clone()], 0, "an integration ref"),
+        (&f.writer, format!("HEAD:{own}"), vec![own_line.clone(), "*\trefs/tags/v9:refs/tags/v9\t[new tag]".into()], 0, "a tag next to the writer's branch"),
+        (&f.writer, format!("HEAD:{own}"), vec![format!("-\t:{own}\t[deleted]")], 0, "a delete of the writer's branch"),
+        (&f.writer, format!("HEAD:{own}"), vec![], 0, "no ref at all for the writer"),
+        (&f.repo, "HEAD:refs/heads/feature".into(), vec!["*\tHEAD:refs/heads/feature\t[new branch]".into()], 128, "a failed dry run"),
+    ];
+    for (cwd, refspec, lines, code, what) in refusals {
+        dry_run(&lines.iter().map(String::as_str).collect::<Vec<_>>(), code);
+        let outcome = request(cwd, &refspec);
+        assert!(
+            matches!(&outcome, Err(e) if e.kind == "push_target"),
+            "the push check must refuse {what} in the dry-run update set of git push origin {refspec}: {outcome:?}"
+        );
+    }
+
+    dry_run(&["*\tHEAD:refs/heads/feature\t[new branch]"], 0);
+    let pending = request(&f.repo, "HEAD:refs/heads/feature").expect("a dry run that updates feature is allowed");
+    f.approve(&pending);
+    dry_run(&["*\tHEAD:refs/heads/feature\t[new branch]", &integration_line], 0);
+    let late = axiom::engine::approvals::execute(&f.store, &pending.id);
+    assert!(
+        matches!(&late, Err(e) if e.kind == "push_target") && !executed.exists(),
+        "execute must dry-run again and refuse an update set that gained an integration ref: {late:?}"
+    );
+
+    dry_run(&[&own_line, "*\trefs/tags/v9:refs/tags/v9\t[new tag]"], 0);
+    let event = json!({"hook_event_name":"PreToolUse","session_id":"s","cwd":&f.writer,
+        "tool_name":"mcp__plugin_chronos_bridge__approval",
+        "tool_input":{"project":"project","op":"request","reason":"push",
+            "action":{"command":[git.to_string_lossy(),"push","origin",format!("HEAD:{own}")],"cwd":&f.writer}}});
+    let out = hook::handle(&event, Some(&f.home), false).unwrap_or_default()["hookSpecificOutput"].clone();
+    assert_eq!(out["permissionDecision"], "deny", "the hook runs the same dry-run check as the approval entry: {out}");
+    axiom::orch::worktrees::release_writer(&f.store, &f.repo, "a").unwrap();
+}
