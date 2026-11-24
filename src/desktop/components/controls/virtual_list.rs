@@ -131,9 +131,14 @@ impl VirtualListHandle {
             finite_pixels(offset)
         };
         let first = self.offsets.partition_point(|&v| v <= offset).saturating_sub(1).min(n);
-        let end = self.offsets.partition_point(|&v| v - offset <= viewport).saturating_sub(1).min(n);
+        const WHOLE_SLACK: f64 = 0.5;
+        let end = self
+            .offsets
+            .partition_point(|&v| v - offset <= viewport + WHOLE_SLACK)
+            .saturating_sub(1)
+            .min(n);
         if end > first && self.offsets[end] > offset {
-            (first..end, (self.offsets[end] - offset) as f32)
+            (first..end, ((self.offsets[end] - offset) as f32).min(viewport as f32))
         } else {
             (first..(first + 1).min(n), viewport as f32)
         }
