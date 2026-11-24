@@ -336,6 +336,18 @@ mod tests {
     }
 
     #[test]
+    fn a_directory_named_like_a_toolchain_file_is_skipped_as_rustup_skips_it() {
+        let w = world();
+        fs::create_dir_all(w.root.join("work/rust-toolchain")).unwrap();
+        fs::create_dir_all(w.repo.join("rust-toolchain.toml")).unwrap();
+        assert!(
+            !chosen_by_path(&w.inputs, &w.repo)
+                .expect("rustup skips a directory named rust-toolchain(.toml), so the toolchain lookup must not fail"),
+            "a directory is not a toolchain file"
+        );
+    }
+
+    #[test]
     fn a_store_reads_the_toolchain_once_until_a_stamp_changes() {
         let temp = tempfile::tempdir().unwrap();
         let (store, repo) = (temp.path().join("store"), temp.path().join("repo"));
