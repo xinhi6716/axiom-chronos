@@ -5,11 +5,11 @@
 [[model]]
 name = "UnitLease"
 covered = ["src/orch/supervise/mod.rs", "src/orch/supervise/state.rs", "src/orch/supervise/cycle.rs", "src/orch/supervise/pool.rs", "src/orch/supervise/decisions.rs", "src/orch/lifecycle.rs", "src/orch/lifecycle/core/claims_impl.rs", "src/orch/lifecycle/core/finish_impl.rs", "src/orch/lifecycle/core/reservation.rs", "src/orch/store.rs"]
-sync_commit = "0258a80dfa275268941bced4127e82b10c523c7a"
-previous_sync = "2db0a57fe62ffbd5f83ab07d20cb7d6810ee8d4f"
+sync_commit = "16040c70c2d8488ee8ce49c8d5aa093235068dcd"
+previous_sync = "0258a80dfa275268941bced4127e82b10c523c7a"
 outcomes = ["in_sync"]
-commits_read = ["0258a80dfa275268941bced4127e82b10c523c7a"]
-note = "int-final round 10. Re-read 2db0a57f..0258a80d on the covered files: only 0258a80d changes them, in pool.rs. The supervisor loop now skips a Watch tick that returns watch_busy (watch.lock held by another ticker) instead of returning the error, the way tick_with already skips ci_busy; the next loop iteration ticks again. The tick is not a lease transition: maintain, renewal, claim, settle and release run in the same order on every iteration, and a skipped tick only delays the security_403 check by one loop. No modeled lease transition changes."
+commits_read = ["0afaacbeb57c5f264b60e289fb06769ad8dae82b", "c7b9f56fdefc38ea4ec684a3e007179b80faa973", "16040c70c2d8488ee8ce49c8d5aa093235068dcd"]
+note = "perf-final. Re-read 0258a80d..16040c70 on the covered files: the merge 0afaacbe changes none of them against its first parent; c7b9f56f adds only the test module declaration to pool.rs; 16040c70 changes mod.rs and pool.rs. A receipt settle that returns lock_timeout (attempts.lock held past its 5 s wait) no longer stops the supervisor: a worker-thread settle tries again until it gets the lock, a main-loop settle of a receipt that maintain abandoned stays in a list retried on each later iteration (the supervisor does not exit stopped while one is still open), and a RecoverClaim settle skips that unit until the next iteration. The receipt settle is not a modelled transition. maintain still records the cut step in the same call that returns the abandoned receipt; Settling moves to its target only after the settle succeeds, as before; a RecoverClaim entry stays RecoverClaim until its settle lands; the lease keeps being renewed by its owner meanwhile. Claim, Begin, Finish, Expire and RecordInterruption are unchanged. No modelled lease transition changes."
 
 [model.as_is]
 StaleFinishRefused = "holds"
