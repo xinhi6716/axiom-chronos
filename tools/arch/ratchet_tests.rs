@@ -874,3 +874,85 @@ fn presentation_bypass_counts_uses_through_reexports_and_module_paths() {
         "AM-178: rows that cover every path into graph must pass: {allowed:?}"
     );
 }
+
+#[test]
+fn presentation_bypass_counts_names_reached_through_glob_imports() {
+    let dir = common::temp();
+    let repo = dir.path();
+    for sub in ["src/memory", "src/graph", "src/desktop/live"] {
+        fs::create_dir_all(repo.join(sub)).unwrap();
+    }
+    fs::write(repo.join("src/lib.rs"), "pub mod desktop; pub mod graph; pub mod memory;").unwrap();
+    fs::write(
+        repo.join("src/memory/mod.rs"),
+        "pub struct Memory;\nimpl Memory {\n    pub fn open() -> Self {\n        Memory\n    }\n}\n",
+    )
+    .unwrap();
+    fs::write(repo.join("src/graph/mod.rs"), "pub struct GraphRef;\n").unwrap();
+    fs::write(repo.join("src/desktop/mod.rs"), "pub mod live;\npub mod model;\n").unwrap();
+    fs::write(repo.join("src/desktop/model.rs"), "pub use crate::graph::*;\n").unwrap();
+    fs::write(
+        repo.join("src/desktop/live/mod.rs"),
+        "mod mapping;\nuse crate::memory::Memory;\nuse std::collections::*;\npub struct Entry;\npub fn read() -> Vec<Entry> {\n    Vec::new()\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        repo.join("src/desktop/live/mapping.rs"),
+        concat!(
+            "use super::*;\n",
+            "pub fn open() -> Memory {\n",
+            "    let _ = read();\n",
+            "    let _ = Entry;\n",
+            "    let _: BTreeMap<u8, u8> = BTreeMap::new();\n",
+            "    let _ = String::from(\"x\");\n",
+            "    Memory::open()\n",
+            "}\n",
+            "pub fn graph() -> super::super::model::GraphRef {\n",
+            "    super::super::model::GraphRef\n",
+            "}\n",
+            "pub fn made<T: Default>() -> T {\n",
+            "    T::default()\n",
+            "}\n",
+            "#[cfg(test)]\n",
+            "mod tests {\n",
+            "    use super::*;\n",
+            "    fn opened() {\n",
+            "        let _ = Memory::open();\n",
+            "        let _ = open();\n",
+            "    }\n",
+            "}\n",
+        ),
+    )
+    .unwrap();
+    git_init_and_commit(repo, "a child module reaches its parent's imports through use super::*");
+
+    let metrics = axiom::slop::edges(repo).expect("measure the glob fixture");
+    let measured = bypass::classify_bypasses(repo, &metrics).expect("classify the glob fixture");
+    let rows: Vec<(String, String, u64, bool)> = measured
+        .presentation
+        .iter()
+        .flat_map(|((_, to), files)| {
+            files
+                .iter()
+                .map(move |(file, row)| (to.clone(), file.clone(), row.uses, row.test_only))
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        vec![
+            ("graph".to_owned(), "src/desktop/live/mapping.rs".to_owned(), 2, false),
+            ("graph".to_owned(), "src/desktop/model.rs".to_owned(), 1, false),
+            ("memory".to_owned(), "src/desktop/live/mapping.rs".to_owned(), 3, false),
+            ("memory".to_owned(), "src/desktop/live/mod.rs".to_owned(), 1, false),
+        ],
+        "AM-180: a name a child reaches through use super::* (or a glob re-export) counts in the child; own items, std globs, prelude names and generics do not"
+    );
+
+    let direct = bypass::classify_bypasses_with(repo, &metrics, bypass::Reach::DirectOnly)
+        .expect("classify the glob fixture direct-only");
+    assert_eq!(
+        direct.presentation.values().flat_map(|files| files.keys()).collect::<Vec<_>>(),
+        vec!["src/desktop/model.rs", "src/desktop/live/mod.rs"],
+        "AM-180: the direct-only reach keeps measuring only direct paths"
+    );
+}
