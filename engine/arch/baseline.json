@@ -1700,7 +1700,8 @@
         "arch-layers": [
           "src/cli/compose.rs",
           "src/cli/launch.rs",
-          "src/cli/mod.rs"
+          "src/cli/mod.rs",
+          "src/cli/sessions.rs"
         ]
       },
       "owners": [
@@ -1730,6 +1731,14 @@
           "test_only": false,
           "to": "session",
           "uses": 2
+        },
+        {
+          "file": "src/cli/sessions.rs",
+          "from": "cli",
+          "owner": "arch-layers",
+          "test_only": false,
+          "to": "session",
+          "uses": 9
         }
       ],
       "to": "session"
