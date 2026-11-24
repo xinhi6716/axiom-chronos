@@ -657,6 +657,7 @@ mod tests {
         let commondir = repo.join(".git/worktrees/linked/commondir");
         fs::remove_file(&commondir).unwrap();
         fs::create_dir(&commondir).unwrap();
+        fs::copy(repo.join(".git/config"), repo.join(".git/worktrees/linked/config")).unwrap();
         let snapshot = snapshot_in_worktree(&temp.path().join("linked"), &[]);
         assert!(
             snapshot.is_err(),
