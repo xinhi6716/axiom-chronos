@@ -35,11 +35,11 @@ InterruptedNeverRetried = "breaks"
 [[model]]
 name = "LockOrder"
 covered = ["src/base/events.rs", "src/base/locks.rs", "src/base/proc.rs", "src/orch/lifecycle.rs", "src/orch/lifecycle/core/claims_impl.rs", "src/orch/lifecycle/core/claims_leaf.rs", "src/orch/lifecycle/core/finish_impl.rs", "src/orch/lifecycle/core/reservation.rs", "src/orch/receipts.rs", "src/orch/store.rs", "src/orch/store/locking.rs"]
-sync_commit = "dea2a609a01b842837aff5283f0fa6b043ce808e"
-previous_sync = "2db0a57fe62ffbd5f83ab07d20cb7d6810ee8d4f"
+sync_commit = "9fc91442e7cfeeb6b93022d735f397e6c09f21ed"
+previous_sync = "dea2a609a01b842837aff5283f0fa6b043ce808e"
 outcomes = ["in_sync"]
-commits_read = ["dea2a609a01b842837aff5283f0fa6b043ce808e", "0afaacbeb57c5f264b60e289fb06769ad8dae82b"]
-note = "int-final round 11. Re-read 2db0a57f..dea2a609 on the covered files: dea2a609 changes src/base/proc.rs, where FixtureLog::record now formats the transcript line first and writes it with one write_all under the same transcript file lock; the merge 0afaacbe changes no covered file against its first parent. The transcript lock is a fixture file lock outside the ranked locks, the write spawns no child and takes no other lock, so acquire order store, events, runs, routing, claims, BoundedWait, NoWaitCycle and NoChildUnderLock are unchanged. No modeled lock transition changes."
+commits_read = ["37f64c10193a7a953010655b3bf575d1cdc49396", "9fc91442e7cfeeb6b93022d735f397e6c09f21ed"]
+note = "int-final round 12. Re-read dea2a609..9fc91442 on the covered files after merging r14/perf-final at 312b5d91. src/base/proc.rs is as round 11 left it: FixtureLog::record writes one line with one write_all under the fixture transcript lock, outside the ranked locks, with no child and no other lock. 37f64c10 changes claims_impl.rs: PreparedTree::read takes the scope snapshot on the calling thread while git status runs on a scoped helper thread. The calling thread runs base::locks::child_allowed before the helper starts and returns its child_under_lock refusal as the dirty result, so the caller's thread-local HELD stack still gates the child. The helper holds no lock and is joined before read returns. Both callers (begin_inner via prepare_repo, and resume_built) call it outside with_lock. The merge 9fc91442 brings only claims_impl.rs against its first parent among covered files. Acquire order store, events, runs, routing, claims, IncreasingRank, BoundedWait, NoWaitCycle and NoChildUnderLock are unchanged. No modeled lock transition changes."
 
 [model.as_is]
 NoWaitCycle = "holds"
