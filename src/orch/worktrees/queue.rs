@@ -628,6 +628,7 @@ fn merge_in_space(
         wait_event(store, &row, &id, "wait_started")?;
     }
 
+    let mut rejection = None;
     let result: Res<()> = (|| {
         let checkout = Checkout::new(&ctx, store, repo, &row.pre_ref)?;
         let result: Res<String> = (|| {
@@ -667,6 +668,9 @@ fn merge_in_space(
                     &e.kind
                 };
                 row.reason = Some(format!("{kind}: {}", e.message));
+                if e.kind == CANDIDATE_REVIEW_FAILED {
+                    rejection = Some(record_after(store, &history, &row));
+                }
                 return Ok(());
             }
         };
@@ -708,6 +712,7 @@ fn merge_in_space(
         row.state = State::Merged;
         Ok(())
     })();
+    let rejection = rejection.transpose()?;
     if let (Some(inputs), Err(error)) = (inputs, result.as_ref()) {
         if error.kind != CANDIDATE_MOVED && !registry_rejected(&error.kind) {
             if row.land_commit.is_none() {
@@ -717,11 +722,6 @@ fn merge_in_space(
             record(store, &row)?;
         }
     }
-    let rejection = if red_kind(&row) == Some(CANDIDATE_REVIEW_FAILED) {
-        Some(record_after(store, &history, &row)?)
-    } else {
-        None
-    };
     if row.retry.is_none() {
         wait_event(store, &row, &id, "wait_finished")?;
     }
