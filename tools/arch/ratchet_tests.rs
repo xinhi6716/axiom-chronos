@@ -785,7 +785,7 @@ fn presentation_bypass_counts_uses_through_reexports_and_module_paths() {
     fs::write(repo.join("src/graph/desktop.rs"), "pub struct GraphRef;\npub struct Neighbour;\n").unwrap();
     fs::write(
         repo.join("src/desktop/mod.rs"),
-        "pub mod model;\npub mod demo;\npub mod memory;\npub mod own;\n#[cfg(test)]\npub mod check;\nuse crate::graph::desktop::Neighbour as Hidden;\n",
+        "pub mod model;\npub mod demo;\npub mod memory;\npub mod own;\n#[cfg(test)]\npub mod check;\nuse crate::graph::desktop::Neighbour as Hidden;\nuse self::own::own;\npub fn local() -> self::own::Own {\n    own();\n    self::own::Own\n}\n",
     )
     .unwrap();
     fs::write(repo.join("src/desktop/model.rs"), "pub use crate::graph::desktop::GraphRef;\n").unwrap();
@@ -795,7 +795,7 @@ fn presentation_bypass_counts_uses_through_reexports_and_module_paths() {
     )
     .unwrap();
     fs::write(repo.join("src/desktop/memory.rs"), "pub fn hidden() -> Option<super::Hidden> {\n    None\n}\n").unwrap();
-    fs::write(repo.join("src/desktop/own.rs"), "pub struct Own;\npub fn mk() -> crate::desktop::own::Own {\n    Own\n}\n").unwrap();
+    fs::write(repo.join("src/desktop/own.rs"), "pub struct Own;\npub fn own() {}\npub fn mk() -> crate::desktop::own::Own {\n    Own\n}\n").unwrap();
     fs::write(
         repo.join("src/desktop/check.rs"),
         "use crate::desktop::model::GraphRef;\npub fn take(_: GraphRef) {}\n",
