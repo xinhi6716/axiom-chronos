@@ -20,6 +20,8 @@ pub fn compose() {
             help: crate::engine::pstack::help_command,
             sharpen: crate::engine::pstack::sharpen_command,
         });
+        crate::seams::install_reframe(crate::engine::pstack_reframe::command)
+            .expect("reframe seam installed once during composition");
         crate::session::run::install_owner_lint(|text| {
             crate::prose::lint(text, crate::prose::Profile::Owner)
                 .into_iter()
