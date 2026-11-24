@@ -611,6 +611,39 @@ mod tests {
     }
 
     #[test]
+    fn a_config_with_non_utf8_bytes_leaves_the_empty_tree_to_git() {
+        let temp = tempfile::tempdir().unwrap();
+        git(temp.path(), &["init", "-q"]);
+        let config = temp.path().join(".git/config");
+        let mut bytes = fs::read(&config).unwrap();
+        bytes.extend_from_slice(b"# \xff\xfe\n");
+        fs::write(&config, bytes).unwrap();
+        let expected = written_empty_tree(temp.path());
+        let snapshot = snapshot_in_worktree(temp.path(), &[]);
+        assert_eq!(
+            snapshot.as_ref().ok(),
+            Some(&expected),
+            "git reads a config with non-UTF-8 bytes, so an empty scope is git's empty tree, not an error: {snapshot:?}"
+        );
+    }
+
+    #[test]
+    fn a_directory_at_head_leaves_the_empty_tree_to_git() {
+        let temp = tempfile::tempdir().unwrap();
+        git(temp.path(), &["init", "-q"]);
+        let inner = temp.path().join("inner");
+        fs::create_dir_all(inner.join(".git/HEAD")).unwrap();
+        let expected = written_empty_tree(temp.path());
+        let snapshot = snapshot_in_worktree(&inner, &[]);
+        assert_eq!(
+            snapshot.as_ref().ok(),
+            Some(&expected),
+            "git skips a .git whose HEAD is a directory and finds the outer repository, so an empty scope is \
+             its empty tree, not an error: {snapshot:?}"
+        );
+    }
+
+    #[test]
     fn an_unknown_object_format_fails_closed() {
         let temp = tempfile::tempdir().unwrap();
         git(temp.path(), &["init", "-q"]);
