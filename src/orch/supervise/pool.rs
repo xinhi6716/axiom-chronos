@@ -108,19 +108,22 @@ pub(super) fn run(store: &Path, repo: &Path, n: &dyn Neighbours, lint: UnitLint)
         let mut deciding = 0usize;
         let mut landing = false;
         let mut next_landing = Instant::now();
+        let mut unsettled = Vec::new();
         loop {
             let refresh = Instant::now() >= renew;
             if refresh {
                 renew = Instant::now() + Duration::from_secs(10);
             }
-            for (_, abandoned) in state::maintain(store, &owner, refresh)? {
-                n.settle(
-                    store,
-                    &abandoned.lease.attempt_id,
-                    AttemptEnd::Crashed,
-                    &abandoned.usage,
-                )?;
+            unsettled.extend(state::maintain(store, &owner, refresh)?
+                .into_iter().map(|(_, abandoned)| (abandoned.lease.attempt_id, abandoned.usage)));
+            let mut still_open = Vec::new();
+            for (attempt, usage) in std::mem::take(&mut unsettled) {
+                match n.settle(store, &attempt, AttemptEnd::Crashed, &usage) {
+                    Err(error) if super::settle_busy(store, &error) => still_open.push((attempt, usage)),
+                    result => result?,
+                }
             }
+            unsettled = still_open;
             let actions = match n.tick(store) {
                 Err(e) if e.kind == "watch_busy" => Vec::new(),
                 other => other?,
@@ -138,7 +141,7 @@ pub(super) fn run(store: &Path, repo: &Path, n: &dyn Neighbours, lint: UnitLint)
                 for task in tasks.0.values() {
                     task.stop.store(true, Ordering::Release);
                 }
-                if journal.stopped && tasks.0.is_empty() && deciding == 0 {
+                if journal.stopped && tasks.0.is_empty() && deciding == 0 && unsettled.is_empty() {
                     return Ok(());
                 }
             } else {
@@ -162,6 +165,7 @@ pub(super) fn run(store: &Path, repo: &Path, n: &dyn Neighbours, lint: UnitLint)
                     {
                         match n.settle(store, &entry.lease.attempt_id, AttemptEnd::Crashed, &entry.usage) {
                             Err(error) if error.kind == "attempt_not_open" && !entry.receipt_open => (),
+                            Err(error) if super::settle_busy(store, &error) => continue,
                             result => result?,
                         }
                         lifecycle::clear_unsubmitted_claim(store, unit, &entry.lease.attempt_id)?;
@@ -546,7 +550,7 @@ fn settle(
         orch::events::append_event(store, "supervisor_alert", None, Some(unit), error.to_json())?;
     }
     if opened {
-        n.settle(store, &lease.attempt_id, end, usage)?;
+        super::settle_until_free(store, n, &lease.attempt_id, end, usage)?;
     }
     if writer
         && matches!(

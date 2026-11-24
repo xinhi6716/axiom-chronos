@@ -101,6 +101,31 @@ fn io(err: impl std::fmt::Display) -> Failure {
     Failure::new("io", err.to_string())
 }
 
+/// A settle whose attempts.lock wait ran out left its receipt open, so the supervisor tries it
+/// again rather than stopping; every other settle error stays fatal.
+fn settle_busy(store: &Path, error: &Failure) -> bool {
+    let busy = error.kind == "lock_timeout";
+    if busy {
+        process::log_failure(store, error);
+    }
+    busy
+}
+
+fn settle_until_free(
+    store: &Path,
+    n: &dyn crate::orch::hooks::Neighbours,
+    attempt: &str,
+    end: crate::orch::attempts::AttemptEnd,
+    usage: &crate::orch::attempts::Usage,
+) -> Res<()> {
+    loop {
+        match n.settle(store, attempt, end, usage) {
+            Err(error) if settle_busy(store, &error) => continue,
+            result => return result,
+        }
+    }
+}
+
 fn now_ms(store: &Path) -> Res<u64> {
     u64::try_from(crate::base::clock::now_ms(Some(store))?)
         .map_err(|_| Failure::new("invalid_clock", "negative supervisor clock"))
