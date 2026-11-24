@@ -1,22 +1,27 @@
 use super::*;
 use sha2::{Digest, Sha256};
 
-const BACKOFF_MS: i64 = 120_000;
+const BACKOFF_MS: [i64; 5] = [120_000, 240_000, 480_000, 960_000, 1_800_000];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(super) struct Retry {
     inputs: String,
     deadline_ms: i64,
+    #[serde(default)]
+    step: usize,
 }
 
 impl Retry {
-    pub(super) fn after_failure(inputs: String, now_ms: i64) -> Self {
-        Self { inputs, deadline_ms: now_ms.saturating_add(BACKOFF_MS) }
+    pub(super) fn after_failure(inputs: String, now_ms: i64, previous: Option<&Self>) -> Self {
+        let step = previous.filter(|retry| retry.inputs == inputs)
+            .map_or(0, |retry| retry.step.saturating_add(1).min(BACKOFF_MS.len() - 1));
+        Self { inputs, deadline_ms: now_ms.saturating_add(BACKOFF_MS[step]), step }
     }
 
     pub(super) fn ready(&self, store: &Path, current: &str, row: &Row, now_ms: i64) -> Res<bool> {
         let remaining = self.deadline_ms.saturating_sub(now_ms);
-        Ok(row.pre_ref != current || !(1..=BACKOFF_MS).contains(&remaining)
+        let delay = BACKOFF_MS[self.step.min(BACKOFF_MS.len() - 1)];
+        Ok(row.pre_ref != current || !(1..=delay).contains(&remaining)
             || Self::inputs(store)? != self.inputs)
     }
 

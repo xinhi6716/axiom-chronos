@@ -593,7 +593,9 @@ fn merge_in_space(
         }
         return Err(error);
     }
-    let resuming = row.retry.take().is_some();
+    let previous_retry = row.retry.take();
+    let resuming = previous_retry.is_some();
+    let previous_retry = previous_retry.filter(|_| row.pre_ref == current);
     let inputs = (automatic || resuming).then(|| Retry::inputs(store)).transpose()?;
     static NEXT_WAIT: AtomicU64 = AtomicU64::new(0);
     let existing = row.wait_id.take().filter(|_| resuming);
@@ -704,7 +706,7 @@ fn merge_in_space(
             if row.land_commit.is_none() {
                 row.state = State::Building;
             }
-            row.retry = Some(Retry::after_failure(inputs, now_ms()));
+            row.retry = Some(Retry::after_failure(inputs, now_ms(), previous_retry.as_ref()));
             record(store, &row)?;
         }
     }

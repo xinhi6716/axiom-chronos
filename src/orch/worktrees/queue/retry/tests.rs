@@ -2,6 +2,13 @@ use super::*;
 use std::cell::RefCell;
 
 #[test]
+fn legacy_retry_starts_at_the_first_backoff_step() {
+    let old: Retry = serde_json::from_value(json!({"inputs":"same","deadline_ms":120_000})).unwrap();
+    let later = Retry::after_failure("same".into(), old.deadline_ms, Some(&old));
+    assert_eq!(later.deadline_ms - old.deadline_ms, 240_000);
+}
+
+#[test]
 fn unchanged_inputs_back_off_builds_and_keep_the_stall_alert() {
     let root = tempfile::tempdir().unwrap();
     let repo = root.path().join("repo");
