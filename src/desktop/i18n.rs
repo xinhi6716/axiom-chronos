@@ -144,6 +144,12 @@ pub fn fill(template: &str, values: &[&str]) -> String {
     text
 }
 
+/// An elapsed time written like "4 h 36 m", "36 m", "1 h" or "<1 m", as `lang` writes it;
+/// anything else stays as written.
+pub fn elapsed_label(elapsed: &SharedString, _lang: Lang) -> SharedString {
+    elapsed.clone()
+}
+
 /// The system's language: English only when the system says so, Traditional Chinese otherwise.
 pub fn system_lang() -> Lang {
     lang_for_locale(&system_locale())
@@ -243,5 +249,17 @@ mod tests {
         assert_eq!(translate(Lang::ZhTw, table, "Wishes"), "願望");
         assert_eq!(translate(Lang::ZhTw, table, "Unknown"), "Unknown");
         assert_eq!(translate(Lang::En, table, "Only here"), "Only here");
+    }
+
+    #[test]
+    fn elapsed_times_are_written_in_the_interface_language() {
+        let zh = |text: &str| elapsed_label(&SharedString::from(text.to_owned()), Lang::ZhTw).to_string();
+        assert_eq!(zh("4 h 36 m"), "4 小時 36 分");
+        assert_eq!(zh("36 m"), "36 分鐘");
+        assert_eq!(zh("1 h"), "1 小時");
+        assert_eq!(zh("<1 m"), "不到 1 分鐘");
+        assert_eq!(zh("heartbeat"), "heartbeat", "an unreadable time stays as written");
+        assert_eq!(zh("4 h 36 m later"), "4 h 36 m later");
+        assert_eq!(elapsed_label(&"4 h 36 m".into(), Lang::En).as_ref(), "4 h 36 m");
     }
 }

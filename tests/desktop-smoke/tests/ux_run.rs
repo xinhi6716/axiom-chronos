@@ -804,3 +804,39 @@ fn watch_notifies_for_each_history_entry_even_when_the_text_matches(cx: &mut Tes
     assert_eq!(updated.len(), 3, "a new matching incident must add one notification");
     assert!(first.iter().all(|old| updated.contains(old)), "the updated history must not replay old incidents");
 }
+
+/// English dates ("Nov 3, 05:15") and durations ("4 h 36 m", "<1 m") in a visible line.
+fn english_time(text: &str) -> bool {
+    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let number = |w: &str| w.trim_start_matches('<').trim_end_matches(',').parse::<u32>().is_ok();
+    words.windows(2).any(|p| (MONTHS.contains(&p[0]) && number(p[1])) || (number(p[0]) && matches!(p[1], "h" | "m")))
+}
+
+#[gpui_kit::test]
+fn a_zh_tw_demo_draws_run_and_memory_in_one_language(cx: &mut TestAppContext) {
+    let mut s = demo::state();
+    demo::localize(&mut s, Lang::ZhTw);
+    let runs = s.runs.len();
+    let (w, state) = ux_support::open(cx, Lang::ZhTw, s, Screen::Run);
+    let mut english = Vec::new();
+    let mut header = Vec::new();
+    for index in 0..runs {
+        state.update(cx, |s, cx| s.open_run(index, cx));
+        for _ in 0..3 { ux_support::capture(cx, w); }
+        let lines = ux_support::capture(cx, w);
+        english.extend(lines.iter().filter(|l| english_time(&l.text)).map(|l| format!("run {index}: {}", l.text)));
+        header.extend(lines.into_iter().map(|l| l.text).filter(|t| t.contains("小時") || t.starts_with("開始於")));
+    }
+    state.update(cx, |s, cx| s.set_view(Screen::Memory, cx));
+    for _ in 0..3 { ux_support::capture(cx, w); }
+    let lines = ux_support::capture(cx, w);
+    english.extend(lines.iter().filter(|l| english_time(&l.text)).map(|l| format!("memory: {}", l.text)));
+    let names: Vec<String> = lines.iter().filter(|l| l.path.iter().any(|p| p == "memory-graph-node")).map(|l| l.text.clone()).collect();
+    assert!(!names.is_empty(), "the Memory screen draws the first entry's graph names: {:?}", lines.iter().map(|l| (l.path.last().cloned(), l.text.clone())).collect::<Vec<_>>());
+    let cjk = |t: &str| t.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c));
+    english.extend(names.iter().filter(|t| !cjk(t) && !t.contains('/')).map(|t| format!("memory graph: {t}")));
+    assert!(english.is_empty(), "the zh-TW screens still draw English: {english:?}");
+    assert!(header.iter().any(|t| t == "4 小時 36 分"), "the Run header draws the elapsed time in zh-TW: {header:?}");
+    assert!(header.iter().any(|t| t == "開始於 11月3日 05:15"), "the Run header draws the start in zh-TW: {header:?}");
+}

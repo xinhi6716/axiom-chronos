@@ -279,11 +279,8 @@ impl RunView {
                             .text_color(t.muted)
                             .child(self.folder(run, cx))
                             .when(!run.started.is_empty(), |this| {
-                                this.child(
-                                    div()
-                                        .flex_none()
-                                        .child(format!("{} {}", tr(cx, TEXT, "Started"), run.started)),
-                                )
+                                let started = SharedString::from(format!("{} {}", tr(cx, TEXT, "Started"), run.started));
+                                this.child(div().flex_none().child(started.clone()).test_text(started))
                             })
                             .when(!run.hosted, |this| {
                                 this.child(

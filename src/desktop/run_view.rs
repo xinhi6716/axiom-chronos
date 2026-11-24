@@ -294,7 +294,7 @@ fn stat(id: &'static str, label: &'static str, value: SharedString, tip: Option<
         .flex_none()
         .items_end()
         .child(div().text_size(theme::font(theme::density(cx), TypeSize::Caption)).text_color(t.muted).child(tr(cx, TEXT, label)))
-        .child(div().text_size(theme::font(theme::density(cx), TypeSize::Body)).font_weight(FontWeight::MEDIUM).text_color(t.text).child(value))
+        .child(div().text_size(theme::font(theme::density(cx), TypeSize::Body)).font_weight(FontWeight::MEDIUM).text_color(t.text).child(value.clone()).test_text(value))
         .when_some(tip, |this, tip| this.tooltip(tooltip(tip)))
 }
 

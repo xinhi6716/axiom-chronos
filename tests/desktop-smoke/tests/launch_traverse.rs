@@ -212,6 +212,34 @@ fn the_constellation_lands_on_the_mesh_cards_at_their_zoom(cx: &mut TestAppConte
     assert_eq!(back, cards.iter().map(|(i, b)| (*i, b.center())).collect::<Vec<_>>(), "the cards come back where the stars landed");
 }
 
+/// The first time the Run view is reached, its mesh has never been drawn and the launch veil
+/// covers it; the stars still know this layout's cards before they gather, so they never jump.
+#[gpui_kit::test]
+fn a_first_launch_after_another_screen_knows_the_cards_before_the_stars_gather(cx: &mut TestAppContext) {
+    let (window, state) = open(cx, false, |s| s.view = Screen::Wishes);
+    begin_work(cx, &state);
+    for _ in 0..2 { frame(cx, window); }
+    cx.update(|cx| state.update(cx, |s, cx| s.set_view(Screen::Run, cx)));
+    let mut seen = Vec::new();
+    for _ in 0..2 {
+        frame(cx, window);
+        assert!(shown(cx, window, "run-assembly"), "the owed launch plays");
+        seen.push(numbered(cx, window, "run-assembly-landing"));
+    }
+    assert!(!seen[1].is_empty(), "by its second frame the first launch knows where this Run layout draws the module cards");
+    let landings = seen[1].clone();
+    cx.update_window(window, |_, window, cx| window.click("run-assembly-skip", cx)).unwrap();
+    frame(cx, window);
+    let cards = numbered(cx, window, "mesh-module-node");
+    assert!(!cards.is_empty(), "the Run view draws its module cards after the launch");
+    for (i, landing) in &landings {
+        let card = cards.iter().find(|(c, _)| c == i).unwrap_or_else(|| panic!("module {i} is drawn by the mesh")).1;
+        let (lc, cc) = (landing.center(), card.center());
+        assert!((f32::from(lc.x) - f32::from(cc.x)).abs() <= 1.0 && (f32::from(lc.y) - f32::from(cc.y)).abs() <= 1.0,
+            "module {i} was going to land at {lc:?}; the Run view draws its card at {cc:?}");
+    }
+}
+
 /// Starts work on a unit, not at work now, whose checklist row is on screen; returns its title.
 fn start_a_unit(cx: &mut TestAppContext, window: AnyWindowHandle, state: &Entity<AppState>) -> String {
     let shown: Vec<String> = cx.update_window(window, |_, window, _| window.elements().into_iter()

@@ -167,7 +167,7 @@ pub(super) fn panel(entry: &MemoryEntry, reading: &Reading, reduce: bool, cx: &A
             .child(div().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap()
                 .text_size(theme::font(d, TypeSize::Caption))
                 .text_color(if lit.reached > i + 1 { t.text } else { t.muted })
-                .child(name))
+                .child(name.clone()).test_text(name))
     }).collect::<Vec<_>>()).unwrap_or_default();
     let field_tokens = t.clone();
     Some(v_flex().id(("memory-graph", entry.id as u64)).test_support().flex_none().gap(theme::space(d, Step::Sm))

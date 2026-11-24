@@ -128,7 +128,7 @@ mod tests {
         }
         for m in &state.memory {
             out.extend([m.title.to_string(), m.body.to_string(), m.wish.to_string()]);
-            out.extend(m.graph.iter().flat_map(|g| g.neighbours.iter().filter(|n| n.kind == "entry").map(|n| n.label.clone())));
+            out.extend(m.graph.iter().flat_map(|g| g.neighbours.iter().filter(|n| n.kind != "file").map(|n| n.label.clone())));
         }
         let version = |d: &str| d.split(' ').next().is_some_and(|w| w.contains('-') || w.starts_with(|c: char| c.is_ascii_digit() || c == '~'));
         out.extend(state.checks.iter().filter(|c| c.detail.contains(' ') && !version(&c.detail)).map(|c| c.detail.to_string()));
