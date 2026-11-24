@@ -1,4 +1,5 @@
 use super::*;
+use std::sync::Arc;
 use std::time::Instant;
 
 #[derive(Clone)]
@@ -49,26 +50,72 @@ struct LeafHolder {
 #[derive(Default)]
 pub(super) struct ClaimsTable {
     pub(super) running: HashMap<String, Claim>,
-    pub(super) accept_in_flight: HashMap<(PathBuf, String), AcceptHolder>,
+    pub(super) accept_in_flight: HashMap<String, AcceptHolder>,
+}
+
+pub(super) struct ClaimsLeaf {
+    table: sync::Mutex<ClaimsTable>,
+    holder: Mutex<Option<LeafHolder>>,
+}
+
+type Leaves = Mutex<HashMap<PathBuf, Arc<ClaimsLeaf>>>;
+
+fn leaves() -> &'static Leaves {
+    #[cfg(not(all(test, loom)))]
+    {
+        use std::sync::OnceLock;
+
+        static LEAVES: OnceLock<Leaves> = OnceLock::new();
+        LEAVES.get_or_init(Leaves::default)
+    }
+    #[cfg(all(test, loom))]
+    {
+        loom::lazy_static! {
+            static ref LEAVES: Leaves = Leaves::default();
+        }
+        &LEAVES
+    }
+}
+
+pub(super) fn leaf_for(store: &Path) -> Arc<ClaimsLeaf> {
+    let key = std::fs::canonicalize(store).unwrap_or_else(|_| store.to_path_buf());
+    leaves()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .entry(key)
+        .or_insert_with(|| {
+            Arc::new(ClaimsLeaf {
+                table: sync::Mutex::new(ClaimsTable::default()),
+                holder: Mutex::new(None),
+            })
+        })
+        .clone()
+}
+
+pub(super) fn running_units() -> Res<Vec<String>> {
+    let leaves: Vec<_> = leaves()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .values()
+        .cloned()
+        .collect();
+    let deadline = base::locks::Rank::Claims.deadline();
+    let mut units = Vec::new();
+    for leaf in leaves {
+        units.extend(leaf.lock_within("claims", deadline)?.keys().cloned());
+    }
+    units.sort();
+    Ok(units)
 }
 
 #[cfg(not(all(test, loom)))]
 mod sync {
-    use super::{ClaimsTable, Duration, Instant, LeafHolder, Mutex, OnceLock};
-    pub(super) use std::sync::MutexGuard;
+    use super::{ClaimsTable, Duration, Instant};
+    pub(super) use std::sync::{Mutex, MutexGuard};
     use std::sync::TryLockResult;
 
-    static TABLE: OnceLock<Mutex<ClaimsTable>> = OnceLock::new();
-    static HOLDER: OnceLock<Mutex<Option<LeafHolder>>> = OnceLock::new();
-
-    pub(super) fn acquire() -> TryLockResult<MutexGuard<'static, ClaimsTable>> {
-        TABLE
-            .get_or_init(|| Mutex::new(ClaimsTable::default()))
-            .try_lock()
-    }
-
-    pub(super) fn holder_meta() -> &'static Mutex<Option<LeafHolder>> {
-        HOLDER.get_or_init(|| Mutex::new(None))
+    pub(super) fn acquire(table: &Mutex<ClaimsTable>) -> TryLockResult<MutexGuard<'_, ClaimsTable>> {
+        table.try_lock()
     }
 
     pub(super) fn retry(deadline: Instant) -> bool {
@@ -83,21 +130,12 @@ mod sync {
 
 #[cfg(all(test, loom))]
 mod sync {
-    use super::{ClaimsTable, Instant, LeafHolder};
+    use super::{ClaimsTable, Instant};
     pub(super) use loom::sync::{Mutex, MutexGuard};
     use std::sync::{TryLockError, TryLockResult};
 
-    loom::lazy_static! {
-        static ref TABLE: Mutex<ClaimsTable> = Mutex::new(ClaimsTable::default());
-        static ref HOLDER: std::sync::Mutex<Option<LeafHolder>> = std::sync::Mutex::new(None);
-    }
-
-    pub(super) fn acquire() -> TryLockResult<MutexGuard<'static, ClaimsTable>> {
-        TABLE.lock().map_err(TryLockError::Poisoned)
-    }
-
-    pub(super) fn holder_meta() -> &'static std::sync::Mutex<Option<LeafHolder>> {
-        &HOLDER
+    pub(super) fn acquire(table: &Mutex<ClaimsTable>) -> TryLockResult<MutexGuard<'_, ClaimsTable>> {
+        table.lock().map_err(TryLockError::Poisoned)
     }
 
     pub(super) fn retry(_deadline: Instant) -> bool {
@@ -105,119 +143,97 @@ mod sync {
     }
 }
 
-use sync::{holder_meta, MutexGuard};
+use sync::MutexGuard;
 
-pub(super) struct ClaimsGuard<H = base::locks::Held> {
-    guard: MutexGuard<'static, ClaimsTable>,
+pub(super) struct ClaimsGuard<'a, H = base::locks::Held> {
+    guard: MutexGuard<'a, ClaimsTable>,
+    holder: &'a Mutex<Option<LeafHolder>>,
     _held: H,
 }
 
-impl<H> Drop for ClaimsGuard<H> {
+impl<H> Drop for ClaimsGuard<'_, H> {
     fn drop(&mut self) {
-        *holder_meta().lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *self.holder.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 }
 
-impl<H> std::ops::Deref for ClaimsGuard<H> {
+impl<H> std::ops::Deref for ClaimsGuard<'_, H> {
     type Target = HashMap<String, Claim>;
     fn deref(&self) -> &Self::Target {
         &self.guard.running
     }
 }
 
-impl<H> std::ops::DerefMut for ClaimsGuard<H> {
+impl<H> std::ops::DerefMut for ClaimsGuard<'_, H> {
     fn deref_mut(&mut self) -> &mut Self::Target {
         &mut self.guard.running
     }
 }
 
-impl<H> ClaimsGuard<H> {
-    pub(super) fn accept_map(&mut self) -> &mut HashMap<(PathBuf, String), AcceptHolder> {
+impl<H> ClaimsGuard<'_, H> {
+    pub(super) fn accept_map(&mut self) -> &mut HashMap<String, AcceptHolder> {
         &mut self.guard.accept_in_flight
     }
 
-    pub(super) fn remove_matching(&mut self, store: &Path, unit: &str, attempt: &str) {
-        let key = key(store, unit);
-        if self.get(&key).is_some_and(|claim| claim.attempt_id == attempt) {
-            self.remove(&key);
+    pub(super) fn remove_matching(&mut self, unit: &str, attempt: &str) {
+        if self.get(unit).is_some_and(|claim| claim.attempt_id == attempt) {
+            self.remove(unit);
         }
     }
 }
 
-pub(super) fn lock_claims() -> Res<ClaimsGuard> {
-    lock_claims_op("claims")
-}
-
-pub(super) fn lock_claims_op(operation: &str) -> Res<ClaimsGuard> {
-    let started = Instant::now();
-    let rank = base::locks::Rank::Claims;
-    let deadline = rank.deadline();
-    let held = base::locks::Held::enter(rank, deadline)?;
-    lock_leaf(operation, started, deadline, held)
-}
-
-fn lock_leaf<H>(
-    operation: &str,
-    started: Instant,
-    deadline: Instant,
-    held: H,
-) -> Res<ClaimsGuard<H>> {
-    loop {
-        match sync::acquire() {
-            Ok(guard) => {
-                *holder_meta().lock().unwrap_or_else(|e| e.into_inner()) = Some(LeafHolder {
-                    pid: std::process::id(),
-                    process_start: base::locks::process_start_id(),
-                    call: super::store::current_call(),
-                    operation: operation.to_owned(),
-                    started: base::now_iso(),
-                });
-                return Ok(ClaimsGuard { guard, _held: held });
-            }
-            Err(std::sync::TryLockError::Poisoned(e)) => {
-                *holder_meta().lock().unwrap_or_else(|e| e.into_inner()) = Some(LeafHolder {
-                    pid: std::process::id(),
-                    process_start: base::locks::process_start_id(),
-                    call: super::store::current_call(),
-                    operation: operation.to_owned(),
-                    started: base::now_iso(),
-                });
-                return Ok(ClaimsGuard {
-                    guard: e.into_inner(),
-                    _held: held,
-                });
-            }
-            Err(std::sync::TryLockError::WouldBlock) => {
-                if !sync::retry(deadline) {
-                    let info = holder_meta()
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .clone();
-                    let detail = match info {
-                        Some(h) => format!(
-                            "holder: pid={} process_start={} call={} operation={} started={}",
-                            h.pid, h.process_start, h.call, h.operation, h.started
-                        ),
-                        None => format!(
-                            "holder unknown: pid={} process_start=unknown call=unknown started=unknown",
-                            std::process::id()
-                        ),
-                    };
-                    return Err(Failure::new(
-                        "lock_timeout",
-                        format!(
-                            "lock=claims operation={operation} waited_ms={} {detail}",
-                            started.elapsed().as_millis()
-                        ),
-                    ));
-                }
-            }
-        }
+impl ClaimsLeaf {
+    pub(super) fn lock(&self, operation: &str) -> Res<ClaimsGuard<'_>> {
+        self.lock_within(operation, base::locks::Rank::Claims.deadline())
     }
-}
 
-pub(super) fn key(store: &Path, unit: &str) -> String {
-    format!("{}|{unit}", store.display())
+    fn lock_within(&self, operation: &str, deadline: Instant) -> Res<ClaimsGuard<'_>> {
+        let held = base::locks::Held::enter(base::locks::Rank::Claims, deadline)?;
+        self.lock_leaf(operation, deadline, held)
+    }
+
+    fn lock_leaf<H>(&self, operation: &str, deadline: Instant, held: H) -> Res<ClaimsGuard<'_, H>> {
+        let started = Instant::now();
+        let guard = loop {
+            match sync::acquire(&self.table) {
+                Ok(guard) => break guard,
+                Err(std::sync::TryLockError::Poisoned(e)) => break e.into_inner(),
+                Err(std::sync::TryLockError::WouldBlock) => {}
+            }
+            if !sync::retry(deadline) {
+                let info = self.holder.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                let detail = match info {
+                    Some(h) => format!(
+                        "holder: pid={} process_start={} call={} operation={} started={}",
+                        h.pid, h.process_start, h.call, h.operation, h.started
+                    ),
+                    None => format!(
+                        "holder unknown: pid={} process_start=unknown call=unknown started=unknown",
+                        std::process::id()
+                    ),
+                };
+                return Err(Failure::new(
+                    "lock_timeout",
+                    format!(
+                        "lock=claims operation={operation} waited_ms={} {detail}",
+                        started.elapsed().as_millis()
+                    ),
+                ));
+            }
+        };
+        *self.holder.lock().unwrap_or_else(|e| e.into_inner()) = Some(LeafHolder {
+            pid: std::process::id(),
+            process_start: base::locks::process_start_id(),
+            call: super::store::current_call(),
+            operation: operation.to_owned(),
+            started: base::now_iso(),
+        });
+        Ok(ClaimsGuard {
+            guard,
+            holder: &self.holder,
+            _held: held,
+        })
+    }
 }
 
 pub(super) fn publish_running(
@@ -227,13 +243,14 @@ pub(super) fn publish_running(
     claim: Claim,
     save: impl FnOnce(&Path, &[super::DiskClaim]) -> Res<()>,
 ) -> Res<()> {
-    let mut local = lock_claims()?;
+    let leaf = leaf_for(store);
+    let mut local = leaf.lock("claims")?;
     save(store, rows)?;
     #[cfg(all(test, loom))]
     if loom_claims::omitting_insert() {
         return Ok(());
     }
-    local.insert(key(store, unit), claim);
+    local.insert(unit.to_owned(), claim);
     Ok(())
 }
 
@@ -244,9 +261,10 @@ pub(super) fn remove_running(
     attempt: &str,
     save: impl FnOnce(&Path, &[super::DiskClaim]) -> Res<()>,
 ) -> Res<()> {
-    let mut local = lock_claims()?;
+    let leaf = leaf_for(store);
+    let mut local = leaf.lock("claims")?;
     save(store, rows)?;
-    local.remove_matching(store, unit, attempt);
+    local.remove_matching(unit, attempt);
     Ok(())
 }
 

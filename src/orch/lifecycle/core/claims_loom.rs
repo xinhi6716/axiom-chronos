@@ -62,7 +62,7 @@ fn observe_release(store: &Path) {
     let expected: BTreeMap<_, _> = disk
         .iter()
         .filter(|row| super::super::reservation::committed_id(&row.attempt).is_none())
-        .map(|row| (key(store, &row.unit), row.attempt.clone()))
+        .map(|row| (row.unit.clone(), row.attempt.clone()))
         .collect();
     assert_eq!(
         disk.len(),
@@ -73,11 +73,9 @@ fn observe_release(store: &Path) {
         "claims.tsv has one row per unit"
     );
     let now = Instant::now();
-    let prefix = format!("{}|", store.display());
-    let local: BTreeMap<_, _> = lock_leaf("observe_store_release", now, now, ())
+    let local: BTreeMap<_, _> = leaf_for(store).lock_leaf("observe_store_release", now, ())
         .unwrap()
         .iter()
-        .filter(|(key, _)| key.starts_with(&prefix))
         .map(|(key, claim)| (key.clone(), claim.attempt_id.clone()))
         .collect();
     assert_eq!(local, expected, "{STORE_RELEASE}");
@@ -161,7 +159,8 @@ fn schedule(files: &Arc<StoreFiles>, skip_insert: bool) {
     let finish = loom::thread::spawn(move || finish(&finished));
 
     let now = Instant::now();
-    let local = lock_leaf("reader", now, now, ()).unwrap();
+    let leaf = leaf_for(files.path());
+    let local = leaf.lock_leaf("reader", now, ()).unwrap();
     let observed: Vec<_> = local
         .values()
         .map(|claim| claim.attempt_id.clone())

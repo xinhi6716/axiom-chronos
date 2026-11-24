@@ -96,8 +96,8 @@ fn finish_inner(
     let brief = unit_brief(store, unit)?;
     let (before, had_peers, base_tree) = with_lock(store, false, || {
         let disk = check_owner(store, unit, attempt_id)?;
-        let c = lock_claims_op("finish_read_baseline")?
-            .get(&key(store, unit))
+        let c = leaf_for(store).lock("finish_read_baseline")?
+            .get(unit)
             .filter(|c| c.attempt_id == attempt_id)
             .cloned()
             .ok_or_else(|| Failure::new("conflict", "attempt has no local baseline"))?;
