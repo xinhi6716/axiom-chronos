@@ -17,7 +17,7 @@ The Principles section below grounds every trigger. In your reply, name each pri
 The remaining triggers live only here:
 
 - First message → restate the user's goal and the smallest change that meets it, then proceed. Open each subagent brief, PR `## Why`, and final report with the goal.
-- Starting any agent → the engine opens its brief with the operator rules in `worker.md`, from this skill's folder. Keep the rest of the brief to the goal and the task.
+- Starting any agent → the engine puts the operator rules in `worker.md`, from this skill's folder, into each Codex turn's developer instructions and each Claude agent's contract. Keep the brief to the goal and the task.
 - A fork you could settle by running something → prototype it per `../../playbooks/prototype.md` instead of asking.
 - Code → name the data shape first. Across a function boundary → **architect**. Fan-out → **swarm**. Bakeoff → **arena**. Contested design → **interrogate**.
 - Prose, your reply included → **unslop**. Docs, PR descriptions, commit messages → **technical-writing**.

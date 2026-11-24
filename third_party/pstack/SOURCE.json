@@ -777,7 +777,7 @@
     },
     {
       "path": "engine/pstack/skills/poteto-mode/SKILL.md",
-      "reason": "Chronos engine adaptation: local help routes, read-only sharpen, selected-text loading and Rust-only tooling",
+      "reason": "Chronos engine adaptation: local help routes, read-only sharpen, selected-text loading and Rust-only tooling; the engine carries worker.md in each Codex turn's developer instructions and each Claude agent contract",
       "source": "skills/poteto-mode/SKILL.md"
     },
     {
