@@ -203,6 +203,21 @@ mod accept {
     }
 
     #[test]
+    fn detail_event_viewport_pending_reveal_follows_its_row_when_events_arrive() {
+        let wish = "wish".into();
+        let rows: Vec<_> = (0..33).map(|index| row(index.to_string())).collect();
+        let mut viewport = EventViewport::new();
+        viewport.sync(&wish, &rows[..30], components::LOG_HEIGHT);
+        viewport.reveal_when_measured(5);
+        viewport.sync(&wish, &rows, components::LOG_HEIGHT);
+        assert_eq!(
+            viewport.reveal,
+            Some((8, false)),
+            "a pending reveal must keep its event when newer events are spliced in above it"
+        );
+    }
+
+    #[test]
     fn detail_event_viewport_keeps_anchor_when_the_retained_log_rotates() {
         let wish = "wish".into();
         let rows: Vec<_> = (0..2_003).map(|index| row(index.to_string())).collect();
