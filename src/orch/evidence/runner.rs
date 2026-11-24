@@ -95,13 +95,14 @@ pub(super) fn run_scratch(
 }
 
 pub fn record_accept(store: &Path, module: &str, repo: &Path) -> Res<ShellRun> {
-    record_accept_with_lane(store, module, repo).map(|(result, _)| result)
+    record_accept_with_lane(store, module, repo, None).map(|(result, _)| result)
 }
 
 pub(in crate::orch) fn record_accept_with_lane(
     store: &Path,
     module: &str,
     repo: &Path,
+    checked_candidate: Option<&str>,
 ) -> Res<(ShellRun, Option<usize>)> {
     let (m, units) = with_lock(store, false, || {
         let m = map(store)?
@@ -136,7 +137,10 @@ pub(in crate::orch) fn record_accept_with_lane(
             Ok((text, brief.scope))
         })
         .collect::<Res<Vec<_>>>()?;
-    let candidate = required_snapshot(repo, &m.paths)?;
+    let candidate = match checked_candidate {
+        Some(tree) => tree.to_owned(),
+        None => required_snapshot(repo, &m.paths)?,
+    };
     let (mut result, lane) = run_scratch(
         store,
         &m.accept_command,

@@ -1,8 +1,19 @@
-use crate::base::{Failure, Res};
+use super::{invalid, io};
+use crate::base::{self, Res};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::{
+    collections::BTreeSet,
     ffi::OsString,
+    fmt::Write as _,
+    fs,
+    io::ErrorKind,
     path::{Path, PathBuf},
+    time::UNIX_EPOCH,
 };
+
+const PROGRAMS: [&str; 2] = ["rustc", "cargo"];
+const RECORD: &str = "evidence/toolchain.json";
 
 /// What rustup and the program lookup read to pick `rustc` and `cargo`.
 pub(super) struct Inputs {
@@ -12,14 +23,102 @@ pub(super) struct Inputs {
 }
 
 impl Inputs {
+    /// The places `std::process::Command` searches for a bare program name, in its order, and rustup's home.
     pub(super) fn current() -> Self {
-        Self { env: Vec::new(), search: Vec::new(), rustup_home: None }
+        let env = ["PATH", "RUSTUP_HOME", "CARGO_HOME", "RUSTUP_TOOLCHAIN"]
+            .map(|name| (name, std::env::var_os(name)))
+            .into();
+        let mut search: Vec<PathBuf> = std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(Path::to_owned))
+            .into_iter()
+            .collect();
+        #[cfg(windows)]
+        if let Some(root) = std::env::var_os("SystemRoot").filter(|root| !root.is_empty()) {
+            let root = PathBuf::from(root);
+            search.extend([root.join("System32"), root]);
+        }
+        if let Some(path) = std::env::var_os("PATH") {
+            search.extend(std::env::split_paths(&path).filter(|dir| !dir.as_os_str().is_empty()));
+        }
+        let rustup_home = std::env::var_os("RUSTUP_HOME")
+            .filter(|home| !home.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| std::env::home_dir().map(|home| home.join(".rustup")));
+        Self { env, search, rustup_home }
     }
 }
 
 /// A digest of every file that can change what `rustc -V` and `cargo -V` print for `repo`.
-pub(super) fn stamps(_inputs: &Inputs, _repo: &Path) -> Res<String> {
-    Ok(String::new())
+pub(super) fn stamps(inputs: &Inputs, repo: &Path) -> Res<String> {
+    let mut text = String::new();
+    for (name, value) in &inputs.env {
+        let _ = writeln!(text, "env {name} {value:?}");
+    }
+    let mut listed = BTreeSet::new();
+    for dir in &inputs.search {
+        for program in PROGRAMS {
+            let path = dir.join(format!("{program}{}", std::env::consts::EXE_SUFFIX));
+            if stamp(&mut text, &path)? {
+                listed.insert(dir.clone());
+            }
+        }
+    }
+    if let Some(home) = &inputs.rustup_home {
+        stamp(&mut text, &home.join("settings.toml"))?;
+        for toolchain in entries(&home.join("toolchains"))? {
+            stamp(&mut text, &toolchain)?;
+            listed.insert(toolchain.join("bin"));
+        }
+    }
+    for dir in listed {
+        let _ = writeln!(text, "list {}", dir.display());
+        for entry in entries(&dir)? {
+            stamp(&mut text, &entry)?;
+        }
+    }
+    for dir in std::path::absolute(repo).map_err(io)?.ancestors() {
+        for name in ["rust-toolchain", "rust-toolchain.toml"] {
+            stamp(&mut text, &dir.join(name))?;
+        }
+    }
+    Ok(format!("{:x}", Sha256::digest(text.as_bytes())))
+}
+
+fn stamp(text: &mut String, path: &Path) -> Res<bool> {
+    match fs::metadata(path) {
+        Ok(meta) => {
+            let modified = meta
+                .modified()
+                .map_err(io)?
+                .duration_since(UNIX_EPOCH)
+                .map_err(|error| invalid(format!("{}: {error}", path.display())))?
+                .as_nanos();
+            let _ = writeln!(text, "{} {} {} {modified}", path.display(), meta.is_dir(), meta.len());
+            Ok(true)
+        }
+        Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+            let _ = writeln!(text, "{} absent", path.display());
+            Ok(false)
+        }
+        Err(error) => Err(io(error)),
+    }
+}
+
+fn entries(dir: &Path) -> Res<Vec<PathBuf>> {
+    let read = match fs::read_dir(dir) {
+        Ok(read) => read,
+        Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+            return Ok(Vec::new())
+        }
+        Err(error) => return Err(io(error)),
+    };
+    let mut paths = read
+        .map(|entry| entry.map(|entry| entry.path()))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(io)?;
+    paths.sort();
+    Ok(paths)
 }
 
 pub(super) enum Lookup {
@@ -27,17 +126,36 @@ pub(super) enum Lookup {
     Unknown(Miss),
 }
 
-pub(super) struct Miss;
+/// The stamps taken before the toolchain is read, so a change during the read is never recorded as current.
+pub(super) struct Miss {
+    stamps: String,
+}
 
 impl Miss {
-    pub(super) fn record(self, _store: &Path, identity: String) -> Res<String> {
+    pub(super) fn record(self, store: &Path, identity: String) -> Res<String> {
+        let path = store.join(RECORD);
+        fs::create_dir_all(path.parent().unwrap_or(store)).map_err(io)?;
+        let record = json!({"v": 1, "stamps": self.stamps, "toolchain": identity});
+        base::atomic_write(&path, record.to_string().as_bytes()).map_err(io)?;
         Ok(identity)
     }
 }
 
 /// The identity `store` recorded for `repo`'s toolchain, if no stamp changed since.
-pub(super) fn lookup(_store: &Path, _repo: &Path) -> Res<Lookup> {
-    Ok(Lookup::Unknown(Miss))
+pub(super) fn lookup(store: &Path, repo: &Path) -> Res<Lookup> {
+    let stamps = stamps(&Inputs::current(), repo)?;
+    let recorded = match fs::read(store.join(RECORD)) {
+        Ok(bytes) => serde_json::from_slice::<Value>(&bytes).ok(),
+        Err(error) if error.kind() == ErrorKind::NotFound => None,
+        Err(error) => return Err(io(error)),
+    };
+    let known = recorded
+        .filter(|record| record["v"] == 1 && record["stamps"] == stamps.as_str())
+        .and_then(|record| record["toolchain"].as_str().filter(|s| !s.is_empty()).map(str::to_owned));
+    Ok(match known {
+        Some(identity) => Lookup::Known(identity),
+        None => Lookup::Unknown(Miss { stamps }),
+    })
 }
 
 #[cfg(test)]
@@ -51,6 +169,7 @@ fn identify(store: &Path, repo: &Path, read: impl FnOnce() -> Res<String>) -> Re
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::base::Failure;
     use std::fs;
 
     struct World {
