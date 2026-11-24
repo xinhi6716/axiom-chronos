@@ -488,6 +488,13 @@ impl<'a> Checkout<'a> {
 
 impl Drop for Checkout<'_> {
     fn drop(&mut self) {
+        if let Some(store) = self.path.parent().and_then(Path::parent) {
+            let witness = store.join("candidate-fail-before-checkout-drop");
+            if witness.is_file() {
+                let journal = fs::read(store.join("merge-queue.jsonl")).unwrap();
+                fs::write(witness, journal).unwrap();
+            }
+        }
         drop(self.lease.take());
         if let Err(e) = worktree::remove_validation_checkout(
             &self.ctx.common,
