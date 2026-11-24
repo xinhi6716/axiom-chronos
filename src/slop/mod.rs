@@ -11,6 +11,7 @@ mod git;
 mod inventory;
 mod metrics;
 mod rules;
+mod syntax;
 mod tokens;
 
 use git::{error, Git};

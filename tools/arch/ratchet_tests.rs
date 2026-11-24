@@ -940,7 +940,7 @@ fn presentation_bypass_counts_names_reached_through_glob_imports() {
     assert_eq!(
         rows,
         vec![
-            ("graph".to_owned(), "src/desktop/live/mapping.rs".to_owned(), 1, false),
+            ("graph".to_owned(), "src/desktop/live/mapping.rs".to_owned(), 2, false),
             ("graph".to_owned(), "src/desktop/model.rs".to_owned(), 1, false),
             ("memory".to_owned(), "src/desktop/live/mapping.rs".to_owned(), 3, false),
             ("memory".to_owned(), "src/desktop/live/mod.rs".to_owned(), 1, false),

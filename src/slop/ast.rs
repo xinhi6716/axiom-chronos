@@ -1,4 +1,8 @@
-use super::{executors::Executors, git::error};
+use super::{
+    executors::Executors,
+    git::error,
+    syntax::{bindings, declared, ident, ignore_reasons, imports, parts, test_only, Bindings, Names},
+};
 use crate::base::{Failure, Res};
 use proc_macro2::Span;
 use serde::Serialize;
@@ -6,96 +10,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use syn::{
     spanned::Spanned,
     visit::{self, Visit},
-    Attribute, Expr, Item, Meta, UseTree,
+    Expr, Item, Meta,
 };
-
-type Names = Vec<String>;
-type Bindings = BTreeMap<String, Names>;
-
-struct Import {
-    path: Names,
-    local: Option<String>,
-    span: Span,
-    prefix_lines: Vec<usize>,
-}
-
-fn imports(tree: &UseTree, path: &mut Vec<(String, usize)>, out: &mut Vec<Import>) {
-    let (local, span, component) = match tree {
-        UseTree::Path(node) => {
-            path.push((ident(&node.ident), node.ident.span().start().line));
-            imports(&node.tree, path, out);
-            path.pop();
-            return;
-        }
-        UseTree::Group(node) => {
-            for tree in &node.items {
-                imports(tree, path, out);
-            }
-            return;
-        }
-        UseTree::Name(node) if node.ident == "self" && !path.is_empty() => {
-            (path.last().map(|(name, _)| name.clone()), node.span(), None)
-        }
-        UseTree::Name(node) => (
-            Some(ident(&node.ident)),
-            node.span(),
-            Some(ident(&node.ident)),
-        ),
-        UseTree::Rename(node) => (
-            Some(ident(&node.rename)),
-            node.span(),
-            (node.ident != "self" || path.is_empty()).then(|| ident(&node.ident)),
-        ),
-        UseTree::Glob(node) => (None, node.span(), Some("*".into())),
-    };
-    let mut parts: Names = path.iter().map(|(name, _)| name.clone()).collect();
-    parts.extend(component);
-    out.push(Import {
-        path: parts,
-        local,
-        span,
-        prefix_lines: path.iter().map(|(_, line)| *line).collect(),
-    });
-}
-
-fn bindings<'a>(items: impl IntoIterator<Item = &'a Item>) -> Bindings {
-    let mut out = Bindings::new();
-    for item in items {
-        match item {
-            Item::Use(item) if item.leading_colon.is_none() => {
-                let mut leaves = Vec::new();
-                imports(&item.tree, &mut Vec::new(), &mut leaves);
-                for leaf in leaves {
-                    if let Some(local) = leaf.local {
-                        out.insert(local, leaf.path);
-                    }
-                }
-            }
-            Item::ExternCrate(item) => {
-                let name = ident(&item.ident);
-                let alias = item
-                    .rename
-                    .as_ref()
-                    .map_or_else(|| name.clone(), |(_, id)| ident(id));
-                out.insert(alias, vec![name]);
-            }
-            Item::Mod(item) => {
-                out.insert(ident(&item.ident), Vec::new());
-            }
-            _ => {}
-        }
-    }
-    out
-}
-
-fn ident(value: &syn::Ident) -> String {
-    let value = value.to_string();
-    value.strip_prefix("r#").unwrap_or(&value).to_owned()
-}
-
-fn parts(path: &syn::Path) -> Names {
-    path.segments.iter().map(|seg| ident(&seg.ident)).collect()
-}
 
 pub(super) fn parse(file: &str, source: &str) -> Res<syn::File> {
     syn::parse_file(source).map_err(|e| {
@@ -106,56 +22,6 @@ pub(super) fn parse(file: &str, source: &str) -> Res<syn::File> {
     })
 }
 
-fn requires_test(meta: &Meta) -> bool {
-    if let Meta::Path(path) = meta {
-        return path.is_ident("test");
-    }
-    let Meta::List(list) = meta else {
-        return false;
-    };
-    let parser = syn::punctuated::Punctuated::<Meta, syn::Token![,]>::parse_terminated;
-    let Ok(terms) = list.parse_args_with(parser) else {
-        return false;
-    };
-    if list.path.is_ident("all") {
-        terms.iter().any(requires_test)
-    } else {
-        list.path.is_ident("any") && !terms.is_empty() && terms.iter().all(requires_test)
-    }
-}
-
-fn test_only(attrs: &[Attribute]) -> bool {
-    attrs.iter().any(|a| {
-        a.path().is_ident("test")
-            || (a.path().is_ident("cfg") && a.parse_args::<Meta>().is_ok_and(|m| requires_test(&m)))
-    })
-}
-
-fn ignore_reasons(meta: &Meta, reasons: &mut Vec<String>) -> syn::Result<()> {
-    if meta.path().is_ident("ignore") {
-        let reason = match meta {
-            Meta::NameValue(value) => match &value.value {
-                Expr::Lit(expr) => match &expr.lit {
-                    syn::Lit::Str(reason) => reason.value(),
-                    _ => String::new(),
-                },
-                _ => String::new(),
-            },
-            _ => String::new(),
-        };
-        reasons.push(reason);
-    } else if let Meta::List(list) = meta {
-        if list.path.is_ident("cfg_attr") {
-            let args = list.parse_args_with(
-                syn::punctuated::Punctuated::<Meta, syn::Token![,]>::parse_terminated,
-            )?;
-            for meta in args.iter().skip(1) {
-                ignore_reasons(meta, reasons)?;
-            }
-        }
-    }
-    Ok(())
-}
 
 pub(super) struct Index {
     pub top: BTreeSet<String>,
@@ -417,6 +283,10 @@ pub(super) struct Scan {
     /// Paths that stay inside their own top module; a re-export may still carry them out of it.
     pub local: Vec<Edge>,
     pub bindings: Vec<Binding>,
+    /// `module::name` for every name a module defines or imports by name.
+    pub declared: Vec<Names>,
+    /// `(module, target)` for every module-level `use target::*`.
+    pub globs: Vec<(Names, Names)>,
     pub ignores: Vec<Ignore>,
     pub delays: Vec<Delay>,
 }
@@ -437,11 +307,14 @@ pub(super) fn scan(file: &str, text: &str, ast: &syn::File, index: Option<&Index
             edges: Vec::new(),
             local: Vec::new(),
             bindings: Vec::new(),
+            declared: Vec::new(),
+            globs: Vec::new(),
             ignores: Vec::new(),
             delays: Vec::new(),
         },
         failure: None,
     };
+    visitor.declare(&ast.items);
     visitor.visit_file(ast);
     visitor.failure.map_or(Ok(visitor.result), Err)
 }
@@ -527,7 +400,12 @@ impl Scanner<'_> {
             {
                 expanded
             }
-            _ => return None,
+            _ => {
+                if prefix_lines.is_none() {
+                    self.glob_candidate(path, first, last);
+                }
+                return None;
+            }
         };
         let mut visited = BTreeSet::new();
         while let Some(target) = pieces.first().filter(|target| !index.top.contains(*target)) {
@@ -587,6 +465,54 @@ impl Scanner<'_> {
         Some(pieces)
     }
 
+    fn declare(&mut self, items: &[Item]) {
+        if self.index.is_some() && !self.binary {
+            let module = &self.module;
+            self.result.declared.extend(declared(items).into_iter().map(|name| {
+                let mut key = module.clone();
+                key.push(name);
+                key
+            }));
+        }
+    }
+
+    /// A path whose first name no `use`, `mod` or `extern crate` in scope binds may come in
+    /// through a glob import; metrics resolves it against the module's globs.
+    fn glob_candidate(&mut self, path: &[String], first: Span, last: Span) {
+        let Some(name) = path.first() else {
+            return;
+        };
+        if self.index.is_none()
+            || self.binary
+            || self.module.is_empty()
+            || matches!(name.as_str(), "Self" | "self" | "super" | "crate" | "std" | "core" | "alloc")
+            || self.scopes.iter().any(|scope| scope.contains_key(name))
+        {
+            return;
+        }
+        let owner = self.module[0].clone();
+        self.result.local.push(Edge {
+            from: owner.clone(),
+            to: owner,
+            file: self.file.to_owned(),
+            line: first.start().line,
+            end_line: last.end().line,
+            prefix_lines: Vec::new(),
+            symbol: self.module.iter().chain(path).cloned().collect::<Names>().join("::"),
+            test_only: self.is_test,
+            via: "glob",
+            target_file: self.file.to_owned(),
+            reexport: false,
+            binary: false,
+        });
+    }
+
+    fn single(&mut self, path: &syn::Path) {
+        if path.leading_colon.is_none() && path.segments.len() == 1 {
+            self.glob_candidate(&parts(path), path.span(), path.span());
+        }
+    }
+
     fn unresolved(&mut self, at: Span, path: &[String], reason: &str) {
         if self.failure.is_none() {
             self.failure = Some(error(
@@ -628,6 +554,7 @@ impl<'ast> Visit<'ast> for Scanner<'_> {
         self.is_test |= test_only(&node.attrs);
         self.module.push(ident(&node.ident));
         let scopes = std::mem::replace(&mut self.scopes, vec![bindings(items)]);
+        self.declare(items);
         visit::visit_item_mod(self, node);
         self.scopes = scopes;
         self.module.pop();
@@ -709,8 +636,15 @@ impl<'ast> Visit<'ast> for Scanner<'_> {
                 reexport,
                 Some(leaf.prefix_lines),
             );
-            if let (true, Some(name), Some(target)) = (module_level, leaf.local, target) {
-                self.result.bindings.push(Binding { module: self.module.clone(), name, target });
+            match (module_level, leaf.local, target) {
+                (true, Some(name), Some(target)) => {
+                    self.result.bindings.push(Binding { module: self.module.clone(), name, target });
+                }
+                (true, None, Some(mut target)) if target.last().is_some_and(|last| last == "*") => {
+                    target.pop();
+                    self.result.globs.push((self.module.clone(), target));
+                }
+                _ => {}
             }
         }
         self.is_test = test;
@@ -721,6 +655,40 @@ impl<'ast> Visit<'ast> for Scanner<'_> {
             let _ = self.edge(&parts(path), path.span(), path.span(), false, None);
         }
         visit::visit_path(self, path);
+    }
+
+    fn visit_type_path(&mut self, node: &'ast syn::TypePath) {
+        if node.qself.is_none() {
+            self.single(&node.path);
+        }
+        visit::visit_type_path(self, node);
+    }
+
+    fn visit_trait_bound(&mut self, node: &'ast syn::TraitBound) {
+        self.single(&node.path);
+        visit::visit_trait_bound(self, node);
+    }
+
+    fn visit_item_impl(&mut self, node: &'ast syn::ItemImpl) {
+        if let Some((_, path, _)) = &node.trait_ {
+            self.single(path);
+        }
+        visit::visit_item_impl(self, node);
+    }
+
+    fn visit_expr_struct(&mut self, node: &'ast syn::ExprStruct) {
+        self.single(&node.path);
+        visit::visit_expr_struct(self, node);
+    }
+
+    fn visit_pat_struct(&mut self, node: &'ast syn::PatStruct) {
+        self.single(&node.path);
+        visit::visit_pat_struct(self, node);
+    }
+
+    fn visit_pat_tuple_struct(&mut self, node: &'ast syn::PatTupleStruct) {
+        self.single(&node.path);
+        visit::visit_pat_tuple_struct(self, node);
     }
 
     fn visit_macro(&mut self, node: &'ast syn::Macro) {
@@ -740,6 +708,9 @@ impl<'ast> Visit<'ast> for Scanner<'_> {
 
     fn visit_expr_call(&mut self, node: &'ast syn::ExprCall) {
         if let Expr::Path(path) = node.func.as_ref() {
+            if path.qself.is_none() {
+                self.single(&path.path);
+            }
             if self.expand(&parts(&path.path), 0) == ["std", "thread", "sleep"] {
                 self.delay(node.span());
             }

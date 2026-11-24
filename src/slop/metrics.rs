@@ -35,6 +35,8 @@ pub fn edges(repo: &Path) -> Res<Value> {
     let mut uses = BTreeMap::new();
     let mut local = Vec::new();
     let mut bound = BTreeMap::new();
+    let mut declared = BTreeSet::new();
+    let mut globs = BTreeMap::<Vec<String>, Vec<Vec<String>>>::new();
     let mut binaries = BTreeMap::new();
     let mut exports = BTreeMap::new();
     let mut big_files = Vec::new();
@@ -80,6 +82,10 @@ pub fn edges(repo: &Path) -> Res<Value> {
             key.push(binding.name);
             bound.insert(key, binding.target);
         }
+        declared.extend(scan.declared);
+        for (module, target) in scan.globs {
+            globs.entry(module).or_default().push(target);
+        }
         for edge in scan.edges {
             let key = (&edge.file, edge.line, &edge.symbol);
             if edge.binary {
@@ -105,7 +111,8 @@ pub fn edges(repo: &Path) -> Res<Value> {
             }
         }
     }
-    let reexport_uses = through_bindings(local, &bound, &index)?;
+    let names = Names { bound: &bound, declared: &declared, globs: &globs, index: &index };
+    let reexport_uses = through_bindings(local, &names)?;
     let mut grouped = BTreeMap::<_, (BTreeSet<_>, bool)>::new();
     for edge in uses.values() {
         let (files, test) = grouped
@@ -175,25 +182,79 @@ pub fn edges(repo: &Path) -> Res<Value> {
     }))
 }
 
-/// Same-module paths that reach another top module through `use` bindings (re-exports and imports
-/// seen from child modules). They never enter `uses`, which keeps measure.py parity.
-/// A binding named like a real module only stands for a value at the end of a path; before more
-/// segments the name is the module (types and modules share one namespace).
-fn through_bindings(
-    local: Vec<Edge>,
-    bound: &BTreeMap<Vec<String>, Vec<String>>,
-    index: &ast::Index,
-) -> Res<Vec<Edge>> {
+/// What the crate's modules name: `use` bindings, defined or imported names, and glob imports.
+struct Names<'a> {
+    bound: &'a BTreeMap<Vec<String>, Vec<String>>,
+    declared: &'a BTreeSet<Vec<String>>,
+    globs: &'a BTreeMap<Vec<String>, Vec<Vec<String>>>,
+    index: &'a ast::Index,
+}
+
+impl Names<'_> {
+    /// A binding named like a real module only stands for a value at the end of a path; before
+    /// more segments the name is the module (types and modules share one namespace).
+    fn binding(&self, pieces: &[String]) -> Option<(usize, Vec<String>)> {
+        (2..=pieces.len())
+            .rev()
+            .filter(|&n| n == pieces.len() || !self.index.is_module(&pieces[..n]))
+            .find_map(|n| self.bound.get(&pieces[..n]).map(|target| (n, target.clone())))
+    }
+
+    /// The name right after the path's longest module prefix, when that module neither defines
+    /// nor imports it by name, resolved through the module's glob imports.
+    fn glob(&self, pieces: &[String]) -> Option<(usize, Vec<String>)> {
+        let k = (1..pieces.len()).rev().find(|&k| self.index.is_module(&pieces[..k]))?;
+        if self.declared.contains(&pieces[..=k]) {
+            return None;
+        }
+        let mut seen = BTreeSet::from([pieces[..k].to_vec()]);
+        self.through_globs(&pieces[..k], &pieces[k], &mut seen)
+            .map(|target| (k + 1, target))
+    }
+
+    fn through_globs(
+        &self,
+        module: &[String],
+        name: &String,
+        seen: &mut BTreeSet<Vec<String>>,
+    ) -> Option<Vec<String>> {
+        for target in self.globs.get(module).into_iter().flatten() {
+            if !seen.insert(target.clone()) {
+                continue;
+            }
+            let mut key = target.clone();
+            key.push(name.clone());
+            if let Some(bound) = self.bound.get(&key) {
+                return Some(bound.clone());
+            }
+            if self.declared.contains(&key) || self.index.is_module(&key) {
+                return Some(key);
+            }
+            if let Some(found) = self.through_globs(target, name, seen) {
+                return Some(found);
+            }
+        }
+        None
+    }
+}
+
+/// Same-module paths that reach another top module through `use` bindings or glob imports
+/// (re-exports and imports seen from child modules). They never enter `uses`, which keeps
+/// measure.py parity.
+fn through_bindings(local: Vec<Edge>, names: &Names) -> Res<Vec<Edge>> {
     let mut out = BTreeMap::new();
     for mut edge in local {
         let mut pieces: Vec<String> = edge.symbol.split("::").map(str::to_owned).collect();
         let mut seen = BTreeSet::new();
+        let mut via = "reexport";
         while pieces.first() == Some(&edge.from) {
-            let Some((n, target)) = (2..=pieces.len())
-                .rev()
-                .filter(|&n| n == pieces.len() || !index.is_module(&pieces[..n]))
-                .find_map(|n| bound.get(&pieces[..n]).map(|target| (n, target)))
-            else {
+            let Some((n, target)) = names.binding(&pieces).or_else(|| {
+                let found = names.glob(&pieces);
+                if found.is_some() {
+                    via = "glob";
+                }
+                found
+            }) else {
                 break;
             };
             if !seen.insert(pieces[..n].to_vec()) {
@@ -209,7 +270,7 @@ fn through_bindings(
         };
         edge.to = to.clone();
         edge.symbol = pieces.join("::");
-        edge.via = "reexport";
+        edge.via = via;
         out.entry((edge.file.clone(), edge.line, edge.symbol.clone()))
             .and_modify(|old: &mut Edge| old.test_only &= edge.test_only)
             .or_insert(edge);
