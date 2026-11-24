@@ -227,9 +227,10 @@ fn first_launch_viewports() -> Vec<(f32, f32, f32)> {
     all
 }
 
-/// Every launch frame after another screen, from the first gathering particles to the hand-over:
-/// the landings appear within the first frames, once this Run layout has settled, and from then on
-/// none moves more than 1 px; the cards the Run view draws after the hand-over sit under them.
+/// Every launch frame after another screen, from the first gathering particles to the hand-over,
+/// against the module cards the Run view draws after the hand-over: the landings appear within the
+/// first frames, once this Run layout has settled, and from then on every frame shows one landing
+/// per drawn card, within 1 px of it, and none for a module without a card.
 /// Where the Run view shows no module cards (a narrow window opens on the checklist tab), the
 /// stars keep to their ring and show no landings.
 #[gpui_kit::test]
@@ -266,21 +267,19 @@ fn a_first_launch_after_another_screen_lands_where_the_cards_stay_through_the_ha
             (Some((n, _)), _) if cards.is_empty() => failures.push(format!("{at}: launch frame {n} shows landings, but the Run view draws no module cards here")),
             (None, _) => failures.push(format!("{at}: the first launch never knew where the module cards are")),
             (Some((first, _)), _) if *first > KNOWN_BY => failures.push(format!("{at}: the landings were first known in launch frame {first}, after frame {KNOWN_BY}")),
-            (_, None) => failures.push(format!("{at}: the Run panes are drawn after the hand-over")),
+            (_, None) => failures.push(format!("{at}: the Run panes are not drawn after the hand-over")),
             (Some(_), Some(corner)) => {
-                let last = &seen.last().expect("a frame").1;
-                'frames: for (n, landings) in &seen {
-                    for (i, landing) in last {
-                        match landings.iter().find(|(j, _)| j == i) {
-                            Some((_, p)) if near(*p, *landing) => {}
-                            other => { failures.push(format!("{at}: module {i} lands at {:?} in launch frame {n} and at {landing:?} at the hand-over", other.map(|(_, p)| *p))); break 'frames; }
-                        }
-                    }
-                }
-                for (i, landing) in last {
-                    match cards.iter().find(|(c, _)| c == i) {
-                        Some((_, card)) if near(*landing, *card - corner) => {}
-                        other => failures.push(format!("{at}: module {i} lands at {landing:?}; the Run view then draws its card at {:?}", other.map(|(_, c)| *c - corner))),
+                let drawn: Vec<(u64, Point<Pixels>)> = cards.iter().map(|(i, c)| (*i, *c - corner)).collect();
+                for (n, landings) in &seen {
+                    let mut wrong: Vec<String> = drawn.iter().filter_map(|(i, card)| match landings.iter().find(|(j, _)| j == i) {
+                        Some((_, p)) if near(*p, *card) => None,
+                        other => Some(format!("module {i} lands at {:?}, its card is then drawn at {card:?}", other.map(|(_, p)| *p))),
+                    }).collect();
+                    wrong.extend(landings.iter().filter(|(j, _)| !drawn.iter().any(|(i, _)| i == j))
+                        .map(|(j, p)| format!("module {j} lands at {p:?}, but the Run view then draws no card for it")));
+                    if !wrong.is_empty() {
+                        failures.push(format!("{at}: launch frame {n} of {frames}: {}", wrong.join("; ")));
+                        break;
                     }
                 }
             }
@@ -289,7 +288,7 @@ fn a_first_launch_after_another_screen_lands_where_the_cards_stay_through_the_ha
             cx.update_window(window, |_, window, _| window.remove_window()).expect("close window");
         }
     }
-    assert!(failures.is_empty(), "a first launch after another screen moves its landings:
+    assert!(failures.is_empty(), "a first launch after another screen lands off the cards the Run view draws:
 {}", failures.join("
 "));
 }
