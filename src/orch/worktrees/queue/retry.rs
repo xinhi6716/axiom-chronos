@@ -10,12 +10,12 @@ pub(super) struct Retry {
 }
 
 impl Retry {
-    pub(super) fn after_failure(inputs: String) -> Self {
-        Self { inputs, deadline_ms: base::clock::wall_ms().saturating_add(BACKOFF_MS) }
+    pub(super) fn after_failure(inputs: String, now_ms: i64) -> Self {
+        Self { inputs, deadline_ms: now_ms.saturating_add(BACKOFF_MS) }
     }
 
-    pub(super) fn ready(&self, store: &Path, current: &str, row: &Row) -> Res<bool> {
-        let remaining = self.deadline_ms.saturating_sub(base::clock::wall_ms());
+    pub(super) fn ready(&self, store: &Path, current: &str, row: &Row, now_ms: i64) -> Res<bool> {
+        let remaining = self.deadline_ms.saturating_sub(now_ms);
         Ok(row.pre_ref != current || !(1..=BACKOFF_MS).contains(&remaining)
             || Self::inputs(store)? != self.inputs)
     }
@@ -49,3 +49,6 @@ pub(super) fn close_deferred(store: &Path, row: &Row) -> Res<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;

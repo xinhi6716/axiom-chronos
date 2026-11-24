@@ -333,6 +333,7 @@ fn next_row(
     history: &[Row],
     land: bool,
     automatic: bool,
+    now_ms: i64,
 ) -> Res<Option<Row>> {
     let map = modules(store)?;
     for (index, row) in history.iter().enumerate() {
@@ -356,7 +357,7 @@ fn next_row(
             continue;
         }
         if let Some(retry) = row.retry.as_ref().filter(|_| automatic) {
-            if !retry.ready(store, current, row)? {
+            if !retry.ready(store, current, row, now_ms)? {
                 continue;
             }
         }
@@ -415,6 +416,7 @@ fn merge_next_observed(store: &Path, repo: &Path, automatic: bool) -> Res<Option
             None,
             space,
             automatic,
+            base::clock::wall_ms,
         )
     })
 }
@@ -547,7 +549,7 @@ pub fn merge_next_space(
     gate: &dyn Fn(&Path, &Path, &str) -> Res<()>,
     space: &Space,
 ) -> Res<Option<Value>> {
-    merge_in_space(store, repo, build, Some(gate), space, false)
+    merge_in_space(store, repo, build, Some(gate), space, false, base::clock::wall_ms)
 }
 
 fn merge_in_space(
@@ -557,6 +559,7 @@ fn merge_in_space(
     gate: Option<&dyn Fn(&Path, &Path, &str) -> Res<()>>,
     space: &Space,
     automatic: bool,
+    now_ms: impl Fn() -> i64,
 ) -> Res<Option<Value>> {
     let ctx = Context::new(store, repo)?;
     let _lock = lock(&ctx.lock_dir()?.join("merge.lock"), "merge_busy")?;
@@ -573,7 +576,7 @@ fn merge_in_space(
     let current = ctx.head(repo)?;
     let land = land_policy(store)?.unwrap_or(true);
     retire_held(store, repo, &mut history, land)?;
-    let Some(mut row) = next_row(store, repo, &current, &history, land, automatic)? else {
+    let Some(mut row) = next_row(store, repo, &current, &history, land, automatic, now_ms())? else {
         return Ok(None);
     };
     let reference = candidate_ref(repo, &row.branch)?;
@@ -701,7 +704,7 @@ fn merge_in_space(
             if row.land_commit.is_none() {
                 row.state = State::Building;
             }
-            row.retry = Some(Retry::after_failure(inputs));
+            row.retry = Some(Retry::after_failure(inputs, now_ms()));
             record(store, &row)?;
         }
     }
