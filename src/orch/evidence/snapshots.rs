@@ -138,11 +138,12 @@ fn configured_empty_tree(repo: &Path) -> Res<Option<String>> {
     if read_optional(&git_dir.join("HEAD"))?.is_none() {
         return Ok(None);
     }
-    let common = match read_optional(&git_dir.join("commondir"))? {
-        Some(relative) => git_dir.join(relative.trim_end()),
+    let common = match read_optional(&git_dir.join("commondir"))?.map(String::from_utf8) {
+        Some(Ok(relative)) => git_dir.join(relative.trim_end()),
+        Some(Err(_)) => return Ok(None),
         None => git_dir,
     };
-    let Some(config) = read_optional(&common.join("config"))? else {
+    let Some(Ok(config)) = read_optional(&common.join("config"))?.map(String::from_utf8) else {
         return Ok(None);
     };
     let id = match object_format(&config) {
@@ -202,10 +203,12 @@ fn object_format(config: &str) -> Result<Option<&'static str>, String> {
     }
 }
 
-fn read_optional(path: &Path) -> Res<Option<String>> {
-    match fs::read_to_string(path) {
-        Ok(text) => Ok(Some(text)),
+/// The bytes at `path`; `None` when nothing is there or a directory is, which git judges itself.
+fn read_optional(path: &Path) -> Res<Option<Vec<u8>>> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
         Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => Ok(None),
+        Err(_) if path.is_dir() => Ok(None),
         Err(error) => Err(io(error)),
     }
 }
