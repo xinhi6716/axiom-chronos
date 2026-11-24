@@ -35,11 +35,11 @@ InterruptedNeverRetried = "breaks"
 [[model]]
 name = "LockOrder"
 covered = ["src/base/events.rs", "src/base/locks.rs", "src/base/proc.rs", "src/orch/lifecycle.rs", "src/orch/lifecycle/core/claims_impl.rs", "src/orch/lifecycle/core/claims_leaf.rs", "src/orch/lifecycle/core/finish_impl.rs", "src/orch/lifecycle/core/reservation.rs", "src/orch/receipts.rs", "src/orch/store.rs", "src/orch/store/locking.rs"]
-sync_commit = "2db0a57fe62ffbd5f83ab07d20cb7d6810ee8d4f"
-previous_sync = "6896b52a5d731b9c0d6c66c7c7e99946e7433887"
+sync_commit = "dea2a609a01b842837aff5283f0fa6b043ce808e"
+previous_sync = "2db0a57fe62ffbd5f83ab07d20cb7d6810ee8d4f"
 outcomes = ["in_sync"]
-commits_read = ["2db0a57fe62ffbd5f83ab07d20cb7d6810ee8d4f", "0b1098a784f04471cc7a86ed944ff1a27d74470a", "9279d36760cea62d392a6b6dd564972a31a604f2", "d90198988dce936f5c4388fa11671cb20bdefc57", "03f589bf706cd868ec1970b6e66f3fc3c3693382", "c16b41f41d6c875da90acdb36cfe5cbe2f41bbed"]
-note = "int-final round 9. Re-read 6896b52a..2db0a57f on the covered files: d9019898 and 9279d367 change them; the merges c16b41f4 and 03f589bf change no covered file against their first parent, and 0b1098a7 and 2db0a57f bring in final-fix-a and final-fix-b. Release and reconcile now probe the events lock with try_file: the probe waits zero but holds rank.deadline(), so a claims leaf taken under it keeps its 1 s Claims budget instead of the expired probe instant. The claims leaf is per store, keyed by the store's canonical path (fs::canonicalize, as the store gate), and keyed inside by unit; it is still Rank::Claims, taken last, in-process and never across a child. The zero-wait probe is a tighter bound than Wait::Until(min(outer, cap)), so BoundedWait and NoWaitCycle are unchanged; acquire order store, events, runs, routing, claims is unchanged; the fence test change in lifecycle.rs is test-only. No modeled lock transition changes."
+commits_read = ["dea2a609a01b842837aff5283f0fa6b043ce808e", "0afaacbeb57c5f264b60e289fb06769ad8dae82b"]
+note = "int-final round 11. Re-read 2db0a57f..dea2a609 on the covered files: dea2a609 changes src/base/proc.rs, where FixtureLog::record now formats the transcript line first and writes it with one write_all under the same transcript file lock; the merge 0afaacbe changes no covered file against its first parent. The transcript lock is a fixture file lock outside the ranked locks, the write spawns no child and takes no other lock, so acquire order store, events, runs, routing, claims, BoundedWait, NoWaitCycle and NoChildUnderLock are unchanged. No modeled lock transition changes."
 
 [model.as_is]
 NoWaitCycle = "holds"
