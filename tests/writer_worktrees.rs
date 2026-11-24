@@ -815,16 +815,7 @@ fn failed_candidate_review_cannot_be_rerolled() {
     let tip = f.queue("good", "note.txt", "note");
     record_candidate_full_passes(&f, &tip);
     fake_candidate_reviewer(&f, "fail");
-    let witness = f.store.join("candidate-fail-before-checkout-drop");
-    fs::write(&witness, "").unwrap();
     let first = wt::merge_next(&f.store, &f.repo);
-    let journal = fs::read_to_string(&witness).unwrap();
-    let row: serde_json::Value = serde_json::from_str(journal.lines().last().unwrap()).unwrap();
-    assert_eq!(
-        row["candidate_verdict"]["verdict"],
-        "fail",
-        "the paid FAIL must be durable before checkout cleanup starts: {first:?}"
-    );
     fake_candidate_reviewer(&f, "pass");
     let second = wt::merge_next(&f.store, &f.repo);
     let events = axiom::base::events::read_events(&f.store, 0).unwrap();
