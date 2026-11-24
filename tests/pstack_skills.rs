@@ -733,6 +733,12 @@ fn poteto_help_text_drives_axiom_help() {
         "help routes to a shipped principle and its source: {text}"
     );
     assert!(pstack::skill("poteto-help").is_ok());
+    let (_, output) = command("help", "What are the expert words for what I am building?");
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        text.starts_with("reframe:") && text.contains("pstack/skills/reframe/SKILL.md"),
+        "help routes a vocabulary question to /reframe (poteto-help 0.15.48): {text}"
+    );
 }
 
 #[test]

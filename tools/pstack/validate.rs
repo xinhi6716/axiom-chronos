@@ -53,8 +53,6 @@ fn exists(repo: &Path, reference: &str) -> bool {
 
 fn approved_deviation(id: &str, state: &str, ruling: &str) -> bool {
     if ruling == "AM-2026-11-25-193" {
-        // The Pstack 0.15.48 sync: enforced mechanisms whose upstream text was removed, the
-        // Potato-backed skip gate, owner model rules and the reframe command.
         return matches!(
             id,
             "GD-06" | "PK-15" | "PL-020" | "PL-053" | "PL-067" | "PL-075" | "PL-076" | "PL-079"
