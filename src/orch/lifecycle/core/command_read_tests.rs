@@ -62,13 +62,9 @@ fn accept_and_verify_on_150_units_keep_their_git_snapshot_budget() {
         }
     }
     let (verify, accept) = (calls["verify"], calls["accept"]);
-    assert_eq!(
-        toolchain_reads, 2,
-        "ACCEPT identifies the toolchain for its key and again after the run; the check before the run reuses the key's"
-    );
     assert!(
-        verify <= 8 && accept <= 17,
-        "snapshot git processes: verify {verify} (budget 8), accept {accept} (budget 17); each snapshot is one git add per path kind and one write-tree"
+        toolchain_reads == 1 && verify <= 8 && accept <= 15,
+        "toolchain identifications in ACCEPT {toolchain_reads} (budget 1: once per store, reused while its stamps are unchanged); snapshot git processes: verify {verify} (budget 8), accept {accept} (budget 15: one git add per path kind and one write-tree per snapshot, and ACCEPT runs on the tree its pre-run check just took)"
     );
 }
 
