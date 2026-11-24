@@ -358,7 +358,7 @@ mod tests {
         let raw = serde_json::json!({"event":"result", "result":{"usage":{
             "input_tokens":17414, "cache_read_tokens":13108, "output_tokens":169,
             "thinking_tokens":136, "total_tokens":17583}}}).to_string();
-        let r = UsageReceipt::from_raw(Some(&raw), crate::council::ARGON_MODEL, 17583);
+        let r = receipt_from_raw(Some(&raw), crate::council::ARGON_MODEL, 17583);
         assert_eq!((r.input_tokens, r.cached_input_tokens, r.output_tokens), (17414, 13108, 169));
         assert_eq!(r.usd, crate::usage::price::council_usd(crate::council::ARGON_MODEL, 17414, 13108, 169));
     }
@@ -369,7 +369,7 @@ mod tests {
             "model":"claude-fable-5-2","usage":{"input_tokens":1000,
             "cache_read_input_tokens":2000,"cache_creation_input_tokens":4000,"output_tokens":500}}});
         let raw = format!("{message}\n{message}\n{message}");
-        let receipt = UsageReceipt::from_raw(Some(&raw), "claude-fable-5-2", 7500);
+        let receipt = receipt_from_raw(Some(&raw), "claude-fable-5-2", 7500);
         assert_eq!((receipt.input_tokens, receipt.cached_input_tokens, receipt.output_tokens), (7000, 2000, 500));
         assert!((receipt.usd.unwrap() - 0.0684).abs() < 1e-12);
     }
