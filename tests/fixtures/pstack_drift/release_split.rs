@@ -412,7 +412,7 @@ fn fixture_release_split_maps_record_approved_rows() {
         ("modes-live", &["AU-01", "AU-02", "AU-04", "AU-07"]),
         (
             "worktrees-fu",
-            &["PL-037", "PL-062", "PL-069", "PL-154", "PL-159", "PL-164", "PR-24", "GD-55"],
+            &["PL-037", "PL-062", "PL-069", "PL-154", "PL-159", "PL-164", "PR-24", "GD-55", "GD-56"],
         ),
         ("race-dispatch", &["SK-09", "GD-26"]),
         ("why-sources", &["SK-56"]),
