@@ -345,6 +345,10 @@ impl Index {
         }
     }
 
+    pub fn is_module(&self, path: &[String]) -> bool {
+        self.modules.contains_key(path)
+    }
+
     fn location(&self, file: &str) -> (Names, bool) {
         self.paths
             .get(file)
@@ -401,8 +405,18 @@ pub(super) struct Delay {
     pub last: usize,
 }
 
+/// A `use` binding declared at module level: `module::name` stands for `target`.
+pub(super) struct Binding {
+    pub module: Names,
+    pub name: String,
+    pub target: Names,
+}
+
 pub(super) struct Scan {
     pub edges: Vec<Edge>,
+    /// Paths that stay inside their own top module; a re-export may still carry them out of it.
+    pub local: Vec<Edge>,
+    pub bindings: Vec<Binding>,
     pub ignores: Vec<Ignore>,
     pub delays: Vec<Delay>,
 }
@@ -421,6 +435,8 @@ pub(super) fn scan(file: &str, text: &str, ast: &syn::File, index: Option<&Index
         is_test: inherited_test || file.starts_with("tests/") || test_only(&ast.attrs),
         result: Scan {
             edges: Vec::new(),
+            local: Vec::new(),
+            bindings: Vec::new(),
             ignores: Vec::new(),
             delays: Vec::new(),
         },
@@ -484,15 +500,13 @@ impl Scanner<'_> {
         last: Span,
         reexport: bool,
         prefix_lines: Option<Vec<usize>>,
-    ) {
-        let Some(index) = self.index else {
-            return;
-        };
+    ) -> Option<Names> {
+        let index = self.index?;
         let expanded = self.expand(path, 0);
         let mut via = "crate";
         let mut pieces: Names = match expanded.first().map(String::as_str) {
             Some("axiom") if self.binary => expanded[1..].to_vec(),
-            Some(_) if self.binary => return,
+            Some(_) if self.binary => return None,
             Some("crate") => expanded[1..].to_vec(),
             Some("self") => self.module.iter().chain(&expanded[1..]).cloned().collect(),
             Some("super") => {
@@ -500,7 +514,7 @@ impl Scanner<'_> {
                 let n = expanded.iter().take_while(|part| *part == "super").count();
                 let Some(parent) = self.module.len().checked_sub(n) else {
                     self.unresolved(first, path, "climbs above the crate root");
-                    return;
+                    return None;
                 };
                 self.module[..parent]
                     .iter()
@@ -513,13 +527,13 @@ impl Scanner<'_> {
             {
                 expanded
             }
-            _ => return,
+            _ => return None,
         };
         let mut visited = BTreeSet::new();
         while let Some(target) = pieces.first().filter(|target| !index.top.contains(*target)) {
             if !visited.insert(target.clone()) {
                 self.unresolved(first, path, "cyclic crate-root re-export");
-                return;
+                return None;
             }
             if let Some(alias) = index
                 .root_bindings
@@ -532,30 +546,26 @@ impl Scanner<'_> {
                 } else if index.top.contains(&alias[0]) || index.root_items.contains(&alias[0]) {
                     alias
                 } else {
-                    return;
+                    return None;
                 };
                 pieces = rest.iter().chain(&pieces[1..]).cloned().collect();
                 via = "root";
             } else if index.root_items.contains(target) {
-                return;
+                return None;
             } else {
                 self.unresolved(first, path, &format!("unknown crate-root name {target}"));
-                return;
+                return None;
             }
         }
-        let Some(target) = pieces.first() else {
-            return;
-        };
+        let target = pieces.first()?;
         let owner = self.module.first().map_or("crate", String::as_str);
-        if target == owner {
-            return;
-        }
+        let local = target == owner;
         let target_file = (1..=pieces.len())
             .rev()
             .find_map(|n| index.modules.get(&pieces[..n]))
             .cloned()
             .unwrap_or_else(|| self.file.to_owned());
-        self.result.edges.push(Edge {
+        let edge = Edge {
             from: owner.into(),
             to: target.clone(),
             file: self.file.to_owned(),
@@ -568,7 +578,13 @@ impl Scanner<'_> {
             target_file,
             reexport,
             binary: self.binary,
-        });
+        };
+        if local {
+            self.result.local.push(edge);
+        } else {
+            self.result.edges.push(edge);
+        }
+        Some(pieces)
     }
 
     fn unresolved(&mut self, at: Span, path: &[String], reason: &str) {
@@ -684,21 +700,25 @@ impl<'ast> Visit<'ast> for Scanner<'_> {
         let mut leaves = Vec::new();
         imports(&node.tree, &mut Vec::new(), &mut leaves);
         let reexport = matches!(node.vis, syn::Visibility::Public(_));
+        let module_level = self.scopes.len() == 1;
         for leaf in leaves {
-            self.edge(
+            let target = self.edge(
                 &leaf.path,
                 leaf.span,
                 leaf.span,
                 reexport,
                 Some(leaf.prefix_lines),
             );
+            if let (true, Some(name), Some(target)) = (module_level, leaf.local, target) {
+                self.result.bindings.push(Binding { module: self.module.clone(), name, target });
+            }
         }
         self.is_test = test;
     }
 
     fn visit_path(&mut self, path: &'ast syn::Path) {
         if path.leading_colon.is_none() && path.segments.len() > 1 {
-            self.edge(&parts(path), path.span(), path.span(), false, None);
+            let _ = self.edge(&parts(path), path.span(), path.span(), false, None);
         }
         visit::visit_path(self, path);
     }
@@ -712,7 +732,7 @@ impl<'ast> Visit<'ast> for Scanner<'_> {
             }
         } else if self.index.is_some() {
             super::tokens::paths(node.tokens.clone(), &mut |path, first, last| {
-                self.edge(path, first, last, false, None);
+                let _ = self.edge(path, first, last, false, None);
             });
         }
         visit::visit_macro(self, node);

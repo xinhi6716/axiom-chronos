@@ -62,7 +62,7 @@ fn r4_evidence_rebuilds_from_measured_commit_and_owner_rules() {
     );
     let metrics = ratchet::measure_commit(&repo, MEASURED_COMMIT).expect("measure R4 commit");
     assert_eq!(metrics["commit"], MEASURED_COMMIT, "R4 must measure the recorded tree");
-    let measured = bypass::classify_bypasses(&repo, &metrics).expect("classify R4 measurement");
+    let measured = bypass::classify_bypasses_with(&repo, &metrics, bypass::Reach::DirectOnly).expect("classify R4 measurement");
     for (key, class) in [
         ("presentation_bypass", &measured.presentation),
         ("research_bypass", &measured.research),
@@ -163,7 +163,7 @@ fn am169_refresh_rebuilds_from_measured_commit_and_owner_rules() {
         .expect("AM-169 refresh JSON");
     let commit = recorded["measured_commit"].as_str().expect("AM-169 refresh names its measured commit");
     let metrics = ratchet::measure_commit(&repo, commit).expect("measure AM-169 commit");
-    let measured = bypass::classify_bypasses(&repo, &metrics).expect("classify AM-169 measurement");
+    let measured = bypass::classify_bypasses_with(&repo, &metrics, bypass::Reach::DirectOnly).expect("classify AM-169 measurement");
     for (key, class) in [
         ("presentation_bypass", &measured.presentation),
         ("research_bypass", &measured.research),
