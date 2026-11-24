@@ -245,3 +245,23 @@ fn defaults_two_settings_load_and_migrate_to_the_new_routing() {
     let saved: Value = serde_json::from_slice(&fs::read(home.path().join("settings/models.json")).unwrap()).unwrap();
     assert_eq!(saved["models"]["defaults"], 3, "saving writes the migrated marker");
 }
+
+#[test]
+fn explicit_build_choice_on_a_defaults_two_store_policy_survives_load() {
+    let temp = common::temp();
+    let store = temp.path().join("store");
+    fs::create_dir_all(&store).unwrap();
+    fs::write(
+        store.join("policy.json"),
+        json!({"models": {"defaults": 2, "core": {"planning": "opus", "build": "sonnet",
+            "escalation": "opus", "close": "opus", "effort": "high", "fast": false}}})
+        .to_string(),
+    )
+    .unwrap();
+    axiom::engine::policy::set(&store, "models.core.build", "sonnet").unwrap();
+    let effective = effective_models(None, &store).unwrap();
+    assert_eq!(effective.models.core.build, "sonnet", "an explicit post-upgrade choice is kept");
+    assert_eq!(effective.models.core.effort, "xhigh", "untouched old defaults still move");
+    let saved: Value = serde_json::from_slice(&fs::read(store.join("policy.json")).unwrap()).unwrap();
+    assert_eq!(saved["models"]["defaults"], 3, "set persists the migrated marker");
+}

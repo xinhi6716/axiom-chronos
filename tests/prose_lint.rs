@@ -787,3 +787,15 @@ fn visible_unit_without_capture_needs_no_screenshot_yet() {
     );
     clean(against_digest("Nothing waits on you.\n\nU-012 adds a button. No screenshot yet.\n\nU-008 changes the menu. ![menu](artifacts/status.png)", digest));
 }
+
+#[test]
+fn rule_22_flags_openers_not_the_adverb() {
+    clean(lint("Exactly one writer holds the lock.", Profile::En));
+    clean(lint("The verifier checks\n  exactly the cited assertion.", Profile::En));
+    clean(lint("Absolutely no state leaks between runs.", Profile::En));
+    expect(lint("Exactly! Ship it.", Profile::En), "22");
+    expect(lint("Exactly right.", Profile::En), "22");
+    expect(lint("Absolutely, that works.", Profile::En), "22");
+    expect(lint("You're absolutely right about the lock.", Profile::En), "22");
+    expect(lint("Great question! Here is why.", Profile::En), "22");
+}

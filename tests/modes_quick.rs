@@ -118,6 +118,17 @@ impl Fixture {
             .collect()
     }
 }
+impl Fixture {
+    fn params(&self, method: &str) -> Vec<serde_json::Value> {
+        fs::read_to_string(&self.log)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap())
+            .filter(|row| row["method"] == method)
+            .map(|row| row["params"].clone())
+            .collect()
+    }
+}
 fn brief() -> Brief {
     Brief {
         goal: "Implement a change".into(),
@@ -167,6 +178,14 @@ fn end_to_end_and_receipt() {
     );
     let methods = f.methods();
     assert_eq!(methods.iter().filter(|m| *m == "turn/start").count(), 1);
+    let starts = f.params("thread/start");
+    assert_eq!(starts.len(), 1, "quick mode opens one thread");
+    let developer = starts[0]["developerInstructions"].as_str().unwrap_or_default();
+    assert!(
+        developer.contains("<worker-rules>")
+            && developer.contains(&axiom::engine::pstack::worker_rules().unwrap()),
+        "the quick-mode worker carries the worker.md rules: {developer}"
+    );
     assert_eq!(out.receipt.mode, Mode::Quick);
     assert!(out.receipt.wall_ms > 0);
     assert!(matches!(out.receipt.cost,Cost::Usd(x) if x>0.0));
