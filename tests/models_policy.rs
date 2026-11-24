@@ -40,7 +40,7 @@ fn role_defaults_have_model_effort_and_fast_off() {
     let store = common::temp();
     let models = effective_models(None, store.path()).unwrap().models;
     let serialized = serde_json::to_value(&models).unwrap();
-    assert_eq!(serialized["defaults"], 2, "new defaults must be marked as version 2");
+    assert_eq!(serialized["defaults"], 3, "new defaults must be marked as version 3 (Pstack 0.15.48)");
     for role in [
         "core", "council_astra", "council_fable", "council_argon", "dispatcher",
         "engineer", "docs_writer", "reviewer",
@@ -142,7 +142,7 @@ fn setup_never_writes_claude_rules_or_agents_md() {
     let models = effective_models(None, home.path()).unwrap().models;
     save_global_models(home.path(), &models).unwrap();
     let saved: Value = serde_json::from_slice(&fs::read(model_file).unwrap()).unwrap();
-    assert_eq!(saved["models"]["defaults"], 2, "setup must persist the current defaults marker");
+    assert_eq!(saved["models"]["defaults"], 3, "setup must persist the current defaults marker");
     assert_eq!(fs::read_to_string(home.path().join("AGENTS.md")).unwrap(), "user rules");
     assert_eq!(fs::read_to_string(home.path().join("CLAUDE.md")).unwrap(), "user Claude settings");
     assert!(!home.path().join(".claude").exists());

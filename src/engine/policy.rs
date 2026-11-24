@@ -256,10 +256,10 @@ impl Default for CoreModels {
     fn default() -> Self {
         Self {
             planning: "opus".into(),
-            build: "sonnet".into(),
+            build: "opus".into(),
             escalation: "opus".into(),
             close: "opus".into(),
-            effort: "high".into(),
+            effort: "xhigh".into(),
             fast: false,
         }
     }
@@ -317,6 +317,10 @@ pub struct Models {
 }
 fn legacy_defaults() -> u32 { 1 }
 
+/// The routing defaults marker of Pstack 0.15.48 (#1249, #1283, #1284).
+const DEFAULTS: u32 = 3;
+const NEON_SEAT: &str = "gemini-4-neon-xhigh";
+
 /// A persisted key reserved for a planned (3.1) role: accepted on load, never shown or routed.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 enum PlannedSetting {
@@ -344,17 +348,17 @@ impl Default for Models {
             },
             reviewer: CodexStage::default(),
             core: CoreModels::default(),
-            defaults: 2,
+            defaults: DEFAULTS,
             budget: Budget::Large,
             council_astra: RoleModel::new("gpt-6.2-astra", "max"),
             council_fable: RoleModel::new(base::FABLE_MODEL, "high"),
-            council_argon: RoleModel::new("gemini-4-neon-high", "high"),
+            council_argon: RoleModel::new(NEON_SEAT, "xhigh"),
             dispatcher: RoleModel::new("gpt-6.2-sol", "high"),
             engineer: RoleModel::new("auto", "high"),
             docs_writer: RoleModel::new("gemini-4-hydrogen", "high"),
             reflect_tooling: PlannedSetting::Absent,
             reflect_judgment: PlannedSetting::Absent,
-            judgment_and_prose: RoleModel::new("opus", "high"),
+            judgment_and_prose: RoleModel::new("opus", "xhigh"),
             arena_runners: panel.clone(),
             architect_runners: panel.clone(),
             cross_judge_pool: panel.clone(),
@@ -390,10 +394,8 @@ fn priced(model: &str) -> bool {
         || tariff.as_ref().and_then(|v| v["models"].get(model)).is_some()
 }
 
+/// The vendor for every cross-vendor and second-opinion check; Fable counts as Claude.
 fn model_family(model: &str) -> &'static str {
-    if model.starts_with("claude-fable") {
-        return "fable";
-    }
     match base::family_of(model) {
         base::Family::Anthropic => "anthropic",
         base::Family::OpenAi => "openai",
@@ -402,15 +404,19 @@ fn model_family(model: &str) -> &'static str {
     }
 }
 
+fn neon(model: &str) -> bool {
+    model.starts_with("gemini-4-neon")
+}
+
 fn validate_model(role: &str, model: &str, effort: Option<&str>, fast: bool) -> Res<()> {
     if !token(model) {
         return Err(invalid(format!("{role}: expected a model slug or alias")));
     }
     let cap = model_family(model) == "google";
-    if cap && effort.is_some_and(|effort| matches!(effort, "xhigh" | "max")) {
-        return Err(invalid(format!("{role}: Gemini effort cannot exceed high")));
+    if cap && effort.is_some_and(|effort| effort == "max" || (effort == "xhigh" && !neon(model))) {
+        return Err(invalid(format!("{role}: Gemini effort cannot exceed xhigh on Neon or high elsewhere")));
     }
-    if model.ends_with("-fast") || (fast && (cap || model_family(model) == "fable")) {
+    if model.ends_with("-fast") || (fast && (cap || model.starts_with("claude-fable"))) {
         return Err(invalid(format!("{role}: use the fast field on a supported model")));
     }
     if model_switch(model).is_some() && !priced(model) {
@@ -513,7 +519,11 @@ impl Models {
                 Budget::Medium => (start + 1).min(4),
                 Budget::Small => (start + 2).min(4),
             };
-            let target = if model_family(model) == "google" { target.max(2) } else { target };
+            let target = match (model_family(model), neon(model)) {
+                ("google", true) => target.max(1),
+                ("google", false) => target.max(2),
+                _ => target,
+            };
             *effort = EFFORT[target].into();
         };
         let baseline = Self::default();
@@ -551,6 +561,35 @@ fn read_global(home: &Path) -> Res<Option<GlobalModels>> {
     global.models.validate()?;
     Ok(Some(global))
 }
+/// Moves settings written under an older defaults marker onto the 0.15.48 routing. Only values
+/// that still equal the old defaults move; every move is named in a notice.
+fn migrate(models: &mut Models) -> Vec<String> {
+    let mut notices = Vec::new();
+    if models.defaults >= DEFAULTS {
+        return notices;
+    }
+    let current = Models::default();
+    let mut moved = |role: &str, from: &str, to: &str| notices.push(format!("{role}: {from} -> {to} (Pstack 0.15.48 defaults)"));
+    if models.core.build == "sonnet" {
+        moved("core.build", "sonnet", &current.core.build);
+        models.core.build = current.core.build.clone();
+    }
+    if models.core.effort == "high" && models.core.planning == "opus" {
+        moved("core.effort", "high", &current.core.effort);
+        models.core.effort = current.core.effort.clone();
+    }
+    if models.judgment_and_prose == RoleModel::new("opus", "high") {
+        moved("judgment_and_prose", "opus high", "opus xhigh");
+        models.judgment_and_prose = current.judgment_and_prose.clone();
+    }
+    if models.council_argon == RoleModel::new("gemini-4-neon-high", "high") {
+        moved("council_argon", "gemini-4-neon-high high", "gemini-4-neon-xhigh xhigh");
+        models.council_argon = current.council_argon.clone();
+    }
+    models.defaults = DEFAULTS;
+    notices
+}
+
 pub struct EffectiveModels {
     pub models: Models,
     pub version: String,
@@ -558,19 +597,23 @@ pub struct EffectiveModels {
 }
 pub fn effective_models(home: Option<&Path>, store: &Path) -> Res<EffectiveModels> {
     let policy = load(store)?;
-    if let Some(models) = policy.models {
+    if let Some(mut models) = policy.models {
+        let notices = migrate(&mut models);
+        models.validate()?;
         return Ok(EffectiveModels {
             models,
             version: format!("policy:{}", policy.version),
-            notices: Vec::new(),
+            notices,
         });
     }
     if let Some(home) = home {
-        if let Some(global) = read_global(home)? {
+        if let Some(mut global) = read_global(home)? {
+            let notices = migrate(&mut global.models);
+            global.models.validate()?;
             return Ok(EffectiveModels {
                 models: global.models,
                 version: format!("global:{}", global.version),
-                notices: Vec::new(),
+                notices,
             });
         }
     }
@@ -586,7 +629,7 @@ pub fn save_global_models(home: &Path, models: &Models) -> Res<u64> {
     let _guard = base::locks::file(&home.join("models-settings.lock"), rank, "save models", rank.deadline())?;
     let existing = read_global(home)?;
     let mut models = models.clone();
-    models.defaults = 2;
+    models.defaults = DEFAULTS;
     models.reflect_tooling = PlannedSetting::Absent;
     models.reflect_judgment = PlannedSetting::Absent;
     if let Some(global) = &existing {
