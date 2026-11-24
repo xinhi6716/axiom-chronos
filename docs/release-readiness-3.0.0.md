@@ -11,6 +11,7 @@
 | GD-26 | race-dispatch | 3.1 | PB-51 |
 | GD-53 | formal-template | 3.1 | PB-51 |
 | GD-55 | worktrees-fu | 3.1 | PB-51 |
+| GD-56 | worktrees-fu | 3.1 | PB-51 |
 | GD-74 | evolve-loop | 3.1 | PB-51 |
 | GD-75 | evolve-loop | 3.1 | PB-51 |
 | GD-76 | evolve-loop | 3.1 | PB-51 |

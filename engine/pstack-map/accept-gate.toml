@@ -285,18 +285,6 @@ tests = [
 ]
 
 [[entry]]
-id = "GD-56"
-module = "accept-gate"
-today = "partial"
-state = "planned"
-planned_owner = "worktrees and accept-gate"
-adds_change = true
-code = ["src/orch/evidence/gates.rs::record_ci_observation", "src/orch/evidence/gates.rs::classify_babysit_blockers", "src/orch/evidence/full.rs::integration_gate"]
-tests = [
-  { fn = "tests/accept_gate.rs::ci_failure_for_candidate_tree_blocks_integration", first = "beta1-red", platforms = ["windows", "linux"] },
-]
-
-[[entry]]
 id = "GD-66"
 module = "accept-gate"
 today = "partial"

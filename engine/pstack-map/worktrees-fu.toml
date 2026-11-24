@@ -85,3 +85,16 @@ ruling = "PB-51"
 adds_change = true
 code = ["src/orch/worktrees/queue.rs::enqueue"]
 tests = [{ fn = "tests/writer_worktrees.rs::ship_stage_pr_body_lists_each_unit_evidence", first = "beta1-red" }]
+
+[[entry]]
+id = "GD-56"
+module = "worktrees-fu"
+today = "partial"
+state = "planned"
+release = "3.1"
+ruling = "PB-51"
+adds_change = true
+code = ["src/orch/evidence/gates.rs::record_ci_observation", "src/orch/evidence/gates.rs::classify_babysit_blockers", "src/orch/evidence/full.rs::integration_gate"]
+tests = [
+  { fn = "tests/accept_gate.rs::ci_failure_for_candidate_tree_blocks_integration", first = "beta1-red", platforms = ["windows", "linux"] },
+]
