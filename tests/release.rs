@@ -306,6 +306,31 @@ fn scan_negative_controls() {
 }
 
 #[test]
+fn binary_scan_distinguishes_arena_flags_from_keys() {
+    let temp = tempfile::tempdir().unwrap();
+    let name = PathBuf::from("arena.bin");
+    let flags = b"\0--scope--kind--task--rubric--runners--incumbent--references\0";
+    let mut binary = flags.to_vec();
+    let mut expected = Vec::new();
+    for prefix in ["", "proj-", "ant-", "svcacct-"] {
+        expected.push(format!("arena.bin:{} sk sk-{}***", binary.len(),
+            prefix.chars().next().unwrap_or('a')));
+        binary.extend_from_slice(format!("sk-{prefix}{}\0", "a".repeat(20)).as_bytes());
+    }
+    fs::write(temp.path().join(&name), binary).unwrap();
+    let files = ScanFiles::from([(name, (true, None))]);
+    let hits: Vec<_> = scan(temp.path(), &files)
+        .into_iter()
+        .filter(|hit| hit.pattern == "sk")
+        .map(|hit| hit.report)
+        .collect();
+    assert_eq!(
+        hits, expected,
+        "adjacent arena flags must not look like keys and key formats must still match"
+    );
+}
+
+#[test]
 fn binary_labels_and_allow_entries_are_independent_of_location() {
     let temp = tempfile::tempdir().unwrap();
     let binaries = tempfile::tempdir().unwrap();
