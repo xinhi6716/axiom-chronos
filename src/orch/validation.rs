@@ -18,6 +18,8 @@ pub(crate) mod blast;
 mod full;
 #[path = "evidence/gates.rs"]
 pub(crate) mod gates;
+#[path = "evidence/toolchain_id.rs"]
+mod toolchain_id;
 pub use blast::caller_verify_targets;
 pub(crate) use full::require_integration_suite;
 pub use full::{
@@ -335,16 +337,20 @@ fn key_with(store: &Path, module: &str, repo: &Path, known: Option<&str>) -> Res
     }
     let (tree, toolchain) = match known {
         Some(known) => (tree_for(repo, &m.paths)?, known.to_owned()),
-        None => {
-            #[cfg(test)]
-            toolchain_reads::add();
-            std::thread::scope(|scope| {
-                let toolchain = scope.spawn(|| toolchain(repo));
-                let tree = tree_for(repo, &m.paths);
-                let toolchain = toolchain.join().map_err(|_| invalid("could not identify the toolchain: worker panicked"));
-                Ok::<_, Failure>((tree?, toolchain??))
-            })?
-        }
+        None => match toolchain_id::lookup(store, repo)? {
+            toolchain_id::Lookup::Known(known) => (tree_for(repo, &m.paths)?, known),
+            toolchain_id::Lookup::Unknown(miss) => {
+                #[cfg(test)]
+                toolchain_reads::add();
+                let (tree, read) = std::thread::scope(|scope| {
+                    let toolchain = scope.spawn(|| toolchain(repo));
+                    let tree = tree_for(repo, &m.paths);
+                    let toolchain = toolchain.join().map_err(|_| invalid("could not identify the toolchain: worker panicked"));
+                    Ok::<_, Failure>((tree?, toolchain??))
+                })?;
+                (tree, miss.record(store, read)?)
+            }
+        },
     };
     Ok(ValidationKey {
         tree,

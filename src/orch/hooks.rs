@@ -210,7 +210,8 @@ pub(crate) fn accept_run(store: &Path, module: &str, repo: &Path) -> Res<ShellRu
         }),
         &mut || {
             running.set(true);
-            let (result, lane) = super::evidence::record_accept_with_lane(store, module, repo)?;
+            let (result, lane) =
+                super::evidence::record_accept_with_lane(store, module, repo, Some(&k.tree))?;
             let value = json!({
                 "exit_code": result.exit_code, "output": result.output,
                 "timed_out": result.timed_out, "lane": lane
