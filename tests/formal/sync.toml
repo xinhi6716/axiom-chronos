@@ -5,11 +5,11 @@
 [[model]]
 name = "UnitLease"
 covered = ["src/orch/supervise/mod.rs", "src/orch/supervise/state.rs", "src/orch/supervise/cycle.rs", "src/orch/supervise/pool.rs", "src/orch/supervise/decisions.rs", "src/orch/lifecycle.rs", "src/orch/lifecycle/core/claims_impl.rs", "src/orch/lifecycle/core/finish_impl.rs", "src/orch/lifecycle/core/reservation.rs", "src/orch/store.rs"]
-sync_commit = "0258a80dfa275268941bced4127e82b10c523c7a"
-previous_sync = "2db0a57fe62ffbd5f83ab07d20cb7d6810ee8d4f"
+sync_commit = "37f64c10193a7a953010655b3bf575d1cdc49396"
+previous_sync = "16040c70c2d8488ee8ce49c8d5aa093235068dcd"
 outcomes = ["in_sync"]
-commits_read = ["0258a80dfa275268941bced4127e82b10c523c7a"]
-note = "int-final round 10. Re-read 2db0a57f..0258a80d on the covered files: only 0258a80d changes them, in pool.rs. The supervisor loop now skips a Watch tick that returns watch_busy (watch.lock held by another ticker) instead of returning the error, the way tick_with already skips ci_busy; the next loop iteration ticks again. The tick is not a lease transition: maintain, renewal, claim, settle and release run in the same order on every iteration, and a skipped tick only delays the security_403 check by one loop. No modeled lease transition changes."
+commits_read = ["37f64c10193a7a953010655b3bf575d1cdc49396"]
+note = "perf-final. Re-read 16040c70..37f64c10 on the covered files: only 37f64c10 changes them, in claims_impl.rs. PreparedTree::read now runs git status on a scoped helper thread beside the scope snapshot instead of before it, outside every lock as before (begin_inner calls it from prepare_repo, before the store lock); the dirty baseline and the base tree are still both taken before the reservation is validated under the store lock, and the brief bytes are still re-checked there. Claim, Begin, Finish, Expire and RecordInterruption are unchanged. No modelled lease transition changes."
 
 [model.as_is]
 StaleFinishRefused = "holds"

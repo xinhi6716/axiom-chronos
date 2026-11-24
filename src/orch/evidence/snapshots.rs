@@ -2,7 +2,7 @@ use super::{invalid, io};
 use crate::base::{self, Failure, Res};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{btree_map::Entry, BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet},
     fs,
     io::{ErrorKind, Read, Seek, Write},
     path::{Component, Path, PathBuf},
@@ -47,7 +47,24 @@ fn git_output(repo: &Path, index: Option<&Path>, args: &[&str]) -> Res<String> {
     read_git(command)
 }
 
+#[cfg(test)]
+pub(crate) mod git_calls {
+    use std::cell::Cell;
+    thread_local! {
+        static CALLS: Cell<usize> = const { Cell::new(0) };
+    }
+    pub(crate) fn add(calls: usize) {
+        CALLS.with(|count| count.set(count.get() + calls));
+    }
+    /// Git processes this thread's snapshots started, including the workers it joined, since the last call.
+    pub(crate) fn take() -> usize {
+        CALLS.with(|count| count.replace(0))
+    }
+}
+
 fn read_git(mut command: Command) -> Res<String> {
+    #[cfg(test)]
+    git_calls::add(1);
     let output = command.output().map_err(io)?;
     if !output.status.success() {
         return Err(invalid(format!(
@@ -67,6 +84,9 @@ impl Drop for Index {
 }
 
 fn tree(repo: &Path, paths: &Paths<'_>) -> Res<String> {
+    if paths.dirs.is_empty() && paths.files.is_empty() {
+        require_worktree(repo)?;
+    }
     let index = Index(std::env::temp_dir().join(format!(
         "orch-index-{}-{}",
         std::process::id(),
@@ -98,7 +118,6 @@ fn require_worktree(repo: &Path) -> Res<()> {
 }
 
 pub(in crate::orch) fn required_snapshot(repo: &Path, scope: &[String]) -> Res<String> {
-    require_worktree(repo)?;
     snapshot_in_worktree(repo, scope)
 }
 
@@ -110,21 +129,64 @@ pub(super) fn scoped_snapshots<'a>(
     repo: &Path,
     scopes: impl Iterator<Item = &'a Vec<String>>,
 ) -> Res<Vec<String>> {
-    require_worktree(repo)?;
-    let mut trees = BTreeMap::new();
-    scopes
-        .map(|scope| {
-            let paths = Paths::existing(repo, scope)?;
-            let snapshot = match trees.entry(paths) {
-                Entry::Occupied(entry) => entry.into_mut(),
-                Entry::Vacant(entry) => {
-                    let snapshot = tree(repo, entry.key())?;
-                    entry.insert(snapshot)
+    let scopes = scopes.map(|scope| Paths::existing(repo, scope)).collect::<Res<Vec<_>>>()?;
+    let distinct: Vec<_> = scopes.iter().collect::<BTreeSet<_>>().into_iter().collect();
+    let trees = parallel_trees(repo, &distinct)?;
+    let by_paths: BTreeMap<_, _> = distinct.into_iter().zip(trees).collect();
+    Ok(scopes.iter().map(|paths| by_paths[paths].clone()).collect())
+}
+
+fn parallel_trees(repo: &Path, paths: &[&Paths<'_>]) -> Res<Vec<String>> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    const MAX_GIT_WORKERS: usize = 8;
+    let workers = std::thread::available_parallelism()
+        .map_or(1, usize::from)
+        .clamp(1, MAX_GIT_WORKERS)
+        .min(paths.len());
+    if workers <= 1 {
+        return paths.iter().map(|paths| tree(repo, paths)).collect();
+    }
+    let next = AtomicUsize::new(0);
+    let mut trees: Vec<Option<Res<String>>> = (0..paths.len()).map(|_| None).collect();
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..workers)
+            .map(|_| scope.spawn(|| {
+                let mut done = Vec::new();
+                loop {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(paths) = paths.get(i) else { break };
+                    done.push((i, tree(repo, paths)));
                 }
-            };
-            Ok(snapshot.clone())
-        })
+                (done, worker_git_calls())
+            }))
+            .collect();
+        for handle in handles {
+            for (i, tree) in join_git_worker(handle)? {
+                trees[i] = Some(tree);
+            }
+        }
+        Ok::<_, Failure>(())
+    })?;
+    trees
+        .into_iter()
+        .map(|tree| tree.unwrap_or_else(|| Err(invalid("could not snapshot candidate tree: missing result"))))
         .collect()
+}
+
+fn worker_git_calls() -> usize {
+    #[cfg(test)]
+    return git_calls::take();
+    #[cfg(not(test))]
+    0
+}
+
+fn join_git_worker<T>(handle: std::thread::ScopedJoinHandle<'_, (T, usize)>) -> Res<T> {
+    let (value, _calls) = handle
+        .join()
+        .map_err(|_| invalid("could not snapshot candidate tree: git worker panicked"))?;
+    #[cfg(test)]
+    git_calls::add(_calls);
+    Ok(value)
 }
 
 #[derive(PartialEq, Eq)]
@@ -221,8 +283,11 @@ impl PublicationFence {
             BTreeMap::new()
         };
         let files = file_stamps(&roots, &ignored)?;
-        let uses_filter = has_external_filter(&repo, &scope_roots, &files)?;
-        let trees = scoped_snapshots(&repo, scopes.iter().copied())?;
+        let (uses_filter, trees) = std::thread::scope(|scope| {
+            let filter = scope.spawn(|| (has_external_filter(&repo, &scope_roots, &files), worker_git_calls()));
+            let trees = scoped_snapshots(&repo, scopes.iter().copied());
+            Ok::<_, Failure>((join_git_worker(filter)??, trees?))
+        })?;
         let converted = uses_filter.then(|| ConvertedScopes {
             repo,
             scopes: scopes.into_iter().cloned().collect(),

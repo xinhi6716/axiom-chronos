@@ -17,7 +17,7 @@ pub(super) fn recover(
     if !entry.completed.contains(&Stage::Accept) {
         let Some(states) = lifecycle::completed_accept(store, unit, &lease.attempt_id)? else {
             if entry.receipt_open {
-                n.settle(store, &lease.attempt_id, AttemptEnd::Crashed, &entry.usage)?;
+                super::super::settle_until_free(store, n, &lease.attempt_id, AttemptEnd::Crashed, &entry.usage)?;
             }
             return state::transition(
                 store,

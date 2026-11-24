@@ -315,6 +315,15 @@ pub fn run_once_checked(
     }
 }
 pub fn key_for(store: &Path, module: &str, repo: &Path) -> Res<ValidationKey> {
+    key_with(store, module, repo, None)
+}
+
+/// The key as it is now, taking the toolchain from `known` instead of asking rustc and cargo again.
+pub(crate) fn key_with_toolchain(store: &Path, module: &str, repo: &Path, known: &str) -> Res<ValidationKey> {
+    key_with(store, module, repo, Some(known))
+}
+
+fn key_with(store: &Path, module: &str, repo: &Path, known: Option<&str>) -> Res<ValidationKey> {
     let m = module_spec(store, module)?;
     if store.join("units.tsv").try_exists().map_err(io)? {
         for unit in super::read_units(store)?
@@ -324,10 +333,23 @@ pub fn key_for(store: &Path, module: &str, repo: &Path) -> Res<ValidationKey> {
             gates::check_unit_ceiling(store, repo, &unit.id)?;
         }
     }
+    let (tree, toolchain) = match known {
+        Some(known) => (tree_for(repo, &m.paths)?, known.to_owned()),
+        None => {
+            #[cfg(test)]
+            toolchain_reads::add();
+            std::thread::scope(|scope| {
+                let toolchain = scope.spawn(|| toolchain(repo));
+                let tree = tree_for(repo, &m.paths);
+                let toolchain = toolchain.join().map_err(|_| invalid("could not identify the toolchain: worker panicked"));
+                Ok::<_, Failure>((tree?, toolchain??))
+            })?
+        }
+    };
     Ok(ValidationKey {
-        tree: tree_for(repo, &m.paths)?,
+        tree,
         command: m.accept_command,
-        toolchain: toolchain(repo)?,
+        toolchain,
         contract_rev: digest(m.contract.as_bytes()),
         platform: std::env::consts::OS.to_string(),
     })
@@ -352,6 +374,21 @@ pub(crate) fn tree_for(repo: &Path, paths: &[String]) -> Res<String> {
     }
 }
 
+#[cfg(test)]
+pub(crate) mod toolchain_reads {
+    use std::cell::Cell;
+    thread_local! {
+        static READS: Cell<usize> = const { Cell::new(0) };
+    }
+    pub(crate) fn add() {
+        READS.with(|reads| reads.set(reads.get() + 1));
+    }
+    /// Toolchain identifications (rustc -V and cargo -V) this thread's keys made since the last call.
+    pub(crate) fn take() -> usize {
+        READS.with(|reads| reads.replace(0))
+    }
+}
+
 fn toolchain(repo: &Path) -> Res<String> {
     let version = |program| -> Res<String> {
         let output = base::proc::cmd(program)
@@ -364,7 +401,13 @@ fn toolchain(repo: &Path) -> Res<String> {
         }
         Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
     };
-    Ok(format!("{}; {}", version("rustc")?, version("cargo")?))
+    let (rustc, cargo) = std::thread::scope(|scope| {
+        let cargo = scope.spawn(|| version("cargo"));
+        let rustc = version("rustc");
+        let cargo = cargo.join().map_err(|_| invalid("could not identify cargo toolchain: worker panicked"));
+        (rustc, cargo)
+    });
+    Ok(format!("{}; {}", rustc?, cargo??))
 }
 
 fn digest(bytes: &[u8]) -> String {
