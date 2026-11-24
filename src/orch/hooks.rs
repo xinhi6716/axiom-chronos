@@ -203,14 +203,11 @@ pub(crate) fn accept_run(store: &Path, module: &str, repo: &Path) -> Res<ShellRu
     let value = accept_once_checked(
         store,
         &k,
-        &|k| {
-            let now = if running.get() {
-                validation::key_for(store, module, repo)?
-            } else {
-                validation::key_with_toolchain(store, module, repo, &k.toolchain)?
-            };
-            Ok(now == *k)
-        },
+        &|k| Ok(if running.get() {
+            validation::key_for(store, module, repo)? == *k
+        } else {
+            validation::key_with_toolchain(store, module, repo, &k.toolchain)? == *k
+        }),
         &mut || {
             running.set(true);
             let (result, lane) = super::evidence::record_accept_with_lane(store, module, repo)?;
