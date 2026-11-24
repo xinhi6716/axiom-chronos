@@ -2411,31 +2411,19 @@
           "src/desktop/ux/real/wiring/live.rs",
           "src/desktop/ux/real/wiring/live/mapping.rs",
           "src/desktop/ux/real/wiring/live/publication.rs"
-        ],
-        "desk-gates": [
-          "src/desktop/model.rs"
         ]
       },
       "owners": [
-        "arch-live",
-        "desk-gates"
+        "arch-live"
       ],
       "rows": [
-        {
-          "file": "src/desktop/model.rs",
-          "from": "desktop",
-          "owner": "desk-gates",
-          "test_only": false,
-          "to": "graph",
-          "uses": 2
-        },
         {
           "file": "src/desktop/ux/real/wiring/live.rs",
           "from": "desktop",
           "owner": "arch-live",
           "test_only": false,
           "to": "graph",
-          "uses": 2
+          "uses": 1
         },
         {
           "file": "src/desktop/ux/real/wiring/live/mapping.rs",

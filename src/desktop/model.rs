@@ -1,5 +1,6 @@
 //! What the screens draw and the commands they send. Screens never read `~/.axiom` or start processes.
 use super::i18n::{translate, Lang, Table};
+use crate::service::protocol::GraphRef;
 use crate::base::{Failure, Res};
 use gpui_kit::*;
 use std::collections::{BTreeMap, HashMap};
@@ -23,8 +24,6 @@ pub use board::*;
 pub use stars::Stars;
 pub use run::*;
 pub use wish_text::{clean_wish, plain_line};
-/// A memory's or a module's place in the knowledge graph, as the live reader publishes it.
-pub use crate::graph::desktop::{GraphRef, Neighbour};
 #[doc(hidden)]
 pub use super::live::smoke_read;
 #[cfg(test)]

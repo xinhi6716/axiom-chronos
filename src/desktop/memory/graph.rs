@@ -185,7 +185,7 @@ mod tests {
     use crate::desktop::model::MemoryEntry;
     use crate::desktop::motion::{TRAIL_MAX, TRAIL_REST};
     use crate::desktop::motion::Settling as _;
-    use crate::desktop::model::{GraphRef, Neighbour};
+    use crate::service::protocol::{GraphRef, Neighbour};
     use std::prelude::v1::test;
     use std::time::Instant;
 
