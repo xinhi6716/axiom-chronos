@@ -102,8 +102,11 @@ Implementation: `motion::Trail` (src/desktop/motion/trail.rs), `mesh/traverse.rs
   any element sees it, so focus on the left nav or on an element the launch hides does not swallow it.
 - While the veil covers the Run view (until `ASSEMBLY_HANDOVER`), the Run panes are not drawn under it; the
   mesh keeps the card positions of its last draw, so the stars still land on its cards. When the mesh has
-  not drawn this wish yet (work began while another screen was shown), the first launch frame lays the panes
-  out without painting them, so the stars know this layout's cards before they gather. Landings are
+  not drawn this wish yet (work began while another screen was shown), or the Run layout still moves, the
+  launch lays the panes out without painting them until two passes in a row measure the same column width,
+  overview height, overview clip and cards (the layout gate's settle rule; a few frames, at most six in the smoke test). Until then
+  the stars show no landings, and they gather on their ring, which needs none; once settled, no landing
+  moves before or at the hand-over. Settled covered frames do not build the panes at all. Landings are
   measured from the panes' corner, not the window's, so the screen's slide-in does not move them. The roster
   (counters, strip, module list) fades as the constellation settles, so the hand-over draws only the veil and
   the field over the returning Run view.

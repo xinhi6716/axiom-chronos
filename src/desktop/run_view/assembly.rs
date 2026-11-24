@@ -156,6 +156,43 @@ pub fn covers(f: &Frame) -> bool {
     f.fade == 0.0
 }
 
+/// What one pass of the Run panes measured that decides where the stars land.
+#[derive(Clone, Debug, PartialEq)]
+struct Measured {
+    layout: (f32, f32, Option<f32>),
+    stars: Option<Stars>,
+}
+
+/// Where the stars land once the Run layout has settled. The Run view reports each pass's column
+/// width, overview height, overview clip and mesh cards; the panes record their corner as they are
+/// laid out.
+#[derive(Debug, Default)]
+pub struct Landing {
+    corner: std::rc::Rc<std::cell::Cell<(f32, f32)>>,
+    last: Option<Measured>,
+}
+
+impl Landing {
+    /// The cards measured from the panes' corner, once two passes in a row measured the same
+    /// `layout` (column width, overview height, the height the overview shows next) and cards,
+    /// the layout gate's settle rule; `None` while the layout still moves, so the panes are laid
+    /// out again before the stars use it. The corner itself may move while the screen slides in:
+    /// the launch is drawn from the same corner.
+    pub fn settled(&mut self, layout: (f32, f32, Option<f32>), stars: Option<Stars>) -> Option<Stars> {
+        let now = Measured { layout, stars: stars.map(|s| s.from_origin(self.corner.get())) };
+        let same = self.last.as_ref() == Some(&now);
+        let settled = now.stars.clone().filter(|_| same);
+        self.last = Some(now);
+        settled
+    }
+
+    /// Records where the panes are laid out; give it to their `on_prepaint`.
+    pub fn corner(&self) -> impl Fn(Bounds<Pixels>, &mut Window, &mut App) + 'static {
+        let corner = self.corner.clone();
+        move |bounds, _, _| corner.set((f32::from(bounds.origin.x), f32::from(bounds.origin.y)))
+    }
+}
+
 fn scatter(module: usize, spark: usize) -> (f32, f32) {
     let seed = (module as u32).wrapping_mul(2_654_435_761) ^ (spark as u32).wrapping_mul(40_503);
     let a = (seed % 1000) as f32 / 1000.0;
@@ -416,6 +453,24 @@ mod tests {
         let handing = frame(&p, total.mul_f32(1.0 - ASSEMBLY_HANDOVER / 2.0)).unwrap();
         assert_eq!(roster(&handing), 0.0, "gone by the hand-over");
         assert!(!covers(&handing), "the Run view shows through as the veil lifts");
+    }
+
+    #[test]
+    fn the_stars_land_only_on_a_layout_that_two_passes_in_a_row_measured_alike() {
+        let cards = |y: f32| Some(Stars { core: (340.0, y), modules: vec![(0, (512.5, y))] });
+        let mut landing = Landing::default();
+        landing.corner.set((100.0, 50.0));
+        assert_eq!(landing.settled((900.0, 0.0, None), None), None, "a mesh that never drew has no cards");
+        assert_eq!(landing.settled((900.0, 0.0, None), cards(200.0)), None, "first measured cards: not yet known to stay");
+        assert_eq!(landing.settled((760.0, 0.0, None), cards(200.0)), None, "the column width moved");
+        assert_eq!(landing.settled((760.0, 378.0, None), cards(200.0)), None, "the overview height moved");
+        assert_eq!(landing.settled((760.0, 378.0, Some(24.0)), cards(200.0)), None, "the overview's clip moved");
+        assert_eq!(landing.settled((760.0, 378.0, Some(24.0)), cards(128.0)), None, "the cards moved");
+        let settled = landing.settled((760.0, 378.0, Some(24.0)), cards(128.0)).expect("two passes alike");
+        assert_eq!(settled.module(0), Some((412.5, 78.0)), "measured from the panes' corner");
+        landing.corner.set((100.0, 40.0));
+        assert_eq!(landing.settled((760.0, 378.0, Some(24.0)), cards(118.0)), Some(settled), "the screen slid in: the panes and their cards moved together");
+        assert_eq!(landing.settled((760.0, 378.0, Some(24.0)), cards(130.0)), None, "the cards moved inside the panes");
     }
 
     #[test]

@@ -30,9 +30,18 @@ impl Snap {
     pub fn begin(&self) -> Option<f32> {
         let items = std::mem::take(&mut *self.0.items.borrow_mut());
         *self.0.previous.borrow_mut() = items;
+        self.shows(&self.0.previous.borrow())
+    }
+
+    /// The height the next `begin` will return, without starting a frame.
+    pub fn peek(&self) -> Option<f32> {
+        self.shows(&self.0.items.borrow())
+    }
+
+    fn shows(&self, items: &[(f32, f32)]) -> Option<f32> {
         let (top, available) = self.0.region.get();
         (available > 0.0).then(|| {
-            let relative: Vec<(f32, f32)> = self.0.previous.borrow().iter().map(|(a, b)| (a - top, b - top)).collect();
+            let relative: Vec<(f32, f32)> = items.iter().map(|(a, b)| (a - top, b - top)).collect();
             if self.0.whole_only { whole_items_only(&relative, available) } else { whole_items_height(&relative, available) }
         })
     }
@@ -76,6 +85,8 @@ mod tests {
         assert_eq!(snap.begin(), None, "nothing measured yet");
         snap.0.region.set((100.0, 100.0));
         snap.0.items.borrow_mut().extend([(100.0, 140.0), (140.0, 180.0), (180.0, 220.0)]);
+        assert_eq!(snap.peek(), Some(80.0), "peek sees the next frame's height");
+        assert_eq!(snap.peek(), Some(80.0), "and does not start a frame");
         assert_eq!(snap.begin(), Some(80.0), "the third item would be cut");
         assert_eq!(snap.begin(), Some(100.0), "a frame with no items keeps the full height");
     }

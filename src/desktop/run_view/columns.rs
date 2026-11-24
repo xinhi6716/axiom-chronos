@@ -215,54 +215,58 @@ impl Render for RunView {
         if launch.is_none() { self.assembly = None; }
         driver.keep(launch.is_some());
         let launching = launch.is_some();
-        let stars = launch.as_ref().and_then(|_| self.mesh.clone().downcast::<crate::desktop::mesh::Mesh>().ok()?.read(cx).stars(&run.session)).map(|s| s.from_origin(self.panes_at.get()));
-        let panes_at = self.panes_at.clone();
-        let laid_out = move |bounds: Bounds<Pixels>, _: &mut Window, _: &mut App| panes_at.set((f32::from(bounds.origin.x), f32::from(bounds.origin.y)));
-        let graph = self.graph_column(run, &mut driver, cx).into_any_element();
-        let details = self.details_column(run, &state.selection, cx).into_any_element();
-        let checklist = column(self.todo.clone()).bg(t.surface).into_any_element();
-        let split = split(available, widths);
-        let arrangement = layout::split::arrange(layout::Breakpoint::of(window_width), &split);
-        let (checklist, graph, details) = match arrangement {
-            layout::split::Arrangement::Side if run.modules.is_empty() => {
-                (self.with_overview(checklist, run, &state.selection, &mut driver, cx), graph, details)
-            }
-            layout::split::Arrangement::Side => {
-                (checklist, self.with_overview(graph, run, &state.selection, &mut driver, cx), details)
-            }
-            _ => {
-                (checklist, graph, self.with_overview(details, run, &state.selection, &mut driver, cx))
-            }
-        };
-        let checklist = panel("run.checklist", checklist);
-        let graph = panel("run.graph", graph);
-        let details = panel("run.details", details);
-        let panes = if arrangement == layout::split::Arrangement::Side {
-            let sizes = split.sizes(available, None);
-            let checklist_width = sizes[0];
-            let details_width = sizes[2];
-            let left = cx.weak_entity();
-            let right = cx.weak_entity();
-            h_flex().size_full().min_h_0().overflow_hidden()
-                .child(div().id("run.checklist").test_support().flex_none().w(px(checklist_width)).h_full().min_h_0().child(checklist))
-                .child(crate::desktop::components::SplitHandle::new("run-split-left", &t).on_resize(move |delta, _, cx| {
-                    let _ = left.update(cx, |this, cx| { this.resize_columns(0, delta.as_f32(), available, cx); cx.notify(); });
-                }))
-                .child(div().id("run-graph-column").test_support().flex_1().min_w_0().h_full().min_h_0().child(graph))
-                .child(crate::desktop::components::SplitHandle::new("run-split-right", &t).on_resize(move |delta, _, cx| {
-                    let _ = right.update(cx, |this, cx| { this.resize_columns(1, delta.as_f32(), available, cx); cx.notify(); });
-                }))
-                .child(div().id("run.details").test_support().flex_none().w(px(details_width)).h_full().min_h_0().child(details)).into_any_element()
-        } else {
-            let labels = [("Checklist", "清單"), ("Graph", "執行圖"), ("Details", "詳細資訊")];
-            let tabs = h_flex().flex_none().w_full().children(labels.into_iter().enumerate().map(|(index, (en, zh))| {
-                Button::new(("run-pane", index), if lang == Lang::En { en } else { zh }, &t)
-                    .variant(ButtonVariant::Ghost).selected(self.active_column == index)
-                    .on_click(cx.listener(move |this, _, _, cx| { this.active_column = index; cx.notify(); }))
-            }));
-            let pane = match self.active_column { 1 => graph, 2 => details, _ => checklist };
-            v_flex().size_full().child(tabs).child(div().id("run-pane").test_support().flex_1().min_h_0().w_full().child(pane)).into_any_element()
-        };
+        let cards = self.mesh.clone().downcast::<crate::desktop::mesh::Mesh>().ok().and_then(|mesh| mesh.read(cx).stars(&run.session));
+        let stars = self.landing.settled((self.columns_width.get(), self.overview_height.get(), self.overview_snap.peek()), cards).filter(|_| launching);
+        let covered = launch.as_ref().is_some_and(|(_, f)| assembly::covers(f));
+        let laid_out = self.landing.corner();
+        let panes = (!(covered && stars.is_some())).then(|| {
+            let graph = self.graph_column(run, &mut driver, cx).into_any_element();
+            let details = self.details_column(run, &state.selection, cx).into_any_element();
+            let checklist = column(self.todo.clone()).bg(t.surface).into_any_element();
+            let split = split(available, widths);
+            let arrangement = layout::split::arrange(layout::Breakpoint::of(window_width), &split);
+            let (checklist, graph, details) = match arrangement {
+                layout::split::Arrangement::Side if run.modules.is_empty() => {
+                    (self.with_overview(checklist, run, &state.selection, &mut driver, cx), graph, details)
+                }
+                layout::split::Arrangement::Side => {
+                    (checklist, self.with_overview(graph, run, &state.selection, &mut driver, cx), details)
+                }
+                _ => {
+                    (checklist, graph, self.with_overview(details, run, &state.selection, &mut driver, cx))
+                }
+            };
+            let checklist = panel("run.checklist", checklist);
+            let graph = panel("run.graph", graph);
+            let details = panel("run.details", details);
+            let panes = if arrangement == layout::split::Arrangement::Side {
+                let sizes = split.sizes(available, None);
+                let checklist_width = sizes[0];
+                let details_width = sizes[2];
+                let left = cx.weak_entity();
+                let right = cx.weak_entity();
+                h_flex().size_full().min_h_0().overflow_hidden()
+                    .child(div().id("run.checklist").test_support().flex_none().w(px(checklist_width)).h_full().min_h_0().child(checklist))
+                    .child(crate::desktop::components::SplitHandle::new("run-split-left", &t).on_resize(move |delta, _, cx| {
+                        let _ = left.update(cx, |this, cx| { this.resize_columns(0, delta.as_f32(), available, cx); cx.notify(); });
+                    }))
+                    .child(div().id("run-graph-column").test_support().flex_1().min_w_0().h_full().min_h_0().child(graph))
+                    .child(crate::desktop::components::SplitHandle::new("run-split-right", &t).on_resize(move |delta, _, cx| {
+                        let _ = right.update(cx, |this, cx| { this.resize_columns(1, delta.as_f32(), available, cx); cx.notify(); });
+                    }))
+                    .child(div().id("run.details").test_support().flex_none().w(px(details_width)).h_full().min_h_0().child(details)).into_any_element()
+            } else {
+                let labels = [("Checklist", "清單"), ("Graph", "執行圖"), ("Details", "詳細資訊")];
+                let tabs = h_flex().flex_none().w_full().children(labels.into_iter().enumerate().map(|(index, (en, zh))| {
+                    Button::new(("run-pane", index), if lang == Lang::En { en } else { zh }, &t)
+                        .variant(ButtonVariant::Ghost).selected(self.active_column == index)
+                        .on_click(cx.listener(move |this, _, _, cx| { this.active_column = index; cx.notify(); }))
+                }));
+                let pane = match self.active_column { 1 => graph, 2 => details, _ => checklist };
+                v_flex().size_full().child(tabs).child(div().id("run-pane").test_support().flex_1().min_h_0().w_full().child(pane)).into_any_element()
+            };
+            panes
+        });
         let result = v_flex()
             .size_full()
             .child(self.overview_status(run, status_text, heights.brief, cx))
@@ -302,10 +306,10 @@ impl Render for RunView {
                         }
                     }))
                     .child(div().relative().size_full()
-                        .map(|this| match (launch.as_ref().is_some_and(|(_, f)| assembly::covers(f)), stars.is_some()) {
-                            (false, _) => this.child(div().id("run-panes").test_support().size_full().on_prepaint(laid_out).child(panes)),
-                            (true, false) => this.child(div().size_full().invisible().on_prepaint(laid_out).child(panes)),
-                            (true, true) => this,
+                        .map(|this| match (covered, panes) {
+                            (false, Some(panes)) => this.child(div().id("run-panes").test_support().size_full().on_prepaint(laid_out).child(panes)),
+                            (true, Some(panes)) => this.child(div().size_full().invisible().on_prepaint(laid_out).child(panes)),
+                            (_, None) => this,
                         })
                         .when_some(launch, |this, (plan, frame)| {
                             let weak = cx.weak_entity();

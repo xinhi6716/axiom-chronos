@@ -217,46 +217,10 @@ fn the_constellation_lands_on_the_mesh_cards_at_their_zoom(cx: &mut TestAppConte
     assert_eq!(back, cards.iter().map(|(i, b)| (*i, b.center())).collect::<Vec<_>>(), "the cards come back where the stars landed");
 }
 
-/// The first time the Run view is reached, its mesh has never been drawn, the launch veil covers
-/// it and the screen is still sliding in; the stars still know this layout's cards, measured from
-/// the launch's own corner, before they gather, so they never jump.
-#[gpui_kit::test]
-fn a_first_launch_after_another_screen_knows_the_cards_before_the_stars_gather(cx: &mut TestAppContext) {
-    let (window, state) = open(cx, false, |s| s.view = Screen::Wishes);
-    begin_work(cx, &state);
-    for _ in 0..2 { frame(cx, window); }
-    cx.update(|cx| state.update(cx, |s, cx| s.set_view(Screen::Run, cx)));
-    let in_launch = |cx: &mut TestAppContext| {
-        frame(cx, window);
-        assert!(shown(cx, window, "run-assembly"), "the owed launch plays");
-        let corner = cx.update_window(window, |_, window, _| window.elements().into_iter()
-            .find(|e| e.path().last() == Some(&ElementId::Name("run-assembly".into()))).map(|e| e.bounds().origin)).unwrap().expect("the launch is drawn");
-        numbered(cx, window, "run-assembly-landing").into_iter()
-            .map(|(i, b)| (i, (f32::from(b.center().x - corner.x), f32::from(b.center().y - corner.y)), b.center())).collect::<Vec<_>>()
-    };
-    in_launch(cx);
-    let early = in_launch(cx);
-    assert!(!early.is_empty(), "by its second frame the first launch knows where this Run layout draws the module cards");
-    std::thread::sleep(Duration::from_millis(500));
-    let settled = in_launch(cx);
-    let near = |a: (f32, f32), b: (f32, f32)| (a.0 - b.0).abs() <= 1.0 && (a.1 - b.1).abs() <= 1.0;
-    for ((i, at, _), (j, later, _)) in early.iter().zip(&settled) {
-        assert!(i == j && near(*at, *later), "module {i} lands at {at:?} in the launch's frame early on and at {later:?} once the screen has settled");
-    }
-    cx.update_window(window, |_, window, cx| window.click("run-assembly-skip", cx)).unwrap();
-    frame(cx, window);
-    let cards = numbered(cx, window, "mesh-module-node");
-    assert!(!cards.is_empty(), "the Run view draws its module cards after the launch");
-    for (i, _, landing) in &settled {
-        let card = cards.iter().find(|(c, _)| c == i).unwrap_or_else(|| panic!("module {i} is drawn by the mesh")).1.center();
-        assert!(near((f32::from(landing.x), f32::from(landing.y)), (f32::from(card.x), f32::from(card.y))),
-            "module {i} lands at {landing:?}; the Run view draws its card at {card:?}");
-    }
-}
-
-/// The layout_matrix sizes and DPI scales, after the 1100 x 700 window the review measured.
+/// The layout_matrix sizes and DPI scales, after the 1100 x 700 window the review measured and
+/// this file's own 1440 x 900.
 fn first_launch_viewports() -> Vec<(f32, f32, f32)> {
-    let mut all = vec![(1100., 700., 1.0)];
+    let mut all = vec![(1100., 700., 1.0), (1440., 900., 1.0)];
     for (w, h) in [(800., 600.), (1100., 700.), (1920., 1200.), (3440., 1440.)] {
         for scale in [1.0, 1.5, 2.0] { all.push((w, h, scale)); }
     }
