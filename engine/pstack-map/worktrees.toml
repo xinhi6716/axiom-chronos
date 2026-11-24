@@ -181,6 +181,9 @@ tests = [
   { fn = "tests/pstack_mechanisms.rs::agent_push_to_integration_ref_denied", first = "beta1-red" },
   { fn = "tests/pstack_mechanisms.rs::push_target_checks_the_ref_git_will_update", first = "beta1-red" },
   { fn = "tests/pstack_mechanisms.rs::managed_writer_session_identity_gates_approval_requests", first = "beta1-red" },
+  { fn = "tests/pstack_mechanisms.rs::push_check_pins_the_settings_that_widen_a_push", first = "beta1-red" },
+  { fn = "tests/pstack_mechanisms.rs::push_check_pins_follow_tags_for_a_writer", first = "beta1-red" },
+  { fn = "tests/pstack_mechanisms.rs::push_check_refuses_any_unexpected_ref_in_the_dry_run", first = "beta1-red" },
 ]
 
 [[entry]]

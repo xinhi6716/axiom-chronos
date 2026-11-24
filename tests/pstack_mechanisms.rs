@@ -1579,6 +1579,11 @@ fn push_check_pins_the_settings_that_widen_a_push() {
     );
     push_git(&f.repo, &["config", "--unset", "remote.origin.mirror"]);
     push_git(&f.remote, &["update-ref", "-d", "refs/tags/v1"]);
+    let inline = f.approved(&f.repo, &["-c", "remote.origin.mirror=true", "push", "origin", "--tags"]);
+    assert_eq!(
+        f.remote_refs(&integration), format!("{integration} {base}"),
+        "a -c remote.origin.mirror=true before push must not outrank the pinned setting: {inline:?}"
+    );
     axiom::orch::worktrees::release_writer(&f.store, &f.repo, "a").unwrap();
 }
 
@@ -1596,6 +1601,17 @@ fn push_check_pins_follow_tags_for_a_writer() {
     assert!(
         matches!(&pushed, Ok(done) if done.exit_code == 0) && !f.remote_refs(&own).is_empty(),
         "the writer's own branch still lands under the pinned settings: {pushed:?}"
+    );
+    push_git(&f.repo, &["config", "--unset", "push.followTags"]);
+    let inline = f.approved(&f.writer, &["-c", "push.followTags=true", "push", "origin", &format!("+HEAD:{own}")]);
+    assert_eq!(f.remote_refs("refs/tags"), "", "a -c push.followTags=true before push must not outrank the pinned setting: {inline:?}");
+    fs::write(f.writer.join("base"), "writer").unwrap();
+    push_git(&f.writer, &["commit", "-am", "writer"]);
+    let head = push_git(&f.writer, &["rev-parse", "HEAD"]);
+    let source_only = f.approved(&f.writer, &["push", "origin", &format!("+w/{PUSH_WISH}/a")]);
+    assert_eq!(
+        f.remote_refs(&own), format!("{own} {head}"),
+        "a source-only writer refspec runs pinned to {own}:{own}: {source_only:?}"
     );
     axiom::orch::worktrees::release_writer(&f.store, &f.repo, "a").unwrap();
 }

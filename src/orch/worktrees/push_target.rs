@@ -8,6 +8,7 @@ const FLAGS: [&str; 22] = [
     "--no-follow-tags", "--no-recurse-submodules",
 ];
 const MULTI_REF: [&str; 7] = ["all", "branches", "mirror", "tags", "follow-tags", "delete", "prune"];
+const PINS: [&str; 3] = ["push.followTags=false", "push.default=simple", "push.recurseSubmodules=no"];
 
 fn refuse<T>(message: impl Into<String>) -> Res<T> {
     Err(Failure::new("push_target", message))
@@ -21,6 +22,7 @@ fn is_git(command: &str) -> bool {
 }
 
 struct Invocation<'a> {
+    prefix: &'a [String],
     config: Vec<&'a str>,
     push: &'a [String],
 }
@@ -38,7 +40,7 @@ fn push_args(args: &[String]) -> Res<Option<Invocation<'_>>> {
                 false => Ok(None),
             };
         } else {
-            return Ok((arg == "push").then(|| Invocation { config, push: &args[index + 1..] }));
+            return Ok((arg == "push").then(|| Invocation { prefix: &args[..index], config, push: &args[index + 1..] }));
         }
     }
     Ok(None)
@@ -47,7 +49,7 @@ fn push_args(args: &[String]) -> Res<Option<Invocation<'_>>> {
 #[derive(Default)]
 struct Push<'a> {
     repo: Option<&'a str>,
-    refspecs: Vec<&'a str>,
+    refspecs: Vec<(usize, &'a str)>,
     multi: Vec<&'static str>,
 }
 
@@ -57,19 +59,19 @@ impl Push<'_> {
     }
 }
 
-fn next_value<'a>(iter: &mut std::slice::Iter<'a, String>, option: &str) -> Res<&'a str> {
-    iter.next().map(String::as_str).ok_or_else(|| Failure::new("push_target", format!("git push {option} needs a value")))
+fn next_value<'a>(iter: &mut impl Iterator<Item = (usize, &'a String)>, option: &str) -> Res<&'a str> {
+    iter.next().map(|(_, value)| value.as_str()).ok_or_else(|| Failure::new("push_target", format!("git push {option} needs a value")))
 }
 
 fn parse(args: &[String]) -> Res<Push<'_>> {
     let mut push = Push::default();
     let mut positional = Vec::new();
     let mut options_done = false;
-    let mut iter = args.iter();
-    while let Some(arg) = iter.next() {
+    let mut iter = args.iter().enumerate();
+    while let Some((index, arg)) = iter.next() {
         let arg = arg.as_str();
         if options_done || !arg.starts_with('-') || arg == "-" {
-            positional.push(arg);
+            positional.push((index, arg));
         } else if arg == "--" {
             options_done = true;
         } else if let Some(long) = arg.strip_prefix("--") {
@@ -114,7 +116,7 @@ fn parse(args: &[String]) -> Res<Push<'_>> {
         }
     }
     let mut positional = positional.into_iter();
-    push.repo = positional.next();
+    push.repo = positional.next().map(|(_, repo)| repo);
     push.refspecs = positional.collect();
     Ok(push)
 }
@@ -127,6 +129,7 @@ enum Dst {
 struct Target {
     delete: bool,
     dst: Dst,
+    pinned: Option<(usize, String)>,
 }
 
 fn git_with(cwd: &Path, config: &[&str], args: &[&str]) -> Res<std::process::Output> {
@@ -186,7 +189,7 @@ fn targets(cwd: &Path, config: &[&str], push: &Push) -> Res<Vec<Target>> {
     let repo = push.repo.unwrap_or_default();
     push.refspecs
         .iter()
-        .map(|refspec| {
+        .map(|&(index, refspec)| {
             let spec = refspec.strip_prefix('+').unwrap_or(refspec);
             if spec.starts_with('^') || spec.contains('*') {
                 return refuse(format!("refspec {refspec} uses a pattern; name one destination ref"));
@@ -195,12 +198,17 @@ fn targets(cwd: &Path, config: &[&str], push: &Push) -> Res<Vec<Target>> {
                 return refuse("git push <remote> tag <name> is not resolved; name <src>:refs/tags/<name>");
             }
             if push.has("delete") {
-                return Ok(Target { delete: true, dst: destination(spec)? });
+                return Ok(Target { delete: true, dst: destination(spec)?, pinned: None });
             }
             match spec.split_once(':') {
                 Some((_, dst)) if dst.contains(':') => refuse(format!("refspec {refspec} is malformed")),
-                Some((src, dst)) => Ok(Target { delete: src.is_empty(), dst: destination(dst)? }),
-                None => Ok(Target { delete: false, dst: Dst::Full(mapped_source(cwd, config, repo, spec)?) }),
+                Some((src, dst)) => Ok(Target { delete: src.is_empty(), dst: destination(dst)?, pinned: None }),
+                None => {
+                    let full = mapped_source(cwd, config, repo, spec)?;
+                    let force = if spec.len() < refspec.len() { "+" } else { "" };
+                    let pinned = Some((index, format!("{force}{full}:{full}")));
+                    Ok(Target { delete: false, dst: Dst::Full(full), pinned })
+                }
             }
         })
         .collect()
@@ -237,18 +245,71 @@ fn session_writer(session: &Path) -> Option<(PathBuf, String)> {
     })
 }
 
-fn check(writer: Option<(&Path, String)>, invocation: &Invocation, cwd: &Path) -> Res<()> {
+fn pinned_args(invocation: &Invocation, push: &Push, targets: &[Target], dry_run: bool) -> Res<Vec<String>> {
+    let repo = push.repo.ok_or_else(|| Failure::new("push_target", "git push must name the remote, so the push check can pin its settings"))?;
+    if repo.is_empty() || repo.contains(['=', '\n', '\r']) {
+        return refuse(format!("the remote {repo:?} cannot be pinned with git -c"));
+    }
+    let mut args = invocation.prefix.to_vec();
+    for pin in [format!("remote.{repo}.mirror=false")].into_iter().chain(PINS.map(str::to_owned)) {
+        args.extend(["-c".to_owned(), pin]);
+    }
+    args.push("push".to_owned());
+    if dry_run {
+        args.extend(["--dry-run".to_owned(), "--porcelain".to_owned()]);
+    }
+    let mut rest = invocation.push.to_vec();
+    for (index, refspec) in targets.iter().filter_map(|t| t.pinned.as_ref()) {
+        rest[*index] = refspec.clone();
+    }
+    args.extend(rest);
+    Ok(args)
+}
+
+fn update_set(command: &str, args: &[String], cwd: &Path) -> Res<Vec<(char, String)>> {
+    let out = crate::base::proc::cmd(command)
+        .args(args)
+        .current_dir(cwd)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GCM_INTERACTIVE", "never")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|e| Failure::new("push_target", format!("git push --dry-run could not run: {e}")))?;
+    if !out.status.success() {
+        return refuse(format!("git push --dry-run failed, so the refs it would update are unknown: {}", String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    let mut refs = Vec::new();
+    for line in String::from_utf8_lossy(&out.stdout).lines().map(|line| line.trim_end_matches('\r')) {
+        if line.is_empty() || line == "Done" || line.starts_with("To ") {
+            continue;
+        }
+        let mut fields = line.split('\t');
+        let entry = match (fields.next(), fields.next().and_then(|pair| pair.split_once(':'))) {
+            (Some(flag), Some((_, dst))) if flag.len() == 1 && " +-*!=".contains(flag) && dst.starts_with("refs/") => {
+                flag.chars().next().map(|flag| (flag, dst.to_owned()))
+            }
+            _ => None,
+        };
+        refs.push(entry.ok_or_else(|| Failure::new("push_target", format!("git push --dry-run printed a line the push check cannot read: {line}")))?);
+    }
+    Ok(refs)
+}
+
+fn check(writer: Option<(&Path, String)>, command: &str, invocation: &Invocation, cwd: &Path) -> Res<Vec<String>> {
     let push = parse(invocation.push)?;
     let Some((store, unit)) = writer else {
         if let Some(option) = push.multi.iter().find(|o| matches!(**o, "all" | "branches" | "mirror")) {
             return refuse(format!("git push --{option} can move integration refs; only the merge queue advances integration"));
         }
-        for target in targets(cwd, &invocation.config, &push)? {
-            if integration(&target.dst) {
-                return refuse("only the merge queue advances integration refs");
-            }
+        let targets = targets(cwd, &invocation.config, &push)?;
+        if targets.iter().any(|target| integration(&target.dst)) {
+            return refuse("only the merge queue advances integration refs");
         }
-        return Ok(());
+        let updates = update_set(command, &pinned_args(invocation, &push, &targets, true)?, cwd)?;
+        if let Some((_, dst)) = updates.iter().find(|(_, dst)| integration(&Dst::Full(dst.clone()))) {
+            return refuse(format!("git push would update {dst}; only the merge queue advances integration refs"));
+        }
+        return pinned_args(invocation, &push, &targets, false);
     };
     base::require_slug("unit", &unit).map_err(|_| Failure::new("push_target", "the writer path does not name a unit"))?;
     let root = writer_path(store, &unit);
@@ -261,26 +322,33 @@ fn check(writer: Option<(&Path, String)>, invocation: &Invocation, cwd: &Path) -
     if let Some(option) = push.multi.first() {
         return refuse(format!("a managed writer may push only {assigned}, not git push --{option}"));
     }
-    for target in targets(cwd, &invocation.config, &push)? {
+    let targets = targets(cwd, &invocation.config, &push)?;
+    for target in &targets {
         let own = matches!(&target.dst, Dst::Full(full) if full.eq_ignore_ascii_case(&assigned));
         if target.delete || !own {
             return refuse(format!("a managed writer may push only {assigned}; integration advances through the merge queue"));
         }
     }
-    Ok(())
+    let updates = update_set(command, &pinned_args(invocation, &push, &targets, true)?, cwd)?;
+    if updates.is_empty() {
+        return refuse(format!("git push --dry-run names no ref, so it cannot show that only {assigned} moves"));
+    }
+    if let Some((flag, dst)) = updates.iter().find(|(flag, dst)| *flag == '-' || !dst.eq_ignore_ascii_case(&assigned)) {
+        return refuse(format!("git push would {} {dst}; a managed writer may update only {assigned}", if *flag == '-' { "delete" } else { "update" }));
+    }
+    pinned_args(invocation, &push, &targets, false)
 }
 
-pub fn check_git_write(store: &Path, command: &str, args: &[String], cwd: &Path) -> Res<()> {
+pub fn check_git_write(store: &Path, command: &str, args: &[String], cwd: &Path) -> Res<Vec<String>> {
     if !is_git(command) {
-        return Ok(());
+        return Ok(args.to_vec());
     }
     let Some(invocation) = push_args(args)? else {
-        return Ok(());
+        return Ok(args.to_vec());
     };
     let writer = writer_unit(store, cwd).map(|unit| (store.to_path_buf(), unit)).or_else(|| session_writer(cwd));
-    check(writer.as_ref().map(|(store, unit)| (store.as_path(), unit.clone())), &invocation, cwd)
+    check(writer.as_ref().map(|(store, unit)| (store.as_path(), unit.clone())), command, &invocation, cwd)
 }
-
 pub fn check_session_git_write(session: Option<&Path>, command: &str, args: &[String], cwd: &Path) -> Res<()> {
     if !is_git(command) {
         return Ok(());
@@ -296,5 +364,5 @@ pub fn check_session_git_write(session: Option<&Path>, command: &str, args: &[St
     if !cwd.is_absolute() || !ledger::normalize(cwd).starts_with(&root) {
         return refuse(format!("a managed writer pushes only from its own writer worktree {}", root.display()));
     }
-    check(Some((&store, unit)), &invocation, cwd)
+    check(Some((&store, unit)), command, &invocation, cwd).map(drop)
 }

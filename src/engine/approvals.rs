@@ -67,7 +67,7 @@ fn checked_action(event: &Event, wish: &str) -> Res<Action> {
     Ok(action)
 }
 
-fn check_write(store: &Path, action: &Action) -> Res<()> {
+fn check_write(store: &Path, action: &Action) -> Res<Vec<String>> {
     crate::orch::worktrees::check_git_write(store, &action.command, &action.args, Path::new(&action.cwd))
 }
 
@@ -225,7 +225,7 @@ pub fn reply(
 pub fn execute(store: &Path, id: &str) -> Res<Executed> {
     let wish = wish_of_store(store);
     let events = read_events(store, 0)?;
-    check_write(store, &checked_action(requested(&events, id)?, &wish)?)?;
+    let args = check_write(store, &checked_action(requested(&events, id)?, &wish)?)?;
     let mut action = None;
     append_if(
         store,
@@ -264,7 +264,7 @@ pub fn execute(store: &Path, id: &str) -> Res<Executed> {
     )?;
     let action = action.expect("claim captures action");
     let output = crate::base::proc::cmd(&action.command)
-        .args(&action.args)
+        .args(&args)
         .current_dir(&action.cwd)
         .output();
     let output = match output {
