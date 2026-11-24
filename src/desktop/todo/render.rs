@@ -345,6 +345,7 @@ impl Todo {
         self.row_bounds.borrow_mut().clear();
         div()
             .id("todo-list")
+            .test_support()
             .relative()
             .flex_1()
             .min_h_0()

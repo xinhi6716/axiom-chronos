@@ -840,3 +840,133 @@ fn a_zh_tw_demo_draws_run_and_memory_in_one_language(cx: &mut TestAppContext) {
     assert!(header.iter().any(|t| t == "4 小時 36 分"), "the Run header draws the elapsed time in zh-TW: {header:?}");
     assert!(header.iter().any(|t| t == "開始於 11月3日 05:15"), "the Run header draws the start in zh-TW: {header:?}");
 }
+
+const LONG_CHECKLIST: usize = 60;
+fn long_checklist(running: usize) -> AppState {
+    use axiom::desktop::model::{GoalItem, Module};
+    let mut s = seed();
+    s.reduce_motion = true;
+    s.selection = Selection::None;
+    s.ux.activity.clear();
+    let run = &mut s.runs[s.current.unwrap()];
+    run.needs.clear();
+    run.warnings.clear();
+    let proto = run.units[0].clone();
+    run.units = (0..LONG_CHECKLIST).map(|index| axiom::desktop::model::Unit {
+        id: format!("u{index:02}").into(),
+        title: format!("Checklist unit {index:02}").into(),
+        module: 0,
+        state: if index == running { UnitState::Running } else { UnitState::Verified },
+        ..proto.clone()
+    }).collect();
+    run.modules = vec![Module {
+        id: "core".into(), purpose: "Core".into(), depends: vec![], units: (0..LONG_CHECKLIST).collect(), contract: None,
+    }];
+    run.goals = vec![GoalItem { id: "G1".into(), title: "Long goal".into(), modules: vec![0] }];
+    s
+}
+
+/// The checklist's frame, the unit rows built in it, and whether it offers the jump back.
+struct ChecklistPaint {
+    frame: gpui_kit::Bounds<gpui_kit::Pixels>,
+    units: Vec<(usize, gpui_kit::Bounds<gpui_kit::Pixels>)>,
+    jump: bool,
+}
+fn checklist_paint(cx: &mut TestAppContext, w: AnyWindowHandle) -> ChecklistPaint {
+    ux_support::capture(cx, w);
+    cx.update_window(w, |_, window, _| {
+        let list: ElementId = "todo-list".into();
+        let frame = window.elements().iter()
+            .find(|e| e.path().last() == Some(&list))
+            .expect("the Run screen paints the checklist")
+            .bounds();
+        let units = window.elements().iter()
+            .filter_map(|e| match e.path().last() {
+                Some(ElementId::NamedInteger(name, code)) if name.as_ref() == "todo-unit" => Some(((code & 0xFF_FFFF) as usize, e.bounds())),
+                _ => None,
+            })
+            .collect();
+        let jump = gpui_kit::base::test_support::texts(window).iter().any(|t| t.visible() && t.text() == "Back to active work");
+        ChecklistPaint { frame, units, jump }
+    }).unwrap()
+}
+fn focus_checklist(cx: &mut TestAppContext, w: AnyWindowHandle) {
+    let in_checklist = |cx: &mut TestAppContext| cx.update_window(w, |_, w, _| {
+        w.context_stack().iter().any(|context| {
+            context.primary().is_some_and(|entry| entry.key.as_ref() == "ChecklistList")
+        })
+    }).unwrap();
+    assert!((0..60).any(|_| {
+        cx.update_window(w, |_, w, cx| w.press("tab", cx)).unwrap();
+        ux_support::capture(cx, w);
+        in_checklist(cx)
+    }), "Tab must reach the Checklist's focus scope");
+}
+fn rows_area(cx: &mut TestAppContext, w: AnyWindowHandle) -> (gpui_kit::Pixels, gpui_kit::Pixels) {
+    use axiom::desktop::theme;
+    let inset = cx.update(|cx| theme::space(theme::density(cx), theme::Step::Xs));
+    let frame = checklist_paint(cx, w).frame;
+    (frame.origin.y + inset, frame.origin.y + frame.size.height - inset)
+}
+
+#[gpui_kit::test]
+fn checklist_end_and_down_past_the_last_visible_row_keep_the_cursor_row_whole(cx: &mut TestAppContext) {
+    let (w, _) = ux_support::open(cx, Lang::En, long_checklist(0), Screen::Run);
+    focus_checklist(cx, w);
+    let (top, bottom) = rows_area(cx, w);
+    let whole = |paint: &ChecklistPaint, unit: usize| paint.units.iter().any(|(n, b)| {
+        *n == unit && b.origin.y >= top && b.origin.y + b.size.height <= bottom
+    });
+
+    cx.update_window(w, |_, w, cx| w.press("home", cx)).unwrap();
+    let home = checklist_paint(cx, w);
+    let last_shown = home.units.iter().map(|(n, _)| *n).max().expect("the checklist paints unit rows");
+    assert!(last_shown + 1 < LONG_CHECKLIST, "the fixture must scroll: {last_shown} of {LONG_CHECKLIST} shown");
+    for _ in 0..=last_shown {
+        cx.update_window(w, |_, w, cx| w.press("down", cx)).unwrap();
+    }
+    let down = checklist_paint(cx, w);
+    assert!(whole(&down, last_shown),
+        "Down onto the last visible row must keep it whole in the rows area {top:?}..{bottom:?}: {:?}", down.units);
+    cx.update_window(w, |_, w, cx| w.press("down", cx)).unwrap();
+    let past = checklist_paint(cx, w);
+    assert!(whole(&past, last_shown + 1),
+        "Down past the last visible row must bring unit {} whole into the rows area {top:?}..{bottom:?}: {:?}",
+        last_shown + 1, past.units);
+
+    cx.update_window(w, |_, w, cx| w.press("end", cx)).unwrap();
+    let end = checklist_paint(cx, w);
+    assert!(whole(&end, LONG_CHECKLIST - 1),
+        "End must leave the last row whole and visible in the rows area {top:?}..{bottom:?}: {:?}", end.units);
+}
+
+#[gpui_kit::test]
+fn checklist_follow_target_hidden_by_the_whole_row_cut_offers_back_to_active_work(cx: &mut TestAppContext) {
+    use gpui_kit::{px, size};
+    let (target, rows_above) = (30, 11);
+    let (w, _) = ux_support::open(cx, Lang::En, long_checklist(target), Screen::Run);
+    let (top, bottom) = rows_area(cx, w);
+    let row = checklist_paint(cx, w).units.first().map(|(_, b)| b.size.height).expect("the checklist paints unit rows");
+    let band_bottom = row * (rows_above + 1) as f32;
+    let grow = band_bottom - px(2.) - (bottom - top);
+    assert!(grow >= px(0.), "the fixture must grow the window: rows area {:?}, row {row:?}", bottom - top);
+    let (w, _) = ux_support::open_sized(cx, Lang::En, long_checklist(target), Screen::Run, size(px(1440.), px(900.) + grow));
+    focus_checklist(cx, w);
+    let (top, bottom) = rows_area(cx, w);
+    let frame = checklist_paint(cx, w).frame;
+    assert!(bottom - top < band_bottom && band_bottom <= frame.size.height - (top - frame.origin.y),
+        "the fixture must put the running unit's bottom in the inset band: rows area {:?}, frame {frame:?}, unit bottom {band_bottom:?}",
+        bottom - top);
+
+    cx.update_window(w, |_, w, cx| w.press("end", cx)).unwrap();
+    for _ in 0..(LONG_CHECKLIST - 1 - (target - rows_above)) {
+        cx.update_window(w, |_, w, cx| w.press("up", cx)).unwrap();
+    }
+    let paint = checklist_paint(cx, w);
+    assert!(paint.units.iter().any(|(n, b)| *n == target - rows_above && b.origin.y == top),
+        "Up onto unit {} scrolls it to the top of the rows area {top:?}: {:?}", target - rows_above, paint.units);
+    assert!(!paint.units.iter().any(|(n, _)| *n == target),
+        "the running unit sits in the inset band, so the whole-row list does not build it: {:?}", paint.units);
+    assert!(paint.jump,
+        "a running unit the whole-row cut hides is not in view, so the checklist must offer 'Back to active work'");
+}

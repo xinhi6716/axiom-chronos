@@ -135,6 +135,48 @@ fn recent_events_are_summaries_with_expandable_evidence(cx: &mut TestAppContext)
 }
 
 #[gpui_kit::test]
+fn raw_evidence_taller_than_the_overview_opens_at_its_summary(cx: &mut TestAppContext) {
+    let fields: Vec<String> = (0..90).map(|index| format!(r#""field_{index:02}":"value {index}""#)).collect();
+    let mut s = clean();
+    s.ux.seams.approvals = None;
+    s.runs[0].log = vec![LogLine {
+        time: "10:00".into(),
+        source: "chronos".into(),
+        text: format!(r#"{{"type":"chronos","subtype":"max_turns","turn_limit":40,{}}}"#, fields.join(",")).into(),
+        level: LogLevel::Warn,
+    }];
+    let (w, _) = ux_support::open(cx, Lang::En, s, Screen::Run);
+    ux_support::capture(cx, w);
+    click(cx, w, "event-raw-toggle");
+    for _ in 0..3 {
+        ux_support::capture(cx, w);
+    }
+    cx.update_window(w, |_, window, _| {
+        let viewport: ElementId = "detail-events-viewport".into();
+        let region = window.elements().iter()
+            .find(|e| e.path().last() == Some(&viewport))
+            .expect("the Run screen paints the event overview")
+            .bounds();
+        let (top, bottom) = (region.origin.y, region.origin.y + region.size.height);
+        let texts = gpui_kit::base::test_support::texts(window);
+        let painted = |id: &str| {
+            let id: ElementId = id.to_owned().into();
+            texts.iter().find(|t| t.visible() && t.path().contains(&id)).map(|t| t.bounds())
+        };
+        let raw = painted("event-raw").expect("the expanded raw evidence is painted");
+        assert!(raw.size.height > region.size.height,
+            "the fixture's raw evidence must be taller than the overview: {raw:?} in {region:?}");
+        let summary = painted("event-summary").filter(|b| b.origin.y >= top && b.origin.y + b.size.height <= bottom);
+        assert!(summary.is_some(), "the event summary must stay in view when its raw evidence is taller than the overview {region:?}");
+        let toggle = painted("event-raw-toggle").filter(|b| b.origin.y >= top && b.origin.y + b.size.height <= bottom);
+        assert!(toggle.is_some(), "the raw evidence toggle must stay in view when the evidence is taller than the overview {region:?}");
+        let line = summary.map_or(raw.size.height, |b| b.size.height);
+        assert!(raw.origin.y >= top && raw.origin.y + line <= bottom,
+            "the first raw line must be in view: raw {raw:?}, overview {region:?}");
+    }).unwrap();
+}
+
+#[gpui_kit::test]
 fn approvals_are_idempotent_and_require_fresh_review(cx: &mut TestAppContext) {
     fn receipt_on_run(
         cx: &mut TestAppContext,

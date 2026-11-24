@@ -88,6 +88,7 @@ impl EventViewport {
         .size(Pixels::ZERO);
         div()
             .id("detail-events-viewport")
+            .test_support()
             .size_full()
             .relative()
             .child(
