@@ -225,6 +225,11 @@ impl VirtualList {
         self.whole_rows = Some(available);
         self
     }
+    /// The height the rows of a framed (not bare) list get inside `available`: the height
+    /// `scroll_to` must use so a revealed row is one `whole_rows` keeps.
+    pub fn framed_rows_height(available: Pixels) -> f32 {
+        (available - super::toolbar::padding() * 2.).max(Pixels::ZERO).as_f32()
+    }
 }
 fn build_row(
     render: impl FnOnce(usize) -> AnyElement,
