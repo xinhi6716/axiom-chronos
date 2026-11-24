@@ -324,6 +324,8 @@ pub fn key_for(store: &Path, module: &str, repo: &Path) -> Res<ValidationKey> {
             gates::check_unit_ceiling(store, repo, &unit.id)?;
         }
     }
+    #[cfg(test)]
+    toolchain_reads::add();
     let (tree, toolchain) = std::thread::scope(|scope| {
         let toolchain = scope.spawn(|| toolchain(repo));
         let tree = tree_for(repo, &m.paths);
@@ -355,6 +357,21 @@ pub(crate) fn tree_for(repo: &Path, paths: &[String]) -> Res<String> {
         Err(invalid("could not snapshot candidate tree"))
     } else {
         Ok(tree)
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod toolchain_reads {
+    use std::cell::Cell;
+    thread_local! {
+        static READS: Cell<usize> = const { Cell::new(0) };
+    }
+    pub(crate) fn add() {
+        READS.with(|reads| reads.set(reads.get() + 1));
+    }
+    /// Toolchain identifications (rustc -V and cargo -V) this thread's keys made since the last call.
+    pub(crate) fn take() -> usize {
+        READS.with(|reads| reads.replace(0))
     }
 }
 

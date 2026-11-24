@@ -47,18 +47,25 @@ fn accept_and_verify_on_150_units_keep_their_git_snapshot_budget() {
     let fixture = fixture::generate(temp.path());
     fixture::accept_receipts(&fixture);
     let mut calls = std::collections::BTreeMap::new();
+    let mut toolchain_reads = 0;
     for args in fixture::commands(&fixture) {
         let name = fixture::label(&args);
         let args = args.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         git_calls::take();
+        crate::orch::validation::toolchain_reads::take();
         let out = orch::run(&fixture.store, &args, true, false);
         assert_eq!(out.exit_code, 0, "{name}: {}", out.stderr);
         calls.insert(name.clone(), git_calls::take());
         if name == "accept" {
+            toolchain_reads = crate::orch::validation::toolchain_reads::take();
             break;
         }
     }
     let (verify, accept) = (calls["verify"], calls["accept"]);
+    assert_eq!(
+        toolchain_reads, 2,
+        "ACCEPT identifies the toolchain for its key and again after the run; the check before the run reuses the key's"
+    );
     assert!(
         verify <= 8 && accept <= 17,
         "snapshot git processes: verify {verify} (budget 8), accept {accept} (budget 17); each snapshot is one git add per path kind and one write-tree"
