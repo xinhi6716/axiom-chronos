@@ -55,11 +55,17 @@ impl EventViewport {
         self.reveal = Some((index, false));
     }
 
-    /// Runs once per render, before the list is built.
-    pub(super) fn settle_reveal(&mut self) {
+    /// Runs once per render, before the list is built with the same `padding`. A row taller than
+    /// the room inside the padding opens at its top, so its summary and toggle stay in view.
+    pub(super) fn settle_reveal(&mut self, padding: Pixels) {
         match self.reveal {
             Some((index, true)) => {
-                self.list.scroll_to_reveal_item(index);
+                let room = self.list.viewport_bounds().size.height - padding * 2.;
+                if self.list.bounds_for_item(index).is_some_and(|row| row.size.height > room) {
+                    self.list.scroll_to(ListOffset { item_ix: index, offset_in_item: Pixels::ZERO });
+                } else {
+                    self.list.scroll_to_reveal_item(index);
+                }
                 self.reveal = None;
             }
             Some((index, false)) => self.reveal = Some((index, true)),
