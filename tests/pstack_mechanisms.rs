@@ -1738,7 +1738,7 @@ fn push_check_uses_the_only_remote_before_origin() {
     let pushed = f.approved(&f.repo, &["push", "--tags"]);
     assert!(
         matches!(&pushed, Ok(done) if done.exit_code == 0)
-            && f.remote_refs("refs/tags").ends_with(" refs/tags/v1"),
+            && f.remote_refs("refs/tags").starts_with("refs/tags/v1 "),
         "approved git push --tags must update the only remote, up: {pushed:?}"
     );
 }
