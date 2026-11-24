@@ -360,6 +360,7 @@ struct Calls {
     usage: Vec<Usage>,
     briefs: Vec<String>,
     writers: Vec<(String, Instant)>,
+    ticks: Vec<String>,
 }
 
 struct PoolFixture {
@@ -686,6 +687,15 @@ impl Neighbours for PoolFixture {
         Ok(())
     }
     fn tick(&self, store: &Path) -> Res<Vec<Value>> {
+        if self.fault == "watch_contended" {
+            let result = axiom::orch::watch::tick(store);
+            let seen = match &result {
+                Ok(_) => "ok".to_owned(),
+                Err(error) => error.kind.clone(),
+            };
+            self.calls.lock().unwrap().ticks.push(seen);
+            return result;
+        }
         if self.fault == "security_403" {
             if self.began.elapsed() > Duration::from_secs(3) {
                 supervise::stop(store)?;
@@ -2373,6 +2383,39 @@ fn security_event_stops_new_claims() {
         result.is_err_and(|e| e.kind == "security_403") && f.rpc().is_empty(),
         "a watch security refusal stops before any dispatch"
     );
+}
+
+#[test]
+fn contended_watch_tick_does_not_stop_the_supervisor() {
+    let _timing = SLOT_TIMING.read().unwrap_or_else(PoisonError::into_inner);
+    let f = PoolFixture::new(0, 1, "watch_contended");
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(f.store.join("watch.lock"))
+        .unwrap();
+    lock.try_lock().unwrap();
+    let mut held = Some(lock);
+    let (_, result) = f.run_until(|_| {
+        let ticks = f.calls.lock().unwrap().ticks.clone();
+        if ticks.iter().any(|kind| kind == "watch_busy") {
+            held = None;
+        }
+        ticks
+            .iter()
+            .skip_while(|kind| *kind != "watch_busy")
+            .any(|kind| kind == "ok")
+    });
+    drop(held);
+    let ticks = f.calls.lock().unwrap().ticks.clone();
+    assert!(
+        ticks.first().is_some_and(|kind| kind == "watch_busy")
+            && ticks.iter().skip(1).any(|kind| kind == "ok"),
+        "a Watch tick that finds watch.lock held must be skipped and ticked again on the next loop: ticks={ticks:?}, run={result:?}"
+    );
+    result.unwrap();
 }
 
 #[test]
