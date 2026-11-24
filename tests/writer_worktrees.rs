@@ -809,6 +809,39 @@ fn fake_candidate_verdict(f: &Fixture, tree: &str, reviewer: &str) {
 }
 
 #[test]
+fn failed_candidate_review_cannot_be_rerolled() {
+    let (_lane, _) = real_lane();
+    let f = cargo_fixture();
+    let tip = f.queue("good", "note.txt", "note");
+    record_candidate_full_passes(&f, &tip);
+    fake_candidate_reviewer(&f, "fail");
+    let first = wt::merge_next(&f.store, &f.repo);
+    fake_candidate_reviewer(&f, "pass");
+    let second = wt::merge_next(&f.store, &f.repo);
+    let events = axiom::base::events::read_events(&f.store, 0).unwrap();
+    let calls = events.iter().filter(|e| e.data["call"] == "candidate_review").count();
+    assert_eq!(calls, 1, "a failed review must not be rerolled: {first:?}, {second:?}");
+    assert_eq!(git(&f.repo, &["rev-parse", INTEGRATION]), f.initial);
+    assert!(second.unwrap().is_none());
+
+    let row = first.unwrap().unwrap();
+    assert_eq!(row["state"], "red");
+    assert!(row["reason"].as_str().unwrap().starts_with("candidate_review_failed: "));
+    let verdict = &row["candidate_verdict"];
+    assert_eq!(verdict["tree"], row["candidate_tree"]);
+    assert_eq!(verdict["verdict"], "fail");
+    assert_eq!(verdict["findings"][0]["evidence"], "fixture finding");
+    assert!(events.iter().any(|e| Some(e.seq) == verdict["receipt_seq"].as_u64()
+        && e.data["model"] == verdict["reviewer"]));
+    let waits: Vec<_> = events.iter().filter(|e| e.data["site"] == "merge_queue").collect();
+    assert_eq!(waits.len(), 2);
+    assert_eq!(waits[0].kind, "wait_started");
+    assert_eq!(waits[1].kind, "wait_finished");
+    assert_eq!(waits[1].data["id"], waits[0].data["id"]);
+    assert_eq!(waits[1].data["outcome"], "candidate_review_failed");
+}
+
+#[test]
 fn real_merge_lands_a_building_candidate_and_rejects_a_broken_one() {
     let (_lane, _) = real_lane();
     let f = cargo_fixture();
@@ -972,6 +1005,9 @@ fn committed_registry_change_is_checked_against_the_trusted_queue_base() {
     assert!(matches!(&result, Err(error) if error.kind == "registry_conflict"
         && error.message.contains("ci_suites")),
         "the committed candidate cannot delete CI gates from its trusted queue base: {result:?}");
+    assert!(wt::merge_next(&f.store, &f.repo).unwrap_or_else(|error| {
+        panic!("a committed registry rejection must stay terminal until the candidate or base changes: {error}");
+    }).is_none());
     assert_eq!(git(&f.repo, &["rev-parse", INTEGRATION]), f.initial);
 }
 

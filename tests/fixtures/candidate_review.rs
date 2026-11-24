@@ -41,6 +41,9 @@ if mode == 'missing':
 if mode == 'stale':
     tree = '0' * len(tree)
 answer = {{'tree':tree,'verdict':'pass','findings':[]}}
+if mode == 'fail':
+    answer['verdict'] = 'fail'
+    answer['findings'] = [{{'severity':'major','location':'note.txt','check':'candidate regression','evidence':'fixture finding','fix':'correct the candidate'}}]
 print(json.dumps({{'type':'result','subtype':'success','is_error':False,'structured_output':answer}}))
 "#)).unwrap();
     serde_json::json!([common::python(), "-I", script]).to_string()
