@@ -2575,9 +2575,12 @@ fn verified_branch_lands_only_via_queue_and_stalled_candidate_alerts() {
         assert!(poll(&|| started().is_some()), "the supervisor must queue the verified branch and start its build");
         assert_eq!(git(&["rev-parse", integration]), base_commit, "a building candidate must leave integration unchanged");
         let at = u64::try_from(started().unwrap().ts_ms).unwrap() + 91_000;
-        assert!(poll(&|| orch::watch::tick_at(&store, at, |_| Some(true)).is_ok_and(|actions| {
+        let observation = store.with_file_name("landing-watch");
+        fs::create_dir(&observation).unwrap();
+        fs::copy(store.join("events.jsonl"), observation.join("events.jsonl")).unwrap();
+        assert!(orch::watch::tick_at(&observation, at, |_| Some(true)).is_ok_and(|actions| {
             actions.iter().any(|row| row["kind"] == "alert" && row["what"] == "merge_queue")
-        })), "the open merge_queue wait must alert while landing is stalled");
+        }), "the open merge_queue wait must alert while landing is stalled");
         fs::write(&permit, "").unwrap();
         let blocked = || orch::events::read_events(&store, 0).unwrap().into_iter()
             .filter(|e| e.kind == "land_blocked" && e.data["tip"] == tip && e.data["kind"] == "build_red")
