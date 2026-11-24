@@ -41,6 +41,8 @@ struct Row {
     reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     wait_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    retry: Option<Retry>,
 }
 
 fn rows(store: &Path) -> Res<Vec<Row>> {
@@ -96,7 +98,9 @@ fn record(store: &Path, row: &Row) -> Res<Value> {
 }
 
 mod recovery;
+mod retry;
 use recovery::{landing_ref, reconcile, record_after, wait_event};
+use retry::{close_deferred, Retry};
 
 fn modules(store: &Path) -> Res<Map> {
     match crate::base::read_view::read_to_string(store.join("modules.md")) {
@@ -187,11 +191,11 @@ fn enqueue_candidate(
             format!("module {module} is not in the map"),
         ));
     }
-    if let Some(existing) = history
+    let previous = history
         .iter()
         .rev()
-        .find(|r| r.module == module && r.branch == branch)
-        .filter(|r| {
+        .find(|r| r.module == module && r.branch == branch);
+    if let Some(existing) = previous.filter(|r| {
             r.tip == tip && (automatic || r.state != State::Withdrawn)
                 && red_kind(r) != Some(CANDIDATE_MOVED)
         })
@@ -218,7 +222,11 @@ fn enqueue_candidate(
         land_commit: None,
         reason: None,
         wait_id: None,
+        retry: None,
     };
+    if let Some(previous) = previous {
+        close_deferred(store, previous)?;
+    }
     record_after(store, &history, &row)
 }
 
@@ -246,7 +254,9 @@ pub fn withdraw(store: &Path, repo: &Path, module: &str, branch: &str) -> Res<Va
     }
     row.state = State::Withdrawn;
     row.reason = Some("withdrawn".into());
+    close_deferred(store, &row)?;
     row.wait_id = None;
+    row.retry = None;
     record_after(store, &history, &row)
 }
 
@@ -295,6 +305,7 @@ fn retire_held(store: &Path, repo: &Path, history: &mut Vec<Row>, land: bool) ->
         match require_candidate_tip(repo, &reference, &row.tip) {
             Ok(()) => {}
             Err(error) if error.kind == CANDIDATE_MOVED => {
+                close_deferred(store, row)?;
                 let retired_row = moved(row.clone(), &error);
                 record_after(store, history, &retired_row)?;
                 retired.push(retired_row);
@@ -312,6 +323,7 @@ fn next_row(
     current: &str,
     history: &[Row],
     land: bool,
+    automatic: bool,
 ) -> Res<Option<Row>> {
     let map = modules(store)?;
     for (index, row) in history.iter().enumerate() {
@@ -332,6 +344,11 @@ fn next_row(
         };
         if !runnable {
             continue;
+        }
+        if let Some(retry) = row.retry.as_ref().filter(|_| automatic) {
+            if !retry.ready(store, current, row)? {
+                continue;
+            }
         }
         let deps = map
             .modules
@@ -546,11 +563,12 @@ fn merge_in_space(
     let current = ctx.head(repo)?;
     let land = land_policy(store)?.unwrap_or(true);
     retire_held(store, repo, &mut history, land)?;
-    let Some(mut row) = next_row(store, repo, &current, &history, land)? else {
+    let Some(mut row) = next_row(store, repo, &current, &history, land, automatic)? else {
         return Ok(None);
     };
     let reference = candidate_ref(repo, &row.branch)?;
     if let Err(error) = require_candidate_tip(repo, &reference, &row.tip) {
+        close_deferred(store, &row)?;
         if automatic {
             supervise::record_blocked(store, &row.module, &row.branch, &row.tip, &error)?;
         }
@@ -562,13 +580,16 @@ fn merge_in_space(
         }
         return Err(error);
     }
+    let resuming = row.retry.take().is_some();
+    let inputs = (automatic || resuming).then(|| Retry::inputs(store)).transpose()?;
     static NEXT_WAIT: AtomicU64 = AtomicU64::new(0);
-    let id = format!(
+    let existing = row.wait_id.take().filter(|_| resuming);
+    let id = existing.clone().unwrap_or_else(|| format!(
         "merge-{}-{}-{}",
         std::process::id(),
         base::locks::process_start_id(),
         NEXT_WAIT.fetch_add(1, Ordering::Relaxed)
-    );
+    ));
     let attempt_base = row.attempt_base.clone().or_else(|| history.iter().rev()
         .find(|queued| queued.state == State::Queued && queued.module == row.module
             && queued.branch == row.branch && queued.tip == row.tip)
@@ -580,7 +601,9 @@ fn merge_in_space(
     row.land_commit = None;
     row.wait_id = Some(id.clone());
     record(store, &row)?;
-    wait_event(store, &row, &id, "wait_started")?;
+    if existing.is_none() {
+        wait_event(store, &row, &id, "wait_started")?;
+    }
 
     let result: Res<()> = (|| {
         let checkout = Checkout::new(&ctx, store, repo, &row.pre_ref)?;
@@ -661,7 +684,18 @@ fn merge_in_space(
         row.state = State::Merged;
         Ok(())
     })();
-    wait_event(store, &row, &id, "wait_finished")?;
+    if let (Some(inputs), Err(error)) = (inputs, result.as_ref()) {
+        if error.kind != CANDIDATE_MOVED {
+            if row.land_commit.is_none() {
+                row.state = State::Building;
+            }
+            row.retry = Some(Retry::after_failure(inputs));
+            record(store, &row)?;
+        }
+    }
+    if row.retry.is_none() {
+        wait_event(store, &row, &id, "wait_finished")?;
+    }
     if automatic {
         if let Some(error) = result.as_ref().err() {
             supervise::record_blocked(store, &row.module, &row.branch, &row.tip, error)?;
@@ -679,6 +713,7 @@ fn merge_in_space(
 
 fn moved(mut row: Row, error: &Failure) -> Row {
     row.wait_id = None;
+    row.retry = None;
     row.state = State::Red;
     row.land_commit = None;
     row.reason = Some(format!("{}: {}", error.kind, error.message));

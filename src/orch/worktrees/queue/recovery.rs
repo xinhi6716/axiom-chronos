@@ -23,7 +23,7 @@ pub(super) fn wait_event(store: &Path, row: &Row, id: &str, kind: &str) -> Res<(
 }
 
 fn recover_wait(store: &Path, history: &[Row]) -> Res<()> {
-    let Some(row) = history.last() else {
+    let Some(row) = history.last().filter(|row| row.retry.is_none()) else {
         return Ok(());
     };
     let Some(id) = row.wait_id.as_deref() else {
@@ -143,6 +143,8 @@ pub(super) fn reconcile(
                 ))
             }
         }
+        close_deferred(store, last)?;
+        row.retry = None;
         let result = record(store, &row)?;
         if row.state == State::Merged {
             recovered = Some(result);

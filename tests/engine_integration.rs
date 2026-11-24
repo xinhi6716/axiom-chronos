@@ -2960,10 +2960,13 @@ if 'Candidate tree: ' in prompt:
     orch::record_review(&f.store, &["one".into()], "claude-review", true, &writer.path).unwrap();
     let log_flag = format!("--fake-log={}", f.home.join("dispatcher.jsonl").display());
     let python = common::compact_python(&f.home.join("fixture-python-landing"));
-    let mut cli = f.orch();
-    cli.env("AXIOM_CLAUDE_CMD", json!([python, "-I", f.home.join("dispatcher.py"), log_flag]).to_string());
-    let start = cli.args(["supervise", "start", "--repo"]).arg(&f.repo).output().unwrap();
-    assert!(start.status.success(), "the CLI wish supervisor must restart: {}", detail(&start));
+    let start = || {
+        let output = f.orch()
+            .env("AXIOM_CLAUDE_CMD", json!([python, "-I", f.home.join("dispatcher.py"), log_flag]).to_string())
+            .args(["supervise", "start", "--repo"]).arg(&f.repo).output().unwrap();
+        assert!(output.status.success(), "the CLI wish supervisor must restart: {}", detail(&output));
+    };
+    start();
     let supervisor_log = || fs::read_to_string(f.store.join("supervise.log")).unwrap_or_default();
     let integration = format!("refs/heads/integration/{}", f.store.file_name().unwrap().to_string_lossy());
     let events = || base::events::read_events(&f.store, 0).unwrap();
@@ -2984,12 +2987,17 @@ if 'Candidate tree: ' in prompt:
     });
     assert!(repeated.is_none(),
         "unchanged landing inputs must create no new queue rows, waits or builds: {initial_activity:?} -> {repeated:?}");
-    let start = events().iter().find(|event| is_wait(event)).unwrap().ts_ms;
-    let alerts = orch::watch::tick_at(&f.store, u64::try_from(start).unwrap() + 91_000, |_| Some(true)).unwrap();
+    orch::supervise::stop(&f.store).unwrap();
+    wait_until(hosted_deadline(), || {
+        (orch::supervise::status(&f.store).unwrap()["running"] == false).then_some(())
+    }).expect("stop the supervisor before exercising the watch clock");
+    let wait_started = events().iter().find(|event| is_wait(event)).unwrap().ts_ms;
+    let alerts = orch::watch::tick_at(&f.store, u64::try_from(wait_started).unwrap() + 91_000, |_| Some(true)).unwrap();
     assert!(alerts.iter().any(|alert| alert["kind"] == "alert" && alert["what"] == "merge_queue"),
         "the candidate awaiting evidence must still alert after the merge_queue deadline: {alerts:?}");
     assert_eq!(f.git(&["rev-parse", &integration]), baseline);
     proof_fixture::full_passes(&f.store, &writer.path, base::now_iso);
+    start();
     let merged = wait_until(hosted_deadline(), || {
         rows(&f.store.join("merge-queue.jsonl")).into_iter()
             .find(|row| row["state"] == "merged" && row["tip"] == tip)
