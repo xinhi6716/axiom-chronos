@@ -57,6 +57,7 @@ tests = [
   { fn = "tests/design_arms.rs::active_arena_is_bound_to_subject_and_input_revision", first = "beta1-red", platforms = ["windows", "linux"] },
   { fn = "tests/design_arms.rs::reframe_moves_active_pointer_without_fallback", first = "beta1-red", platforms = ["windows", "linux"] },
 ]
+deviation = { reason = "Upstream 0.15.43 retired the architect runners role and runs arena only for a large or contested design; Chronos keeps the map arena on architect_runners because the release gate requires multi-module planning through the map-arena gate (PB-52).", evidence = ["tests/design_arms.rs::architect_arena_takes_architect_runners_not_arena_runners", "tests/module_map.rs::final_map_without_two_candidates_refused"], ruling = "AM-2026-11-25-193" }
 
 [[entry]]
 id = "PL-165"

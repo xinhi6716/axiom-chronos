@@ -237,7 +237,7 @@ potato_contributions = [
 "skill:poteto-help/references/recipes.md#review-and-ship" = { rows = ["SK-41"], sha256 = "a451be655b02852fde026098ea2320ceb829f91a8321d344f8e339a3434925c5" }
 "skill:poteto-help/references/recipes.md#away-and-back" = { rows = ["SK-41"], sha256 = "aaa6e8c03d90faed73e559ac6744891f3c0f042513c46fa69865b61a7e5c2040" }
 "skill:poteto-mode" = { rows = ["XC-01", "AG-02"], sha256 = "098fbad94b3749a9f6ee46db51d7154cbf8499a3a8a040dab086cf43d31fb141" }
-"skill:poteto-mode#non-negotiables" = { rows = ["PM-01", "PM-03", "PM-04", "PM-05", "PM-06", "PM-07", "PM-08", "PM-09", "PM-10", "PM-11", "PM-12", "PM-13", "PM-14", "PM-15", "PM-16", "PM-17", "PM-18", "PM-19", "PM-20", "PM-21", "PM-35"], sha256 = "2a74bbbbedb48f9913030c6682b334f5649c66ecada15fd11d541b953208e644" }
+"skill:poteto-mode#non-negotiables" = { rows = ["PM-01", "PM-03", "PM-04", "PM-05", "PM-06", "PM-07", "PM-08", "PM-09", "PM-10", "PM-11", "PM-12", "PM-13", "PM-14", "PM-15", "PM-16", "PM-17", "PM-18", "PM-19", "PM-20", "PM-21", "PM-35", "PL-052"], sha256 = "2a74bbbbedb48f9913030c6682b334f5649c66ecada15fd11d541b953208e644" }
 "skill:poteto-mode#principles" = { rows = ["PM-34"], sha256 = "ab33dbdb4a065ed263778ba3d82b39807d5b2aa07d3c8a27b28bc31830e65958" }
 "skill:poteto-mode#principles.laziness-protocol" = { rows = ["PM-34", "PR-13"], sha256 = "2ae40344dc27c30b81bae126666cdc35fe82ebb53b1adfbf59867a64b6bb81a6" }
 "skill:poteto-mode#principles.foundational-thinking" = { rows = ["PM-34", "PR-09"], sha256 = "cc44d8683bfa48c0ca6e293e53e0dfc4f129548f7fb1710de5be6aea325e9d07" }
@@ -260,7 +260,7 @@ potato_contributions = [
 "skill:poteto-mode#principles.sequence-work-into-verifiable-units" = { rows = ["PM-34", "PR-23"], sha256 = "18bc0833d6c40ea73d3a54ffde519f8d04f8050c0a23d80fc3b6cb2eced3de3b" }
 "skill:poteto-mode#principles.test-behavior-not-implementation" = { rows = ["PM-34", "PR-26"], sha256 = "06f04b0900c2df0e574c51d5c5b14c371c90b921a7f18d240d60f2c0a2557006" }
 "skill:poteto-mode#principles.explain-the-number" = { rows = ["PM-34", "PR-07"], sha256 = "766f7fd74b00a4d6b4fbc838d1c6a8293561f711ccbbc13625fa2545d98e6e17" }
-"skill:poteto-mode#principles.guard-the-context-window" = { rows = ["PM-34", "PR-12"], sha256 = "74bba2b48ed77c9b1f73307abab8dac49b24754a7109293bd560f1d526606823" }
+"skill:poteto-mode#principles.guard-the-context-window" = { rows = ["PM-34", "PR-12", "PL-050"], sha256 = "74bba2b48ed77c9b1f73307abab8dac49b24754a7109293bd560f1d526606823" }
 "skill:poteto-mode#principles.never-block-on-the-human" = { rows = ["PM-34", "PR-18"], sha256 = "568761b80ac8d524cffe9767c0f20357ee92ce714f2aabe65e2a772be2c63e47" }
 "skill:poteto-mode#principles.encode-lessons-in-structure" = { rows = ["PM-34", "PR-04"], sha256 = "cf90ca9965b089f0fa96a8750b8f2e814e90f13b2226f7728224b0d18cb743b7" }
 "skill:poteto-mode#autonomy" = { rows = ["PM-22"], sha256 = "5ff122d56dcc7df1d9384563dbf0cdbaa2cd239aa0c7e3c4aa3e295be01bb551" }
@@ -270,11 +270,11 @@ potato_contributions = [
 "skill:poteto-mode#autonomy.no-is-an-acceptable-answer" = { rows = ["PM-24"], sha256 = "9301f95b7d4509271ca328fb0306c0313f44c90b8616f919a85f6266317d29cc" }
 "skill:poteto-mode#subagents" = { rows = ["PM-28", "PM-29", "PM-30", "PL-081", "PL-084", "PL-085"], sha256 = "730b3900c3f5225e3a91db1c1a02f65d4431d403c7ca0c821f257566b6b0ba03" }
 "skill:poteto-mode#subagents.use-subagent-type-poteto-agent" = { rows = ["PM-25", "AG-02"], sha256 = "87699a4e00ffc5e6a9433f8a0f4f71ea3c65477775b242ab604efdd9de0ef917" }
-"skill:poteto-mode#subagents.defaults-for-every-task-call" = { rows = ["PM-26", "SK-39", "GD-85"], sha256 = "88f38a30b2bb7db9eddb6966777937686eedd13b2598ac44f21589e467f8dab1" }
+"skill:poteto-mode#subagents.defaults-for-every-task-call" = { rows = ["PM-26", "SK-39", "GD-85", "PL-050"], sha256 = "88f38a30b2bb7db9eddb6966777937686eedd13b2598ac44f21589e467f8dab1" }
 "skill:poteto-mode#subagents.match-the-model-to-the" = { rows = ["PM-27", "SK-07", "SK-39", "GD-85"], sha256 = "0753d7b8daac79719059d85bb603f4678795794b24aa70a57f2dd7beb7d66fba" }
 "skill:poteto-mode#subagents.fresh-subagents-by-default" = { rows = ["PM-30", "PL-078", "PL-080"], sha256 = "e7defd9c4dbb4c95eab950c68acf441661fa3e9c2d61097c8c64f179b8d7b26b" }
 "skill:poteto-mode#subagents.fable-5-2-is-an" = { rows = ["GD-85", "SK-39", "PM-27"], sha256 = "ce7bd647a16c3f616f8de0a7830a1177cedaad34b57d5e0e0189fde5001b7493" }
-"skill:poteto-mode#writing-the-reply" = { rows = ["PM-31", "PM-41"], sha256 = "d93cdde7b5e3160bf53aaa233f7d82ae5f3b4eb5f887ecc700583b83c4f5291f" }
+"skill:poteto-mode#writing-the-reply" = { rows = ["PM-31", "PM-41", "PL-052"], sha256 = "d93cdde7b5e3160bf53aaa233f7d82ae5f3b4eb5f887ecc700583b83c4f5291f" }
 "skill:poteto-mode#playbooks" = { rows = ["PM-32", "PM-33", "SK-14"], sha256 = "d39dd1ddd04a514c97962c923fdc250f6f409452f2aeb4bca34145096cf5fe8d" }
 "playbook:authoring-a-skill" = { rows = ["PL-001"], sha256 = "53ce5e2faf44464a3bea3646eaaab9046b448811bd0b17e4322e1396c7c9a23e" }
 "playbook:authoring-a-skill#authoring-or-modifying-a-skill" = { rows = ["PM-33", "PL-001"], sha256 = "713f6155d4946a0d4bd4b16a8cff1421da58b121cde08197c97518a58562cfb8" }
@@ -297,9 +297,9 @@ potato_contributions = [
 "playbook:autopilot-full#autopilot-full" = { rows = ["PM-33", "PL-009", "PL-011"], sha256 = "ffcc0a65dc84e599b6220da7929b5b593fd91d12ab82ab6046ef6981eda57fe4" }
 "playbook:autopilot-full#note-1" = { rows = ["PL-011", "PL-017"], sha256 = "650e87f81046d236f4ed0108fe7c570b5cd7f7cfc2e2abcd5f8574f6b284105c" }
 "playbook:autopilot-full#1" = { rows = ["PL-008"], sha256 = "0afd1154ee8760861f216bc4ff18555aaf465a3020cc186f50353ec4e86bd97d" }
-"playbook:autopilot-full#2" = { rows = ["PL-009", "PL-021", "PL-077"], sha256 = "4dfb6f462478882dbee72458c0fb63f1730d68ac1e87d7dc78f6e5751fe84d2a" }
+"playbook:autopilot-full#2" = { rows = ["PL-009", "PL-021", "PL-077", "PL-062"], sha256 = "4dfb6f462478882dbee72458c0fb63f1730d68ac1e87d7dc78f6e5751fe84d2a" }
 "playbook:autopilot-full#3" = { rows = ["PL-010"], sha256 = "f7b254fa16d1f60f62836ae66a45bd4a0c6eda56571c541f1e67fcdd4d1621e7" }
-"playbook:autopilot-full#4" = { rows = ["PL-011", "PL-063"], sha256 = "1dd3c23c08b0acd318ffbc550df729da5ee7fa74a7ea28ef95b2d76a23811f97" }
+"playbook:autopilot-full#4" = { rows = ["PL-011", "PL-063", "PL-064"], sha256 = "1dd3c23c08b0acd318ffbc550df729da5ee7fa74a7ea28ef95b2d76a23811f97" }
 "playbook:autopilot-full#5" = { rows = ["PL-012"], sha256 = "60c4d84b38d1c6c047922d606d6146e176d844e01d5634464867c8be83505513" }
 "playbook:autopilot-full#6" = { rows = ["PL-013", "PL-014"], sha256 = "0925ddec30db0210cc6f88263d22c9025a15e8288c6cc4addb94653500e1eba3" }
 "playbook:autopilot-full#7" = { rows = ["PL-015"], sha256 = "599433ae684a16af89e1d793920bb5e0857881500deee8b505db9e8c814c2c29" }
@@ -310,7 +310,7 @@ potato_contributions = [
 "playbook:autopilot-stack#2" = { rows = ["PL-017"], sha256 = "0ebec3e170f8ffbf010e7f96e55149c426bb493bd71cfb9fff37fcc5471db120" }
 "playbook:autopilot-stack#reply" = { rows = ["PL-137"], sha256 = "ea8b00287133e54fbc9d205222cca6262a5bebcbaec27e085a9806421e9e2c4c" }
 "playbook:babysit" = { rows = ["PM-16", "PL-018"], sha256 = "1d727e2c43a32d1d1380472a14271269fcbb7015b8ab505cc1ccddb2fca8a8f3" }
-"playbook:babysit#babysit" = { rows = ["PM-16", "PM-33", "PL-018", "PL-019", "PL-020", "PL-021", "PL-022", "PL-024", "PL-025", "PL-026"], sha256 = "8afc9da10c1c420df70626798be26d54fbab8bacaae686a78907d35324f057e0" }
+"playbook:babysit#babysit" = { rows = ["PM-16", "PM-33", "PL-018", "PL-019", "PL-020", "PL-021", "PL-022", "PL-023", "PL-024", "PL-025", "PL-026"], sha256 = "8afc9da10c1c420df70626798be26d54fbab8bacaae686a78907d35324f057e0" }
 "playbook:bug-fix" = { rows = ["PM-28", "PL-029"], sha256 = "f292ee20b1227234123c26f0d93097ac73f7826c1723bbf770d2c6f8131acb30" }
 "playbook:bug-fix#bug-fix" = { rows = ["PM-28", "PM-33", "PL-029"], sha256 = "2eb2abf1ca908cdf543ca356c1ec8209aeed3e19e9f07d78f05b5daece4a9909" }
 "playbook:bug-fix#note-1" = { rows = ["PL-004", "PL-028"], sha256 = "6a4d6e5f2d16fe43c652ea146a5e395f024eb06716a827467de8d83709de8f0f" }
@@ -369,14 +369,14 @@ potato_contributions = [
 "playbook:multi-phase-plan#multi-phase-or-multi-pr-plan" = { rows = ["PM-33", "PL-051"], sha256 = "e2534373a818ade0250bd40d6587676a3580a2dc80da6e451d0182764ebb8f12" }
 "playbook:multi-phase-plan#1" = { rows = ["PL-048"], sha256 = "a9071182a4ba163f10e12f3543b1b8d49aa2852f22738c669872b079fb5fe7f9" }
 "playbook:multi-phase-plan#2" = { rows = ["PL-049"], sha256 = "033a6d59dfe740ee6007645ef018515e307a4029c4186027817269a29f4c6eb2" }
-"playbook:multi-phase-plan#3" = { rows = ["PL-050", "PL-053", "PL-055", "PL-061", "PL-062", "PL-066", "PM-36"], sha256 = "fe2e7902ca7b8e526805854b91dc6385b59c9058e8b8a6e2a1ab0718f3b84f0c" }
-"playbook:multi-phase-plan#4" = { rows = ["PL-051", "PL-054", "PL-056", "PL-057", "PL-058", "PL-064", "PL-067", "PM-36"], sha256 = "ff04cc1ca0059150ba2709e655007864bfe77f1491067dd64d90c1059b2f82e1" }
-"playbook:multi-phase-plan#5" = { rows = ["PL-052"], sha256 = "e0034f838c479305412eabce805bed0b438c4d6a046d23ae669410fe45cd17fb" }
+"playbook:multi-phase-plan#3" = { rows = ["PL-051", "PL-053", "PL-061", "PL-066", "PM-36"], sha256 = "fe2e7902ca7b8e526805854b91dc6385b59c9058e8b8a6e2a1ab0718f3b84f0c" }
+"playbook:multi-phase-plan#4" = { rows = ["PL-055", "PL-056", "PL-057", "PL-058", "PL-067", "PM-36"], sha256 = "ff04cc1ca0059150ba2709e655007864bfe77f1491067dd64d90c1059b2f82e1" }
+"playbook:multi-phase-plan#5" = { rows = ["PL-054"], sha256 = "e0034f838c479305412eabce805bed0b438c4d6a046d23ae669410fe45cd17fb" }
 "playbook:multi-phase-plan#reply" = { rows = ["PL-143"], sha256 = "90aed16951034b8c7cb382c0e2f79e2241b5762ac8588a9d972727f07394cc98" }
 "playbook:opening-a-pr" = { rows = ["PL-167"], sha256 = "d7a01215a97cba81e929eb6ba94cb02926c123f1d90deb52e36fb18e1c1470d4" }
 "playbook:opening-a-pr#opening-a-pr" = { rows = ["PM-33", "PL-167"], sha256 = "9bf2a47713ea1efde0b1973c2f59892c894d6018db11c8ecc7a1064664aa5901" }
 "playbook:opening-a-pr#note-1" = { rows = ["PL-070", "PL-068", "PL-069"], sha256 = "ec7234b3df12916554ec5caf112b1e18f7d36522dd48484c6b620a240f05d0dd" }
-"playbook:opening-a-pr#note-2" = { rows = ["PL-074"], sha256 = "2f992739502e20397081d006ea54ccb604a8fa662df5091f739180dd42356a7e" }
+"playbook:opening-a-pr#note-2" = { rows = ["PL-070"], sha256 = "2f992739502e20397081d006ea54ccb604a8fa662df5091f739180dd42356a7e" }
 "playbook:opening-a-pr#note-3" = { rows = ["PL-071", "PL-072", "PL-073", "PL-074"], sha256 = "53f0e8e91cdb17bb56ce046882e649bb03e01f7f61a07b01a4899b7664771cf3" }
 "playbook:pause-safely" = { rows = ["PL-089", "PL-060"], sha256 = "6ce8ef12ec5361335febe322563fef2f29d40faf4c2c6d87170d54a1e7ba7029" }
 "playbook:pause-safely#pause-safely" = { rows = ["PM-33", "PL-089"], sha256 = "509da62f0dad29b08996830b309a5d0d2142f959bb494c31b228b1cf4e324428" }
@@ -493,7 +493,7 @@ potato_contributions = [
 "skill:poteto-mode/scripts/watch-pr" = { rows = ["PM-37", "PM-42"], sha256 = "14ea93f37c02268764adc7a125f70739bfa65a0f45366aecaa83ed7e5a700aae" }
 "skill:poteto-mode/scripts/watch-pr/**" = { rows = ["PM-37", "PM-42"], sha256 = "14ea93f37c02268764adc7a125f70739bfa65a0f45366aecaa83ed7e5a700aae" }
 "skill:poteto-mode/scripts/worktree-audit.sh" = { rows = ["PM-38"], sha256 = "06be04b38346ded24ce761d373726f98cd9b9737f20ec98214e88b5f08f521b8" }
-"skill:poteto-mode/worker.md" = { rows = ["XC-01", "SK-60", "PL-083", "PL-088"], sha256 = "de54bc90a1d9bde31dcb48668892c5341c27aee7d44883547839e5ba0c10b76b" }
+"skill:poteto-mode/worker.md" = { rows = ["XC-01", "SK-60", "PL-083", "PL-088", "PL-064"], sha256 = "de54bc90a1d9bde31dcb48668892c5341c27aee7d44883547839e5ba0c10b76b" }
 "principle:attack-the-premise" = { rows = ["PR-01"], sha256 = "aa9b9a95c39dbac2100dc47fbb5a9083809d165464453978b8735ba85fc103ba" }
 "principle:boundary-discipline" = { rows = ["PR-02"], sha256 = "76418ef32c9a7d1093eca6baf711ba4f2d673035ff5cec36694c260fcd3ceaa5" }
 "principle:build-the-lever" = { rows = ["PR-03"], sha256 = "7c9dae427752f24414925c1d518e98a8a875312961c4923095a3ff0161a9e422" }
