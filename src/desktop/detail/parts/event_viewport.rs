@@ -25,6 +25,11 @@ impl EventViewport {
         if same_session && lines.starts_with(&self.lines) {
             if count > previous {
                 self.list.splice(1..1, count - previous);
+                if let Some((index, _)) = self.reveal.as_mut() {
+                    if *index >= 1 {
+                        *index += count - previous;
+                    }
+                }
                 if previous == 1 {
                     self.list.clone().with_uniform_item_height(row_height);
                 }
