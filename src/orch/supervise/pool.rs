@@ -1,5 +1,8 @@
 #[path = "accept.rs"]
 mod accept;
+#[cfg(test)]
+#[path = "busy_settle_tests.rs"]
+mod busy_settle_tests;
 
 use super::{
     cycle, io, now_ms, process,
