@@ -13,17 +13,17 @@ pub(crate) fn install_unit_services() {
     codex::install_graph_server(graph_server);
     cycle::install_services(Services {
         worker_skills: |brief, role, unattended| {
-            pstack::select(&pstack::UnitAttrs {
+            let selected = pstack::select(&pstack::UnitAttrs {
                 risk: brief.risk.iter().cloned().collect(),
                 area: None,
                 scope: brief.scope.clone(),
                 mode: "change".into(),
                 role: role.into(),
                 unattended,
-            })
-            .into_iter()
-            .map(|skill| skill.text)
-            .collect()
+            });
+            std::iter::once(pstack::worker_rules().expect("worker.md is embedded"))
+                .chain(selected.into_iter().map(|skill| skill.text))
+                .collect()
         },
         tdd_skill: || pstack::skill("tdd"),
         finish_matrix: self_check::finish_matrix,

@@ -753,17 +753,9 @@ fn every_worker_brief_carries_the_worker_md_rules() {
     for line in vendored.lines().filter(|line| !line.trim().is_empty()) {
         assert!(rules.contains(line.trim_end()), "worker rules miss {line:?}");
     }
-    let brief = pstack::worker_brief("GOAL: fix the counter\nSCOPE: src/counter.rs");
-    assert!(brief.is_ok(), "a worker brief is built: {:?}", brief.as_ref().err());
-    let brief = brief.unwrap();
     assert!(
-        brief.starts_with(&rules) && brief.ends_with("GOAL: fix the counter\nSCOPE: src/counter.rs"),
-        "the brief opens with the worker rules and keeps the unit brief whole: {brief}"
-    );
-    assert_eq!(
-        pstack::worker_brief(&brief).unwrap(),
-        brief,
-        "a brief that already carries the rules is not wrapped twice"
+        rules.starts_with("<worker-rules>\n") && rules.ends_with("\n</worker-rules>"),
+        "the rules are one delimited block: {rules}"
     );
 }
 
@@ -833,8 +825,8 @@ fn skill_and_select_are_the_only_paths_to_non_help_skills() {
     assert_eq!(
         callers,
         [
-            "src/bridge/codex_tool.rs: brief = crate::engine::pstack::worker_brief(&brief)?;",
-            "src/bridge/codex_tool/services.rs: pstack::select(&pstack::UnitAttrs {",
+            "src/bridge/codex_tool/services.rs: let selected = pstack::select(&pstack::UnitAttrs {",
+            "src/bridge/codex_tool/services.rs: std::iter::once(pstack::worker_rules().expect(\"worker.md is embedded\"))",
             "src/bridge/codex_tool/services.rs: tdd_skill: || pstack::skill(\"tdd\"),",
             "src/cli/compose.rs: help: crate::engine::pstack::help_command,",
             "src/cli/compose.rs: sharpen: crate::engine::pstack::sharpen_command,",
@@ -854,6 +846,7 @@ fn skill_and_select_are_the_only_paths_to_non_help_skills() {
             "src/hook/contract.rs: let role_text = pstack::role(role).map_err(|e| e.message)?;",
             "src/hook/contract.rs: let skill = pstack::skill(\"poteto-mode\").map_err(|e| e.message)?;",
             "src/lib.rs: _ => return engine::pstack::skill(name),",
+            "src/modes/quick.rs: developer_instructions: Some(crate::engine::pstack::worker_rules()?),",
             "src/research_program/runner.rs: for id in crate::engine::pstack::principle_ids() {",
             "src/research_program/runner.rs: let leaf = crate::engine::pstack::skill(&format!(\"principle-{id}\"))?;",
             "src/review/candidate.rs: engine::pstack::role(\"judge\")?,",

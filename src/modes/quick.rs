@@ -250,7 +250,7 @@ pub fn run_quick(
             sandbox: "workspace-write".into(),
             effort: None,
             output_schema: None,
-            developer_instructions: None,
+            developer_instructions: Some(crate::engine::pstack::worker_rules()?),
             timeout_s: cfg.timeout_s,
             lean: true,
             keep_plugins: vec![],

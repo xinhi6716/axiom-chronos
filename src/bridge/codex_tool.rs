@@ -351,7 +351,6 @@ fn run(b: &Bridge, a: &Value) -> Res<Value> {
                         graph::constraints::DEFAULT_BUDGET,
                     )?,
                 );
-                brief = crate::engine::pstack::worker_brief(&brief)?;
             }
             Some(_) => unreachable!("begin never reuses a verified unit"),
         }

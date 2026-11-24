@@ -237,8 +237,10 @@ module = "pstack-skills"
 today = "absent"
 state = "mechanism"
 adds_change = true
-code = ["src/engine/pstack.rs::worker_rules", "src/engine/pstack.rs::worker_brief", "src/hook/contract.rs::load", "src/bridge/codex_tool.rs"]
+code = ["src/engine/pstack.rs::worker_rules", "src/hook/contract.rs::load", "src/bridge/codex_tool/services.rs", "src/modes/quick.rs"]
 tests = [
   { fn = "tests/pstack_skills.rs::every_worker_brief_carries_the_worker_md_rules", first = "beta1-red", platforms = ["windows"] },
+  { fn = "tests/engine_integration.rs::supervised_tests_first_and_implementation_threads_carry_the_worker_rules", first = "beta1-red", platforms = ["windows"] },
+  { fn = "tests/modes_quick.rs::end_to_end_and_receipt", first = "beta1-red", platforms = ["windows"] },
   { fn = "tests/hook.rs::dispatcher_agent_prompt_gets_selected_skill_text", first = "pre-existing", platforms = ["windows"] },
 ]
