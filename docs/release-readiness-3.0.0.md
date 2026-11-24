@@ -47,6 +47,16 @@
 | SK-51 | evolve-loop | 3.1 | PB-51 |
 | SK-56 | why-sources | 3.1 | PB-51 |
 
+### Bridge follow-up
+
+| Follow-up | Owner | Release | Ruling |
+| --- | --- | --- | --- |
+| Bridge judge factory (AM-176) | ro-sandbox | 3.1 | PB-51 |
+
+## Known gaps
+
+- The dual-core co-core countersign outside `council rule`, the adjudicator and finding verifier started from the Bridge orch/goal tools, and the arena judges run under Codex's own read-only sandbox rather than the Axiom AppContainer with declared-input staging. Confining them through one Bridge judge factory is planned for 3.1.
+
 ## Potato adoption
 
 The [Potato map](../engine/pstack-map/potato.toml) records each disposition and its named checks. The release gate requires Windows evidence tied to the final commit.
