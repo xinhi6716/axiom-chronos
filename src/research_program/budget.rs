@@ -91,7 +91,7 @@ fn decode_receipt(mut value: Value) -> Res<UsageReceipt> {
     if value.get("unpriced_tokens") == Some(&Value::Null) && value["usage_unknown"] == true {
         value["unpriced_tokens"] = 0_u64.into();
     }
-    UsageReceipt::from_value(&value)
+    serde_json::from_value(value).map_err(|e| Failure::new("json", e.to_string()))
 }
 
 pub(super) fn receipt_from_raw(raw: Option<&str>, model: &str, tokens: u64) -> UsageReceipt {
