@@ -19,6 +19,7 @@ fn main() {
 }
 
 fn compose() {
+    axiom::install_arena_records().expect("install the arena record reader");
     axiom::compose_graph();
     axiom::compose_routines();
 }
@@ -29,7 +30,10 @@ mod tests {
     fn desktop_composition_installs_the_arena_reader() {
         let store = tempfile::tempdir().unwrap();
         super::compose();
-        let active = axiom::seams::arena_record::active(store.path(), "map");
-        assert!(active.is_ok_and(|record| record.is_none()), "a fresh desktop store must be readable through the arena seam");
+        let active = axiom::seams::arena_record::active(store.path(), axiom::base::arena::MAP_SUBJECT);
+        assert!(
+            active.is_ok_and(|record| record.is_none()),
+            "a fresh desktop store must be readable through the arena seam"
+        );
     }
 }
