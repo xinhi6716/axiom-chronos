@@ -131,7 +131,7 @@ impl ResearchMember for ProgramMember<'_> {
         let receipt = if self.name == "argon" {
             council::member::gemini::turn_usage(raw, model)
         } else {
-            budget::UsageReceipt::from_raw(raw, model, reply.tokens)
+            budget::receipt_from_raw(raw, model, reply.tokens)
         };
         let metered = (|| {
             if self.name == "argon" && !self.setup.gemini_api && raw.is_some() {

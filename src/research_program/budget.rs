@@ -94,6 +94,10 @@ fn decode_receipt(mut value: Value) -> Res<UsageReceipt> {
     UsageReceipt::from_value(&value)
 }
 
+pub(super) fn receipt_from_raw(raw: Option<&str>, model: &str, tokens: u64) -> UsageReceipt {
+    UsageReceipt::from_raw(raw, model, tokens)
+}
+
 fn write_receipts<S: Serializer>(receipts: &[UsageReceipt], serializer: S) -> Result<S::Ok, S::Error> {
     receipts.iter().map(receipt_value).collect::<Vec<_>>().serialize(serializer)
 }
