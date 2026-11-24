@@ -96,3 +96,23 @@ fn commands_read_events_and_map_at_most_once_on_150_units() {
     }
     assert!(failures.is_empty(), "each 150-unit command must read modules.md and events.jsonl at most once:\n{}", failures.join("\n"));
 }
+
+#[test]
+fn a_review_gate_on_the_tree_verify_checked_still_refuses_a_changed_scope() {
+    use crate::orch::{self, hooks};
+    crate::install_arena_records().unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let fixture = fixture::generate(temp.path());
+    let args = ["verify", "u000", "--repo", fixture.repo.to_str().unwrap()].map(str::to_owned);
+    let out = orch::run(&fixture.store, &args, true, false);
+    assert_eq!(out.exit_code, 0, "{}", out.stderr);
+    let checked = orch::snapshot(&fixture.repo, &["src/m0/u000.rs".into()]);
+    std::fs::write(fixture.repo.join("src/m0/u000.rs"), "fn changed() {}").unwrap();
+    let unit = hooks::UnitId::new("u000");
+    let refused = hooks::reviewer_start_checked(&fixture.store, &unit, &fixture.repo, Some(&checked));
+    assert!(
+        refused.as_ref().is_err_and(|error| error.kind == "stale_review"),
+        "a scope changed after VERIFY's own snapshot is refused by the review gate's later snapshot: {:?}",
+        refused.map(|pack| pack.path)
+    );
+}

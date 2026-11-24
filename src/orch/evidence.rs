@@ -388,7 +388,7 @@ fn update_unit_state_from_rows(
     Ok(state)
 }
 mod runner;
-pub(crate) use runner::guard_verify;
+pub(crate) use runner::{guard_verify, record_verify_tree};
 pub(super) use runner::record_accept_with_lane;
 pub use runner::{
     accept_output_path, module_lane, record_accept, record_verify, scratch_dir, unit_lane,

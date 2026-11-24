@@ -312,10 +312,11 @@ pub fn run_extra(store: &Path, args: &[String], json: bool) -> Option<Output> {
                 if !read_units(store)?.iter().any(|u| u.id == *unit) {
                     return Err(Failure::new("not_found", format!("unit {unit} not found")));
                 }
-                let result = record_verify(store, unit, repo)?;
+                let (result, checked) = record_verify_tree(store, unit, repo)?;
                 let (pack, pack_error) = if result.exit_code == 0 {
-                    lifecycle::pins_after_verify(store, unit, repo, None)?;
-                    match hooks::reviewer_start(store, &hooks::UnitId::new(unit.as_str()), repo) {
+                    let pins_ran = lifecycle::pins_after_verify(store, unit, repo, None)?;
+                    let checked = (!pins_ran).then_some(checked.as_str());
+                    match hooks::reviewer_start_checked(store, &hooks::UnitId::new(unit.as_str()), repo, checked) {
                         Ok(info) => (Some(info.path), None),
                         Err(err) => (None, Some(err.message)),
                     }

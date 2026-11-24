@@ -85,6 +85,9 @@ impl Drop for Index {
 
 fn tree(repo: &Path, paths: &Paths<'_>) -> Res<String> {
     if paths.dirs.is_empty() && paths.files.is_empty() {
+        if let Some(tree) = configured_empty_tree(repo)? {
+            return Ok(tree);
+        }
         require_worktree(repo)?;
     }
     let index = Index(std::env::temp_dir().join(format!(
@@ -108,6 +111,103 @@ fn tree(repo: &Path, paths: &Paths<'_>) -> Res<String> {
         return Err(invalid("could not snapshot candidate tree: git returned no tree"));
     }
     Ok(format!("tree:{}", hash.trim()))
+}
+
+/// The empty tree of `repo`'s object format, read from its config without a git process when
+/// `repo` is the top of a checkout git finds without environment overrides. `None` leaves the
+/// answer to git (an unusual layout or config); an object format git may accept but this does
+/// not know is an error.
+fn configured_empty_tree(repo: &Path) -> Res<Option<String>> {
+    if ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR"].iter().any(|name| std::env::var_os(name).is_some()) {
+        return Ok(None);
+    }
+    let dot = repo.join(".git");
+    let git_dir = match dot.symlink_metadata() {
+        Ok(meta) if meta.is_dir() => dot,
+        Ok(meta) if meta.is_file() => {
+            let link = fs::read_to_string(&dot).map_err(io)?;
+            match link.trim_end().strip_prefix("gitdir: ") {
+                Some(target) => repo.join(target),
+                None => return Ok(None),
+            }
+        }
+        Ok(_) => return Ok(None),
+        Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => return Ok(None),
+        Err(error) => return Err(io(error)),
+    };
+    if read_optional(&git_dir.join("HEAD"))?.is_none() {
+        return Ok(None);
+    }
+    let common = match read_optional(&git_dir.join("commondir"))? {
+        Some(relative) => git_dir.join(relative.trim_end()),
+        None => git_dir,
+    };
+    let Some(config) = read_optional(&common.join("config"))? else {
+        return Ok(None);
+    };
+    let id = match object_format(&config) {
+        Ok(Some("sha1")) => "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+        Ok(Some("sha256")) => "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321",
+        Ok(_) => return Ok(None),
+        Err(format) => {
+            return Err(invalid(format!(
+                "could not snapshot candidate tree: unknown object format {format:?} in {}",
+                common.join("config").display()
+            )))
+        }
+    };
+    Ok(Some(format!("tree:{id}")))
+}
+
+/// `extensions.objectFormat` of a repository config: `Ok(None)` when git must decide (includes,
+/// continuations, bare or relocated work trees, or a known format without repository version 1);
+/// `Err` names any other format.
+fn object_format(config: &str) -> Result<Option<&'static str>, String> {
+    let (mut section, mut version, mut format) = (String::new(), None, None);
+    for line in config.lines().map(str::trim) {
+        if line.ends_with('\\') {
+            return Ok(None);
+        }
+        if let Some(header) = line.strip_prefix('[') {
+            let Some((name, rest)) = header.rsplit_once(']') else { return Ok(None) };
+            if !rest.trim().is_empty() && !rest.trim_start().starts_with(['#', ';']) {
+                return Ok(None);
+            }
+            section = name.trim().to_ascii_lowercase();
+            if section.starts_with("include") {
+                return Ok(None);
+            }
+            continue;
+        }
+        if line.is_empty() || line.starts_with(['#', ';']) {
+            continue;
+        }
+        let (key, value) = line.split_once('=').unwrap_or((line, "true"));
+        let value = value.split([';', '#']).next().unwrap_or("").trim().trim_matches('"').to_ascii_lowercase();
+        match (section.as_str(), key.trim().to_ascii_lowercase().as_str()) {
+            ("core", "bare") if !matches!(value.as_str(), "false" | "no" | "off" | "0") => return Ok(None),
+            ("core", "worktree") => return Ok(None),
+            ("core", "repositoryformatversion") => version = Some(value),
+            ("extensions", "objectformat") => format = Some(value),
+            _ => {}
+        }
+    }
+    match format.as_deref() {
+        None => Ok(Some("sha1")),
+        Some(known @ ("sha1" | "sha256")) if version.as_deref() == Some("1") => {
+            Ok(Some(if known == "sha1" { "sha1" } else { "sha256" }))
+        }
+        Some("sha1" | "sha256") => Ok(None),
+        Some(other) => Err(other.to_owned()),
+    }
+}
+
+fn read_optional(path: &Path) -> Res<Option<String>> {
+    match fs::read_to_string(path) {
+        Ok(text) => Ok(Some(text)),
+        Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => Ok(None),
+        Err(error) => Err(io(error)),
+    }
 }
 
 fn require_worktree(repo: &Path) -> Res<()> {
