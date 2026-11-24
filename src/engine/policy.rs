@@ -120,6 +120,7 @@ pub fn set(store: &Path, key: &str, value: &str) -> Res<Policy> {
         }
         _ if key.starts_with("models.") => {
             let models = p.models.get_or_insert_with(Models::default);
+            migrate(models);
             match key {
                 "models.self_check" | "models.reviewer" => {
                     let (tier, effort) = value
