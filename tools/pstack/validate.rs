@@ -56,7 +56,7 @@ fn approved_deviation(id: &str, state: &str, ruling: &str) -> bool {
         return matches!(
             id,
             "GD-06" | "PK-15" | "PL-020" | "PL-053" | "PL-067" | "PL-075" | "PL-076" | "PL-079"
-                | "PL-086" | "PL-087" | "SK-03" | "SK-04" | "SK-39"
+                | "PL-086" | "PL-087" | "SK-39"
         ) && matches!(state, "planned" | "mechanism" | "skill");
     }
     if ruling != "R13" {
