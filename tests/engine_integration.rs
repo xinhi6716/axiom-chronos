@@ -20,6 +20,10 @@ use std::{
 #[path = "fixtures/orch_command_cost.rs"]
 mod orch_command_cost;
 
+#[cfg(windows)]
+#[path = "fixtures/production_sandbox.rs"]
+mod production_sandbox;
+
 #[allow(dead_code, unused_imports)]
 #[path = "../tools/pstack/guard.rs"]
 mod guard;
@@ -768,9 +772,12 @@ impl Fixture {
     }
 
     fn bridge(&self, tool: &str, arguments: Value) -> Value {
+        self.bridge_with(self.cli(), tool, arguments)
+    }
+
+    fn bridge_with(&self, mut cli: Command, tool: &str, arguments: Value) -> Value {
         use std::io::Write;
-        let mut child = self
-            .cli()
+        let mut child = cli
             .arg("bridge")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
