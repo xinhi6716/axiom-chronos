@@ -283,6 +283,14 @@ runner = "release CI workflow (AXIOM_PSTACK_UPSTREAM_JSON=... cargo test --locke
 
 [[ignore]]
 file = "tests/pstack_drift.rs"
+test = "real_tree_bugbot_registry_names_the_vendored_version"
+reason = "checks that engine/registry/bugbot-patterns.toml names the vendored third_party/pstack version during integration"
+owner = "pstack-drift-guard"
+resolution = "manual_runner"
+runner = "engine-integration (cargo test --locked --offline --no-fail-fast --test pstack_drift -- --ignored real_tree_); evidence: accept-gate full evidence"
+
+[[ignore]]
+file = "tests/pstack_drift.rs"
 test = "real_tree_deviation_entries_have_reason_and_evidence"
 reason = "verifies deviation entries in engine/pstack-map carry reason and evidence during integration"
 owner = "pstack-drift-guard"
@@ -309,6 +317,38 @@ runner = "engine-integration (cargo test --locked --offline --no-fail-fast --tes
 file = "tests/pstack_drift.rs"
 test = "real_tree_every_unit_has_entry"
 reason = "checks the real vendored third_party/pstack tree against engine/pstack-map during integration"
+owner = "pstack-drift-guard"
+resolution = "manual_runner"
+runner = "engine-integration (cargo test --locked --offline --no-fail-fast --test pstack_drift -- --ignored real_tree_); evidence: accept-gate full evidence"
+
+[[ignore]]
+file = "tests/pstack_drift.rs"
+test = "real_tree_external_rows_also_have_a_vendored_unit"
+reason = "checks that every external row in engine/pstack-map also links a vendored third_party/pstack unit during integration"
+owner = "pstack-drift-guard"
+resolution = "manual_runner"
+runner = "engine-integration (cargo test --locked --offline --no-fail-fast --test pstack_drift -- --ignored real_tree_); evidence: accept-gate full evidence"
+
+[[ignore]]
+file = "tests/pstack_drift.rs"
+test = "real_tree_kept_map_arena_is_a_recorded_am193_deviation"
+reason = "checks that the kept map arena row in engine/pstack-map/design-arms.toml is a recorded AM-2026-11-25-193 deviation during integration"
+owner = "pstack-drift-guard"
+resolution = "manual_runner"
+runner = "engine-integration (cargo test --locked --offline --no-fail-fast --test pstack_drift -- --ignored real_tree_); evidence: accept-gate full evidence"
+
+[[ignore]]
+file = "tests/pstack_drift.rs"
+test = "real_tree_multi_phase_plan_rows_sit_on_the_steps_that_carry_them"
+reason = "checks that multi-phase-plan rows in engine/pstack-map sit on the real playbook steps that carry them during integration"
+owner = "pstack-drift-guard"
+resolution = "manual_runner"
+runner = "engine-integration (cargo test --locked --offline --no-fail-fast --test pstack_drift -- --ignored real_tree_); evidence: accept-gate full evidence"
+
+[[ignore]]
+file = "tests/pstack_drift.rs"
+test = "real_tree_opening_a_pr_title_body_unit_is_linked_to_pr_text"
+reason = "checks that the opening-a-pr title and body unit is linked to the PR text mechanism in the real tree during integration"
 owner = "pstack-drift-guard"
 resolution = "manual_runner"
 runner = "engine-integration (cargo test --locked --offline --no-fail-fast --test pstack_drift -- --ignored real_tree_); evidence: accept-gate full evidence"
