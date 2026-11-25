@@ -893,6 +893,9 @@ fn resume_rejects_missing_done_and_missing_cwd() {
 
 struct StageRun { turns: Vec<Value>, record: Value, users: Vec<String>, argv: Vec<Value>, code: i32, trace: Vec<(String,String,u64)> }
 fn stages(supported: bool, unchanged: bool, reread: bool, equal: bool, fail_resume: bool) -> StageRun {
+    stage_run(supported, unchanged, reread, equal, fail_resume, true)
+}
+fn stage_run(supported: bool, unchanged: bool, reread: bool, equal: bool, fail_resume: bool, global: bool) -> StageRun {
     use axiom::{orch, engine::policy, session::stage};
     use crate::proof_fixture;
     let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -913,8 +916,8 @@ fn stages(supported: bool, unchanged: bool, reread: bool, equal: bool, fail_resu
     std::fs::create_dir_all(store.join("astra")).unwrap();
     std::fs::create_dir_all(store.join("reports")).unwrap();
     let mut models = policy::Models::default();
-    if equal { models.core.build = "opus".into(); }
-    policy::save_global_models(&home, &models).unwrap();
+    models.core.build = if equal { "opus" } else { "sonnet" }.into();
+    if global { policy::save_global_models(&home, &models).unwrap(); }
     let mut claude = common::fake("fake_claude");
     if fail_resume {
         let fake = claude.pop().unwrap();
@@ -1000,6 +1003,16 @@ fn stage_trace_by_model_and_role() { let r=stages(true,false,false,false,false);
 fn resume_failure_is_not_a_switch() { let r=stages(false,false,false,false,true); assert_ne!(r.code,0); assert_eq!(r.turns.len(),2); assert_eq!(r.turns[1]["ok"],false); assert_eq!(r.turns[1]["model"],"opus"); assert_eq!(r.turns[1]["via"],"resume"); }
 #[test]
 fn switch_logic_is_what_changes_models() { let r=stages(true,false,false,true,false); assert_eq!(r.turns.len(),5); assert!(r.turns.iter().all(|t| t["model"] == "opus")); assert_eq!(r.record["control_requests"],serde_json::json!([])); }
+#[test]
+fn shipped_default_keeps_every_stage_on_opus_without_a_switch() {
+    let r = stage_run(true,false,false,false,false,false);
+    assert_eq!(r.code, 0);
+    assert_eq!(r.turns.iter().map(|t| t["stage"].as_str().unwrap()).collect::<Vec<_>>(), ["planning","build","escalation","build","close"]);
+    for t in &r.turns { assert_eq!(t["model"], "opus"); assert_eq!(t["via"], "initial"); assert_eq!(t["ok"], true); }
+    assert_eq!(r.record["turn_models"], serde_json::json!(["opus","opus","opus","opus","opus"]));
+    assert_eq!(r.record["control_requests"], serde_json::json!([]));
+    assert_eq!(r.argv.len(), 1);
+}
 #[test]
 fn await_control_response_cases() {
     use std::sync::{mpsc,atomic::AtomicBool};

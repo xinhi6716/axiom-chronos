@@ -22,7 +22,7 @@ fn defaults_when_nothing_set() {
             &*e.models.core.escalation,
             &*e.models.core.close
         ),
-        ("opus", "sonnet", "opus", "opus")
+        ("opus", "opus", "opus", "opus")
     );
     assert!(e.models.worker.is_empty());
 }

@@ -73,6 +73,7 @@ impl Workload {
         let id = "12345678-1234-1234-1234-123456789abd";
         let g = goal::open(home, id, "fixture core stages", self.repo.to_str()).unwrap();
         let store = orch::store_for_goal(home, &g).unwrap();
+        axiom::engine::policy::set(&store, "models.core.build", "sonnet").unwrap();
         fs::create_dir_all(store.join("astra")).unwrap();
         fs::create_dir_all(store.join("reports")).unwrap();
         fs::write(store.join("reports/_full.evidence.tsv"), "kind\tcommand\texit_code\tcommit\tts\nfull\tfixture\t0\t\t9999\n").unwrap();

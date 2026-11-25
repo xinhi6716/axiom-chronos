@@ -102,7 +102,7 @@ On Windows `orch map` refuses an ACCEPT (`accept_env`) or FULL TEST (`full_test_
 
 ### Core models, settings and resume
 
-Core stages planning, build, escalation and close default to opus, sonnet, opus and opus. At turn boundaries the engine derives the stage from store state. Configure the `models` block in policy.json, then `<home>/settings/models.json`, then defaults. The block uses `core` keys `planning`, `build`, `escalation`, `close`; `worker` maps tiers to model ids but is not consulted for unit routing; `self_check` and `reviewer` contain `tier` and `effort`. Global settings wrap `models` with `version`.
+Core stages planning, build, escalation and close default to opus, opus, opus and opus at xhigh. At turn boundaries the engine derives the stage from store state. Configure the `models` block in policy.json, then `<home>/settings/models.json`, then defaults. The block uses `core` keys `planning`, `build`, `escalation`, `close`; `worker` maps tiers to model ids but is not consulted for unit routing; `self_check` and `reviewer` contain `tier` and `effort`. Global settings wrap `models` with `version`.
 
 The engine first switches via a `control_request` with subtype `set_model`; on error, unsupported subtype or a 10-second timeout, it resumes the same session id with `--model` at the next turn boundary. Confirmed turns are logged in `<home>/goals/<session>.turns.jsonl`.
 

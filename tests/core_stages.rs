@@ -115,7 +115,7 @@ fn unreadable_state_degrades() {
 #[test]
 fn model_defaults_and_rereads() {
     let f = Fixture::new();
-    for (s, expected) in [(Stage::Planning,"opus"),(Stage::Build,"sonnet"),(Stage::Escalation,"opus"),(Stage::Close,"opus")] {
+    for (s, expected) in [(Stage::Planning,"opus"),(Stage::Build,"opus"),(Stage::Escalation,"opus"),(Stage::Close,"opus")] {
         assert_eq!(stage::model_for(f.home(), SESSION, s).unwrap(), expected);
         assert_eq!(stage::model_for(f.home(), "unknown", s).unwrap(), expected);
     }
@@ -130,7 +130,7 @@ fn model_defaults_and_rereads() {
     for (s, expected) in [(Stage::Planning,"sonnet"),(Stage::Build,"opus"),(Stage::Escalation,"sonnet"),(Stage::Close,"haiku")] {
         assert_eq!(stage::model_for(f.home(), SESSION, s).unwrap(), expected);
     }
-    f.put("policy.json", r#"{"models":{"core":{"build":"sonnet"}}}"#);
+    f.put("policy.json", r#"{"models":{"defaults":3,"core":{"build":"sonnet"}}}"#);
     assert_eq!(stage::model_for(f.home(), SESSION, Stage::Build).unwrap(), "sonnet");
     f.put("policy.json", "{}"); models.core.build = "opus".into();
     policy::save_global_models(f.home(), &models).unwrap();

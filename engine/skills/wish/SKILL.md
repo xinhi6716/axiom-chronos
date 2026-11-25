@@ -13,7 +13,7 @@ When the supervisor supplies a decision packet, resolve only that decision. Retu
 
 Launch context: goal notice.
 
-Core stage models: planning/build/escalation/close = opus/sonnet/opus/opus; configure `models` in policy.json, then <home>/settings/models.json.
+Core stage models: planning/build/escalation/close = opus/opus/opus/opus; configure `models` in policy.json, then <home>/settings/models.json.
 
 Close with bridge `goal`: `done` when carried out and verified, `blocked` only when work needs something only the user has, such as credentials, payment or permission to delete their data.
 
