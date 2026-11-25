@@ -1,6 +1,6 @@
 mod common;
 
-use axiom::{base::proc, setup, verify_harness};
+use axiom::{base::proc, orch::forensics, setup, verify_harness};
 use serde_json::{json, Value};
 use std::{
     fs,
@@ -627,16 +627,19 @@ fn cli_setup_recovers_driver_after_supervisor_is_killed() {
     let live = setup::status(&p.store).unwrap().into_iter()
         .find(|step| step.id == "verify-harness" && step.state == "running")
         .and_then(|step| step.pid);
+    let identity = live.and_then(|pid| Some((pid, forensics::process_start_token(pid)?)));
     first.kill().unwrap();
     first.wait().unwrap();
     let restarted = p.cli_setup();
-    let driver_running = live.is_some_and(proc::pid_alive);
+    let driver_running = identity.is_some_and(|(pid, token)| {
+        proc::pid_alive(pid) && forensics::process_start_token(pid) == Some(token)
+    });
     let recovered = ready.is_file()
         && restarted.status.success()
-        && live.is_some() && !driver_running
+        && identity.is_some() && !driver_running
         && !p.temp.path().join("resource").exists()
         && matches!(verify_harness::proof(&p.store), Ok(Some(row)) if row["e04_proof"]["status"] == "PASS");
-    if let Some(pid) = live.filter(|_| driver_running) {
+    if let Some((pid, _)) = identity.filter(|_| driver_running) {
         let _ = proc::kill_pid_tree(pid);
         proc::wait_pid_exit(pid, Duration::from_secs(10));
     }
@@ -939,11 +942,18 @@ fn cli_setup_cancel_stops_the_active_driver() {
         "import os, pathlib, sys, time\nif sys.argv[1] == 'launch':\n    pathlib.Path('../driver-started').write_text(str(os.getpid()))\n    deadline = time.monotonic() + 60\n    while not pathlib.Path('../release-driver').exists() and time.monotonic() < deadline:\n        time.sleep(0.02)\n    pathlib.Path('../driver-finished').write_text('late')\n",
     )
     .unwrap();
-    let (active, cancelled, started) = thread::scope(|scope| {
+    let (active, identity, cancelled, started) = thread::scope(|scope| {
         let start = scope.spawn(|| p.cli_setup());
         let deadline = Instant::now() + Duration::from_secs(8);
-        while !p.temp.path().join("driver-started").is_file() && Instant::now() < deadline {
-            thread::sleep(Duration::from_millis(20));
+        let mut identity = None;
+        while identity.is_none() && Instant::now() < deadline {
+            identity = fs::read_to_string(p.temp.path().join("driver-started"))
+                .ok()
+                .and_then(|text| text.parse::<u32>().ok())
+                .and_then(|pid| Some((pid, forensics::process_start_token(pid)?)));
+            if identity.is_none() {
+                thread::sleep(Duration::from_millis(20));
+            }
         }
         let active = setup::status(&p.store)
             .unwrap()
@@ -956,17 +966,18 @@ fn cli_setup_cancel_stops_the_active_driver() {
             .env("AXIOM_HOME", p.temp.path())
             .output()
             .unwrap();
-        (active, cancel, start.join().unwrap())
+        (active, identity, cancel, start.join().unwrap())
     });
     assert!(active.is_some(), "setup must persist a running driver PID");
+    let (driver, token) = identity.expect("the driver must record its PID while it runs");
     assert!(cancelled.status.success(), "{cancelled:?}");
     assert!(started.status.success(), "{started:?}");
     assert!(setup::status(&p.store)
         .unwrap()
         .iter()
         .any(|s| s.id == "verify-harness" && s.state == "cancelled"));
-    let driver: u32 = fs::read_to_string(p.temp.path().join("driver-started")).unwrap().parse().unwrap();
-    let driver_running = proc::pid_alive(driver);
+    let driver_running =
+        proc::pid_alive(driver) && forensics::process_start_token(driver) == Some(token);
     if driver_running {
         let _ = proc::kill_pid_tree(driver);
         proc::wait_pid_exit(driver, Duration::from_secs(10));
