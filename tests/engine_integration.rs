@@ -1506,7 +1506,20 @@ fn self_check_sees_unit_delta_and_cannot_write_outside_its_scope() {
         matches!(&result, Ok(check) if check.status == "pass"),
         "the strict self-check must run and pass after the outside write is denied: {result:?}"
     );
-    let trace = fs::read_to_string(trace).unwrap();
+    let completed = |text: &String| {
+        text.lines().any(|line| {
+            serde_json::from_str::<Value>(line).is_ok_and(|record| record["method"] == "fake/complete")
+        })
+    };
+    let recorded = wait_until(Instant::now() + Duration::from_secs(10), || {
+        fs::read_to_string(&trace).ok().filter(|text| completed(text))
+    });
+    let Some(trace) = recorded else {
+        panic!(
+            "the confined fake's transcript must reach the fixture log, which the engine attaches only under AXIOM_TEST_FORBID_DEFAULT_HOME=1: {}",
+            trace.display()
+        );
+    };
     assert!(
         trace.contains("+fake-written") && !trace.contains("peer-only-delta"),
         "self-check must get the unit's diff without its peer's change"
