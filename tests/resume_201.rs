@@ -354,18 +354,24 @@ os.environ['FAKE_CLAUDE_SCENARIO'] = 'resume'
 os.environ['FAKE_CLAUDE_SESSION'] = {}
 os.environ['FAKE_CLAUDE_RECORD'] = {}
 write = pathlib.Path.write_text
+replace = os.replace
+def is_goal(path):
+    path = pathlib.Path(path)
+    return path.parent.name == 'goals' and path.name == os.environ['FAKE_CLAUDE_SESSION'] + '.json'
+def interrupted(data):
+    goal = json.loads(data)
+    goal['status'] = 'blocked'
+    goal['reason'] = 'interrupted'
+    return json.dumps(goal)
 def pause(path, data, *args, **kwargs):
-    if path.parent.name == 'goals' and path.name == os.environ['FAKE_CLAUDE_SESSION'] + '.json':
-        goal = json.loads(data)
-        goal['status'] = 'blocked'
-        goal['reason'] = 'interrupted'
+    if is_goal(path):
         staged = path.with_suffix('.fixture-tmp')
-        size = write(staged, json.dumps(goal), *args, **kwargs)
+        size = write(staged, interrupted(data), *args, **kwargs)
         deadline = time.monotonic() + 5
         try:
             while True:
                 try:
-                    staged.replace(path)
+                    replace(staged, path)
                     return size
                 except OSError as error:
                     if getattr(error, 'winerror', None) not in (5, 32) or time.monotonic() >= deadline:
@@ -374,7 +380,15 @@ def pause(path, data, *args, **kwargs):
         finally:
             staged.unlink(missing_ok=True)
     return write(path, data, *args, **kwargs)
+# The fake stages the goal in a sibling temp file and moves it into place with os.replace:
+# rewrite the staged file first, so the goal still lands whole.
+def pause_replace(src, dst, *args, **kwargs):
+    if is_goal(dst):
+        source = pathlib.Path(src)
+        write(source, interrupted(source.read_text(encoding='utf-8')), encoding='utf-8')
+    return replace(src, dst, *args, **kwargs)
 pathlib.Path.write_text = pause
+os.replace = pause_replace
 sys.argv = sys.argv[1:]
 runpy.run_path(sys.argv[0], run_name='__main__')
 "#, json!(id), json!(home.join("fake-claude.json").to_string_lossy()))).unwrap();
