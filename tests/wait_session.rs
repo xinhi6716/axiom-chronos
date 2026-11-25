@@ -143,11 +143,10 @@ fn dead_pid() -> u32 {
     child.wait().unwrap();
     child.id()
 }
-fn locked() -> (std::sync::MutexGuard<'static, ()>, EnvRestore) {
-    (
-        ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner()),
-        EnvRestore::new(),
-    )
+/// Tuple fields drop in order: the environment is restored before the next test may take the lock.
+fn locked() -> (EnvRestore, std::sync::MutexGuard<'static, ()>) {
+    let lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    (EnvRestore::new(), lock)
 }
 
 #[test]
