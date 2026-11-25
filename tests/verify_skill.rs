@@ -936,7 +936,7 @@ fn cli_setup_cancel_stops_the_active_driver() {
     p.declare("pass", "change", true);
     fs::write(
         p.repo.join("fixture.py"),
-        "import os, pathlib, sys, time\nif sys.argv[1] == 'launch':\n    pathlib.Path('../driver-started').write_text('ready')\n    time.sleep(4)\n    pathlib.Path('../driver-finished').write_text('late')\n",
+        "import os, pathlib, sys, time\nif sys.argv[1] == 'launch':\n    pathlib.Path('../driver-started').write_text(str(os.getpid()))\n    deadline = time.monotonic() + 60\n    while not pathlib.Path('../release-driver').exists() and time.monotonic() < deadline:\n        time.sleep(0.02)\n    pathlib.Path('../driver-finished').write_text('late')\n",
     )
     .unwrap();
     let (active, cancelled, started) = thread::scope(|scope| {
@@ -965,6 +965,13 @@ fn cli_setup_cancel_stops_the_active_driver() {
         .unwrap()
         .iter()
         .any(|s| s.id == "verify-harness" && s.state == "cancelled"));
+    let driver: u32 = fs::read_to_string(p.temp.path().join("driver-started")).unwrap().parse().unwrap();
+    let driver_running = proc::pid_alive(driver);
+    if driver_running {
+        let _ = proc::kill_pid_tree(driver);
+        proc::wait_pid_exit(driver, Duration::from_secs(10));
+    }
+    assert!(!driver_running, "cancel must stop the driver before it reports success");
     assert!(!p.temp.path().join("driver-finished").exists());
     assert!(verify_harness::proof(&p.store).unwrap().is_none());
 }
