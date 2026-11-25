@@ -27,6 +27,21 @@ def save():
     with open(os.environ['FAKE_CLAUDE_RECORD'], 'w', encoding='utf-8') as f:
         json.dump(record, f, ensure_ascii=False)
 
+def write_goal(path, text):
+    # Readers never see a truncated goal file: write a sibling, then replace (Windows refuses
+    # the replace while a reader holds the file, so it retries as base::atomic_write does).
+    temp = path.with_name(f'.{path.name}.{os.getpid()}.tmp')
+    temp.write_text(text, encoding='utf-8')
+    deadline = time.monotonic() + 5
+    while True:
+        try:
+            os.replace(temp, path)
+            return
+        except PermissionError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(.01)
+
 def emit(event):
     print(json.dumps(event, ensure_ascii=False), flush=True)
 
@@ -109,7 +124,7 @@ if scenario == 'background-budget':
     path = data_home() / 'goals' / (session + '.json')
     goal = json.loads(path.read_text(encoding='utf-8'))
     goal['status'] = 'done'
-    path.write_text(json.dumps(goal), encoding='utf-8')
+    write_goal(path, json.dumps(goal))
     emit({'type': 'result', 'is_error': False, 'result': 'done', 'total_cost_usd': .5})
     while incoming.get(timeout=5) is not None:
         pass
@@ -214,7 +229,7 @@ if scenario == 'alive':
     path = data_home() / 'goals' / (session + '.json')
     goal = json.loads(path.read_text(encoding='utf-8'))
     goal['status'] = 'done'
-    path.write_text(json.dumps(goal, ensure_ascii=False) + '\n', encoding='utf-8')
+    write_goal(path, json.dumps(goal, ensure_ascii=False) + '\n')
     emit({'type': 'result', 'is_error': False, 'result': 'done'})
     sys.exit(0)
 if scenario == 'max-turns':
@@ -230,7 +245,7 @@ if scenario in ('resume', 'limit-reset'):
     path = data_home() / 'goals' / (session + '.json')
     goal = json.loads(path.read_text(encoding='utf-8'))
     goal['status'] = 'done'
-    path.write_text(json.dumps(goal, ensure_ascii=False) + '\n', encoding='utf-8')
+    write_goal(path, json.dumps(goal, ensure_ascii=False) + '\n')
     emit({'type': 'result', 'is_error': False, 'result': 'done'})
     sys.exit(0)
 if scenario == 'batch':
@@ -244,7 +259,7 @@ if scenario == 'batch':
         goal.update(status='waiting', note='batch running', batch=batches[run])
     else:
         goal['status'] = 'done'
-    path.write_text(json.dumps(goal, ensure_ascii=False) + '\n', encoding='utf-8')
+    write_goal(path, json.dumps(goal, ensure_ascii=False) + '\n')
     emit({'type': 'result', 'is_error': False, 'result': goal['status']})
     sys.exit(0)
 if scenario == 'crash':
@@ -283,7 +298,7 @@ if scenario == 'continue':
     path = data_home() / 'goals' / (session + '.json')
     goal = json.loads(path.read_text(encoding='utf-8'))
     goal['status'] = 'done'
-    path.write_text(json.dumps(goal, ensure_ascii=False) + '\n', encoding='utf-8')
+    write_goal(path, json.dumps(goal, ensure_ascii=False) + '\n')
     emit({'type': 'result', 'is_error': False, 'result': 'done', 'duration_ms': 2000, 'total_cost_usd': 0.50})
     while incoming.get() is not None:
         pass
@@ -302,7 +317,7 @@ if scenario in ('idle', 'idle-progress', 'idle-refusal'):
     # Finite ceiling so a regression cannot hang or start a real model.
     goal = json.loads(path.read_text(encoding='utf-8'))
     goal['status'] = 'done'
-    path.write_text(json.dumps(goal), encoding='utf-8')
+    write_goal(path, json.dumps(goal))
     emit({'type': 'result', 'is_error': False, 'result': 'fake safety ceiling'})
     while incoming.get(timeout=5) is not None:
         pass
