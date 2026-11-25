@@ -164,7 +164,7 @@ fn fable_counts_as_the_claude_vendor_for_the_reviewer_check() {
 }
 
 #[test]
-fn claude_roles_default_to_opus_at_xhigh_and_neon_is_the_gemini_seat() {
+fn claude_roles_default_to_opus_at_xhigh_and_neon_is_the_argon_seat() {
     let store = common::temp();
     let effective = effective_models(None, store.path()).unwrap();
     let models = serde_json::to_value(&effective.models).unwrap();

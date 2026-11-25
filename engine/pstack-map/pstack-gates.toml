@@ -130,7 +130,7 @@ owner = "pstack-gates + engine-integration"
 remaining = "Persisted settings and advisory effort adjustment exist. Connect provider detection, setup migration notices and role launchers."
 code = ["src/engine/policy.rs::save_global_models"]
 tests = [{ fn = "tests/models_policy.rs::panel_role_lists_validate_and_write_idempotently", first = "beta1-red" }]
-deviation = { reason = "Claude roles default to Opus at xhigh and Fable counts as Claude (0.15.48). No -fast tier (PB-12); efforts above xhigh stay user-selectable where the owner model rules use them (model-choice-6-2).", evidence = ["tests/models_policy.rs::claude_roles_default_to_opus_at_xhigh_and_neon_is_the_gemini_seat"], ruling = "AM-2026-11-25-193" }
+deviation = { reason = "Claude roles default to Opus at xhigh and Fable counts as Claude (0.15.48). No -fast tier (PB-12); efforts above xhigh stay user-selectable where the owner model rules use them (model-choice-6-2).", evidence = ["tests/models_policy.rs::claude_roles_default_to_opus_at_xhigh_and_neon_is_the_argon_seat"], ruling = "AM-2026-11-25-193" }
 
 [[entry]]
 id = "SK-57"
