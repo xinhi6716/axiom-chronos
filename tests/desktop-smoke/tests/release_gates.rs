@@ -17,6 +17,38 @@ fn interaction_module_has_before_after_pairs() {
     assert!(review::validate_pair_manifest(visual_review, &json!({"pairs":[pair.clone(), pair]})).is_err());
 }
 
+#[test]
+fn only_h7_can_use_the_am_219_monitor_record_and_failure_log() {
+    use serde_json::json;
+    let visual_review = "- H7 [mini.png] capture: primary display -> fixed a16e7f04";
+    let pair = json!({"finding":"H7",
+        "before":{"ruling":"AM-2026-11-28-219",
+            "monitor":{"file":"files/pairs/H7.monitor.txt","sha256":"a".repeat(64)},
+            "failure_log":{"file":"files/pairs/H7.failure.log","sha256":"b".repeat(64)}},
+        "after":{"file":"files/pairs/H7.after.png","sha256":"c".repeat(64)}});
+    let check = |review: &str, pair| review::validate_pair_manifest(review, &json!({"pairs":[pair]}));
+    assert_eq!(check(visual_review, pair.clone()), Ok(()),
+        "AM-2026-11-28-219 accepts H7's monitor record and failure log together");
+
+    let mut other_finding = pair.clone();
+    other_finding["finding"] = json!("H8");
+    assert!(check(&visual_review.replace("H7", "H8"), other_finding).is_err());
+    for forged_before in [
+        json!({"ruling":"AM-2026-11-28-218","monitor":pair["before"]["monitor"],"failure_log":pair["before"]["failure_log"]}),
+        json!({"ruling":"AM-2026-11-28-219","monitor":pair["before"]["monitor"]}),
+        json!({"ruling":"AM-2026-11-28-219","failure_log":pair["before"]["failure_log"]}),
+        json!({"ruling":"AM-2026-11-28-219","monitor":pair["before"]["failure_log"],"failure_log":pair["before"]["monitor"]}),
+        json!({"ruling":"AM-2026-11-28-219","monitor":pair["before"]["monitor"],"failure_log":{"file":"files/pairs/H7.failure.log","sha256":"a".repeat(64)}}),
+    ] {
+        let mut forged = pair.clone();
+        forged["before"] = forged_before;
+        assert!(check(visual_review, forged).is_err());
+    }
+    let mut bad_after = pair;
+    bad_after["after"]["file"] = json!("files/pairs/H7.after.log");
+    assert!(check(visual_review, bad_after).is_err());
+}
+
 mod rules {
     use super::release_support::{counts_as_pass, fresh, validate, GateResult, Matrix};
     use axiom::desktop::targets::{CaptureState, Opening, Target};

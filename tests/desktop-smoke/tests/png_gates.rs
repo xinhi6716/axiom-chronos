@@ -235,17 +235,30 @@ mod evidence {
         png_support::review::validate_pair_manifest(&review, &manifest)
             .expect("before/after pairs for fixed findings");
         let root = root.canonicalize().expect("PNG directory");
+        let verified_bytes = |path: &std::path::Path, digest: &str| {
+            let file = root.join(path).canonicalize().unwrap_or_else(|error| {
+                panic!("pair {}: {error}", path.display())
+            });
+            assert!(file.starts_with(&root), "pair must stay inside the PNG directory");
+            let bytes = std::fs::read(&file).unwrap();
+            assert_eq!(png_support::hash(&bytes), digest, "pair checksum for {}", path.display());
+            bytes
+        };
         for pair in manifest["pairs"].as_array().unwrap() {
-            for phase in ["before", "after"] {
-                let (path, digest) = png_support::review::pair_file(&pair[phase]).unwrap();
-                let file = root.join(path).canonicalize().unwrap_or_else(|error| {
-                    panic!("pair {}: {error}", path.display())
-                });
-                assert!(file.starts_with(&root), "pair must stay inside the PNG directory");
-                let bytes = std::fs::read(&file).unwrap();
-                assert_eq!(png_support::hash(&bytes), digest, "pair checksum for {}", path.display());
-                png_support::Png::decode(&bytes).expect("valid PNG pair");
+            let verify_png = |entry| {
+                let (path, digest) = png_support::review::pair_file(entry).unwrap();
+                png_support::Png::decode(&verified_bytes(path, digest)).expect("valid PNG pair");
+            };
+            let id = pair["finding"].as_str().unwrap();
+            if let Some(records) = png_support::review::before_records(id, &pair["before"]).unwrap() {
+                for (path, digest) in records {
+                    let text = String::from_utf8(verified_bytes(path, digest)).expect("UTF-8 pair record");
+                    assert!(!text.trim().is_empty(), "empty pair record for {}", path.display());
+                }
+            } else {
+                verify_png(&pair["before"]);
             }
+            verify_png(&pair["after"]);
         }
     }
 }

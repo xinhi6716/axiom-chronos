@@ -84,9 +84,14 @@ pub fn validate_coverage(
     Ok(())
 }
 
-pub fn pair_file(entry: &Value) -> Result<(&Path, &str), String> {
+fn artifact(entry: &Value) -> Result<(&Path, &str), String> {
     let path = Path::new(entry["file"].as_str().ok_or("missing pair file")?);
     let digest = entry["sha256"].as_str().filter(|value| hex(value, 64)).ok_or("invalid pair hash")?;
+    Ok((path, digest))
+}
+
+pub fn pair_file(entry: &Value) -> Result<(&Path, &str), String> {
+    let (path, digest) = artifact(entry)?;
     if path.components().count() != 3
         || path.components().any(|c| !matches!(c, Component::Normal(_)))
         || !path.starts_with("files/pairs")
@@ -95,6 +100,26 @@ pub fn pair_file(entry: &Value) -> Result<(&Path, &str), String> {
         return Err("invalid pair path".into());
     }
     Ok((path, digest))
+}
+
+pub fn before_records<'a>(id: &str, entry: &'a Value) -> Result<Option<[(&'a Path, &'a str); 2]>, String> {
+    if ["ruling", "monitor", "failure_log"].iter().all(|key| entry.get(key).is_none()) {
+        return Ok(None);
+    }
+    if id != "H7" || entry["ruling"] != "AM-2026-11-28-219"
+        || !entry.as_object().is_some_and(|fields| fields.len() == 3)
+    {
+        return Err(format!("{id} has no ruling for record-based before evidence"));
+    }
+    let monitor = artifact(&entry["monitor"])?;
+    let log = artifact(&entry["failure_log"])?;
+    if monitor.0.as_os_str() != "files/pairs/H7.monitor.txt"
+        || log.0.as_os_str() != "files/pairs/H7.failure.log"
+        || monitor.1 == log.1
+    {
+        return Err("H7 requires its distinct monitor record and failure log".into());
+    }
+    Ok(Some([monitor, log]))
 }
 
 pub fn validate_pair_manifest(review: &str, manifest: &Value) -> Result<(), String> {
@@ -110,9 +135,15 @@ pub fn validate_pair_manifest(review: &str, manifest: &Value) -> Result<(), Stri
         if !missing.remove(id) {
             return Err(format!("unexpected or duplicate pair for {id}"));
         }
-        let (before, before_sha) = pair_file(&pair["before"])?;
         let (after, after_sha) = pair_file(&pair["after"])?;
-        if before == after || before_sha == after_sha {
+        let distinct = match before_records(id, &pair["before"])? {
+            Some(records) => records.iter().all(|&(_, digest)| digest != after_sha),
+            None => {
+                let (before, before_sha) = pair_file(&pair["before"])?;
+                before != after && before_sha != after_sha
+            }
+        };
+        if !distinct {
             return Err(format!("{id} must have distinct before/after evidence"));
         }
     }
