@@ -271,6 +271,46 @@ use super::super::demo::sample_run;
     }
 
     #[test]
+    fn run_banner_surfaces_approvals_and_wishes_needing_attention() {
+        let mut selected = running_run(2);
+        selected.session = "selected".into();
+        selected.project = "Sample lab".into();
+        let mut other = running_run(0);
+        other.session = "other".into();
+        other.status = RunStatus::Blocked;
+        let card = crate::desktop::ux::seams::ApprovalCard {
+            action_id: "publish".into(), version: 1, session: "selected".into(),
+            action: "Publish".into(), target: "Research report".into(),
+            scope: "report".into(), cost_usd: None,
+        };
+        let mut state = crate::desktop::demo::state();
+        for (cards, include_other, current, others) in [
+            (vec![card.clone()], true, 1, 1),
+            (vec![card.clone()], false, 1, 0),
+            (vec![], true, 0, 1),
+        ] {
+            state.runs = vec![selected.clone()];
+            if include_other { state.runs.push(other.clone()); }
+            let attention = super::banner_attention(&state, &selected, &cards);
+            assert_eq!((attention.approvals, attention.other_wishes), (current, others));
+            for lang in [Lang::En, Lang::ZhTw] {
+                let shown = attention.text(&brief_of(&selected), lang);
+                assert!(!shown.contains("Nothing needs you") && !shown.contains("不需要你動手"), "{shown}");
+                assert!(shown.starts_with("Sample lab") && shown.contains('2'), "{shown}");
+            }
+        }
+        let key = state.ux.approvals.key_for(&card);
+        state.ux.approvals.finish(&key, Ok(crate::desktop::ux::seams::ApprovalReceipt {
+            action_id: card.action_id.clone(), key: key.clone(),
+            outcome: crate::desktop::ux::seams::ApprovalOutcome::Rejected,
+        }));
+        assert_eq!(super::banner_attention(&state, &selected, &[card]).approvals, 0);
+        selected.needs.push(Need { kind: NeedKind::Blocked, title: "Check input".into(), note: "".into() });
+        let attention = super::banner_attention(&state, &selected, &[]);
+        assert!(attention.text(&brief_of(&selected), Lang::En).contains("Check input"));
+    }
+
+    #[test]
     fn building_units_is_said_with_the_real_count_and_no_action_asked() {
         let brief = brief_of(&running_run(2));
         assert_eq!(brief.tone, Tone::Working);

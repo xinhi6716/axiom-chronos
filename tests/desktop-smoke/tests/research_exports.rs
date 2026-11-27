@@ -185,7 +185,7 @@ fn run(
         window,
         "research-exports-repro",
         if lang == Lang::En {
-            "Repro:"
+            "Reproducibility check"
         } else {
             "重現性"
         },
@@ -530,7 +530,7 @@ fn split_drag_persists_and_restores(cx: &mut TestAppContext) {
         seams.clone(),
     );
     click(cx, window, "research-tab-exports");
-    wait_for(cx, window, "research-exports-repro", "Repro:");
+    wait_for(cx, window, "research-exports-repro", "Reproducibility check");
     let original = cx
         .update_window(window, |_, window, _| {
             window.find("research-exports-split-frame").bounds()
@@ -563,7 +563,7 @@ fn split_drag_persists_and_restores(cx: &mut TestAppContext) {
     let (again, _) = open_shell(cx, Lang::En, ThemeMode::Dark, (1920., 1200.), seams, true);
     wait_load(cx, again);
     click(cx, again, "research-tab-exports");
-    wait_for(cx, again, "research-exports-repro", "Repro:");
+    wait_for(cx, again, "research-exports-repro", "Reproducibility check");
     let restored = cx
         .update_window(again, |_, window, _| {
             window.find("research-exports-split-frame").bounds()

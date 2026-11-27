@@ -35,9 +35,9 @@ const T: Table = &[
     ),
     ("Delivered", "已交付"),
     ("Delivery failed", "交付失敗"),
-    ("Repro: Pass", "重現性：通過"),
-    ("Repro: Fail", "重現性：失敗"),
-    ("Repro: Not applicable", "重現性：不適用"),
+    ("Reproducibility check passed", "重現性：通過"),
+    ("Reproducibility check failed · overlapping groups", "重現性檢查失敗 · 重疊群組"),
+    ("Reproducibility check does not apply", "重現性：不適用"),
 ];
 fn tr(lang: Lang, key: &'static str) -> &'static str {
     translate(lang, T, key)
@@ -101,9 +101,9 @@ pub(crate) fn collect_evidence_ids(ix: &Index, q: &DatasetQuery) -> Res<Vec<Stri
 }
 pub(crate) fn repro_text(status: &ReproStatus, lang: Lang) -> String {
     match status {
-        ReproStatus::Pass => tr(lang, "Repro: Pass").into(),
+        ReproStatus::Pass => tr(lang, "Reproducibility check passed").into(),
         ReproStatus::Fail { overlap } => {
-            format!("{}: {}", tr(lang, "Repro: Fail"), overlap.join(", "))
+            format!("{}: {}", tr(lang, "Reproducibility check failed · overlapping groups"), overlap.join(", "))
         }
         ReproStatus::NotApplicable { reason } => {
             let detail = if lang == Lang::ZhTw {
@@ -122,7 +122,7 @@ pub(crate) fn repro_text(status: &ReproStatus, lang: Lang) -> String {
             } else {
                 reason.clone()
             };
-            format!("{}: {detail}", tr(lang, "Repro: Not applicable"))
+            format!("{}: {detail}", tr(lang, "Reproducibility check does not apply"))
         }
     }
 }

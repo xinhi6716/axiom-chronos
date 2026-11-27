@@ -24,6 +24,28 @@ pub(super) fn glyph(pass: u8) -> (&'static str, Celestial) {
     let (name, glyph, _) = council_member(m);
     (name, glyph)
 }
+pub(super) fn summary(status: Option<&PaperView>, lang: Lang) -> String {
+    let Some(status) = status else { return String::new() };
+    let complete = (1..=4).filter(|number| {
+        status.passes.iter().any(|pass| pass.number == *number && pass.status == "Ok")
+    }).count();
+    let next = (1..=4).find(|&number| {
+        !status.passes.iter().any(|pass| pass.number == number && pass.status == "Ok")
+    });
+    match (lang, next) {
+        (Lang::En, None) => "4 of 4 passes complete · Check readiness".into(),
+        (Lang::ZhTw, None) => "已完成 4 / 4 輪 · 查看就緒檢查".into(),
+        (Lang::En, Some(number)) => {
+            let (member, _) = glyph(number);
+            format!("{complete} of 4 passes complete · Next pass {number} · {member}")
+        }
+        (Lang::ZhTw, Some(number)) => {
+            let (member, _) = glyph(number);
+            format!("已完成 {complete} / 4 輪 · 接下來第 {number} 輪 · {member}")
+        }
+    }
+}
+
 pub fn render(status: Option<&PaperView>, lang: Lang, t: &Tokens) -> Vec<AnyElement> {
     let Some(s) = status else { return vec![] };
     let mut rows: Vec<_> = (1u8..=4)

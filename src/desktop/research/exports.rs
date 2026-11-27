@@ -14,6 +14,7 @@ use std::path::PathBuf;
 
 const T: Table = &[
     ("Destination", "目的地"),
+    ("View checks on Map", "到地圖查看檢查"),
     ("Enter a destination", "請輸入目的地"),
     ("Export CSV", "匯出 CSV"),
     ("Export evidence bundle", "匯出證據包"),
@@ -171,7 +172,14 @@ impl ExportsPanel {
                 &display.repro_en
             };
             if !repro.is_empty() {
-                right = right.child(marked("research-exports-repro", repro.clone()));
+                let wb = self.wb.clone();
+                panel = panel.child(
+                    div().flex().flex_wrap().items_center().gap(gap)
+                        .child(div().font_weight(FontWeight::MEDIUM)
+                            .child(marked("research-exports-repro", repro.clone())))
+                        .child(Button::new("research-exports-checks", tr(lang, "View checks on Map"), &colors)
+                            .on_click(move |_, _, cx| wb.update(cx, |wb, cx| wb.set_tab(super::Tab::Map, cx)))),
+                );
             }
             for notice in &display.notices {
                 if notice.kind == "unavailable" {

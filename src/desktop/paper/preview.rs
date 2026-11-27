@@ -19,9 +19,11 @@ fn review_paper_preview_preserves_aspect_ratio_as_the_sidebar_shrinks() {
 pub fn render(
     preview: Option<&PreviewView>,
     has_pdf: bool,
+    primary: bool,
     lang: Lang,
     cx: &mut Context<PaperPage>,
 ) -> Option<AnyElement> {
+    if !has_pdf { return None; }
     let t = cx.tokens();
     let (page, pages, document) = match preview {
         Some(PreviewView::Ready(p)) => {
@@ -48,11 +50,7 @@ pub fn render(
                             i18n::translate(lang, TABLE, "Previous"),
                             &t,
                         )
-                        .variant(if page > 1 {
-                            ButtonVariant::Primary
-                        } else {
-                            ButtonVariant::Secondary
-                        })
+                        .disabled(page <= 1)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if page > 1 {
                                 this.load_preview(page - 1, cx);
@@ -60,15 +58,11 @@ pub fn render(
                         })),
                     ),
             )
-            .child(format!("{page} / {pages}").test_text(format!("{page} / {pages}")))
+            .when(pages > 0, |row| row.child(format!("{page} / {pages}").test_text(format!("{page} / {pages}"))))
             .child(
                 div().id("action:paper.preview.next").test_support().child(
                     Button::new("paper-next-page", i18n::translate(lang, TABLE, "Next"), &t)
-                        .variant(if page > 0 && page < pages {
-                            ButtonVariant::Primary
-                        } else {
-                            ButtonVariant::Secondary
-                        })
+                        .disabled(page == 0 || page >= pages)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if page > 0 && page < pages {
                                 this.load_preview(page + 1, cx);
@@ -86,7 +80,7 @@ pub fn render(
                             i18n::translate(lang, TABLE, "Open PDF"),
                             &t,
                         )
-                        .variant(if has_pdf {
+                        .variant(if primary {
                             ButtonVariant::Primary
                         } else {
                             ButtonVariant::Secondary

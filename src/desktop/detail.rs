@@ -354,6 +354,7 @@ pub struct Detail {
     event_log_changed: bool,
     expanded_events: std::collections::HashSet<String>,
     approval_cards: Vec<super::ux::seams::ApprovalCard>,
+    approvals_loaded: bool,
     approval_reasons: HashMap<(String, u64), Entity<gpui_kit::component::input::InputState>>,
     action_panel: Option<Entity<actions::UnitActionsPanel>>,
     worker_sessions: Vec<super::ux::seams::WorkerSession>,
@@ -375,13 +376,26 @@ pub struct Detail {
 }
 
 impl Detail {
+    pub(crate) fn approvals(&self) -> (&[super::ux::seams::ApprovalCard], bool) {
+        (&self.approval_cards, self.approvals_loaded)
+    }
+
+    fn set_approvals(&mut self, cards: Vec<super::ux::seams::ApprovalCard>, cx: &mut Context<Self>) {
+        self.approval_cards = cards;
+        self.approvals_loaded = true;
+        self.state.update(cx, |_, cx| cx.notify());
+        cx.notify();
+    }
+
     pub fn new(state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.observe(&state, |this, _, cx| this.model_changed(cx)).detach();
-        if let Some(service) = state.read(cx).ux.seams.approvals.clone() {
+        let approvals = state.read(cx).ux.seams.approvals.clone();
+        let approvals_loaded = approvals.is_none();
+        if let Some(service) = approvals {
             let task = cx.background_spawn(async move { service.pending() });
             cx.spawn(async move |this, cx| {
                 let cards = task.await;
-                this.update(cx, |this, cx| { this.approval_cards = cards; cx.notify(); }).ok();
+                this.update(cx, |this, cx| this.set_approvals(cards, cx)).ok();
             }).detach();
         }
         if let Some(service) = state.read(cx).ux.seams.sessions.clone() {
@@ -400,6 +414,7 @@ impl Detail {
             event_log_changed: true,
             expanded_events: std::collections::HashSet::new(),
             approval_cards: Vec::new(),
+            approvals_loaded,
             approval_reasons: HashMap::new(),
             action_panel,
             worker_sessions: Vec::new(),
@@ -457,7 +472,7 @@ impl Detail {
             self.approval_seen_stale.extend(stale);
             if let Some(service) = approvals_service {
                 let task = cx.background_spawn(async move { service.pending() });
-                cx.spawn(async move |this, cx| { let cards = task.await; this.update(cx, |this, cx| { this.approval_cards = cards; cx.notify(); }).ok(); }).detach();
+                cx.spawn(async move |this, cx| { let cards = task.await; this.update(cx, |this, cx| this.set_approvals(cards, cx)).ok(); }).detach();
             }
         }
         self.docs.retain(|path, _| wanted.contains(path));

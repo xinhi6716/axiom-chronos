@@ -232,6 +232,21 @@ fn label(lang: Lang, en: &'static str, zh: &'static str) -> &'static str {
 }
 
 #[gpui_kit::test]
+fn estimate_confirmation_precedes_model_settings(cx: &mut TestAppContext) {
+    let _home = Home::new();
+    let mut s = status();
+    s.estimate = Some(estimate());
+    let (window, _, _) = setup(cx, Lang::En, s);
+    capture(cx, window);
+    cx.update_window(window, |_, w, _| {
+        let confirm = w.try_find("action:paper.estimate.acknowledge").expect("estimate confirmation");
+        let models = w.try_find("action:paper.form.save-models").expect("model settings");
+        assert!(confirm.bounds().origin.y < models.bounds().origin.y,
+            "the estimate decision must come before model settings");
+    }).unwrap();
+}
+
+#[gpui_kit::test]
 fn readiness_panel_has_observable_content(cx: &mut TestAppContext) {
     let _home = Home::new();
     let (window, _, _) = setup(cx, Lang::En, status());

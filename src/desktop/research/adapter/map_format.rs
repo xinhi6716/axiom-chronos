@@ -3,7 +3,7 @@ use crate::{
     research_workspace::{
         repro::{ReproResult, ReproStatus},
         stages::{
-            Engineering, GateNotRun, GateResult, ResearchMap, ResearchStatus, Retry, StageState,
+            self, Engineering, GateNotRun, GateResult, ResearchMap, ResearchStatus, Retry, StageState,
             StaleCause, Staleness,
         },
     },
@@ -12,6 +12,7 @@ const T: Table = &[
     ("Not started", "尚未開始"),
     ("Running", "進行中"),
     ("Paused", "已暫停"),
+    ("Screening", "篩選"),
     ("Blocked", "受阻"),
     ("rate limited", "達到速率限制"),
     ("retry time unknown", "重試時間未知"),
@@ -85,7 +86,7 @@ fn state_text(state: &StageState, lang: Lang) -> String {
     match state {
         StageState::NotStarted => tr(lang, "Not started").into(),
         StageState::Running => tr(lang, "Running").into(),
-        StageState::Paused { reason } => format!("{}: {reason}", tr(lang, "Paused")),
+        StageState::Paused { reason } => format!("{}: {}", tr(lang, "Paused"), if reason == "rate limited" { tr(lang, "rate limited") } else { reason }),
         StageState::Blocked { reason } => format!("{}: {reason}", tr(lang, "Blocked")),
         StageState::RateLimited { retry } => rate_text(retry, lang),
         StageState::Stalled { since } => format!("{}: {since}", tr(lang, "Stalled")),
@@ -93,11 +94,30 @@ fn state_text(state: &StageState, lang: Lang) -> String {
         StageState::Failed { reason } => format!("{}: {reason}", tr(lang, "Failed")),
     }
 }
+pub(super) fn blocker_text(map: &ResearchMap, lang: Lang) -> Option<String> {
+    let (id, state) = stages::blocker(map)?;
+    let stage = map.stages.iter().find(|stage| stage.id == id)?;
+    let label = if stage.label == "screen" { tr(lang, "Screening") } else { &stage.label };
+    let detail = state_text(&state, lang);
+    let title = match detail.split_once(": ") {
+        Some((status, reason)) => (status, Some(reason)),
+        None => (detail.as_str(), None),
+    };
+    let progress = stage.progress.as_ref()
+        .map(|p| format!(" ({}/{})", p.done, p.total)).unwrap_or_default();
+    let mut text = format!("{label} · {}{progress}", title.0);
+    if let Some(reason) = title.1 {
+        text.push_str(" · ");
+        text.push_str(reason);
+    }
+    Some(text)
+}
+
 pub(crate) fn status_text(status: &ResearchStatus, lang: Lang) -> String {
     match status {
         ResearchStatus::Passed => tr(lang, "Passed").into(),
         ResearchStatus::InProgress => tr(lang, "In progress").into(),
-        ResearchStatus::Paused { reason } => format!("{}: {reason}", tr(lang, "Paused")),
+        ResearchStatus::Paused { reason } => format!("{}: {}", tr(lang, "Paused"), if reason == "rate limited" { tr(lang, "rate limited") } else { reason }),
         ResearchStatus::Blocked { reason } => format!("{}: {reason}", tr(lang, "Blocked")),
         ResearchStatus::RateLimited { retry } => rate_text(retry, lang),
         ResearchStatus::Stalled => tr(lang, "Stalled").into(),

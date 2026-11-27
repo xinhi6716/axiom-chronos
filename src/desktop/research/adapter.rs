@@ -764,24 +764,4 @@ pub(super) use session::{remember, session_queue, OpenWrites, SessionCommand, Se
 mod persistence_accept;
 
 use crate::desktop::i18n::Lang;
-use crate::research_workspace::stages::StageState;
-
-pub(super) fn blocker_text(map: &ResearchMap, lang: Lang) -> Option<String> {
-    let (id, state) = stages::blocker(map)?;
-    let label = map
-        .stages
-        .iter()
-        .find(|s| s.id == id)
-        .map(|s| s.label.as_str())
-        .unwrap_or(&id);
-    let detail = match state {
-        StageState::NotStarted => super::tr(lang, "Not started").to_string(),
-        StageState::Paused { reason } => format!("{}: {}", super::tr(lang, "Paused"), reason),
-        StageState::Blocked { reason } => format!("{}: {}", super::tr(lang, "Blocked"), reason),
-        StageState::Failed { reason } => format!("{}: {}", super::tr(lang, "Failed"), reason),
-        StageState::RateLimited { .. } => super::tr(lang, "Rate limited").to_string(),
-        StageState::Stalled { since } => format!("{}: {}", super::tr(lang, "Stalled"), since),
-        StageState::Running | StageState::Done => return None,
-    };
-    Some(format!("{label}: {detail}"))
-}
+use map_format::blocker_text;

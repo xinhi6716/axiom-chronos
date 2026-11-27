@@ -544,7 +544,7 @@ const T: Table = &[
     ("Opening", "正在開啟"),
     ("Indexing", "正在建立索引"),
     ("indexer stopped", "索引器已停止"),
-    ("Ready", "已就緒"),
+    ("Ready to browse the research index", "研究索引已就緒，可供查閱"),
     ("Failed", "失敗"),
     ("Manifest file", "資訊清單檔案"),
     ("Adapter", "介接器"),
@@ -570,7 +570,7 @@ fn load_text(load: &LoadState, lang: Lang) -> String {
         LoadState::NoResearch => tr(lang, "No research open").into(),
         LoadState::Opening => tr(lang, "Opening").into(),
         LoadState::Indexing { done, total } => format!("{} {done}/{total}", tr(lang, "Indexing")),
-        LoadState::Ready => tr(lang, "Ready").into(),
+        LoadState::Ready => tr(lang, "Ready to browse the research index").into(),
         LoadState::Failed { kind, message } => {
             let detail = if kind == "index" && message == "indexer stopped" {
                 tr(lang, "indexer stopped")

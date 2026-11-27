@@ -453,6 +453,7 @@ impl PaperPage {
         &mut self,
         lang: Lang,
         t: &Tokens,
+        primary_stage: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let chosen = self.status.as_ref().is_some_and(|s| {
@@ -485,11 +486,12 @@ impl PaperPage {
                             .test_support()
                             .child(
                                 Button::new("paper-ack", super::tr(lang, "Acknowledge estimate"), t)
-                                    .variant(if self.ack && !self.estimate_stale {
+                                    .variant(if primary_stage && !self.ack && !self.estimate_stale && !busy {
                                         ButtonVariant::Primary
                                     } else {
                                         ButtonVariant::Secondary
                                     })
+                                    .selected(self.ack)
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         if this.estimate_stale || this.estimate.is_none() {
                                             return;
@@ -506,7 +508,7 @@ impl PaperPage {
                     .test_support()
                     .child(
                         Button::new("paper-estimate-request", super::tr(lang, "Get estimate"), t)
-                            .variant(if chosen && !busy {
+                            .variant(if primary_stage && chosen && !busy && (self.estimate.is_none() || self.estimate_stale) {
                                 ButtonVariant::Primary
                             } else {
                                 ButtonVariant::Secondary
@@ -523,7 +525,7 @@ impl PaperPage {
             .child(
                 div().id("action:paper.start").test_support().child(
                     Button::new("paper-start", super::tr(lang, "Start"), t)
-                        .variant(if enabled {
+                        .variant(if enabled && primary_stage {
                             ButtonVariant::Primary
                         } else {
                             ButtonVariant::Secondary
