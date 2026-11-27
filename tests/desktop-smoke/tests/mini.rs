@@ -142,8 +142,10 @@ fn cards_follow_board_and_language(cx: &mut TestAppContext) {
         results.push(texts(app, mini, ("mini-card", expected.len()).into()).is_empty());
         results.push(texts(app, mini, "mini-row".into()).is_empty());
         results.push(!all.contains(if zh { "繼續下一步" } else { "Continue with the next step" }));
+        let waiting = texts(app, mini, ("mini-card", 2_usize).into()).join(" ");
+        results.push(waiting.contains(if zh { "工作進度已更新" } else { "Work progress has been updated" }));
     }
-    assert_eq!(results, vec![true; 12], "every board run has exactly one localized Mini card");
+    assert_eq!(results, vec![true; 14], "every board run has exactly one localized Mini card");
 }
 
 #[gpui_kit::test]

@@ -101,8 +101,10 @@ fn settings_language_changes_demo_board_sentence(cx: &mut TestAppContext) {
     click(cx, window, "lang-zh");
     click(cx, window, "nav-run");
     let zh = board_texts(cx, window, "overview-board").join(" ");
-    assert!(en.contains("Waiting for the batch to finish; nothing needed from you now"), "{en}");
-    assert!(zh.contains("等待批次完成，目前無須操作"), "{zh}");
+    // A Waiting wish with no decision keeps the writer's summary and replaces only its next step.
+    assert!(en.contains("Work progress has been updated") && en.contains("Waiting for the batch to finish; nothing needed from you now"), "{en}");
+    assert!(zh.contains("工作進度已更新") && zh.contains("等待批次完成，目前無須操作"), "{zh}");
+    assert!(!en.contains("Continue with the next step") && !zh.contains("繼續下一步"), "{en} / {zh}");
 }
 
 /// In zh-TW with plain words on, the board cards and the strip show a need title in the same

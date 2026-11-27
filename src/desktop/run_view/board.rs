@@ -79,16 +79,17 @@ pub(super) fn board_lines(run: &Run, entry: Option<&BoardEntry>, now_unix: i64, 
         facts: decision.map_or_else(|| facts_sentence(&facts, lang), str::to_owned),
         recent: None, next: None, note: None,
     };
-    if run.status == RunStatus::Waiting && decision.is_none() {
-        lines.recent = Some(translate(lang, TEXT, "Waiting for the batch to finish; nothing needed from you now").into());
-        return lines;
-    }
+    // A Waiting run with no decision keeps the writer's summary and note; only its next step
+    // becomes this clause. With no entry, or an Off entry, the clause is the only line after the facts.
+    let waiting = (run.status == RunStatus::Waiting && decision.is_none())
+        .then(|| translate(lang, TEXT, "Waiting for the batch to finish; nothing needed from you now").to_owned());
+    lines.next = waiting.clone();
     let Some(entry) = entry else { return lines; };
     if matches!(entry.status, BoardStatus::Off) { return lines; }
     if let Some(text) = &entry.text {
         let localize = |text: &str| crate::desktop::model::facade::work::board_sentence(text, lang).unwrap_or(text).to_owned();
         lines.recent = Some(localize(&text.recent));
-        lines.next = text.next.as_deref().map(localize);
+        lines.next = waiting.or_else(|| text.next.as_deref().map(localize));
     }
     lines.note = match (&entry.status, &entry.text) {
         (BoardStatus::Writing, Some(text)) => Some(fill(translate(lang, TEXT, "Updating — last written {}"), &[&age_text(now_unix.saturating_sub(text.written_unix), lang)])),

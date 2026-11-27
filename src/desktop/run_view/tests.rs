@@ -336,12 +336,47 @@ use super::super::demo::sample_run;
         let entry = state.board.get(&run.session);
         assert!(entry.is_some());
         for (lang, expected) in [
-            (Lang::En, "Waiting for the batch to finish; nothing needed from you now"),
-            (Lang::ZhTw, "等待批次完成，目前無須操作"),
+            (Lang::En, "Work progress has been updated — Waiting for the batch to finish; nothing needed from you now"),
+            (Lang::ZhTw, "工作進度已更新，接下來：等待批次完成，目前無須操作"),
         ] {
             let decision = super::banner::wish_decision(&state, run, lang);
             let lines = super::board::board_lines(run, entry, 0, lang, decision.as_deref());
             assert_eq!(super::board::board_line(&lines, lang), expected);
+        }
+    }
+
+    #[test]
+    fn review_waiting_card_keeps_the_summary_and_the_writer_note() {
+        let mut run = running_run(0);
+        run.status = RunStatus::Waiting;
+        let mut entry = BoardEntry {
+            status: BoardStatus::Failed("rate limit".into()),
+            text: Some(BoardText { recent: "A real summary.".into(), next: Some("Continue with the next step.".into()), written_unix: 0 }),
+        };
+        for (lang, clause, failed, old_next) in [
+            (Lang::En, "Waiting for the batch to finish; nothing needed from you now", "Could not update (rate limit)", "Continue with the next step"),
+            (Lang::ZhTw, "等待批次完成，目前無須操作", "無法更新（rate limit）", "繼續下一步"),
+        ] {
+            entry.status = BoardStatus::Failed("rate limit".into());
+            let lines = super::board::board_lines(&run, Some(&entry), 120, lang, None);
+            assert_eq!(lines.recent.as_deref(), Some("A real summary."), "{lines:?}");
+            assert_eq!(lines.next.as_deref(), Some(clause), "{lines:?}");
+            assert!(lines.note.as_deref().is_some_and(|note| note.contains(failed)), "{lines:?}");
+            let line = super::board::board_line(&lines, lang);
+            // compact_line joins exactly these parts when the run has no decision.
+            let compact = super::board::line_with_note(&line, lines.note.as_deref());
+            let card = super::board::card_parts(&lines, true, lang).next.unwrap_or_default();
+            for shown in [&line, &compact, &card] {
+                assert!(shown.contains("A real summary") && shown.contains(clause) && !shown.contains(old_next), "{shown}");
+            }
+            assert!(compact.contains(failed) && card.contains(failed), "{compact} / {card}");
+            // A missing or Off entry shows the clause as the card's only line.
+            entry.status = BoardStatus::Off;
+            for missing in [None, Some(&entry)] {
+                let lines = super::board::board_lines(&run, missing, 120, lang, None);
+                assert_eq!((lines.recent.as_deref(), lines.next.as_deref(), lines.note.as_deref()), (None, Some(clause), None));
+                assert_eq!(super::board::board_line(&lines, lang), clause);
+            }
         }
     }
 
