@@ -111,8 +111,10 @@ mod rules {
         let log_path = "raw/final/logs/test.jsonl";
         std::fs::create_dir_all(perf.join("raw/final/logs")).unwrap();
         std::fs::write(perf.join(log_path), &log).unwrap();
+        std::fs::write(perf.join("raw/final/logs/test.drops"), "0\n").unwrap();
         use sha2::{Digest, Sha256};
-        let log_ref = json!({"path":log_path,"sha256":format!("{:x}",Sha256::digest(log))});
+        let log_ref = json!({"path":log_path,"sha256":format!("{:x}",Sha256::digest(log)),
+            "dropped":0,"drops_sha256":format!("{:x}",Sha256::digest(b"0\n"))});
         let mut measurements = Vec::new();
         for (gate, view, v) in [
             ("frame", "test", 1.0),
@@ -152,7 +154,7 @@ mod rules {
             m["logs"] = json!([log_ref]);
             measurements.push(m);
         }
-        let doc = json!({"source_id":"current","commit":commit,"phase":"final","machine":{"gpu":"test","refresh_hz":60,"dpi":100},"measurements":measurements,"workload":workload});
+        let doc = json!({"source_id":"current","commit":commit,"phase":"final","dropped_records":0,"machine":{"gpu":"test","refresh_hz":60,"dpi":100},"measurements":measurements,"workload":workload});
         (dir, matrix, doc)
     }
 
@@ -256,9 +258,17 @@ mod rules {
         doc["dropped_records"] = json!(1);
         let problems = check(&dir, &matrix, &doc);
         assert!(
-            problems.iter().any(|p| p.contains("void") && p.contains("dropped")),
+            problems.iter().any(|p| p.contains("void: run dropped 1"))
+                && problems.iter().any(|p| p.contains("void: app log dropped 1")),
             "{problems:?}"
         );
+    }
+
+    #[test]
+    fn missing_drop_counter_refuses_evidence() {
+        let (dir, matrix, doc) = fixture();
+        std::fs::remove_file(perf_dir(&dir).join("raw/final/logs/test.drops")).unwrap();
+        assert!(check(&dir, &matrix, &doc).iter().any(|p| p.contains("missing or invalid app drop counter")));
     }
 
     #[test]
