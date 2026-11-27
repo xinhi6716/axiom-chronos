@@ -825,102 +825,6 @@
       "uses": 1
     },
     {
-      "file": "src/cli/research_budget.rs",
-      "from": "cli",
-      "symbol": "research_program",
-      "test_only": false,
-      "to": "research_program",
-      "uses": 1
-    },
-    {
-      "file": "src/cli/research_budget.rs",
-      "from": "cli",
-      "symbol": "research_program::PROGRAM_TYPE",
-      "test_only": false,
-      "to": "research_program",
-      "uses": 1
-    },
-    {
-      "file": "src/cli/research_budget.rs",
-      "from": "cli",
-      "symbol": "research_program::budget::Budget",
-      "test_only": false,
-      "to": "research_program",
-      "uses": 1
-    },
-    {
-      "file": "src/cli/research_budget.rs",
-      "from": "cli",
-      "symbol": "research_program::budget::Budget::open",
-      "test_only": false,
-      "to": "research_program",
-      "uses": 1
-    },
-    {
-      "file": "src/cli/research_budget.rs",
-      "from": "cli",
-      "symbol": "research_program::budget::RaiseReceipt",
-      "test_only": false,
-      "to": "research_program",
-      "uses": 1
-    },
-    {
-      "file": "src/cli/research_budget.rs",
-      "from": "cli",
-      "symbol": "research_program::budget::council_models",
-      "test_only": false,
-      "to": "research_program",
-      "uses": 1
-    },
-    {
-      "file": "src/cli/research_budget.rs",
-      "from": "cli",
-      "symbol": "research_program::budget::estimate_line",
-      "test_only": false,
-      "to": "research_program",
-      "uses": 1
-    },
-    {
-      "file": "src/cli/research_budget.rs",
-      "from": "cli",
-      "symbol": "research_program::history",
-      "test_only": false,
-      "to": "research_program",
-      "uses": 1
-    },
-    {
-      "file": "src/cli/research_budget.rs",
-      "from": "cli",
-      "symbol": "research_program::history::estimate",
-      "test_only": false,
-      "to": "research_program",
-      "uses": 1
-    },
-    {
-      "file": "src/cli/research_budget.rs",
-      "from": "cli",
-      "symbol": "research_program::program_dir",
-      "test_only": false,
-      "to": "research_program",
-      "uses": 1
-    },
-    {
-      "file": "src/cli/sessions.rs",
-      "from": "cli",
-      "symbol": "research_program::PROGRAM_TYPE",
-      "test_only": false,
-      "to": "research_program",
-      "uses": 1
-    },
-    {
-      "file": "src/cli/sessions.rs",
-      "from": "cli",
-      "symbol": "research_program::history::estimate",
-      "test_only": false,
-      "to": "research_program",
-      "uses": 1
-    },
-    {
       "file": "src/cli/compose.rs",
       "from": "cli",
       "symbol": "review::candidate::review",
@@ -1099,39 +1003,7 @@
     {
       "file": "src/cli/mod.rs",
       "from": "cli",
-      "symbol": "setup",
-      "test_only": false,
-      "to": "setup",
-      "uses": 1
-    },
-    {
-      "file": "src/cli/mod.rs",
-      "from": "cli",
-      "symbol": "setup::cancel",
-      "test_only": false,
-      "to": "setup",
-      "uses": 1
-    },
-    {
-      "file": "src/cli/mod.rs",
-      "from": "cli",
-      "symbol": "setup::keep",
-      "test_only": false,
-      "to": "setup",
-      "uses": 1
-    },
-    {
-      "file": "src/cli/mod.rs",
-      "from": "cli",
-      "symbol": "setup::start_or_prove",
-      "test_only": false,
-      "to": "setup",
-      "uses": 1
-    },
-    {
-      "file": "src/cli/mod.rs",
-      "from": "cli",
-      "symbol": "setup::status",
+      "symbol": "setup::*",
       "test_only": false,
       "to": "setup",
       "uses": 1
