@@ -7,6 +7,63 @@ mod rules {
     use serde_json::{json, Value};
     use tempfile::TempDir;
 
+    #[test]
+    fn stale_candidate_is_refused_without_cargo_report() {
+        let dir = tempfile::tempdir().unwrap();
+        let stale = dir.path().join("target/release/chronos.exe");
+        std::fs::create_dir_all(stale.parent().unwrap()).unwrap();
+        std::fs::write(&stale, b"stale").unwrap();
+        let result = super::perf_support::setup::executable(dir.path(), None, Some(&dir.path().join("pool")));
+        assert!(result.is_err(), "an unreported stale exe must be refused: {result:?}");
+    }
+
+    #[test]
+    fn readiness_requires_first_frame_then_content_ready() {
+        use super::perf_support::setup::ready;
+        let input = "{\"t\":\"interactive\",\"since_start_us\":1}\n";
+        let first = "{\"t\":\"first_frame\",\"since_start_us\":2}\n";
+        let ready_record = "{\"t\":\"content_ready\",\"since_start_us\":3}\n";
+        assert!(!ready(input), "interactive alone does not establish content readiness");
+        assert!(!ready(&[input, ready_record, first].concat()), "content_ready before first_frame is invalid");
+        assert!(ready(&[input, first, ready_record].concat()), "ordered readiness records establish readiness");
+    }
+
+    #[test]
+    fn watch_failure_names_the_scenario() {
+        let result = super::perf_support::setup::check_watch("wishes", || Err("foreground".into()));
+        assert_eq!(result, Err("wishes: foreground".into()), "recorded watch violation must fail the scenario");
+    }
+
+    #[test]
+    fn failed_scenario_leaves_final_evidence_byte_identical() {
+        let dir = tempfile::tempdir().unwrap();
+        let perf = dir.path().join("perf");
+        std::fs::create_dir(&perf).unwrap();
+        let raw = perf.join("sample.jsonl");
+        let result = perf.join("results.json");
+        std::fs::write(&raw, b"committed samples").unwrap();
+        std::fs::write(&result, b"committed results").unwrap();
+        let outcome = std::panic::catch_unwind(|| super::perf_support::setup::run(&perf, |stage| {
+            std::fs::write(stage.join("sample.jsonl"), b"partial samples").unwrap();
+            panic!("synthetic scenario failure");
+        }));
+        assert!(outcome.is_err());
+        assert_eq!(std::fs::read(raw).unwrap(), b"committed samples", "failing scenario must not update raw evidence");
+        assert_eq!(std::fs::read(result).unwrap(), b"committed results");
+    }
+
+    #[test]
+    fn baseline_path_is_disjoint_from_the_final_evidence() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = |phase| super::perf_support::setup::phase_dir(dir.path(), phase);
+        let before = path("before");
+        let final_path = path("final");
+        assert!(!before.starts_with(&final_path) && !final_path.starts_with(&before),
+            "baseline and final must never overwrite the same evidence directory");
+    }
+
+
+
     fn perf_dir(dir: &TempDir) -> std::path::PathBuf {
         dir.path().join("tests/desktop-smoke/perf")
     }
