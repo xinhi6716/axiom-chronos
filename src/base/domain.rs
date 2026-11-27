@@ -79,6 +79,17 @@ pub trait ResearchMember: Sync {
     fn call(&self, call: &MemberCall, stop: &AtomicBool) -> MemberReply;
 }
 
+pub trait PaperMember: ResearchMember {
+    fn call_model(&self, call: &MemberCall, model: &str, stop: &AtomicBool) -> MemberReply;
+}
+
+pub struct PaperMembers<'a> {
+    pub astra: &'a dyn PaperMember,
+    pub fable: &'a dyn PaperMember,
+    pub gemini: &'a dyn PaperMember,
+    pub reviewer: &'a dyn PaperMember,
+}
+
 pub trait DomainHost: Sync {
     fn home(&self) -> Res<&Path>;
     fn store(&self) -> &Path;

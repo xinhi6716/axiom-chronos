@@ -74,6 +74,14 @@ const PAPER_PORTS: seams::paper::Ports = seams::paper::Ports {
         engine::budgets::record_receipt(store, paper_role(member), receipt, "paper")?;
         usage::pools::charge(home, model, total, usd, "paper").map(|_| ())
     },
+    providers: |setup, store| seams::paper::Providers {
+        fable: Box::new(paper::paper_member::PaperFable::new(
+            setup.fable.clone(),
+            paper::paper_dir(store).join("fable-meter.json"),
+            f64::INFINITY,
+        )),
+        gemini: Box::new(paper::paper_member::PaperGemini::new(setup.argon.clone())),
+    },
 };
 
 fn paper_role(member: &str) -> engine::budgets::Role {
