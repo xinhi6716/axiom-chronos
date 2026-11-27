@@ -100,7 +100,7 @@ fn no_cap_variables_change_nothing() {
 
 mod council {
     use super::common;
-    use axiom::council::{self, CrossReply, CrossRequest, Setup, Status};
+    use axiom::{base::domain::{CrossReply, CrossRequest}, council::{self, Setup, Status}};
     use regex::Regex;
     use serde_json::{json, Value};
     use std::{

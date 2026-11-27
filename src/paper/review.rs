@@ -1,11 +1,9 @@
 //! Independent paper review.
 use super::{
-    budget::PaperBudget, models::DEFAULT_ASTRA_MODEL, readiness, runner::RunConfig, state, Step,
+    budget::PaperBudget, readiness, runner::RunConfig, state, Step,
 };
 use crate::{
-    base::{atomic_write, now_iso, schema, Failure, Res},
-    council::Status,
-    research_program::investigation::{MemberCall, ResearchMember},
+    base::{atomic_write, domain::{MemberCall, ResearchMember, Status}, models::ASTRA, now_iso, schema, Failure, Res},
     seams::sha256_hex,
 };
 use serde::{Deserialize, Serialize};
@@ -169,8 +167,8 @@ pub fn review_with_venue(
         Err(e) => return Err(io(e)),
     }
     fs::create_dir_all(&input).map_err(io)?;
-    let instructions = crate::engine::asset("paper/prompts/review.md")
-        .and_then(|asset| asset.split_once("<!-- venue review -->"))
+    let instructions = include_str!("../../engine/paper/prompts/review.md")
+        .split_once("<!-- venue review -->")
         .ok_or_else(|| Failure::new("not_ready", "review instructions missing"))?;
     let mut prompt = format!("{}\n\n", instructions.0);
     if let Some(rubric) = &rubric {
@@ -195,7 +193,7 @@ pub fn review_with_venue(
             prompt.push_str(&format!("=== {name} ===\n{content}\n"));
         }
     }
-    budget.before_call(&cfg.store, &cfg.home, "reviewer", DEFAULT_ASTRA_MODEL)?;
+    budget.before_call(&cfg.store, &cfg.home, "reviewer", ASTRA)?;
     let mut schema: serde_json::Value =
         serde_json::from_str(include_str!("../../engine/paper/reviewer.schema.json"))
             .expect("valid reviewer schema");
@@ -214,7 +212,7 @@ pub fn review_with_venue(
         &cfg.store,
         &cfg.home,
         "reviewer",
-        DEFAULT_ASTRA_MODEL,
+        ASTRA,
         reply.usd,
         reply.tokens,
     );

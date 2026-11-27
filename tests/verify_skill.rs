@@ -1,6 +1,6 @@
 mod common;
 
-use axiom::{base::proc, orch::forensics, setup, verify_harness};
+use axiom::{base::proc, cli::setup, orch::forensics, verify_harness};
 use serde_json::{json, Value};
 use std::{
     fs,

@@ -1,6 +1,6 @@
 use super::manifest::{data_root, Manifest};
 use crate::base::{Failure, Res};
-use crate::seams::sha256_hex;
+use crate::base::sha256_hex;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 

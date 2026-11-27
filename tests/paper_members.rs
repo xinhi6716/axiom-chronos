@@ -7,7 +7,7 @@ use axiom::{
         Status, AGY_PROMPT_LIMIT, FABLE_MODEL,
     },
     paper::paper_member::{PaperFable, PaperGemini},
-    research_program::investigation::{MemberCall, ResearchMember},
+    base::domain::{MemberCall, ResearchMember},
     usage::pools::HYDROGEN_XHIGH,
 };
 use serde_json::{json, Value};
@@ -47,7 +47,7 @@ fn assert_staged_cwd(row: &Value, original: &Path) {
 fn run(
     member: &dyn ResearchMember,
     call: &MemberCall,
-) -> axiom::research_program::investigation::MemberReply {
+) -> axiom::base::domain::MemberReply {
     member.call(call, &AtomicBool::new(false))
 }
 

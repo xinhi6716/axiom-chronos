@@ -1,21 +1,18 @@
 mod common;
 
 use axiom::{
+    base::domain::{MemberCall, MemberReply, ResearchMember, PaperMember, PaperMembers},
     bridge::{paper_tool::ProductionMembers, tools, Bridge, Config},
     council::{self, Status, FABLE_MODEL},
     paper::{
         cache::FetchMode,
         evidence::BundleInputs,
         http::CannedTransport,
-        members::{PaperMember, PaperMembers},
         readiness::{self, Condition},
         service::PaperSession,
         tectonic, *,
     },
-    research_program::{
-        self, dossier,
-        investigation::{MemberCall, MemberReply, ResearchMember},
-    },
+    research_program::{self, dossier},
     seams::FakeClock,
     usage::pools::HYDROGEN_XHIGH,
 };
@@ -349,7 +346,7 @@ fn files(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
 fn status_is_read_only() {
     let c = Case::new();
     assert_eq!(c.session.timeout_s, 1800);
-    assert_eq!(c.session.fable_cap_usd, council::DEFAULT_FABLE_CAP_USD);
+    assert_eq!(c.session.fable_cap_usd, axiom::base::models::DEFAULT_FABLE_CAP_USD);
     let dir = paper_dir(&c.session.store);
     for part_written in [false, true] {
         if part_written {

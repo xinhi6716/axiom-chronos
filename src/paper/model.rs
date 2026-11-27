@@ -44,7 +44,7 @@ enums! {
     PlotKind { Line, Scatter, ErrorBar, Bar }
     ChangeKind { Added, Removed, Edited, Moved, Style }
     PolicyKind { Allowed, AllowedWithDisclosure, Prohibited }
-    PaperEvent { Estimate(SpendEstimate), PassStarted { pass: PassId }, PassFinished { pass: PassId, status: crate::council::Status, changes: usize }, Check { step: Step, ok: bool, detail: String }, Blocked { step: Step, kind: String, reason: String }, Ready, Cancelled }
+    PaperEvent { Estimate(SpendEstimate), PassStarted { pass: PassId }, PassFinished { pass: PassId, status: crate::base::domain::Status, changes: usize }, Check { step: Step, ok: bool, detail: String }, Blocked { step: Step, kind: String, reason: String }, Ready, Cancelled }
 }
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "snake_case")]
@@ -96,7 +96,7 @@ structs! {
     Invariants { claims: BTreeMap<String, Vec<ClaimLink>>, quantities: BTreeMap<String, Vec<String>>, citations: BTreeMap<String, Vec<String>> }
     Change { location: String, kind: ChangeKind, reason: String }
     PassOutput { manuscript: Manuscript, change_log: Vec<Change> }
-    PassRecord { pass: PassId, member: String, model: Option<String>, provider: String, status: crate::council::Status, evidence_hash: String, input_hash: String, output_hash: Option<String>, usd: Option<f64>, tokens: u64, raw_path: String, change_log: Vec<Change>, validation: Vec<String>, at: String }
+    PassRecord { pass: PassId, member: String, model: Option<String>, provider: String, status: crate::base::domain::Status, evidence_hash: String, input_hash: String, output_hash: Option<String>, usd: Option<f64>, tokens: u64, raw_path: String, change_log: Vec<Change>, validation: Vec<String>, at: String }
     StepRecord { step: Step, inputs: BTreeMap<String, String>, output: String, ok: bool, detail: Option<String>, at: String }
     PaperState { version: u32, run_id: String, steps: BTreeMap<Step, StepRecord> }
     RenderedTable { id: String, latex: String, cells: Vec<Vec<String>>, headers: Vec<String>, units: Vec<Option<String>>, width_mm: f64 }

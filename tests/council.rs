@@ -3,7 +3,8 @@ mod common;
 use axiom::{
     base,
     bridge::{call, tools, Bridge, Config},
-    council::{self, CrossReply, CrossRequest, Setup, Status, DIGEST_MAX_CHARS},
+    base::domain::{CrossReply, CrossRequest},
+    council::{self, Setup, Status, DIGEST_MAX_CHARS},
     orch,
     usage::price,
 };

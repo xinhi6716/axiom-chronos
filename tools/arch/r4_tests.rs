@@ -175,3 +175,63 @@ fn am169_refresh_rebuilds_from_measured_commit_and_owner_rules() {
         );
     }
 }
+
+
+fn arch_close_measured_views(repo: &std::path::Path, metrics: &Value) -> Value {
+    let rules: Value = serde_json::from_str(&read(&repo.join("tools/arch/ruled_r2.json"), "R2 ruling"))
+        .expect("read the ruled layers and upward assignments");
+    let ranks = crate::validate::parse_layers(&rules["layers"]).expect("read ruled layers");
+    let measured = bypass::classify_bypasses(repo, metrics).expect("classify arch-close bypasses");
+    let mut upward = std::collections::BTreeSet::new();
+    for usage in metrics["uses"].as_array().expect("measured uses") {
+        let from = usage["from"].as_str().expect("use origin");
+        let to = usage["to"].as_str().expect("use destination");
+        let file = usage["file"].as_str().expect("use file");
+        let symbol = usage["symbol"].as_str().expect("use symbol");
+        let from_rank = if crate::protocol::protocol_file(file).is_some() { 0 } else { ranks[from] };
+        let to_rank = if measured.protocol_targets.get(symbol).is_some_and(Option::is_some) {
+            0
+        } else {
+            ranks[to]
+        };
+        if from_rank < to_rank {
+            upward.insert((from, to));
+        }
+    }
+    let ruled_rows: Vec<_> = rules["upward"].as_array().expect("ruled upward rows").iter()
+        .filter(|row| upward.contains(&(
+            row["from"].as_str().expect("ruled upward origin"),
+            row["to"].as_str().expect("ruled upward destination"),
+        )))
+        .collect();
+    assert_eq!(ruled_rows.len(), upward.len(), "arch-close refresh: all measured upward edges need a ruling: {upward:?}");
+    json!({
+        "commit": metrics["commit"],
+        "upward": ruled_rows,
+        "cycles": metrics["cycles"],
+        "sccs": metrics["sccs"],
+        "big_files": metrics["big_files"],
+        "domain_edges": metrics["domain_edges"],
+        "fan_out": metrics["fan_out"],
+        "presentation_bypass": bypass::build_bypass_entries(&measured.presentation, r4_owner)
+            .expect("assign R4 presentation owners"),
+        "research_bypass": bypass::build_bypass_entries(&measured.research, r4_owner)
+            .expect("assign R4 research owners"),
+    })
+}
+
+#[test]
+fn arch_close_refresh_rebuilds_from_measured_commit_and_owner_rules() {
+    let repo = common::repo_root();
+    let path = repo.join("tools/arch/refresh_arch_close.json");
+    let evidence: Value = serde_json::from_str(&read(&path, "arch-close refresh"))
+        .expect("arch-close refresh JSON");
+    let commit = evidence["measured_commit"].as_str().expect("arch-close refresh names its measured commit");
+    let metrics = ratchet::measure_commit(&repo, commit).expect("measure the recorded arch-close commit");
+    assert_eq!(metrics["commit"], commit, "arch-close refresh: measurement must be of the recorded commit");
+    let expected = arch_close_measured_views(&repo, &metrics);
+    for (key, view) in expected.as_object().expect("measured baseline views") {
+        assert_eq!(&evidence[key], view,
+            "arch-close refresh {key}: reproduce the measurement of {commit} under the R4 owner rules");
+    }
+}

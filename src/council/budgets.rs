@@ -22,7 +22,7 @@ pub struct Budgets {
 impl Default for Budgets {
     fn default() -> Self {
         Self {
-            fable_cap_usd: super::DEFAULT_FABLE_CAP_USD,
+            fable_cap_usd: crate::base::models::DEFAULT_FABLE_CAP_USD,
             astra_token_cap: 200_000,
             argon_token_cap: 400_000,
             rounds: 3,

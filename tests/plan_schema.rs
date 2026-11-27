@@ -149,11 +149,10 @@ fn current_and_legacy_audits_are_readable() {
 mod production {
     use super::*;
     use axiom::{
-        base::Res,
+        base::{domain::{MemberCall, MemberReply, ResearchMember}, Res},
         council::Status,
         research_program::{
             adjudication::{Adjudication, Adjudicator, Finding, Ruling, RulingDecision},
-            investigation::{MemberCall, MemberReply, ResearchMember},
             runner::{self, CouncilStage, Members, ProgramConfig},
             state::{self, StageStatus},
             Stage,

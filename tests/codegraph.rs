@@ -1,7 +1,6 @@
 mod common;
 
 use axiom::{
-    codegraph,
     engine::FILES,
     session::{command, Clock, Config},
 };
@@ -13,6 +12,8 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
+
+const LEGACY_TOOL: &str = "mcp__codegraph__codegraph_explore";
 
 const ABSENT: [(bool, bool); 3] = [(false, true), (true, false), (false, false)];
 
@@ -119,7 +120,7 @@ fn claude_session_uses_native_graph_with_legacy_installation() {
     let tools = argv.iter().position(|a| a == "--allowedTools").unwrap() + 1;
     let tools = argv[tools].split(',').collect::<Vec<_>>();
     assert!(tools.contains(&"mcp__plugin_chronos_bridge__graph_explore"));
-    assert!(!tools.contains(&codegraph::TOOL));
+    assert!(!tools.contains(&LEGACY_TOOL));
     assert_eq!(argv, today(&f));
 }
 
@@ -277,16 +278,16 @@ fn agent_tools(agent: &str) -> Vec<String> {
 
 #[test]
 fn only_the_code_reading_agents_list_the_graph_tool() {
-    assert_eq!(codegraph::TOOL, "mcp__codegraph__codegraph_explore");
+    assert_eq!(LEGACY_TOOL, "mcp__codegraph__codegraph_explore");
     for agent in ["architect", "dispatcher", "reviewer"] {
         assert!(
-            agent_tools(agent).iter().any(|t| t == codegraph::TOOL),
+            agent_tools(agent).iter().any(|t| t == LEGACY_TOOL),
             "{agent}"
         );
     }
     for agent in ["astra", "critic", "memory-keeper"] {
         assert!(
-            !agent_tools(agent).iter().any(|t| t == codegraph::TOOL),
+            !agent_tools(agent).iter().any(|t| t == LEGACY_TOOL),
             "{agent}"
         );
     }

@@ -21,19 +21,14 @@ pub struct StyleViolation {
 }
 
 pub fn revise_instructions() -> String {
-    crate::engine::asset("paper/prompts/revise.md")
-        .unwrap_or_default()
-        .to_owned()
+    include_str!("../../engine/paper/prompts/revise.md").to_owned()
 }
 pub fn style_instructions() -> String {
-    let mut prompt = crate::engine::asset("paper/prompts/style.md")
-        .unwrap_or_default()
-        .to_owned();
-    if let Some(humanizer) = crate::engine::asset("paper/academic-humanizer/SKILL.md") {
-        prompt.push_str("\n\n");
-        prompt.push_str(humanizer);
-    }
-    prompt
+    concat!(
+        include_str!("../../engine/paper/prompts/style.md"),
+        "\n\n",
+        include_str!("../../engine/paper/academic-humanizer/SKILL.md"),
+    ).to_owned()
 }
 
 fn violation(errors: &mut Vec<StyleViolation>, location: &str, kind: ViolationKind, detail: &str) {

@@ -1,8 +1,8 @@
 use crate::{
-    base::{self, Failure, Res},
+    base::{self, domain::RaiseReceipt, Failure, Res},
     research_program::{
         self,
-        budget::{Budget, RaiseReceipt},
+        budget::Budget,
         history, PROGRAM_TYPE,
     },
     seams::{PersonApproval, TtyApproval},

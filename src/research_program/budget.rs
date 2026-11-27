@@ -11,14 +11,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
-pub struct RaiseReceipt {
-    pub run_id: String,
-    pub from_usd: f64,
-    pub to_usd: f64,
-    pub digest: String,
-    pub approved_at: String,
-}
+use crate::base::domain::RaiseReceipt;
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct BudgetState {
@@ -109,7 +102,7 @@ fn read_receipts<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<Usage
 }
 
 pub fn record_turn(store: &Path, provider: &str, receipt: &UsageReceipt, call: &str) -> Res<()> {
-    use crate::{engine::{budgets::Role, kinds}, orch::events};
+    use crate::{base::events, engine::{budgets::Role, kinds}};
     let run_id = store.file_name().ok_or_else(|| Failure::new("invalid_argument", "store has no name"))?.to_string_lossy();
     Budget::open(&super::program_dir(store).join("budget.json"), &run_id, 0.0)?.charge_turn(provider, receipt)?;
     let mut data = receipt_value(receipt);
@@ -330,7 +323,7 @@ impl Budget {
 /// Add the council's per-round Argon calls to a program model list.
 pub fn council_models(models: &mut Vec<String>, home: &Path) -> Res<()> {
     let setting = crate::council::settings::parse_argon_every_round(
-        crate::council::budgets::env_value(crate::council::settings::ARGON_EVERY_ROUND_ENV),
+        crate::base::env_value(crate::council::settings::ARGON_EVERY_ROUND_ENV),
     )?.map_or_else(|| crate::council::settings::load(home).map(|s| s.argon_every_round), Ok)?;
     if setting {
         let rounds = crate::council::Budgets::from_env()?.rounds;
@@ -386,6 +379,6 @@ mod tests {
         record_turn(&store, "astra", &receipt, "program").unwrap();
         let budget = Budget::open(&path, "run", 0.0).unwrap();
         assert_eq!(budget.summary("research", &[], true).per_provider["astra"].priced_tokens, Some(110));
-        assert_eq!(crate::orch::events::read_events(&store, 0).unwrap().len(), 1);
+        assert_eq!(crate::base::events::read_events(&store, 0).unwrap().len(), 1);
     }
 }

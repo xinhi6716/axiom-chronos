@@ -3,14 +3,14 @@ use super::{
     adjudication::{Adjudication, Adjudicator, Finding},
     budget::Budget,
     dossier, history, location_history,
-    investigation::{self, InvestigationRequest, MemberCall, MemberReply, ResearchMember},
+    investigation::{self, InvestigationRequest},
     program_dir,
     state::{self, ProgramState, StageEntry, StageStatus},
     Stage, PROGRAM_TYPE,
 };
 use crate::{
-    base::{self, schema, Failure, Res},
-    council::{self, Status},
+    base::{self, domain::{CouncilSetup, CrossReply, CrossRequest, MemberCall, MemberReply, ResearchMember, Status}, schema, Failure, Res},
+    council,
     orch,
     seams::sha256_hex,
 };
@@ -36,8 +36,8 @@ pub trait CouncilStage: Sync {
     ) -> Res<Value>;
 }
 pub struct CouncilRunner<'a> {
-    pub setup: &'a council::Setup,
-    pub astra: &'a (dyn Fn(&council::CrossRequest) -> council::CrossReply + Sync),
+    pub setup: &'a CouncilSetup,
+    pub astra: &'a (dyn Fn(&CrossRequest) -> CrossReply + Sync),
     /// The project directory: the members' cwd, and readable like the rest of the evidence.
     pub cwd: &'a Path,
 }

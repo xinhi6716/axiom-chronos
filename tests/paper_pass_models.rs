@@ -1,16 +1,13 @@
 use axiom::{
+    base::{domain::{MemberCall, MemberReply, ResearchMember, PaperMember, PaperMembers}, models::ASTRA},
     council::{Status, FABLE_MODEL},
     paper::{
         budget,
         evidence::{self, BundleInputs},
-        members::{PaperMember, PaperMembers},
         runner::{run_passes, RunConfig},
         state, *,
     },
-    research_program::{
-        self, dossier,
-        investigation::{MemberCall, MemberReply, ResearchMember},
-    },
+    research_program::{self, dossier},
     usage::pools::HYDROGEN_XHIGH,
 };
 use serde_json::Value;
@@ -462,7 +459,7 @@ fn astra_default_without_reported_model_records_default() {
     let records = process_run(&c, &a.astra, &f, &g).unwrap();
     assert_eq!(
         records[0].model.as_deref(),
-        Some(models::DEFAULT_ASTRA_MODEL)
+        Some(ASTRA)
     );
 }
 #[test]

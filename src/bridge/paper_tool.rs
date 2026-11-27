@@ -1,16 +1,8 @@
 use crate::{
-    council::{
-        self,
-        CrossRequest, Status,
-    },
-    paper::paper_member::{PaperFable, PaperGemini},
+    base::{domain::{CrossReply, CrossRequest, DomainHost, MemberCall, MemberReply, PaperMember, PaperMembers, ResearchMember}, models::ASTRA},
+    council::Status,
     engine::budgets::{self, Role},
-    paper::{
-        members::{PaperMember, PaperMembers},
-        models::DEFAULT_ASTRA_MODEL,
-        paper_dir,
-    },
-    base::domain::{DomainHost, MemberCall, MemberReply, ResearchMember},
+    paper::{paper_dir, paper_member::{PaperFable, PaperGemini}},
 };
 use serde_json::Value;
 use std::{
@@ -33,7 +25,7 @@ impl ResearchMember for CrossMember<'_> {
     }
 
     fn call(&self, call: &MemberCall, stop: &AtomicBool) -> MemberReply {
-        self.call_model(call, DEFAULT_ASTRA_MODEL, stop)
+        self.call_model(call, ASTRA, stop)
     }
 }
 
@@ -89,7 +81,7 @@ impl PaperMember for CrossMember<'_> {
     }
 }
 
-fn map_raw_output(mut reply: council::CrossReply) -> council::CrossReply {
+fn map_raw_output(mut reply: CrossReply) -> CrossReply {
     if reply.status == Status::Ok && reply.output.is_none() {
         match reply.raw.as_deref().map(serde_json::from_str::<Value>) {
             Some(Ok(value)) => reply.output = Some(value),
@@ -175,7 +167,7 @@ mod tests {
             wsl: None,
             on_windows: false,
         });
-        let setup = council::Setup::new(Ok(vec![]), Ok(vec![]));
+        let setup = crate::council::Setup::new(Ok(vec![]), Ok(vec![]));
         let host = bridge.domain_host(&setup, dir.path());
         let members = ProductionMembers::new(&host, dir.path());
         let stop = AtomicBool::new(false);
@@ -203,7 +195,7 @@ mod tests {
             wsl: None,
             on_windows: false,
         });
-        let setup = council::Setup::new(Ok(vec![]), Ok(vec![]));
+        let setup = crate::council::Setup::new(Ok(vec![]), Ok(vec![]));
         let host = bridge.domain_host(&setup, dir.path());
         let members = ProductionMembers::new(&host, dir.path());
         for member in [&members.astra, &members.reviewer] {
@@ -215,7 +207,7 @@ mod tests {
 
     #[test]
     fn raw_response_json_mapping() {
-        let make = |raw: &str| council::CrossReply {
+        let make = |raw: &str| CrossReply {
             status: Status::Ok,
             output: None,
             raw: Some(raw.into()),

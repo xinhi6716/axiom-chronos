@@ -1,13 +1,11 @@
 use crate::{
-    base::{atomic_write, now_iso, schema, Failure, Res},
-    council::Status,
+    base::{atomic_write, domain::{MemberCall, PaperMembers, Status}, models::ASTRA, now_iso, schema, Failure, Res},
     paper::{
         budget::{self, PaperBudget},
         evidence,
-        members::{expected_model, PaperMembers},
+        members::expected_model,
         state, style, *,
     },
-    research_program::investigation::MemberCall,
     seams::sha256_hex,
 };
 use serde::{de::DeserializeOwned, Serialize};
@@ -235,13 +233,9 @@ pub fn run_passes(
             }
             fs::create_dir_all(&dir).map_err(|e| Failure::new("io", e.to_string()))?;
             let instructions = match pass {
-                PassId::AstraDraft => crate::engine::asset("paper/prompts/draft.md")
-                    .unwrap_or_default()
-                    .to_owned(),
+                PassId::AstraDraft => include_str!("../../engine/paper/prompts/draft.md").to_owned(),
                 PassId::FableRevise => style::revise_instructions(),
-                PassId::GeminiRevise => crate::engine::asset("paper/prompts/critique.md")
-                    .unwrap_or_default()
-                    .to_owned(),
+                PassId::GeminiRevise => include_str!("../../engine/paper/prompts/critique.md").to_owned(),
                 PassId::FableStyle => style::style_instructions(),
             };
             let mut prompt = format!("{instructions}\n\nJournal template rules:\n{template_rules}\n\nEvidence bundle:\n{bundle_json}");
@@ -299,7 +293,7 @@ pub fn run_passes(
                 || (pass == PassId::AstraDraft
                     && match reply.model.as_deref() {
                         Some(actual) => actual != model,
-                        None => model != models::DEFAULT_ASTRA_MODEL,
+                        None => model != ASTRA,
                     })
             {
                 validation.push("wrong_model".into());
@@ -357,8 +351,8 @@ pub fn run_passes(
                 member: member_name.into(),
                 model: if pass == PassId::AstraDraft {
                     reply.model.clone().or_else(|| {
-                        (model == models::DEFAULT_ASTRA_MODEL)
-                            .then(|| models::DEFAULT_ASTRA_MODEL.to_owned())
+                        (model == ASTRA)
+                            .then(|| ASTRA.to_owned())
                     })
                 } else {
                     reply.model.clone()

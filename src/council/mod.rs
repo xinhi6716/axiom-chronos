@@ -1,7 +1,8 @@
 //! Advanced research: an ordered planning dialogue, one independent review, then replies. The
 //! engine settles what they agree on mechanically. The switch is explicit: a session gets the
 //! bridge's `council` tool only when `--advanced-research` launched it.
-pub use crate::base::domain::{CouncilSetup as Setup, CrossReply, CrossRequest, Status};
+pub use crate::base::domain::{CouncilSetup as Setup, Status};
+use crate::base::domain::{CrossReply, CrossRequest};
 pub mod budgets;
 pub mod packet;
 pub mod sandbox_guard;
@@ -37,7 +38,6 @@ use std::{
 pub const ENV: &str = "AXIOM_ADVANCED_RESEARCH";
 pub const ARGON_MODEL: &str = "gemini-4-neon-xhigh";
 pub(crate) use member::gemini::install as install_gemini_transport;
-pub const DEFAULT_FABLE_CAP_USD: f64 = 5.0;
 pub const TOOL: &str = "mcp__plugin_chronos_bridge__council";
 pub const SYSTEM_PROMPT: &str = "Advanced research is on for this session: run the council bullet of the wish or research skill with the bridge `council` tool.";
 pub const NOTICE: &str = "advanced research is on: ";
@@ -228,7 +228,7 @@ impl Setup {
             argon,
             gemini_api: false,
             gemini_model: ARGON_MODEL.into(),
-            fable_cap_usd: DEFAULT_FABLE_CAP_USD,
+            fable_cap_usd: crate::base::models::DEFAULT_FABLE_CAP_USD,
             astra_token_cap: 200_000,
             argon_token_cap: 400_000,
             rounds: 3,

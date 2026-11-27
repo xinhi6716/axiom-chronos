@@ -1,5 +1,5 @@
 use axiom::{
-    base::Res,
+    base::{domain::{MemberCall, MemberReply, ResearchMember}, Res},
     council::Status,
     engine::policy,
     paper::{
@@ -27,7 +27,6 @@ use axiom::{
         self,
         budget::BudgetState,
         dossier,
-        investigation::{MemberCall, MemberReply, ResearchMember},
     },
     seams::FakeClock,
 };

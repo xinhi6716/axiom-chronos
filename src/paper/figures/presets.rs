@@ -25,8 +25,7 @@ pub fn presets() -> Res<Vec<Preset>> {
     struct Presets {
         presets: Vec<Preset>,
     }
-    let asset = crate::engine::asset("paper/presets/journals.json")
-        .ok_or_else(|| Failure::new("preset_asset", "journal presets asset is missing"))?;
+    let asset = include_str!("../../../engine/paper/presets/journals.json");
     serde_json::from_str::<Presets>(asset)
         .map(|data| data.presets)
         .map_err(|error| Failure::new("preset_asset", error.to_string()))

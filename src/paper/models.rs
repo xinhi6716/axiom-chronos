@@ -1,11 +1,9 @@
 use crate::{
-    base::{atomic_write, Failure, Res},
+    base::{atomic_write, models::ASTRA, Failure, Res, FABLE_MODEL},
     paper::PassId,
 };
 use serde::{Deserialize, Serialize};
 use std::{fs, path::Path};
-
-pub use crate::base::models::ASTRA as DEFAULT_ASTRA_MODEL;
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct PassModels {
@@ -17,10 +15,10 @@ pub struct PassModels {
 impl Default for PassModels {
     fn default() -> Self {
         Self {
-            astra_draft: DEFAULT_ASTRA_MODEL.into(),
-            fable_revise: crate::council::FABLE_MODEL.into(),
+            astra_draft: ASTRA.into(),
+            fable_revise: FABLE_MODEL.into(),
             gemini_revise: crate::usage::pools::HYDROGEN_XHIGH.into(),
-            fable_style: crate::council::FABLE_MODEL.into(),
+            fable_style: FABLE_MODEL.into(),
         }
     }
 }

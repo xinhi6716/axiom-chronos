@@ -17,13 +17,13 @@ use super::{
     state, tables, tectonic, templates, Chooser, Manuscript, PassId, PolicyKind,
 };
 use super::{
-    cache::FetchMode, evidence::BundleInputs, http::Transport, members::PaperMembers,
+    cache::FetchMode, evidence::BundleInputs, http::Transport,
     readiness::ReadyStatus, EvidenceBundle, JournalChoice, PaperEvent, PassRecord, Requirements,
     Shortlist, SpendEstimate, Step,
 };
 use super::{citations::CitationReport, tectonic::CompileReport, Disclosure};
 use crate::{
-    base::{self, Failure, Res},
+    base::{self, domain::PaperMembers, Failure, Res},
     seams::{sha256_hex, Clock},
 };
 use serde::{de::DeserializeOwned, Serialize};
@@ -74,7 +74,7 @@ impl PaperSession {
             transport,
             clock,
             timeout_s: 1800,
-            fable_cap_usd: crate::council::DEFAULT_FABLE_CAP_USD,
+            fable_cap_usd: crate::base::models::DEFAULT_FABLE_CAP_USD,
         })
     }
     pub fn status(&self) -> Res<PaperStatus> {
