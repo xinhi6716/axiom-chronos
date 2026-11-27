@@ -80,7 +80,7 @@ impl Render for Root {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
  use super::*;
  use std::prelude::v1::test;
  use std::{cell::Cell, sync::{mpsc::Receiver, MutexGuard}, time::Duration};
@@ -90,23 +90,26 @@ mod tests {
  }
  static RECORDER_TEST_LOCK: Mutex<()> = Mutex::new(());
 
- struct PerfLog {
+ pub(crate) struct PerfLog {
   started: Instant,
   lines: Receiver<String>,
   previous: Option<Recorder>,
   _exclusive: MutexGuard<'static, ()>,
  }
  impl PerfLog {
-  fn new() -> Self {
+  pub(crate) fn new() -> Self {
+   Self::with_capacity(1024)
+  }
+  fn with_capacity(capacity: usize) -> Self {
    let exclusive = RECORDER_TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
    let started = Instant::now();
-   let (tx, lines) = sync_channel(1024);
+   let (tx, lines) = sync_channel(capacity);
    let previous = recorder().lock().unwrap().replace(Recorder {
     tx, started, last: None, first: false, first_at: None, content_ready: false, interactive: false, pending: Vec::new(),
    });
    Self { started, lines, previous, _exclusive: exclusive }
   }
-  fn draw_at(&self, since_start: Duration) {
+  pub(crate) fn draw_at(&self, since_start: Duration) {
    let now = self.started + since_start;
    FRAME_CLOCK.with(|clock| clock.set(Some(now)));
    frame_end(now, None, &[]);
@@ -115,7 +118,7 @@ mod tests {
   fn draw_with(&self, since_start: Duration, motions: &[&'static str]) {
    frame_end(self.started + since_start, None, motions);
   }
-  fn records(&self) -> Vec<serde_json::Value> {
+  pub(crate) fn records(&self) -> Vec<serde_json::Value> {
    self.lines.try_iter().map(|line| {
     assert_eq!(line.lines().count(), 1, "one JSON record per perf log line");
     serde_json::from_str(&line).expect("perf log must contain JSON")
@@ -127,6 +130,55 @@ mod tests {
    FRAME_CLOCK.with(|clock| clock.set(None));
    *recorder().lock().unwrap() = self.previous.take();
   }
+ }
+
+ pub(crate) fn assert_attributed(log: &PerfLog, source: &str, seq: u64) {
+  log.draw_at(Duration::from_secs(1));
+  let records = log.records();
+  for kind in ["event", "pixel"] {
+   let attributed: Vec<_> = records.iter().filter(|r| r["t"] == kind && r["source"] == source).collect();
+   assert_eq!(attributed.len(), 1, "{source}: expected one attributed {kind}: {records:?}");
+   assert_eq!(attributed[0]["seq"], seq);
+   let field = if kind == "event" { "at_us" } else { "latency_us" };
+   assert!(attributed[0][field].is_u64());
+  }
+ }
+
+ #[test]
+ fn full_channel_counts_a_dropped_record() {
+  let log = PerfLog::with_capacity(1);
+  event_received(1);
+  event_received(2);
+  let records = log.records();
+  assert_eq!(records.len(), 1, "the bounded queue must refuse the second send");
+  assert_eq!(drop_total(), 1, "a failed try_send must count as one dropped record");
+ }
+
+ fn drop_total() -> u64 { 0 }
+
+ #[test]
+ fn paper_progress_attributes_one_pass_status_transition() {
+  use crate::{paper::{http::Offline, service::PaperSession}, seams::SystemClock};
+  use std::sync::Arc;
+  let log = PerfLog::new();
+  let temp = tempfile::tempdir().unwrap();
+  let home = temp.path();
+  let path = home.join("research/paper/passes/1-astra/pass-record.json");
+  std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+  let session = PaperSession::open(home, home, home, Arc::new(Offline), Arc::new(SystemClock)).unwrap();
+  let mut pass = serde_json::json!({"pass":"astra_draft","member":"astra","model":null,
+   "provider":"fixture","status":"missing","evidence_hash":"fixture","input_hash":"fixture",
+   "output_hash":null,"usd":null,"tokens":0,"raw_path":"draft.md","change_log":[],
+   "validation":[],"at":"2026-01-01T00:00:00.000Z"});
+  std::fs::write(&path, pass.to_string()).unwrap();
+  assert_eq!(session.status().unwrap().passes.len(), 1);
+  assert!(log.records().is_empty(), "the initial state is a baseline");
+  pass["status"] = serde_json::json!("ok");
+  std::fs::write(&path, pass.to_string()).unwrap();
+  for _ in 0..2 {
+   assert_eq!(session.status().unwrap().passes[0].status, crate::council::Status::Ok);
+  }
+  assert_attributed(&log, "paper.progress", 1);
  }
 
  #[test]

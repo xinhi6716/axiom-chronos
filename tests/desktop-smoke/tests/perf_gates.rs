@@ -246,6 +246,22 @@ mod rules {
     }
 
     #[test]
+    fn dropped_app_record_voids_the_run() {
+        let (dir, matrix, mut doc) = fixture();
+        let sidecar = "raw/final/logs/test.drops";
+        std::fs::write(perf_dir(&dir).join(sidecar), "1\n").unwrap();
+        for measurement in doc["measurements"].as_array_mut().unwrap() {
+            measurement["logs"][0]["dropped"] = json!(1);
+        }
+        doc["dropped_records"] = json!(1);
+        let problems = check(&dir, &matrix, &doc);
+        assert!(
+            problems.iter().any(|p| p.contains("void") && p.contains("dropped")),
+            "{problems:?}"
+        );
+    }
+
+    #[test]
     fn missing_app_log_fails() {
         let (dir, matrix, mut doc) = fixture();
         doc["measurements"][0]["logs"][0]["path"] = json!("raw/final/logs/missing.jsonl");

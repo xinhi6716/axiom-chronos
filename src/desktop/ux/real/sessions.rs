@@ -407,3 +407,32 @@ impl SessionStream for ServiceSessions {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod perf_tests {
+    use super::*;
+    use crate::desktop::perf::tests::{assert_attributed, PerfLog};
+
+    #[test]
+    fn session_attributes_exactly_one_transcript_append() {
+        let log = PerfLog::new();
+        let mut state = State::default();
+        let snapshot = serde_json::from_value(serde_json::json!({
+            "instance":"instance","cursor":0,"login_start":false,
+            "wishes":[{"key":"wish","handle":"wish","session":"s1","text":"session",
+            "cwd":".","started_unix":0,"state":"running","ending":"","log":[]}]
+        })).unwrap();
+        state.seed_live(&snapshot);
+        assert!(state.frames("s1", 0).unwrap().is_empty());
+        let event = WireEvent {
+            seq: 1, instance: "instance".into(), handle: "wish".into(),
+            session: Some("s1".into()), kind: "text".into(),
+            data: serde_json::json!({"text":"new transcript line"}),
+        };
+        assert!(state.event(&event));
+        assert!(state.event(&event));
+        assert_eq!(state.frames("s1", 0).unwrap().len(), 1);
+        assert!(state.frames("s1", 1).unwrap().is_empty());
+        assert_attributed(&log, "session", 1);
+    }
+}
