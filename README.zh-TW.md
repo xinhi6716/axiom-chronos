@@ -67,7 +67,7 @@ Usage 顯示記錄的 token 與費用。Settings 可切換英文、繁體中文�
 
 開啟進階研究後，議會會在規劃前討論。預設每輪由 Astra、Fable、Argon 參與。Argon 預設以 `GEMINI_API_KEY` 使用 Gemini API。個人 Antigravity 的 `agy` 須另行開啟，請先閱讀 [Antigravity FAQ 的警告](https://antigravity.google/docs/faq)。成員失敗時會留下席次降級紀錄。
 
-議會為每位成員計量模型、已快取與未快取的輸入 token、輸出 token 及美元費用。缺少用量或定價時記為 `unknown`。議會不設 token 或費用上限。每位成員可以唯讀方式讀取授權證據，且不得讀取其他成員的工作目錄。Astra 也以唯讀方式讀取授權證據。
+議會為每位成員計量模型、已快取與未快取的輸入 token、輸出 token 及美元費用。缺少用量或定價時記為 `unknown`。議會的 token 與費用不設上限。每位成員可以唯讀方式讀取授權證據，且不得讀取其他成員的工作目錄。Astra 也以唯讀方式讀取授權證據。
 
 `AXIOM_COUNCIL_ROUNDS` 預設讓每個對話階段至多跑三輪。若要將單次願望的每階段上限設為兩輪，可執行下列指令。
 
