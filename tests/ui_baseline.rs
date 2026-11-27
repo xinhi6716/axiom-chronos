@@ -5,6 +5,8 @@ use std::path::Path;
 #[path = "common/captures.rs"]
 mod captures;
 
+const BEFORE: &str = "orchestrate/r6-ui2/captures/before/";
+
 fn validate(doc: &str) -> Result<(), String> {
     let headings: Vec<_> = doc.lines().filter(|line| line.starts_with("## ")).collect();
     if headings != ["## Captures", "## Weaknesses", "## Inspiration"] {
@@ -43,8 +45,7 @@ fn validate(doc: &str) -> Result<(), String> {
         }
         let file = cells[3];
         let expected = format!("{}-{}-{}.png", cells[0], cells[1], cells[2]);
-        if file.contains('\\') || !(file.starts_with('/') || file.starts_with("~/") || file.as_bytes().get(1..3) == Some(b":/"))
-            || file.rsplit('/').next() != Some(expected.as_str()) {
+        if file != format!("{BEFORE}{expected}") {
             return Err("capture path or name invalid".into());
         }
 
@@ -85,8 +86,7 @@ fn baseline_is_valid() {
             (cells.len() == 4 && ["run", "wishes", "memory", "usage", "settings"].contains(&cells[0]))
                 .then(|| cells[3])
         }).filter(|file| !file.split('/').any(|part| part == ".axiom-tmp")).collect();
-    let folders: Vec<_> = files.iter().map(|file| captures::expand(file).and_then(|p| p.parent().map(Path::to_path_buf))).collect();
-    if !captures::folders_exist(&folders) { return; }
+    if !captures::folders_exist(&[captures::expand(BEFORE)]) { return; }
     for file in files {
         assert!(captures::expand(file).unwrap().is_file(), "capture missing: {file}");
     }

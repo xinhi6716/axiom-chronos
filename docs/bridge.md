@@ -150,7 +150,7 @@ The bridge resolves `codex` from `PATH`. Override it with a JSON array, e.g. `AX
 - Each Codex thread gets the same server with `cwd` set to the thread's directory, and lean mode does not disable it.
 - The server runs with `CODEGRAPH_TELEMETRY=0`. A daemon CodeGraph already started for the project without it keeps its own setting until it exits; `codegraph telemetry off` covers every process.
 
-`chronos:architect`, `chronos:dispatcher` and `chronos:reviewer` list that tool; Claude Code drops the entry when the server is absent. If either condition is missing, launch arguments and thread settings are exactly what they were without this feature. `axiom doctor` reports what it found and never fails because of it. A server that does not start only leaves its tool unavailable; the run continues without it. No benchmark has measured a saving inside Chronos yet.
+`chronos:architect`, `chronos:dispatcher` and `chronos:reviewer` list that tool. Claude Code drops the entry when the server is absent. The run can continue if the server fails to start.
 
 ### Codex versions
 

@@ -1,152 +1,90 @@
-<p align="center"><img src="https://raw.githubusercontent.com/xinhi6716/xinhi6716/95b148368534587e5393bc9ef610b99c01ca8e92/assets/identity-v8/chronos.png" width="280" alt="Axiom Chronos: an hourglass beneath a celestial timewheel"></p>
+<!-- mode: tutorial -->
 
-<h1 align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/xinhi6716/xinhi6716/443d48c713f27d52656ad8ea3cb4c5bb9c7dd440/assets/brand-marks/v1/chronos-icon-dark.svg"><img src="https://raw.githubusercontent.com/xinhi6716/xinhi6716/443d48c713f27d52656ad8ea3cb4c5bb9c7dd440/assets/brand-marks/v1/chronos-icon-light.svg" width="40" height="40" alt=""></picture> Axiom Chronos</h1>
+# Get started with Axiom Chronos
 
-<p align="center"><strong>Plan, build and review code changes with Claude and Codex.</strong></p>
+**English** · [繁體中文](README.zh-TW.md)
 
-<p align="center"><strong>English</strong> · <a href="README.zh-TW.md">繁體中文</a></p>
+## What Chronos does
 
-<p align="center"><a href="docs/releases/3.0.0-beta.1.md">Pre-release 3.0.0-beta.1</a> · <a href="docs/releases/2.0.1.md">Latest stable 2.0.1</a></p>
+Give Chronos a change to make in your repository. It plans with Astra, builds with Codex and checks the work before reporting what passed or what blocked it. Chronos is for developers who can describe the change they want and run their project's checks.
 
-<p align="center"><a href="#begin">Quick start</a> · <a href="#desktop-app">Desktop app</a> · <a href="#the-work">Workflow</a> · <a href="#record-review">Records</a> · <a href="#status">Status</a></p>
+<a id="the-work"></a>
 
-Make a wish on your codebase. Chronos plans it, splits it into modules, has Codex build them, reviews every unit, and keeps working until the change is verified or blocked.
+## How a wish runs
 
-The code index is native and needs no external service. Since tree-sitter is unavailable offline, it uses syn for Rust and hand-written lexers for Python, TypeScript and JavaScript instead. See the [graph A/B protocol](docs/graph-ab.md).
+<picture>
+  <source media="(prefers-color-scheme: dark) and (max-width: 600px)" srcset="assets/chronos-process-dark-mobile.svg" />
+  <source media="(max-width: 600px)" srcset="assets/chronos-process-mobile.svg" />
+  <source media="(prefers-color-scheme: dark)" srcset="assets/chronos-process-dark.svg" />
+  <img src="assets/chronos-process.svg" width="1200" alt="Astra plans, a critic reviews the plan, the architect splits larger changes, Codex builds, the reviewer checks each unit, and project checks and a report close the wish." />
+</picture>
 
-**Review each diff before committing.**
+The core rules on the plan review before work starts. For larger changes, the architect defines module contracts and checks. The scheduler releases modules when their dependencies pass. You can follow the result in the run report and review the diff before committing.
 
 <a id="begin"></a>
-<a id="install"></a>
 
-## Start
+## Install
 
-Download an install package from [Releases](https://github.com/xinhi6716/axiom-chronos/releases) and extract it. You need [Claude Code](https://claude.com/claude-code) and the Codex CLI, both signed in.
+Install and sign in to Claude Code and the Codex CLI, and make sure they are on PATH. Download and extract the archive for your platform from [GitHub Releases](https://github.com/xinhi6716/axiom-chronos/releases).
 
-The names below are the 3.0.0-beta.1 pre-release packages; the 2.0.1 packages stay on the same page for the latest stable release.
-
-Windows x64: `axiom-chronos-3.0.0-beta.1-windows-x64.zip`. In the extracted folder, run:
+**Windows x64** includes the CLI and desktop app. Open PowerShell in the extracted folder.
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
 ```
 
-Linux x64: `axiom-chronos-3.0.0-beta.1-linux-x64.tar.gz`. In the extracted folder, run:
+**Linux x64** includes the CLI. Open a terminal in the extracted folder.
 
 ```sh
 sh ./install.sh
 ```
 
-Windows installs both programs to `%LOCALAPPDATA%\Programs\Axiom Chronos`, adds the user PATH and a Start menu shortcut, and upgrades an earlier install in place; close both programs first. From 3.0, closing the desktop window leaves the background service running, so choose **Quit** from the tray before upgrading. Use `-Prefix DIR`, `-NoPath`, `-NoShortcut` or `-NoPlugin` to change that. Linux installs `axiom` to `~/.local/bin` (add it to PATH if needed); use `--prefix DIR` or `--no-plugin`. Both installers add or update the Claude `chronos` plugin when `claude` is available, then print `axiom doctor`; health-check problems do not fail installation. Windows includes `uninstall.ps1`; it leaves `~/.axiom` and the Claude plugin alone. Bare binaries remain available.
+The installers set up the Chronos plugin if `claude` is on PATH. If the shell cannot find the installed command, see `INSTALL.txt` in the archive for the installation directory and PATH instructions. Run `axiom doctor` to check your setup.
 
-Or build it with Rust:
+## Make your first wish
 
-```sh
-cargo install --git https://github.com/xinhi6716/axiom-chronos --tag v3.0.0-beta.1 --locked --bin axiom
-axiom doctor
-```
-
-In a project whose tests you can run:
+Open a terminal in a Git repository where you can run the project's checks. Start with a small request and name the outcome you want.
 
 ```sh
-axiom wish add a --stats flag to cli.py that prints done/total
+axiom wish "Add a test for an empty input file in the CLI"
 ```
 
-Inside Claude Code, use `/chronos:wish` with the same text.
-
-**Save a checkpoint first.** A wish edits files and sends project material to your signed-in model services.
+The wish can edit project files and send project context to your configured model providers. While the CLI is accepting input, type a message and press Enter to send an interjection. You can also start a wish from the Claude Code plugin with `/chronos:wish`.
 
 <a id="desktop-app"></a>
 
 ## Desktop app
 
-The Windows-only desktop app lets you make a wish, watch it and steer it without a terminal. Start it with `chronos` or the Start menu shortcut. Builds with the `app` feature also accept `axiom app`. To build the desktop program yourself, run `cargo install --git https://github.com/xinhi6716/axiom-chronos --tag v3.0.0-beta.1 --locked --features app --bin chronos`. The bottom strip hides quota windows absent from fresh plan snapshots and shows live per-model concurrency with celestial vector glyphs; Mini falls back to the parallel total when space is short.
+On Windows, open **Axiom Chronos** from the Start menu or run `chronos`. Press Ctrl+N to choose a project and start a wish.
 
-The main screens are **Run** (a checklist of goals, modules and units, a live graph of the run, and the brief, report, verify output and review of each unit), **Wishes** (past and running wishes, and which one needs you), **Memory** (what Chronos remembers; correct or delete an entry), **Usage** (tokens and cost per run or per wish, and a comparison of two wishes) and **Settings** (language, theme, health check). 3.0 adds **Storage** (disk use and cleanup), **Research** (an audit workbench for a project with a `research-manifest.json`), **Write paper**, the **Chat**, **Quick task**, **Plaza** and **Routine** modes, and live pages for sessions hosted by the background service. Ctrl+N makes a new wish and Ctrl+K searches everything. A wish started in a terminal shows up there too, view only.
+In Run, select a unit to see its brief, report, verification output and review. Usage shows recorded tokens and cost. Settings offers English and Traditional Chinese and light and dark themes.
 
-Closing the window detaches: wishes keep running in the background service (`axiom serve`), and the app reattaches when it opens again. On Windows the tray offers **Open**, **Pause all** and **Quit**. **Start at login** in Settings is off by default. See [storage](docs/storage.md) and [closing the window](docs/app-design.md#closing-the-window).
+Closing the window leaves service-hosted wishes running. Use **Quit** in the Windows system tray before upgrading the app. See the [desktop guide](docs/app-design.md#closing-the-window).
 
-A remaining-quota strip shows Claude and Codex, with an hourglass for each quota window. Use the mini window with optional always-on-top, focus mode, and comfortable or dense spacing. Right-click menus, undo, tooltips and keyboard access cover the controls; `?` lists the keys.
+## Council and optional costs
 
-The summary board uses Codex luna, falling back to Claude Haiku, to describe each run; you can select Haiku or turn summaries off. Counts and states come from recorded data. A Haiku narrator writes the final report, and an optional plain-words translation makes technical text easier to read. These model calls use your services' quota. Usage shows tokens per model and API-price equivalents, including Codex at the official API rates recorded in the release, rather than subscription charges. The **Auto-evolve** button previews recent problems and asks before starting a change.
+Advanced research is opt-in. By default, Astra, Fable and Argon take part in every council round in that order. This draft's build runs Argon through the `agy` CLI. If a member fails, the run records the degraded seat and the core handles unresolved disagreements.
 
-<a id="the-work"></a>
-<a id="how-a-wish-runs"></a>
-<a id="use"></a>
+The council keeps a metering record for each member. It includes the model, cached and uncached input tokens, output tokens and USD cost. Unavailable pricing is recorded as `unknown`. The council has no caps on tokens or dollars.
 
-## How a wish runs
+Each member reads authorized evidence read-only and never reads another member's work directory. Astra reads authorized evidence read-only.
 
-<p align="center"><picture>
-  <source media="(prefers-color-scheme: dark) and (max-width: 600px)" srcset="assets/chronos-process-dark-mobile.svg" />
-  <source media="(max-width: 600px)" srcset="assets/chronos-process-mobile.svg" />
-  <source media="(prefers-color-scheme: dark)" srcset="assets/chronos-process-dark.svg" />
-  <img src="assets/chronos-process.svg" width="1200" alt="Workflow: Astra plans, the critic reviews the plan, the architect splits modules, Codex writes tests first and builds each unit at its routed tier (terra, sol or astra), the Astra reviewer checks the exact files by default with a Claude check on major findings, then full tests, CI and memory close the loop. Review changes before accepting them." />
-</picture></p>
+The round setting `AXIOM_COUNCIL_ROUNDS` defaults to three per dialogue phase. To ask for two rounds at most for a wish, run:
 
-Every wish starts with Astra: Astra plans the change, `chronos:critic` reviews the plan, and the core rules on it before any unit is built.
+```sh
+axiom wish --advanced-research --council-rounds 2 "Add a test for an empty input file in the CLI"
+```
 
-The architect splits the work into modules with contracts and acceptance tests. Astra assigns each unit a Codex tier (`terra`, `sol` or `astra`) and an effort, which the map records; `terra` is the floor, and a fix unit climbs one step. A module starts as soon as the modules it depends on are verified. Each unit writes failing tests first, and a self-check compares the contract, tests and diff before review.
-
-`AXIOM_CODEX_MAX_PARALLEL` caps Chronos Codex turns across processes sharing the data home (default 48); full pools wait and remain cancellable. Settings saves the cap for app wishes, and the quota strip and `axiom doctor` show slots in use. Codex runs you start yourself are excluded.
-
-In routed wishes (the architect routes every map), unit reviews go to the Astra reviewer on Codex unless policy sets `reviewer` (`claude`, `astra-max` or `both`); blocker and major findings get one quick Claude check. `chronos:critic` (Claude) reviews the plan, and a Haiku narrator writes the final report from the engine digest and the core's rulings.
-
-The binary enforces the gates: no write without a claimed unit, no verified unit without a passing review of the exact files, no finished goal without a current full test.
-
-Reviewers write their own verdict files using a blocker/major/minor rubric. Reports list findings that need smoke or manual checks. Review results carry forward across sibling fixes (`AXIOM_REVIEW_CARRY=0` disables this); a fix chain stops after two rounds for the core to rule on findings with `orch waive` and a reason, or block the wish.
-
-Questions are asked only at the start. While it runs you keep interjection: in `axiom wish`, type a line and press Enter to add instructions, ask, or stop.
-
-When what remains is a long batch of the project's own programs, the wish waits on it with no model running and continues when the batch ends. `axiom wish` does this by itself; `axiom wait <session-id>` picks up a wish that is waiting, for example after Ctrl-C.
-
-| Option | Purpose |
-|---|---|
-| `--project PATH` | Work on another project. |
-| `--resume <session-id> [message]` | Continue a stopped or blocked wish; the message, if given, is its first turn. |
-| `--creative` | Let Chronos find one small, evidence-backed improvement. |
-| `--max-turns N` | Limit core-session turns. |
-| `--need-space SIZE` | Override the disk-space estimate checked before the wish starts, for example `20G`. |
-| `--advanced-research` | Opt in to the paid research council before planning. |
-| `--council-rounds N` | Override council rounds; requires `--advanced-research`. |
-
-Put options **before** the wish; everything after them is wish text. `axiom research` turns a question into a reviewed research plan.
-
-More commands: `axiom review <git range>` gives a diff a second opinion from another model family (Codex first, with agy as an optional backup that never blocks; `--diff-only` sends just the diff), `axiom lint` checks a project's memory for stale or duplicate entries and broken quotes, and `axiom usage` prints a per-run ledger of tokens and cost.
-
-3.0 adds `axiom do` for one scoped quick task ([modes](docs/modes.md)), `axiom storage` for disk use and cleanup ([storage](docs/storage.md)), `axiom graph` and `axiom dream` for the native code and memory graph, and `axiom stats` for review counts and rates.
-
-`axiom evolve --dry-run` gives a self-improvement digest from Chronos's own logs for the last seven days. Review it before explicitly running `axiom evolve --repo PATH` against the Chronos source repository. It is an on-demand weekly pass, not a scheduled job: the desktop asks for confirmation; the CLI start command has no confirmation prompt.
-
-**Optional pieces.** agy (the backup reviewer) and [CodeGraph](https://github.com/colbymchenry/codegraph) (less code reading when a `.codegraph/` folder exists) are used only if installed. `--advanced-research` costs extra: Astra, Fable and Argon (Gemini 4) discuss the plan in that order in every round, and objections get replies in the same order; the core rules with every phase recorded. `AXIOM_COUNCIL_ARGON_EVERY_ROUND=0`, or `argon_every_round` in `<home>/settings/council.json`, brings back the single Argon review after the Astra and Fable dialogue. It is off unless you ask.
-
-Each council member is metered by model, cached and uncached input tokens, output tokens, and USD cost (or `unknown` when pricing is unavailable), and is never cut by a cap. Each member reads authorised evidence read-only and never another member's work dir. Astra reads evidence read-only too. Each dialogue phase allows up to 3 rounds by default; set `AXIOM_COUNCIL_ROUNDS` or use `axiom wish --advanced-research --council-rounds 3 "fix the bug"` to change it. The round override requires `--advanced-research`; rounds must be positive whole numbers, and invalid values refuse startup. Agreement stops a phase early; failures or its round limit leave disputes for the core. A member that fails is reported as degraded.
-
-Write paper, the Astra adjudicator, the PM/QA reviewer and dual-core mode also make extra model calls; the last three are off by default ([optional and paid](docs/releases/3.0.0-beta.1.md#optional-and-paid)).
-
-To save tokens, each module gets its own dispatcher, with a soft warning at 80% of the handoff limit and a fresh dispatcher at 150k tokens. Binding rules are restored verbatim after compaction; rarely used prompt sections load only when needed. Handoff notes are checked for instructions to hide problems. The no-progress guard stops a wish after three unchanged continuations instead of re-prompting it (`AXIOM_IDLE_CONTINUES` changes the count).
-
-When Claude reports a usage limit with a reset time, `axiom wish` prints when it will continue, waits for the reset and resumes the same session by itself; Ctrl-C stops the wait.
-
-<a id="record-review"></a>
-<a id="state--review"></a>
-
-## Records
-
-State lives in `~/.axiom` (set `AXIOM_HOME` to move it): work records and briefs in `orchestrate/`, searchable memory in `memory/`, raw session events in `logs/`. They may contain project material; inspect them before sharing.
-
-<a id="horizon"></a>
-<a id="status"></a>
+Council calls consume model usage in addition to the wish. The [council guide](engine/research/COUNCIL.md) explains the phases and how usage is recorded.
 
 ## Status
 
-**3.0.0-beta.1 is a GitHub pre-release.** 2.0.1 is the latest stable release.
+| Area | 3.0 documentation draft |
+| --- | --- |
+| CLI | Wish and research workflows, status, storage and usage commands. |
+| Desktop | Windows package, with final release captures pending. |
+| Planned (3.1) | See the [3.1 list in the release notes](docs/releases/3.0.0.md#planned-for-31). |
 
-Available: `chronos` (Windows desktop app), `axiom wish`, `axiom wait`, `axiom research`, `axiom do`, `axiom modes`, `axiom review`, `axiom stats`, `axiom approval`, `axiom adjudication`, `axiom lint`, `axiom usage`, `axiom evolve`, `axiom graph`, `axiom dream`, `axiom storage`, `axiom serve`, `axiom workshop`, `axiom extreme`, `axiom research-budget`, `axiom laya`, `axiom doctor`. Tests run the protocols against scripted stand-ins for Claude and Codex; live-model results vary by project.
+The native code index uses `syn` for Rust and ships without a tree-sitter dependency. The shared Codex concurrency setting is `AXIOM_CODEX_MAX_PARALLEL`, with a default of 48 slots.
 
-**Known limits.** The desktop app is partway through its move to a shared component and data layer: Wishes, the side panels, Run, the modes pages, the window shell, Mini and the overlays are still being moved, and the final screenshot and performance gates have not run. Agent definitions set `autoCompactWindow`, but its effect has not yet been observed in a real run. The handoff-note guard has not yet been seen working in a real run either; it uses a pattern list and can miss paraphrases. Unit states come from evidence, not notes. The desktop app is Windows only. The full list is in the [release notes](docs/releases/3.0.0-beta.1.md#known-limits-in-this-beta).
-
-[Bridge reference](docs/bridge.md) · [Dispatch policy](engine/DISPATCH.md) · [Wish workflow](engine/skills/wish/SKILL.md) · [Release notes](docs/releases/3.0.0-beta.1.md) · [Changelog](CHANGELOG.md) · [Desktop app design](docs/app-design.md)
-
----
-
-[MIT License](LICENSE) · [Credits and licenses](licenses/) · [Asset notices](assets/ASSET_NOTICES.txt)
+[Documentation](docs/README.md) · [3.0 release draft](docs/releases/3.0.0.md) · [3.0.0-beta.1 notes](docs/releases/3.0.0-beta.1.md) · [MIT license](LICENSE)

@@ -2,7 +2,7 @@
 
 The app is `chronos` (`axiom app` also opens it). It is a native window built on gpui and gpui-kit. It lets a person make a wish, watch it, steer it and read what happened without a terminal.
 
-Screens draw `desktop::model::AppState` and call its command methods. They never read `~/.axiom` or start processes themselves.
+Screens draw `desktop::model::AppState` and call its command methods. Adapters handle data access and process launches.
 
 ## Principles
 
@@ -98,7 +98,7 @@ A dialog with:
 
 Enter inserts a newline here; Ctrl+Enter starts.
 
-**Advanced research.** A card below the wish has a switch, off every time the dialog opens, for a joint discussion by Astra, Fable 5.2 and Argon before the plan. When enabled, one quiet line states the effective Fable dollar cap, Astra and Argon token caps and dialogue round limit, beside a link to Settings. Settings has an Advanced research budgets section with those four inputs, persisted with the other preferences; invalid values stay visible with an inline error and prevent starting an advanced wish. Defaults are $5, 200k, 400k for one review and 3 rounds per dialogue phase. Astra speaks before Fable in the plan dialogue, Argon reviews once, and only objections trigger the Astra/Fable reply dialogue. If `claude` or `agy` is not installed it says so and that the council will run with fewer members; the switch still works. The request carries the choice to the wish. Turning the switch on plays an emblem animation, three orbits sweeping in and igniting in gold in about 1.6 seconds, then the emblem holds still. Turning it off is immediate and quiet, and under `reduce_motion` the card simply shows lit.
+**Advanced research.** The composer starts with the council switch off. A wish can opt into discussion by Astra, Fable and Argon. See the [council guide](../engine/research/COUNCIL.md) for the current round order and metering. The composer still displays legacy budget labels in this draft's build. The council engine uses the round setting and meters tokens and cost without a cutoff. The composer checks for `claude` and `agy` and identifies unavailable seats.
 
 **Pointing at files with `@`.** Typing `@` in the wish opens a list of the project's files and folders, ranked by what has been typed after it with the matched letters in bold. It is read in the background: from git when the folder is a repository (so `.gitignore` is followed), otherwise by walking the folder and skipping hidden folders, `node_modules`, `__pycache__`, `target` and what the top-level `.gitignore` names. A very large project is cut off and the list says so. Up and Down choose, Enter or Tab inserts the path (quoted if it contains spaces), and Escape closes the list. The list has at most 50 rows, scrolls, and shrinks to stay inside the window; it is drawn over the controls below the wish box. With no folder chosen, or when the files cannot be read, it says why.
 
