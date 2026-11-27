@@ -1,11 +1,10 @@
 use super::{
     adjudication::MemberAdjudicator,
     budget,
-    investigation::{MemberCall, MemberReply, ResearchMember},
     runner::{self, CouncilRunner, Members, ProgramConfig},
 };
 use crate::{
-    base::{self, domain::{CouncilSetup, CrossReply, CrossRequest, Status}, Failure, Res},
+    base::{self, domain::{CouncilSetup, CrossReply, CrossRequest, MemberCall, MemberReply, ResearchMember, Status}, Failure, Res},
     council,
 };
 use serde_json::{json, Value};

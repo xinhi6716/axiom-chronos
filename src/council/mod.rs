@@ -1,7 +1,8 @@
 //! Advanced research: an ordered planning dialogue, one independent review, then replies. The
 //! engine settles what they agree on mechanically. The switch is explicit: a session gets the
 //! bridge's `council` tool only when `--advanced-research` launched it.
-pub use crate::base::domain::{CouncilSetup as Setup, CrossReply, CrossRequest, Status};
+pub use crate::base::domain::{CouncilSetup as Setup, Status};
+use crate::base::domain::{CrossReply, CrossRequest};
 pub mod budgets;
 pub mod packet;
 pub mod sandbox_guard;

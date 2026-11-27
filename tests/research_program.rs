@@ -1,11 +1,10 @@
 mod common;
 use axiom::{
-    base::Res,
+    base::{domain::{MemberCall, MemberReply, ResearchMember}, Res},
     council::{Status, DIGEST_MAX_CHARS},
     research_program::{
         self,
         adjudication::{Adjudication, Adjudicator, Finding, Ruling, RulingDecision},
-        investigation::{MemberCall, MemberReply, ResearchMember},
         runner::{run, CouncilStage, Members, ProgramConfig},
         state::{self, StageStatus},
         Stage,
@@ -522,7 +521,7 @@ fn fable_once_reports_missing_command() {
 
 mod council_stage_integration {
     use super::common;
-    use axiom::council::{CrossReply, CrossRequest, Setup, Status};
+    use axiom::{base::domain::{CrossReply, CrossRequest}, council::{Setup, Status}};
     use axiom::research_program::runner::CouncilStage;
     use regex::Regex;
     use serde_json::{json, Value};

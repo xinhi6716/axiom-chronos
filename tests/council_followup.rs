@@ -322,7 +322,7 @@ fn history_averages_large_observed_counts_before_narrowing() {
 
 #[test]
 fn gemini_council_uses_the_composed_api_and_keeps_usage_optional() {
-    use axiom::council::{self, CrossReply, Request, Status};
+    use axiom::{base::domain::CrossReply, council::{self, Request, Status}};
     use std::sync::atomic::AtomicBool;
     if !common::in_isolated_member_home() {
         return;
@@ -441,7 +441,7 @@ print(json.dumps(reply) + "\nAXIOM_CURL_STATUS:200", end="")
 
 #[test]
 fn council_cache_tracks_the_effective_gemini_settings() {
-    use axiom::council::{self, CrossReply, Request, Status};
+    use axiom::{base::domain::CrossReply, council::{self, Request, Status}};
     use std::sync::atomic::AtomicBool;
     if !common::in_isolated_member_home() { return; }
     let temp = common::temp();
@@ -561,11 +561,11 @@ fn program_imports_and_reopens_nullable_council_receipts() {
 mod research_regressions {
     use super::common;
     use axiom::{
-        base::{proc, Res},
+        base::{domain::{MemberCall, MemberReply, ResearchMember}, proc, Res},
         council::Status,
         research_program::{
             adjudication::{Adjudication, Adjudicator, Finding, Ruling, RulingDecision},
-            history, investigation::{MemberCall, MemberReply, ResearchMember},
+            history,
             runner::{self, CouncilStage, Members, ProgramConfig}, state, Stage,
         },
     };

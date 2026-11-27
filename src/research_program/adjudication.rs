@@ -1,9 +1,6 @@
-use super::{
-    investigation::{MemberCall, ResearchMember},
-    Stage,
-};
+use super::Stage;
 use crate::{
-    base::{self, domain::Status, schema, Failure, Res},
+    base::{self, domain::{MemberCall, ResearchMember, Status}, schema, Failure, Res},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -151,7 +148,7 @@ impl Adjudicator for MemberAdjudicator<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::research_program::investigation::MemberReply;
+    use crate::base::domain::MemberReply;
 
     struct Fake(Value);
     impl ResearchMember for Fake {

@@ -3,8 +3,7 @@ use super::{
     budget::PaperBudget, readiness, runner::RunConfig, state, Step,
 };
 use crate::{
-    base::{atomic_write, domain::Status, models::ASTRA, now_iso, schema, Failure, Res},
-    research_program::investigation::{MemberCall, ResearchMember},
+    base::{atomic_write, domain::{MemberCall, ResearchMember, Status}, models::ASTRA, now_iso, schema, Failure, Res},
     seams::sha256_hex,
 };
 use serde::{Deserialize, Serialize};

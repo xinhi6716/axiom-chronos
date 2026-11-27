@@ -1,9 +1,9 @@
 mod common;
 
-use axiom::council::Status;
+use axiom::{base::domain::{MemberCall, MemberReply, ResearchMember}, council::Status};
 use axiom::research_program::{
     dossier::{self, Confidence},
-    investigation::{self, InvestigationRequest, MemberCall, MemberReply, ResearchMember},
+    investigation::{self, InvestigationRequest},
 };
 use serde_json::{json, Value};
 use std::{

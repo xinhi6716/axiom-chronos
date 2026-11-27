@@ -1,21 +1,18 @@
 mod common;
 
 use axiom::{
+    base::domain::{MemberCall, MemberReply, ResearchMember, PaperMember, PaperMembers},
     bridge::{paper_tool::ProductionMembers, tools, Bridge, Config},
     council::{self, Status, FABLE_MODEL},
     paper::{
         cache::FetchMode,
         evidence::BundleInputs,
         http::CannedTransport,
-        members::{PaperMember, PaperMembers},
         readiness::{self, Condition},
         service::PaperSession,
         tectonic, *,
     },
-    research_program::{
-        self, dossier,
-        investigation::{MemberCall, MemberReply, ResearchMember},
-    },
+    research_program::{self, dossier},
     seams::FakeClock,
     usage::pools::HYDROGEN_XHIGH,
 };

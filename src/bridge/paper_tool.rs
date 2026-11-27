@@ -1,10 +1,10 @@
 use crate::{
     council::{
         self,
-        CrossRequest, Status,
+        Status,
     },
     engine::budgets::{self, Role},
-    base::{domain::{DomainHost, MemberCall, MemberReply, PaperMember, PaperMembers, PaperProviders, ResearchMember}, models::ASTRA},
+    base::{domain::{CrossReply, CrossRequest, DomainHost, MemberCall, MemberReply, PaperMember, PaperMembers, PaperProviders, ResearchMember}, models::ASTRA},
 };
 use serde_json::Value;
 use std::{
@@ -83,7 +83,7 @@ impl PaperMember for CrossMember<'_> {
     }
 }
 
-fn map_raw_output(mut reply: council::CrossReply) -> council::CrossReply {
+fn map_raw_output(mut reply: CrossReply) -> CrossReply {
     if reply.status == Status::Ok && reply.output.is_none() {
         match reply.raw.as_deref().map(serde_json::from_str::<Value>) {
             Some(Ok(value)) => reply.output = Some(value),
@@ -203,7 +203,7 @@ mod tests {
 
     #[test]
     fn raw_response_json_mapping() {
-        let make = |raw: &str| council::CrossReply {
+        let make = |raw: &str| CrossReply {
             status: Status::Ok,
             output: None,
             raw: Some(raw.into()),

@@ -1,5 +1,6 @@
 mod common;
 use axiom::{
+    base::domain::CrossReply,
     bridge::{call, Bridge, Config},
     cli::setup, council, orch,
     storage::{self, Class, Ledger},
@@ -343,7 +344,7 @@ fn council_directory_is_registered() {
     let _ = council::run(
         &setup,
         &req,
-        &|_| council::CrossReply {
+        &|_| CrossReply {
             status: council::Status::Failed,
             output: None,
             raw: None,
@@ -588,7 +589,7 @@ fn council_without_store_uses_axiom_home() {
     let result = council::run(
         &council::Setup::new(missing(), missing()),
         &req,
-        &|_| council::CrossReply {
+        &|_| CrossReply {
             status: council::Status::Failed,
             output: None,
             raw: None,

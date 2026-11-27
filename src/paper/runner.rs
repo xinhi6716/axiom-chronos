@@ -1,12 +1,11 @@
 use crate::{
-    base::{atomic_write, domain::Status, models::ASTRA, now_iso, schema, Failure, Res},
+    base::{atomic_write, domain::{MemberCall, PaperMembers, Status}, models::ASTRA, now_iso, schema, Failure, Res},
     paper::{
         budget::{self, PaperBudget},
         evidence,
-        members::{expected_model, PaperMembers},
+        members::expected_model,
         state, style, *,
     },
-    research_program::investigation::MemberCall,
     seams::sha256_hex,
 };
 use serde::{de::DeserializeOwned, Serialize};

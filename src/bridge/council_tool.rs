@@ -1,9 +1,9 @@
 //! The `council` tool. It exists only in a session launched with `--advanced-research`.
 use super::{codex_tool::destination, server::Bridge};
 use crate::{
-    base::{self, domain::{self, DomainHost, DomainProgram}, Failure, Res},
+    base::{self, domain::{self, CrossReply, CrossRequest, DomainHost, DomainProgram}, Failure, Res},
     codex::RunRequest,
-    council::{self, CrossReply, CrossRequest, Status},
+    council::{self, Status},
     engine::{
         adjudicator::{self, Case, Evidence, Outcome},
         budgets::{self, Role},

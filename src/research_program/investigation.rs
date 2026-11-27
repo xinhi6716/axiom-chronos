@@ -10,7 +10,7 @@ use std::{
     thread,
 };
 
-pub use crate::seams::domain::{MemberCall, MemberReply, ResearchMember};
+use crate::base::domain::{MemberCall, MemberReply, ResearchMember};
 
 pub fn findings_schema() -> Value {
     serde_json::from_str(include_str!("../../engine/research/dossier.schema.json"))

@@ -1,7 +1,6 @@
 //! Paper-specific research members, isolated from council calls.
 use crate::{
-    base::{domain::{MemberCall, MemberReply, ResearchMember}, Res, FABLE_MODEL},
-    paper::members::PaperMember,
+    base::{domain::{MemberCall, MemberReply, PaperMember, ResearchMember}, Res, FABLE_MODEL},
 };
 use std::{path::PathBuf, sync::atomic::AtomicBool};
 

@@ -1,16 +1,14 @@
 use axiom::{
+    base::domain::{MemberCall, MemberReply, ResearchMember, PaperMember, PaperMembers},
     council::{Status, AGY_PROMPT_LIMIT, FABLE_MODEL},
     paper::{
         budget,
         evidence::{self, BundleInputs},
-        members::{expected_model, PaperMember, PaperMembers},
+        members::expected_model,
         runner::{run_passes, RunConfig},
         state, style, *,
     },
-    research_program::{
-        self, dossier,
-        investigation::{MemberCall, MemberReply, ResearchMember},
-    },
+    research_program::{self, dossier},
     usage::pools::HYDROGEN_XHIGH,
 };
 use serde_json::{json, Value};
