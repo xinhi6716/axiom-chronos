@@ -1,8 +1,8 @@
 {
   "source": "AM-2026-11-27-202, AM-2026-11-27-208 and AM-2026-11-27-211, measured architecture under the existing R4 owner rules",
-  "measured_commit": "eb0f16e2a8fb8d293fdb0634c15ca327754bebf1",
+  "measured_commit": "be1a62be45df5925c00b1a17eecab0574c329872",
   "big_files": [],
-  "commit": "eb0f16e2a8fb8d293fdb0634c15ca327754bebf1",
+  "commit": "be1a62be45df5925c00b1a17eecab0574c329872",
   "cycles": [],
   "domain_edges": [
     {
