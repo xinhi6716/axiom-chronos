@@ -107,7 +107,7 @@ id = "PO-17"
 disposition = "adapt"
 owner = "arch-close"
 state = "planned"
-reason = "The computed external facade includes setup, which still needs to be reconciled with the council record."
+reason = "The 800-line limit and computed R2-4 facade are enforced. Item-level visibility narrowing and the facade exposing only cli and desktop remain deferred to the 3.1 workspace split under R2-4 and PB-51."
 
 [[entry]]
 id = "PO-18"
@@ -809,7 +809,7 @@ id = "PO-123"
 disposition = "adapt"
 owner = "arch-close"
 state = "planned"
-reason = "The absolute fan-out and domain assertions still have measured bypasses."
+reason = "CLI, desktop, paper and research_program still exceed the strict fan-out targets, and bridge constructs paper providers directly. The remaining dependency cuts are deferred to 3.1 under PB-51 and AM-211."
 
 [[entry]]
 id = "PO-124"
@@ -835,7 +835,7 @@ id = "PO-127"
 disposition = "adapt"
 owner = "arch-close"
 state = "planned"
-reason = "The externally used setup module remains public pending its council ruling."
+reason = "The computed 3.0 facade has 37 public modules, with setup crate-private and exposed through cli::setup. Item-level narrowing and the facade exposing only cli and desktop are deferred to the 3.1 workspace split under R2-4 and PB-51."
 
 [[entry]]
 id = "PO-128"

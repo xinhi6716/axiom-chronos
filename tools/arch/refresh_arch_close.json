@@ -1,10 +1,19 @@
 {
-  "source": "AM-2026-11-27-202 and AM-2026-11-27-208, measured architecture under the existing R4 owner rules",
-  "measured_commit": "a602814448cfc6680b9f24fc7398cce0e6d5456f",
+  "source": "AM-2026-11-27-202, AM-2026-11-27-208 and AM-2026-11-27-211, measured architecture under the existing R4 owner rules",
+  "measured_commit": "0e091252b8af61fc693e63c1393c4e6c188a73e0",
   "big_files": [],
-  "commit": "a602814448cfc6680b9f24fc7398cce0e6d5456f",
+  "commit": "0e091252b8af61fc693e63c1393c4e6c188a73e0",
   "cycles": [],
-  "domain_edges": [],
+  "domain_edges": [
+    {
+      "files": [
+        "src/bridge/paper_tool.rs"
+      ],
+      "from": "bridge",
+      "test_only": false,
+      "to": "paper"
+    }
+  ],
   "fan_out": {
     "app": [
       "base",
@@ -29,6 +38,7 @@
       "linux",
       "memory",
       "orch",
+      "paper",
       "provenance",
       "review",
       "storage",
@@ -185,8 +195,11 @@
     ],
     "paper": [
       "base",
+      "council",
+      "engine",
       "research_program",
-      "seams"
+      "seams",
+      "usage"
     ],
     "playbook": [
       "base"
@@ -198,6 +211,7 @@
     "research_program": [
       "base",
       "council",
+      "engine",
       "orch",
       "seams",
       "usage"
@@ -424,7 +438,7 @@
           "owner": "arch-layers",
           "test_only": false,
           "to": "engine",
-          "uses": 4
+          "uses": 3
         },
         {
           "file": "src/cli/mod.rs",
@@ -624,7 +638,7 @@
           "owner": "arch-layers",
           "test_only": false,
           "to": "orch",
-          "uses": 10
+          "uses": 7
         },
         {
           "file": "src/cli/graph.rs",
@@ -658,10 +672,15 @@
       "owner_files": {
         "arch-layers": [
           "src/cli/compose.rs"
+        ],
+        "council-followup": [
+          "src/cli/research_budget.rs",
+          "src/cli/sessions.rs"
         ]
       },
       "owners": [
-        "arch-layers"
+        "arch-layers",
+        "council-followup"
       ],
       "rows": [
         {
@@ -671,6 +690,22 @@
           "test_only": false,
           "to": "research_program",
           "uses": 1
+        },
+        {
+          "file": "src/cli/research_budget.rs",
+          "from": "cli",
+          "owner": "council-followup",
+          "test_only": false,
+          "to": "research_program",
+          "uses": 9
+        },
+        {
+          "file": "src/cli/sessions.rs",
+          "from": "cli",
+          "owner": "council-followup",
+          "test_only": false,
+          "to": "research_program",
+          "uses": 2
         }
       ],
       "to": "research_program"
@@ -679,7 +714,6 @@
       "from": "cli",
       "owner_files": {
         "arch-layers": [
-          "src/cli/compose.rs",
           "src/cli/mod.rs"
         ]
       },
@@ -687,14 +721,6 @@
         "arch-layers"
       ],
       "rows": [
-        {
-          "file": "src/cli/compose.rs",
-          "from": "cli",
-          "owner": "arch-layers",
-          "test_only": false,
-          "to": "review",
-          "uses": 1
-        },
         {
           "file": "src/cli/mod.rs",
           "from": "cli",
@@ -815,7 +841,7 @@
           "owner": "arch-layers",
           "test_only": false,
           "to": "setup",
-          "uses": 1
+          "uses": 8
         }
       ],
       "to": "setup"
@@ -2768,6 +2794,59 @@
   ],
   "research_bypass": [
     {
+      "from": "bridge",
+      "owner_files": {
+        "council-followup": [
+          "src/bridge/paper_tool.rs"
+        ]
+      },
+      "owners": [
+        "council-followup"
+      ],
+      "rows": [
+        {
+          "file": "src/bridge/paper_tool.rs",
+          "from": "bridge",
+          "owner": "council-followup",
+          "test_only": false,
+          "to": "paper",
+          "uses": 5
+        }
+      ],
+      "to": "paper"
+    },
+    {
+      "from": "cli",
+      "owner_files": {
+        "council-followup": [
+          "src/cli/research_budget.rs",
+          "src/cli/sessions.rs"
+        ]
+      },
+      "owners": [
+        "council-followup"
+      ],
+      "rows": [
+        {
+          "file": "src/cli/research_budget.rs",
+          "from": "cli",
+          "owner": "council-followup",
+          "test_only": false,
+          "to": "research_program",
+          "uses": 9
+        },
+        {
+          "file": "src/cli/sessions.rs",
+          "from": "cli",
+          "owner": "council-followup",
+          "test_only": false,
+          "to": "research_program",
+          "uses": 2
+        }
+      ],
+      "to": "research_program"
+    },
+    {
       "from": "desktop",
       "owner_files": {
         "arch-live": [
@@ -2986,11 +3065,97 @@
       "to": "research_workspace"
     },
     {
+      "from": "paper",
+      "owner_files": {
+        "council-followup": [
+          "src/paper/paper_member.rs"
+        ]
+      },
+      "owners": [
+        "council-followup"
+      ],
+      "rows": [
+        {
+          "file": "src/paper/paper_member.rs",
+          "from": "paper",
+          "owner": "council-followup",
+          "test_only": false,
+          "to": "council",
+          "uses": 13
+        }
+      ],
+      "to": "council"
+    },
+    {
+      "from": "paper",
+      "owner_files": {
+        "council-followup": [
+          "src/paper/budget.rs"
+        ]
+      },
+      "owners": [
+        "council-followup"
+      ],
+      "rows": [
+        {
+          "file": "src/paper/budget.rs",
+          "from": "paper",
+          "owner": "council-followup",
+          "test_only": false,
+          "to": "engine",
+          "uses": 6
+        }
+      ],
+      "to": "engine"
+    },
+    {
+      "from": "paper",
+      "owner_files": {
+        "council-followup": [
+          "src/paper/budget.rs",
+          "src/paper/models.rs",
+          "src/paper/paper_member.rs"
+        ]
+      },
+      "owners": [
+        "council-followup"
+      ],
+      "rows": [
+        {
+          "file": "src/paper/budget.rs",
+          "from": "paper",
+          "owner": "council-followup",
+          "test_only": false,
+          "to": "usage",
+          "uses": 1
+        },
+        {
+          "file": "src/paper/models.rs",
+          "from": "paper",
+          "owner": "council-followup",
+          "test_only": false,
+          "to": "usage",
+          "uses": 1
+        },
+        {
+          "file": "src/paper/paper_member.rs",
+          "from": "paper",
+          "owner": "council-followup",
+          "test_only": false,
+          "to": "usage",
+          "uses": 1
+        }
+      ],
+      "to": "usage"
+    },
+    {
       "from": "research_program",
       "owner_files": {
         "council-followup": [
           "src/research_program/bridge_tools/mod.rs",
-          "src/research_program/budget.rs"
+          "src/research_program/budget.rs",
+          "src/research_program/plan_schema.rs",
+          "src/research_program/runner.rs"
         ]
       },
       "owners": [
@@ -3009,12 +3174,68 @@
           "file": "src/research_program/budget.rs",
           "from": "research_program",
           "owner": "council-followup",
-          "test_only": true,
+          "test_only": false,
           "to": "council",
-          "uses": 2
+          "uses": 6
+        },
+        {
+          "file": "src/research_program/plan_schema.rs",
+          "from": "research_program",
+          "owner": "council-followup",
+          "test_only": false,
+          "to": "council",
+          "uses": 1
+        },
+        {
+          "file": "src/research_program/runner.rs",
+          "from": "research_program",
+          "owner": "council-followup",
+          "test_only": false,
+          "to": "council",
+          "uses": 5
         }
       ],
       "to": "council"
+    },
+    {
+      "from": "research_program",
+      "owner_files": {
+        "council-followup": [
+          "src/research_program/bridge_tools/mod.rs",
+          "src/research_program/budget.rs",
+          "src/research_program/runner.rs"
+        ]
+      },
+      "owners": [
+        "council-followup"
+      ],
+      "rows": [
+        {
+          "file": "src/research_program/bridge_tools/mod.rs",
+          "from": "research_program",
+          "owner": "council-followup",
+          "test_only": false,
+          "to": "engine",
+          "uses": 4
+        },
+        {
+          "file": "src/research_program/budget.rs",
+          "from": "research_program",
+          "owner": "council-followup",
+          "test_only": false,
+          "to": "engine",
+          "uses": 5
+        },
+        {
+          "file": "src/research_program/runner.rs",
+          "from": "research_program",
+          "owner": "council-followup",
+          "test_only": false,
+          "to": "engine",
+          "uses": 2
+        }
+      ],
+      "to": "engine"
     },
     {
       "from": "research_program",
@@ -3135,7 +3356,7 @@
         "from": "cli",
         "test_only": false,
         "to": "engine",
-        "uses": 4
+        "uses": 3
       },
       {
         "file": "src/cli/mod.rs",
@@ -3219,7 +3440,7 @@
         "from": "cli",
         "test_only": false,
         "to": "orch",
-        "uses": 10
+        "uses": 7
       },
       {
         "file": "src/cli/graph.rs",
@@ -3250,11 +3471,18 @@
         "uses": 1
       },
       {
-        "file": "src/cli/compose.rs",
+        "file": "src/cli/research_budget.rs",
         "from": "cli",
         "test_only": false,
-        "to": "review",
-        "uses": 1
+        "to": "research_program",
+        "uses": 9
+      },
+      {
+        "file": "src/cli/sessions.rs",
+        "from": "cli",
+        "test_only": false,
+        "to": "research_program",
+        "uses": 2
       },
       {
         "file": "src/cli/mod.rs",
@@ -3317,7 +3545,7 @@
         "from": "cli",
         "test_only": false,
         "to": "setup",
-        "uses": 1
+        "uses": 8
       },
       {
         "file": "src/cli/launch.rs",
@@ -4575,6 +4803,27 @@
     ],
     "research_bypass": [
       {
+        "file": "src/bridge/paper_tool.rs",
+        "from": "bridge",
+        "test_only": false,
+        "to": "paper",
+        "uses": 5
+      },
+      {
+        "file": "src/cli/research_budget.rs",
+        "from": "cli",
+        "test_only": false,
+        "to": "research_program",
+        "uses": 9
+      },
+      {
+        "file": "src/cli/sessions.rs",
+        "from": "cli",
+        "test_only": false,
+        "to": "research_program",
+        "uses": 2
+      },
+      {
         "file": "src/desktop/ux/real/paper.rs",
         "from": "desktop",
         "test_only": false,
@@ -4722,6 +4971,41 @@
         "uses": 2
       },
       {
+        "file": "src/paper/paper_member.rs",
+        "from": "paper",
+        "test_only": false,
+        "to": "council",
+        "uses": 13
+      },
+      {
+        "file": "src/paper/budget.rs",
+        "from": "paper",
+        "test_only": false,
+        "to": "engine",
+        "uses": 6
+      },
+      {
+        "file": "src/paper/budget.rs",
+        "from": "paper",
+        "test_only": false,
+        "to": "usage",
+        "uses": 1
+      },
+      {
+        "file": "src/paper/models.rs",
+        "from": "paper",
+        "test_only": false,
+        "to": "usage",
+        "uses": 1
+      },
+      {
+        "file": "src/paper/paper_member.rs",
+        "from": "paper",
+        "test_only": false,
+        "to": "usage",
+        "uses": 1
+      },
+      {
         "file": "src/research_program/bridge_tools/mod.rs",
         "from": "research_program",
         "test_only": false,
@@ -4731,8 +5015,43 @@
       {
         "file": "src/research_program/budget.rs",
         "from": "research_program",
-        "test_only": true,
+        "test_only": false,
         "to": "council",
+        "uses": 6
+      },
+      {
+        "file": "src/research_program/plan_schema.rs",
+        "from": "research_program",
+        "test_only": false,
+        "to": "council",
+        "uses": 1
+      },
+      {
+        "file": "src/research_program/runner.rs",
+        "from": "research_program",
+        "test_only": false,
+        "to": "council",
+        "uses": 5
+      },
+      {
+        "file": "src/research_program/bridge_tools/mod.rs",
+        "from": "research_program",
+        "test_only": false,
+        "to": "engine",
+        "uses": 4
+      },
+      {
+        "file": "src/research_program/budget.rs",
+        "from": "research_program",
+        "test_only": false,
+        "to": "engine",
+        "uses": 5
+      },
+      {
+        "file": "src/research_program/runner.rs",
+        "from": "research_program",
+        "test_only": false,
+        "to": "engine",
         "uses": 2
       },
       {
@@ -5015,7 +5334,524 @@
     "fan_out_target": [
       "rule: fan_out_target\nmodules: cli\nfile: src/cli/bench/probe.rs\nfile: src/cli/bench/proc_exec.rs\nfile: src/cli/bench/scorer.rs\nfile: src/cli/compose.rs\nfile: src/cli/doctor.rs\nfile: src/cli/extreme.rs\nfile: src/cli/graph.rs\nfile: src/cli/launch.rs\nfile: src/cli/mod.rs\nfile: src/cli/modes.rs\nfile: src/cli/research_budget.rs\nfile: src/cli/scaffold.rs\nfile: src/cli/sessions.rs\nfile: src/cli/status.rs\nfile: src/cli/storage.rs\nfile: src/cli/workshop.rs\nwhy: fan-out exceeds ruled target 3 including base and seams (remaining debt 0)\nfix: reduce distinct targets; do not raise the ruled fan-out target",
       "rule: fan_out_target\nmodules: desktop\nfile: src/desktop/composer/adapter.rs\nfile: src/desktop/composer/panel.rs\nfile: src/desktop/control.rs\nfile: src/desktop/data/accept.rs\nfile: src/desktop/data/feed.rs\nfile: src/desktop/data/io.rs\nfile: src/desktop/data/mod.rs\nfile: src/desktop/data/outboxes.rs\nfile: src/desktop/demo.rs\nfile: src/desktop/detail/actions.rs\nfile: src/desktop/detail/approvals.rs\nfile: src/desktop/detail/sessions.rs\nfile: src/desktop/detail/sessions_accept.rs\nfile: src/desktop/detail/ux_accept.rs\nfile: src/desktop/doctor.rs\nfile: src/desktop/doctor/adapter.rs\nfile: src/desktop/doctor/adapter_quota.rs\nfile: src/desktop/doctor/extreme/accept.rs\nfile: src/desktop/doctor/spend.rs\nfile: src/desktop/doctor/ux_accept.rs\nfile: src/desktop/layout/accept.rs\nfile: src/desktop/layout/persist.rs\nfile: src/desktop/live/activity.rs\nfile: src/desktop/live/council.rs\nfile: src/desktop/live/events.rs\nfile: src/desktop/live/split_accept.rs\nfile: src/desktop/memory/graph.rs\nfile: src/desktop/memory/tests.rs\nfile: src/desktop/mini.rs\nfile: src/desktop/mod.rs\nfile: src/desktop/model.rs\nfile: src/desktop/model/accept.rs\nfile: src/desktop/model/facade/settings.rs\nfile: src/desktop/model/facade/usage.rs\nfile: src/desktop/model/facade/usage_accept.rs\nfile: src/desktop/model/facade/work.rs\nfile: src/desktop/model/facade/work_accept.rs\nfile: src/desktop/model/parts/run.rs\nfile: src/desktop/model/parts/work_control.rs\nfile: src/desktop/paper/mod.rs\nfile: src/desktop/quota.rs\nfile: src/desktop/research/accept.rs\nfile: src/desktop/research/actions_accept.rs\nfile: src/desktop/research/adapter.rs\nfile: src/desktop/research/adapter/accept.rs\nfile: src/desktop/research/adapter/actions.rs\nfile: src/desktop/research/adapter/dataset.rs\nfile: src/desktop/research/adapter/display.rs\nfile: src/desktop/research/adapter/exports.rs\nfile: src/desktop/research/adapter/map_format.rs\nfile: src/desktop/research/adapter/worker.rs\nfile: src/desktop/research/dataset_accept.rs\nfile: src/desktop/research/evidence_accept.rs\nfile: src/desktop/research/exports_accept.rs\nfile: src/desktop/research/map_accept.rs\nfile: src/desktop/research/mod.rs\nfile: src/desktop/research/split_accept.rs\nfile: src/desktop/run_view/adapter_status.rs\nfile: src/desktop/run_view/status_accept.rs\nfile: src/desktop/shell/accept.rs\nfile: src/desktop/shell/logic.rs\nfile: src/desktop/shell/modes/adapter.rs\nfile: src/desktop/shell/modes/adapter/accept.rs\nfile: src/desktop/shell/modes/routine.rs\nfile: src/desktop/shell/ux_accept.rs\nfile: src/desktop/superswitch.rs\nfile: src/desktop/targets/mini.rs\nfile: src/desktop/ux/accept.rs\nfile: src/desktop/ux/real/approvals.rs\nfile: src/desktop/ux/real/approvals_accept.rs\nfile: src/desktop/ux/real/background.rs\nfile: src/desktop/ux/real/background_accept.rs\nfile: src/desktop/ux/real/dual_core.rs\nfile: src/desktop/ux/real/dual_core_accept.rs\nfile: src/desktop/ux/real/extreme.rs\nfile: src/desktop/ux/real/extreme_accept.rs\nfile: src/desktop/ux/real/foundation_accept.rs\nfile: src/desktop/ux/real/interjections.rs\nfile: src/desktop/ux/real/interjections_accept.rs\nfile: src/desktop/ux/real/mod.rs\nfile: src/desktop/ux/real/modes.rs\nfile: src/desktop/ux/real/modes/plaza_storage.rs\nfile: src/desktop/ux/real/modes_accept.rs\nfile: src/desktop/ux/real/modes_accept/plaza.rs\nfile: src/desktop/ux/real/paper.rs\nfile: src/desktop/ux/real/paper_accept.rs\nfile: src/desktop/ux/real/routines.rs\nfile: src/desktop/ux/real/sessions.rs\nfile: src/desktop/ux/real/sessions_accept.rs\nfile: src/desktop/ux/real/storage.rs\nfile: src/desktop/ux/real/storage_accept.rs\nfile: src/desktop/ux/real/unit_actions.rs\nfile: src/desktop/ux/real/unit_actions_accept.rs\nfile: src/desktop/ux/real/wiring.rs\nfile: src/desktop/ux/real/wiring/live.rs\nfile: src/desktop/ux/real/wiring/live/accept.rs\nfile: src/desktop/ux/real/wiring/live/board.rs\nfile: src/desktop/ux/real/wiring/live/board_state.rs\nfile: src/desktop/ux/real/wiring/live/feed.rs\nfile: src/desktop/ux/real/wiring/live/launch_facts.rs\nfile: src/desktop/ux/real/wiring/live/mapping.rs\nfile: src/desktop/ux/real/wiring/live/pools_refresh.rs\nfile: src/desktop/ux/real/wiring/live/publication.rs\nfile: src/desktop/ux/real/wiring/live/quota.rs\nfile: src/desktop/ux/real/wiring/live/quota_state.rs\nfile: src/desktop/ux/real/wiring/live/run_usage.rs\nfile: src/desktop/ux/real/wiring/live/service_events.rs\nfile: src/desktop/ux/real/wiring/live/tests.rs\nfile: src/desktop/ux/real/wiring/live/tests/background.rs\nfile: src/desktop/ux/real/wiring/live/tests/board.rs\nfile: src/desktop/ux/real/wiring/live/tests/quota.rs\nfile: src/desktop/ux/real/wiring/live/tests/usage.rs\nfile: src/desktop/ux/real/wiring/live/ui_updates.rs\nfile: src/desktop/ux/real/wiring/live/worker.rs\nfile: src/desktop/ux/real/wiring_accept.rs\nfile: src/desktop/ux/seams/approvals.rs\nfile: src/desktop/ux/seams/background.rs\nfile: src/desktop/ux/seams/extreme.rs\nfile: src/desktop/ux/seams/interjection.rs\nfile: src/desktop/ux/seams/modes.rs\nfile: src/desktop/ux/seams/optimizer.rs\nfile: src/desktop/ux/seams/paper.rs\nfile: src/desktop/ux/seams/research.rs\nfile: src/desktop/ux/seams/routines.rs\nfile: src/desktop/ux/seams/sessions.rs\nfile: src/desktop/ux/seams/storage.rs\nfile: src/desktop/ux/seams/unit_actions.rs\nwhy: fan-out exceeds ruled target 3 including base and seams (remaining debt 0)\nfix: reduce distinct targets; do not raise the ruled fan-out target",
+      "rule: fan_out_target\nmodules: paper\nfile: src/paper/bibliography.rs\nfile: src/paper/budget.rs\nfile: src/paper/cache.rs\nfile: src/paper/citations.rs\nfile: src/paper/crossref.rs\nfile: src/paper/csv.rs\nfile: src/paper/disclosure.rs\nfile: src/paper/evidence.rs\nfile: src/paper/figures/fonts.rs\nfile: src/paper/figures/pages.rs\nfile: src/paper/figures/plot.rs\nfile: src/paper/figures/presets.rs\nfile: src/paper/http.rs\nfile: src/paper/integrity.rs\nfile: src/paper/journals/doaj.rs\nfile: src/paper/journals/jcr.rs\nfile: src/paper/journals/matching.rs\nfile: src/paper/journals/openalex.rs\nfile: src/paper/journals/requirements.rs\nfile: src/paper/journals/sjr.rs\nfile: src/paper/journals/xlsx.rs\nfile: src/paper/latex.rs\nfile: src/paper/model.rs\nfile: src/paper/models.rs\nfile: src/paper/paper_member.rs\nfile: src/paper/provenance.rs\nfile: src/paper/quantities.rs\nfile: src/paper/readiness.rs\nfile: src/paper/review.rs\nfile: src/paper/review/venue.rs\nfile: src/paper/runner.rs\nfile: src/paper/service.rs\nfile: src/paper/state.rs\nfile: src/paper/tables.rs\nfile: src/paper/tectonic.rs\nfile: src/paper/templates.rs\nwhy: fan-out exceeds ruled target 3 including base and seams (remaining debt 0)\nfix: reduce distinct targets; do not raise the ruled fan-out target",
       "rule: fan_out_target\nmodules: research_program\nfile: src/research_program/adjudication.rs\nfile: src/research_program/bridge_tools/mod.rs\nfile: src/research_program/budget.rs\nfile: src/research_program/dossier.rs\nfile: src/research_program/history.rs\nfile: src/research_program/investigation.rs\nfile: src/research_program/location_history.rs\nfile: src/research_program/mod.rs\nfile: src/research_program/plan_schema.rs\nfile: src/research_program/runner.rs\nfile: src/research_program/state.rs\nwhy: fan-out exceeds ruled target 2 including base and seams (remaining debt 0)\nfix: reduce distinct targets; do not raise the ruled fan-out target"
+    ],
+    "domain_edges": [
+      {
+        "files": [
+          "src/bridge/paper_tool.rs"
+        ],
+        "from": "bridge",
+        "test_only": false,
+        "to": "paper"
+      }
+    ],
+    "am211_direct_edges": [
+      {
+        "file": "src/bridge/paper_tool.rs",
+        "from": "bridge",
+        "symbol": "paper::paper_dir",
+        "test_only": false,
+        "to": "paper",
+        "uses": 1
+      },
+      {
+        "file": "src/bridge/paper_tool.rs",
+        "from": "bridge",
+        "symbol": "paper::paper_member::PaperFable",
+        "test_only": false,
+        "to": "paper",
+        "uses": 1
+      },
+      {
+        "file": "src/bridge/paper_tool.rs",
+        "from": "bridge",
+        "symbol": "paper::paper_member::PaperFable::new",
+        "test_only": false,
+        "to": "paper",
+        "uses": 1
+      },
+      {
+        "file": "src/bridge/paper_tool.rs",
+        "from": "bridge",
+        "symbol": "paper::paper_member::PaperGemini",
+        "test_only": false,
+        "to": "paper",
+        "uses": 1
+      },
+      {
+        "file": "src/bridge/paper_tool.rs",
+        "from": "bridge",
+        "symbol": "paper::paper_member::PaperGemini::new",
+        "test_only": false,
+        "to": "paper",
+        "uses": 1
+      },
+      {
+        "file": "src/cli/research_budget.rs",
+        "from": "cli",
+        "symbol": "research_program",
+        "test_only": false,
+        "to": "research_program",
+        "uses": 1
+      },
+      {
+        "file": "src/cli/research_budget.rs",
+        "from": "cli",
+        "symbol": "research_program::PROGRAM_TYPE",
+        "test_only": false,
+        "to": "research_program",
+        "uses": 1
+      },
+      {
+        "file": "src/cli/research_budget.rs",
+        "from": "cli",
+        "symbol": "research_program::budget::Budget",
+        "test_only": false,
+        "to": "research_program",
+        "uses": 1
+      },
+      {
+        "file": "src/cli/research_budget.rs",
+        "from": "cli",
+        "symbol": "research_program::budget::Budget::open",
+        "test_only": false,
+        "to": "research_program",
+        "uses": 1
+      },
+      {
+        "file": "src/cli/research_budget.rs",
+        "from": "cli",
+        "symbol": "research_program::budget::council_models",
+        "test_only": false,
+        "to": "research_program",
+        "uses": 1
+      },
+      {
+        "file": "src/cli/research_budget.rs",
+        "from": "cli",
+        "symbol": "research_program::budget::estimate_line",
+        "test_only": false,
+        "to": "research_program",
+        "uses": 1
+      },
+      {
+        "file": "src/cli/research_budget.rs",
+        "from": "cli",
+        "symbol": "research_program::history",
+        "test_only": false,
+        "to": "research_program",
+        "uses": 1
+      },
+      {
+        "file": "src/cli/research_budget.rs",
+        "from": "cli",
+        "symbol": "research_program::history::estimate",
+        "test_only": false,
+        "to": "research_program",
+        "uses": 1
+      },
+      {
+        "file": "src/cli/research_budget.rs",
+        "from": "cli",
+        "symbol": "research_program::program_dir",
+        "test_only": false,
+        "to": "research_program",
+        "uses": 1
+      },
+      {
+        "file": "src/cli/sessions.rs",
+        "from": "cli",
+        "symbol": "research_program::PROGRAM_TYPE",
+        "test_only": false,
+        "to": "research_program",
+        "uses": 1
+      },
+      {
+        "file": "src/cli/sessions.rs",
+        "from": "cli",
+        "symbol": "research_program::history::estimate",
+        "test_only": false,
+        "to": "research_program",
+        "uses": 1
+      },
+      {
+        "file": "src/paper/paper_member.rs",
+        "from": "paper",
+        "symbol": "council::AGY_PROMPT_LIMIT",
+        "test_only": false,
+        "to": "council",
+        "uses": 1
+      },
+      {
+        "file": "src/paper/paper_member.rs",
+        "from": "paper",
+        "symbol": "council::member::Answer",
+        "test_only": false,
+        "to": "council",
+        "uses": 1
+      },
+      {
+        "file": "src/paper/paper_member.rs",
+        "from": "paper",
+        "symbol": "council::member::Ask",
+        "test_only": false,
+        "to": "council",
+        "uses": 1
+      },
+      {
+        "file": "src/paper/paper_member.rs",
+        "from": "paper",
+        "symbol": "council::member::Meter",
+        "test_only": false,
+        "to": "council",
+        "uses": 1
+      },
+      {
+        "file": "src/paper/paper_member.rs",
+        "from": "paper",
+        "symbol": "council::member::Meter::open",
+        "test_only": false,
+        "to": "council",
+        "uses": 2
+      },
+      {
+        "file": "src/paper/paper_member.rs",
+        "from": "paper",
+        "symbol": "council::member::Tools",
+        "test_only": false,
+        "to": "council",
+        "uses": 1
+      },
+      {
+        "file": "src/paper/paper_member.rs",
+        "from": "paper",
+        "symbol": "council::member::Tools::None",
+        "test_only": false,
+        "to": "council",
+        "uses": 1
+      },
+      {
+        "file": "src/paper/paper_member.rs",
+        "from": "paper",
+        "symbol": "council::member::ask_agy",
+        "test_only": false,
+        "to": "council",
+        "uses": 1
+      },
+      {
+        "file": "src/paper/paper_member.rs",
+        "from": "paper",
+        "symbol": "council::member::ask_agy_stdin",
+        "test_only": false,
+        "to": "council",
+        "uses": 1
+      },
+      {
+        "file": "src/paper/paper_member.rs",
+        "from": "paper",
+        "symbol": "council::member::ask_fable_model",
+        "test_only": false,
+        "to": "council",
+        "uses": 1
+      },
+      {
+        "file": "src/paper/paper_member.rs",
+        "from": "paper",
+        "symbol": "council::member_paths",
+        "test_only": false,
+        "to": "council",
+        "uses": 1
+      },
+      {
+        "file": "src/paper/paper_member.rs",
+        "from": "paper",
+        "symbol": "council::plain_path",
+        "test_only": false,
+        "to": "council",
+        "uses": 1
+      },
+      {
+        "file": "src/paper/budget.rs",
+        "from": "paper",
+        "symbol": "engine::budgets",
+        "test_only": false,
+        "to": "engine",
+        "uses": 1
+      },
+      {
+        "file": "src/paper/budget.rs",
+        "from": "paper",
+        "symbol": "engine::budgets::Role",
+        "test_only": false,
+        "to": "engine",
+        "uses": 1
+      },
+      {
+        "file": "src/paper/budget.rs",
+        "from": "paper",
+        "symbol": "engine::budgets::Role::CouncilMember",
+        "test_only": false,
+        "to": "engine",
+        "uses": 1
+      },
+      {
+        "file": "src/paper/budget.rs",
+        "from": "paper",
+        "symbol": "engine::budgets::Role::Reviewer",
+        "test_only": false,
+        "to": "engine",
+        "uses": 1
+      },
+      {
+        "file": "src/paper/budget.rs",
+        "from": "paper",
+        "symbol": "engine::budgets::check_model",
+        "test_only": false,
+        "to": "engine",
+        "uses": 1
+      },
+      {
+        "file": "src/paper/budget.rs",
+        "from": "paper",
+        "symbol": "engine::budgets::record_receipt",
+        "test_only": false,
+        "to": "engine",
+        "uses": 1
+      },
+      {
+        "file": "src/paper/budget.rs",
+        "from": "paper",
+        "symbol": "usage::pools::charge",
+        "test_only": false,
+        "to": "usage",
+        "uses": 1
+      },
+      {
+        "file": "src/paper/models.rs",
+        "from": "paper",
+        "symbol": "usage::pools::HYDROGEN_XHIGH",
+        "test_only": false,
+        "to": "usage",
+        "uses": 1
+      },
+      {
+        "file": "src/paper/paper_member.rs",
+        "from": "paper",
+        "symbol": "usage::pools::HYDROGEN_XHIGH",
+        "test_only": false,
+        "to": "usage",
+        "uses": 1
+      },
+      {
+        "file": "src/research_program/bridge_tools/mod.rs",
+        "from": "research_program",
+        "symbol": "council",
+        "test_only": false,
+        "to": "council",
+        "uses": 1
+      },
+      {
+        "file": "src/research_program/bridge_tools/mod.rs",
+        "from": "research_program",
+        "symbol": "council::ask_fable_once",
+        "test_only": false,
+        "to": "council",
+        "uses": 1
+      },
+      {
+        "file": "src/research_program/bridge_tools/mod.rs",
+        "from": "research_program",
+        "symbol": "council::ask_gemini_reading",
+        "test_only": false,
+        "to": "council",
+        "uses": 1
+      },
+      {
+        "file": "src/research_program/bridge_tools/mod.rs",
+        "from": "research_program",
+        "symbol": "council::evidence_dirs",
+        "test_only": false,
+        "to": "council",
+        "uses": 1
+      },
+      {
+        "file": "src/research_program/bridge_tools/mod.rs",
+        "from": "research_program",
+        "symbol": "council::member::gemini::quota_tokens",
+        "test_only": false,
+        "to": "council",
+        "uses": 1
+      },
+      {
+        "file": "src/research_program/bridge_tools/mod.rs",
+        "from": "research_program",
+        "symbol": "council::member::gemini::turn_usage",
+        "test_only": false,
+        "to": "council",
+        "uses": 1
+      },
+      {
+        "file": "src/research_program/budget.rs",
+        "from": "research_program",
+        "symbol": "council::ARGON_MODEL",
+        "test_only": true,
+        "to": "council",
+        "uses": 2
+      },
+      {
+        "file": "src/research_program/budget.rs",
+        "from": "research_program",
+        "symbol": "council::Budgets::from_env",
+        "test_only": false,
+        "to": "council",
+        "uses": 1
+      },
+      {
+        "file": "src/research_program/budget.rs",
+        "from": "research_program",
+        "symbol": "council::settings::ARGON_EVERY_ROUND_ENV",
+        "test_only": false,
+        "to": "council",
+        "uses": 1
+      },
+      {
+        "file": "src/research_program/budget.rs",
+        "from": "research_program",
+        "symbol": "council::settings::load",
+        "test_only": false,
+        "to": "council",
+        "uses": 1
+      },
+      {
+        "file": "src/research_program/budget.rs",
+        "from": "research_program",
+        "symbol": "council::settings::parse_argon_every_round",
+        "test_only": false,
+        "to": "council",
+        "uses": 1
+      },
+      {
+        "file": "src/research_program/plan_schema.rs",
+        "from": "research_program",
+        "symbol": "council::packet::build_member_pack",
+        "test_only": false,
+        "to": "council",
+        "uses": 1
+      },
+      {
+        "file": "src/research_program/runner.rs",
+        "from": "research_program",
+        "symbol": "council",
+        "test_only": false,
+        "to": "council",
+        "uses": 1
+      },
+      {
+        "file": "src/research_program/runner.rs",
+        "from": "research_program",
+        "symbol": "council::DIGEST_MAX_CHARS",
+        "test_only": false,
+        "to": "council",
+        "uses": 2
+      },
+      {
+        "file": "src/research_program/runner.rs",
+        "from": "research_program",
+        "symbol": "council::Request",
+        "test_only": false,
+        "to": "council",
+        "uses": 1
+      },
+      {
+        "file": "src/research_program/runner.rs",
+        "from": "research_program",
+        "symbol": "council::run_with_events",
+        "test_only": false,
+        "to": "council",
+        "uses": 1
+      },
+      {
+        "file": "src/research_program/bridge_tools/mod.rs",
+        "from": "research_program",
+        "symbol": "engine::budgets",
+        "test_only": false,
+        "to": "engine",
+        "uses": 1
+      },
+      {
+        "file": "src/research_program/bridge_tools/mod.rs",
+        "from": "research_program",
+        "symbol": "engine::budgets::Role",
+        "test_only": false,
+        "to": "engine",
+        "uses": 1
+      },
+      {
+        "file": "src/research_program/bridge_tools/mod.rs",
+        "from": "research_program",
+        "symbol": "engine::budgets::Role::CouncilMember",
+        "test_only": false,
+        "to": "engine",
+        "uses": 1
+      },
+      {
+        "file": "src/research_program/bridge_tools/mod.rs",
+        "from": "research_program",
+        "symbol": "engine::budgets::check",
+        "test_only": false,
+        "to": "engine",
+        "uses": 1
+      },
+      {
+        "file": "src/research_program/budget.rs",
+        "from": "research_program",
+        "symbol": "engine::budgets::Role",
+        "test_only": false,
+        "to": "engine",
+        "uses": 1
+      },
+      {
+        "file": "src/research_program/budget.rs",
+        "from": "research_program",
+        "symbol": "engine::budgets::Role::CouncilMember",
+        "test_only": false,
+        "to": "engine",
+        "uses": 1
+      },
+      {
+        "file": "src/research_program/budget.rs",
+        "from": "research_program",
+        "symbol": "engine::kinds",
+        "test_only": false,
+        "to": "engine",
+        "uses": 1
+      },
+      {
+        "file": "src/research_program/budget.rs",
+        "from": "research_program",
+        "symbol": "engine::kinds::ROLE_SPEND",
+        "test_only": false,
+        "to": "engine",
+        "uses": 2
+      },
+      {
+        "file": "src/research_program/runner.rs",
+        "from": "research_program",
+        "symbol": "engine::pstack::principle_ids",
+        "test_only": false,
+        "to": "engine",
+        "uses": 1
+      },
+      {
+        "file": "src/research_program/runner.rs",
+        "from": "research_program",
+        "symbol": "engine::pstack::skill",
+        "test_only": false,
+        "to": "engine",
+        "uses": 1
+      }
     ]
   }
 }

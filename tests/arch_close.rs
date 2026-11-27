@@ -744,8 +744,7 @@ fn measured_deferrals() -> Value {
     })
 }
 
-fn bypass_totals(view: &Value, class: &str, from: &str) -> (usize, u64) {
-    let selected = rows(view, class).iter().filter(|row| row["from"] == from);
+fn bypass_totals<'a>(selected: impl Iterator<Item = &'a Value> + Clone) -> (usize, u64) {
     let uses = selected.clone().try_fold(0_u64, |count, row| {
         count.checked_add(row["uses"].as_u64().expect("bypass per-file uses"))
     }).expect("bypass count overflow");
@@ -757,33 +756,92 @@ fn release_3_0_bypasses_do_not_grow() {
     let measured = root_deferrals();
     for (class, from, rows_limit, uses_limit) in [
         ("presentation_bypass", "desktop", 174, 1548),
-        ("presentation_bypass", "cli", 40, 212),
+        ("presentation_bypass", "cli", 41, 225),
         ("research_bypass", "desktop", 21, 512),
+        ("research_bypass", "bridge", 1, 5),
+        ("research_bypass", "cli", 2, 11),
+        ("research_bypass", "paper", 5, 22),
+        ("research_bypass", "research_program", 10, 37),
     ] {
-        let (rows_now, uses_now) = bypass_totals(measured, class, from);
+        let (rows_now, uses_now) =
+            bypass_totals(rows(measured, class).iter().filter(|row| row["from"] == from));
         assert!(
             rows_now <= rows_limit && uses_now <= uses_limit,
             "3.0 {from} {class}: measured ({rows_now}, {uses_now}) exceeds ({rows_limit}, {uses_limit})"
         );
     }
+    let (rows_now, uses_now) = bypass_totals(
+        rows(measured, "research_bypass").iter().filter(|row| row["from"] != "desktop"),
+    );
+    assert!(rows_now <= 18 && uses_now <= 75,
+        "3.0 non-desktop research bypass: measured ({rows_now}, {uses_now}) exceeds (18, 75)");
 }
+
+const FAN_OUT_LIMITS: &[(&str, usize)] = &[
+    ("app", 6),
+    ("board", 2),
+    ("bridge", 15),
+    ("cli", 22),
+    ("codex", 2),
+    ("compute", 3),
+    ("council", 7),
+    ("desktop", 21),
+    ("engine", 8),
+    ("evolve", 9),
+    ("goal", 3),
+    ("graph", 9),
+    ("hook", 6),
+    ("host", 5),
+    ("laya", 6),
+    ("linux", 1),
+    ("memory", 3),
+    ("modes", 8),
+    ("orch", 4),
+    ("paper", 6),
+    ("playbook", 1),
+    ("provenance", 2),
+    ("research_program", 6),
+    ("research_workspace", 4),
+    ("review", 6),
+    ("routines", 2),
+    ("sandbox", 1),
+    ("seams", 1),
+    ("service", 12),
+    ("session", 12),
+    ("setup", 3),
+    ("slop", 1),
+    ("storage", 1),
+    ("usage", 2),
+    ("verify_harness", 1),
+    ("workshop", 5),
+];
 
 #[test]
 fn release_3_0_reexports_and_fan_out_do_not_grow() {
-    let refreshed = read_json(&common::repo_root(), REFRESH);
     let actual = root_deferrals();
-    for (key, limit) in [("old_sink_reexports", 36), ("fan_out_target", 3)] {
+    for (key, limit) in [("old_sink_reexports", 36), ("fan_out_target", 4)] {
         let current = rows(actual, key).len();
         assert!(current <= limit, "3.0 {key}: measured {current} exceeds {limit}");
     }
     let actual_targets = root_metrics()["fan_out"].as_object().expect("measured fan-out");
     let total: usize = actual_targets.values().map(|targets| targets.as_array().expect("targets").len()).sum();
-    assert!(total <= 201, "3.0 fan-out: measured {total} exceeds 201 total targets");
+    assert!(total <= 206, "3.0 fan-out: measured {total} exceeds 206 total targets");
+    let limits: BTreeMap<_, _> = FAN_OUT_LIMITS.iter().copied().collect();
     for (module, targets) in actual_targets {
         let current = targets.as_array().expect("current targets").len();
-        let limit = refreshed["fan_out"].get(module).and_then(Value::as_array).map_or(0, Vec::len);
+        let limit = limits.get(module.as_str()).copied().unwrap_or(0);
         assert!(current <= limit, "3.0 {module} fan-out: measured {current} exceeds {limit}");
     }
+}
+
+#[test]
+fn release_3_0_domain_edges_do_not_grow() {
+    let edges = rows(root_metrics(), "domain_edges");
+    let deferred = json!({
+        "from": "bridge", "to": "paper", "files": ["src/bridge/paper_tool.rs"], "test_only": false,
+    });
+    assert!(edges.is_empty() || edges == [deferred],
+        "3.0 guarded domain edges: only the AM-211 bridge to paper edge is deferred: {edges:?}");
 }
 
 #[test]
