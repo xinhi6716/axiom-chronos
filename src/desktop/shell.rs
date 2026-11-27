@@ -153,10 +153,6 @@ fn slot(screen: Screen) -> usize {
     SCREENS.iter().position(|s| *s == screen).unwrap_or(0)
 }
 
-fn screen_motion_reduced(reduced: bool, scene: Option<&str>, frozen: bool) -> bool {
-    reduced || (frozen && scene == Some("capture"))
-}
-
 /// Splits a demo scene into an action and a hold time.
 pub fn held_scene(scene: &str) -> Option<(&str, u64)> {
     let (what, ms) = scene.rsplit_once("-at-")?;
@@ -488,7 +484,7 @@ impl Render for Shell {
         let ticking = quota::repaint_after(&self.state.read(cx).quota).is_some();
         self.ticker.sync(ticking, cx);
         let state = self.state.read(cx);
-        let reduce = screen_motion_reduced(state.reduce_motion, state.scene.as_deref(), motion::is_frozen(cx));
+        let reduce = motion::capture_motion_reduced(state.reduce_motion, state.scene.as_deref(), motion::is_frozen(cx));
         let view = if chrome.force_run {
             Screen::Run
         } else {

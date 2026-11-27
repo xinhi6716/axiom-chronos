@@ -690,7 +690,8 @@ impl Palette {
 
 impl Render for Palette {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let reduce = self.state.read(cx).reduce_motion;
+        let state = self.state.read(cx);
+        let reduce = motion::capture_motion_reduced(state.reduce_motion, state.scene.as_deref(), motion::is_frozen(cx));
         let mut motion = Driver::new(reduce, cx);
         let level = motion.level(&self.presence);
         // A closed overlay is still drawn, without taking input, until it has faded out.
