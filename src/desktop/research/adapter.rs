@@ -766,11 +766,7 @@ mod persistence_accept;
 use crate::desktop::i18n::Lang;
 
 fn blocker_text(map: &ResearchMap, lang: Lang) -> Option<String> {
-    let (id, state) = stages::blocker(map)?;
-    if matches!(state, stages::StageState::NotStarted) {
-        return None;
-    }
-    let stage = map.stages.iter().find(|stage| stage.id == id)?;
+    let stage = stages::first_blocking(map)?;
     let progress = stage.progress.as_ref().map(|p| (p.done, p.total));
-    Some(map_format::blocker_text(&stage.label, &state, progress, lang))
+    Some(map_format::blocker_text(&stage.label, &stage.state, progress, lang))
 }

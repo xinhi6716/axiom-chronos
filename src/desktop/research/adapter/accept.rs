@@ -34,6 +34,35 @@ fn round5_research_reports_progress_and_keeps_retry_time_together() {
 }
 
 #[test]
+fn research_header_names_the_paused_stage_behind_a_not_started_one() {
+    use crate::desktop::ux::seams::research::{OpenEvent, ResearchPort};
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("source");
+    copy_fixture(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/research/rram"), &root);
+    let progress = root.join("project/state/progress");
+    // screen declares a progress file; without it (and without rate-limit rows) screen is NotStarted,
+    // ahead of the paused pilot stage.
+    std::fs::remove_file(progress.join("screen.json")).unwrap();
+    std::fs::write(root.join("project/state/completed.jsonl"), "").unwrap();
+    let driver = serde_json::json!({"stage": "pilot", "state": "paused", "reason": "quota"});
+    std::fs::write(progress.join("driver.json"), driver.to_string()).unwrap();
+    let adapter = ResearchAdapter::new(ResearchSeams::default(), None);
+    let (tx, rx) = std::sync::mpsc::channel();
+    adapter.open_observed(root.join("project"), Some(root.join("store")), 0, tx);
+    let header = rx.iter().find_map(|event| match event {
+        OpenEvent::Ready { blocker_en, blocker_zh, .. } => Some([blocker_en, blocker_zh]),
+        OpenEvent::Failed(failure) => panic!("open failed: {failure:?}"),
+        _ => None,
+    }).expect("the open reports Ready");
+    adapter.flush();
+    let map = adapter.map().unwrap();
+    assert_eq!(header[0].as_deref(), Some("pilot · Paused · quota"),
+        "the header must name the paused stage, not report that nothing is blocking");
+    assert_eq!(header, [Some(map.status.as_str().to_owned()), Some(map.status_zh.as_str().to_owned())],
+        "the header and the map status line must agree");
+}
+
+#[test]
 fn feed_source_patches_appends_and_reports_unchanged() {
     let shared = SharedRows::<String>::default();
     let mut source = shared.source();

@@ -511,6 +511,13 @@ pub fn blocker(m: &ResearchMap) -> Option<(String, StageState)> {
         .find(|s| !matches!(s.state, StageState::Done | StageState::Running))
         .map(|s| (s.id.clone(), s.state.clone()))
 }
+/// The first stage that is paused, blocked, rate limited, stalled or failed. Stages that have not
+/// started are skipped, so a later real blocker is still found.
+pub fn first_blocking(m: &ResearchMap) -> Option<&StageView> {
+    m.stages.iter().find(|s| {
+        !matches!(s.state, StageState::NotStarted | StageState::Done | StageState::Running)
+    })
+}
 pub fn research_map(ix: &Index, now_ms: i64) -> ResearchMap {
     let stale = staleness(ix);
     let stages: Vec<_> = ix
