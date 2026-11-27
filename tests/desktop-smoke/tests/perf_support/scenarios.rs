@@ -1,7 +1,7 @@
 #[path = "../isolation_support/mod.rs"]
 mod isolation;
 use crate::{
-    perf_support::{plan, results, workload, workload_record},
+    perf_support::{plan, results, setup, workload, workload_record},
     release_support, win,
 };
 use serde_json::{json, Value};
@@ -122,6 +122,7 @@ impl App {
         let deadline = Instant::now() + Duration::from_secs(30);
         let mut next_click = Instant::now();
         loop {
+            setup::check_watch("interactive", || Ok(())).unwrap();
             isolation::not_foreground(&self.launched).expect("application took foreground");
             if let Some(window) = win::window(self.launched.child.id()) {
                 let shown =
@@ -130,7 +131,8 @@ impl App {
                     isolation::input::post_click(window, (100, 100)).expect("post click");
                     next_click = Instant::now() + Duration::from_millis(200);
                 }
-                if let Some(t) = read(&self.log, false).unwrap().interactive {
+                let text = fs::read_to_string(&self.log).unwrap_or_default();
+                if let Some(t) = parse(&text, false).unwrap().interactive.filter(|_| setup::ready(&text)) {
                     return (t, shown);
                 }
             }
@@ -210,11 +212,7 @@ fn wait_events(app: &mut App, count: usize, timeout: Duration, target: &str) -> 
     }
 }
 pub fn pilot() {
-    let exe = release_support::release_exe("chronos").unwrap_or_else(|e| {
-        panic!(
-            "{e}; build with cargo build --locked --offline --release --features app --bin chronos"
-        )
-    });
+    let exe = setup::executable(&release_support::repo(), None, None).expect("build release chronos first");
     let home = release_support::isolated_home();
     let store = seed_run(home.path());
     let mut app = App::start(&exe, home.path(), "run", "pilot");
@@ -486,9 +484,9 @@ fn frames_between(log: &Log, from_us: u64, span: Duration) -> Vec<Value> {
 /// each sampled from the first frame that drew it to the last (the app tags those frames) and
 /// held to the frame budget of the release gates.
 pub fn motion() -> Vec<Value> {
-    let exe = std::env::var_os("DESK_POLISH_EXE").map(PathBuf::from).filter(|p| p.is_file())
-        .map(Ok).unwrap_or_else(|| release_support::release_exe("chronos"))
-        .unwrap_or_else(|e| panic!("{e}; build with cargo build --locked --offline --release --features app --bin chronos"));
+    let override_path = std::env::var_os("DESK_POLISH_EXE").map(PathBuf::from);
+    let exe = setup::executable(&release_support::repo(), override_path.as_deref(), None)
+        .expect("build release chronos first");
     let matrix = release_support::load_matrix();
     let home = release_support::isolated_home();
     let store = seed_run(home.path());
@@ -550,8 +548,14 @@ pub fn motion() -> Vec<Value> {
 }
 
 pub fn measure(phase: &str) {
-    let exe = release_support::release_exe("chronos").expect("build release chronos first");
     let repo = release_support::repo();
+    let dir = setup::phase_dir(&repo, phase);
+    setup::run(&dir, |dir| measure_in(phase, dir));
+}
+
+fn measure_in(phase: &str, dir: &Path) {
+    let repo = release_support::repo();
+    let exe = setup::executable(&repo, None, None).expect("build release chronos first");
     let source = release_support::source_id(&repo)
         .expect("source_id requires committed application sources");
     let matrix = release_support::load_matrix();
@@ -560,7 +564,6 @@ pub fn measure(phase: &str) {
     let final_record = (phase == "final").then(|| {
         workload_record::committed(&repo, rows).expect("committed held-out workload")
     });
-    let dir = repo.join("tests/desktop-smoke/perf");
     let mut out = Vec::new();
     let mut machine = None;
     for (gate, target, scenario) in plan::view_plan(&matrix) {
