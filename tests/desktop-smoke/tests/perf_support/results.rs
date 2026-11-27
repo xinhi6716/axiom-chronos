@@ -119,6 +119,7 @@ pub fn required_gates(matrix: &Matrix) -> Vec<(&'static str, &str)> {
 }
 
 pub fn validate(
+    repo: &Path,
     perf_dir: &Path,
     phase: &str,
     matrix: &Matrix,
@@ -142,6 +143,17 @@ pub fn validate(
         current_source_id,
     ) {
         problems.push("source_id is missing or stale".into());
+    }
+    let record = matrix.budgets["large_rows"].as_u64().ok_or("missing large_rows budget".to_string())
+        .and_then(|rows| super::workload_record::validate(
+            repo, perf_dir, doc["commit"].as_str().unwrap_or(""), rows, &doc["workload"]));
+    if phase == "final" {
+        if let Err(error) = record {
+            problems.push(error);
+        }
+        if doc["workload"]["source_id"] != doc["source_id"] {
+            problems.push("workload source_id differs from results".into());
+        }
     }
     let Some(measurements) = doc.get("measurements").and_then(Value::as_array) else {
         problems.push("missing measurements".into());

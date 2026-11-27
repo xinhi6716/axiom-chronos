@@ -92,7 +92,7 @@ mod rules {
 
     fn check(dir: &TempDir, matrix: &Matrix, doc: &Value) -> Vec<String> {
         results::write_results(&perf_dir(dir), doc);
-        results::validate(&perf_dir(dir), "final", matrix, "current")
+        results::validate(dir.path(), &perf_dir(dir), "final", matrix, "current")
     }
 
     #[test]
@@ -246,6 +246,7 @@ mod evidence {
         let source_id = release_support::source_id(&repo).expect("current source_id");
         let matrix = release_support::load_matrix();
         let problems = results::validate(
+            &repo,
             &repo.join("tests/desktop-smoke/perf"),
             "final",
             &matrix,
@@ -255,5 +256,23 @@ mod evidence {
             problems.is_empty(),
             "performance evidence problems: {problems:#?}"
         );
+    }
+}
+
+mod heldout {
+    use super::{perf_support::workload_record, release_support};
+    use std::path::PathBuf;
+
+    #[test]
+    #[ignore]
+    fn record_workload() {
+        let repo = release_support::repo();
+        let seed = std::env::var("AXIOM_PERF_HELDOUT_SEED")
+            .expect("AXIOM_PERF_HELDOUT_SEED is required").parse().expect("seed must be u64");
+        let output = std::env::var_os("AXIOM_PERF_RECORD_COPY").map(PathBuf::from)
+            .unwrap_or_else(|| repo.join(workload_record::PERF).join("workload.json"));
+        let supersedes = std::env::var("AXIOM_PERF_SUPERSEDES").ok();
+        workload_record::record(&repo, &output, seed, supersedes.as_deref())
+            .unwrap_or_else(|error| panic!("{error}"));
     }
 }

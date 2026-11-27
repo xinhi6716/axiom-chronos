@@ -1,7 +1,7 @@
 #[path = "../isolation_support/mod.rs"]
 mod isolation;
 use crate::{
-    perf_support::{plan, results, workload},
+    perf_support::{plan, results, workload, workload_record},
     release_support, win,
 };
 use serde_json::{json, Value};
@@ -556,6 +556,10 @@ pub fn measure(phase: &str) {
         .expect("source_id requires committed application sources");
     let matrix = release_support::load_matrix();
     let budgets = &matrix.budgets;
+    let rows = budgets["large_rows"].as_u64().expect("matrix needs large_rows");
+    let final_record = (phase == "final").then(|| {
+        workload_record::committed(&repo, rows).expect("committed held-out workload")
+    });
     let dir = repo.join("tests/desktop-smoke/perf");
     let mut out = Vec::new();
     let mut machine = None;
@@ -638,7 +642,12 @@ pub fn measure(phase: &str) {
         None,
     );
     let home = release_support::isolated_home();
-    let work = workload::workload(home.path(), workload::HELDOUT_ROWS, workload::HELDOUT_SEED);
+    let seed = final_record.as_ref().map_or(workload::REGRESSION_SEED, |r| r["seed"].as_u64().unwrap());
+    let work = workload::workload(home.path(), usize::try_from(rows).unwrap(), seed);
+    if let Some(record) = &final_record {
+        assert_eq!(record["sha256"].as_str(), Some(work.sha256.as_str()), "regenerated workload sha256 differs");
+    }
+    let workload = final_record.unwrap_or_else(|| json!({"rows":work.rows,"seed":work.seed,"sha256":work.sha256}));
     research_session(home.path(), work.root.clone());
     let mut app = App::start(&exe, home.path(), "research", "large");
     let start = Instant::now();
@@ -701,6 +710,6 @@ pub fn measure(phase: &str) {
     );
     results::write_results(
         &dir,
-        &json!({"source_id":source,"commit":release_support::commit(&repo),"machine":{"gpu":gpu,"refresh_hz":hz,"dpi":dpi,"display":device,"placement":placement},"phase":phase,"measurements":out,"workload":{"rows":work.rows,"seed":work.seed,"sha256":work.sha256}}),
+        &json!({"source_id":source,"commit":release_support::commit(&repo),"machine":{"gpu":gpu,"refresh_hz":hz,"dpi":dpi,"display":device,"placement":placement},"phase":phase,"measurements":out,"workload":workload}),
     );
 }

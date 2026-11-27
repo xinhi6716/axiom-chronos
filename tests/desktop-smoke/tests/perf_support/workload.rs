@@ -6,7 +6,6 @@ use std::{
 };
 
 pub const HELDOUT_ROWS: usize = 60_000;
-pub const HELDOUT_SEED: u64 = 7919;
 pub const REGRESSION_ROWS: usize = 50_000;
 pub const REGRESSION_SEED: u64 = 1;
 
