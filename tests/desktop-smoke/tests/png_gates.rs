@@ -216,15 +216,6 @@ mod evidence {
         let manifest =
             serde_json::from_slice(&std::fs::read(root.join("manifest.json")).expect("manifest"))
                 .expect("manifest JSON");
-        let cases = png_support::matrix_cases(&release_support::load_matrix(), false);
-        let result = if std::env::var("CAPTURE_PARITY").as_deref() == Ok("1") {
-            png_support::validate_parity(&root, &manifest, &cases, &source)
-        } else {
-            png_support::validate(&root, &manifest, &cases, &source)
-        };
-        if let Err(error) = result {
-            panic!("PNG evidence: {error}");
-        }
         let review = std::fs::read_to_string(root.join("../visual-review-3.0.md"))
             .expect("visual review");
         png_support::review::validate_coverage(&review, &manifest, |commit| {
@@ -244,7 +235,8 @@ mod evidence {
             assert_eq!(png_support::hash(&bytes), digest, "pair checksum for {}", path.display());
             bytes
         };
-        for pair in manifest["pairs"].as_array().unwrap() {
+        let pairs = manifest["pairs"].as_array().unwrap();
+        for pair in pairs {
             let verify_png = |entry| {
                 let (path, digest) = png_support::review::pair_file(entry).unwrap();
                 png_support::Png::decode(&verified_bytes(path, digest)).expect("valid PNG pair");
@@ -259,6 +251,16 @@ mod evidence {
                 verify_png(&pair["before"]);
             }
             verify_png(&pair["after"]);
+        }
+        eprintln!("Verified reviewed coverage and {} before/after pairs", pairs.len());
+        let cases = png_support::matrix_cases(&release_support::load_matrix(), false);
+        let result = if std::env::var("CAPTURE_PARITY").as_deref() == Ok("1") {
+            png_support::validate_parity(&root, &manifest, &cases, &source)
+        } else {
+            png_support::validate(&root, &manifest, &cases, &source)
+        };
+        if let Err(error) = result {
+            panic!("PNG evidence: {error}");
         }
     }
 }
