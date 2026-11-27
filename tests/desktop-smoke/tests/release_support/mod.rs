@@ -33,7 +33,7 @@ fn git(repo: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
 }
 
 pub fn source_id(repo: &Path) -> Result<String, String> {
-    const PATHS: [&str; 5] = ["src", "assets", "Cargo.lock", "Cargo.toml", "build.rs"];
+    const PATHS: [&str; 6] = ["src", "assets", "Cargo.lock", "Cargo.toml", "build.rs", "engine"];
     let mut status_args = vec!["status", "--porcelain", "--"];
     status_args.extend(PATHS);
     if !git(repo, &status_args)?.is_empty() {
@@ -48,6 +48,7 @@ pub fn source_id(repo: &Path) -> Result<String, String> {
             "HEAD:Cargo.lock",
             "HEAD:Cargo.toml",
             "HEAD:build.rs",
+            "HEAD:engine",
         ],
     )?;
     Ok(format!("{:x}", Sha256::digest(output)))
