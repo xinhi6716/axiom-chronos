@@ -277,7 +277,6 @@ fn codegraph_deleted() {
 }
 
 #[test]
-#[ignore = "arch-close: unapproved facade modules not yet empty: 1 rows; see report.md"]
 fn pub_mods_equal_facade() {
     let (public, used, unapproved) = facade_problem(&common::repo_root());
     assert_eq!(public, used, "facade: pub modules must equal the modules used by tests and binaries");
@@ -317,7 +316,7 @@ fn every_edge_respects_ruled_layers() {
 }
 
 #[test]
-#[ignore = "arch-close: ruled fan-out violations not yet empty: 4 rows; see report.md"]
+#[ignore = "PB-51, AM-202 and AM-208: this branch retains fan-out targets above the strict R4 limits"]
 fn fan_out_within_structure() {
     let excess = rule_diagnostics(root_final_gate(), "fan_out_target");
     assert!(excess.is_empty(), "ruled fan-out: every module must fit its target:\n{}", excess.join("\n\n"));
@@ -333,7 +332,6 @@ fn paper_fan_out_fits_ruled_target() {
 }
 
 #[test]
-#[ignore = "arch-close: domain edges from orch or bridge not yet empty: 1 rows; see report.md"]
 fn no_domain_edge_from_orch_or_bridge() {
     let domains = rows(root_metrics(), "domain_edges");
     assert!(domains.is_empty(), "domain boundary: no orch or bridge edge into academic modules: {domains:?}");
@@ -357,14 +355,14 @@ fn workspace_map_lists_desktop_cli_edges_outside_layer4() {
 }
 
 #[test]
-#[ignore = "arch-close: old sink re-exports not yet empty: 41 rows; see report.md"]
+#[ignore = "PB-51, AM-202 and AM-208: 36 old-sink symbols remain in protected or pinned paths"]
 fn no_reexport_at_old_sink_path() {
     let reexports = old_sink_reexports(root_metrics());
     assert!(reexports.is_empty(), "old sinks: no base or seams re-export at an old path: {reexports:?}");
 }
 
 #[test]
-#[ignore = "arch-close: presentation bypass not yet empty: 216 rows; see report.md"]
+#[ignore = "PB-51, AM-202 and AM-208: desktop and CLI presentation bypass remains"]
 fn desktop_cli_edges_only_to_base_seams_protocol() {
     let repo = common::repo_root();
     let bypasses = classified(&repo, root_metrics());
@@ -373,7 +371,7 @@ fn desktop_cli_edges_only_to_base_seams_protocol() {
 }
 
 #[test]
-#[ignore = "arch-close: research bypass not yet empty: 39 rows; see report.md"]
+#[ignore = "PB-51, AM-202 and AM-208: desktop and protected non-desktop research bypass remains"]
 fn research_edges_only_through_seams() {
     let repo = common::repo_root();
     let bypasses = classified(&repo, root_metrics());
@@ -382,7 +380,7 @@ fn research_edges_only_through_seams() {
 }
 
 #[test]
-#[ignore = "arch-close: final R4 diagnostics not yet empty: 57 rows; see report.md"]
+#[ignore = "PB-51, AM-202 and AM-208: full R4 final still reports the recorded 3.1 residuals"]
 fn final_architecture_gate_passes() {
     let gate = root_final_gate();
     assert_eq!(gate.code, 0, "R4 final: the absolute architecture gate must pass\n{}\n{}", gate.stdout, gate.stderr);
@@ -521,4 +519,97 @@ fn cli_lint_and_review_store_are_installed_at_root() {
         }).collect();
     assert!(bypasses.is_empty(),
         "CLI composition: root owns lint and review store dependencies: {bypasses:?}");
+}
+
+const REFRESH: &str = "tools/arch/refresh_arch_close.json";
+
+fn bypass_deferrals(class: &bypass::ClassMap) -> Vec<Value> {
+    class.iter().flat_map(|((from, to), files)| {
+        files.iter().map(move |(file, row)| {
+            json!({"from": from, "to": to, "file": file, "uses": row.uses, "test_only": row.test_only})
+        })
+    }).collect()
+}
+
+fn root_deferrals() -> &'static Value {
+    static DEFERRALS: OnceLock<Value> = OnceLock::new();
+    DEFERRALS.get_or_init(measured_deferrals)
+}
+
+fn measured_deferrals() -> Value {
+    let repo = common::repo_root();
+    let metrics = root_metrics();
+    let measured = classified(&repo, metrics);
+    let baseline = read_json(&repo, "engine/arch/baseline.json");
+    let mut extra_targets = BTreeMap::new();
+    for (module, current) in metrics["fan_out"].as_object().expect("measured fan-out") {
+        let allowed = baseline["fan_out"].get(module).and_then(Value::as_array)
+            .map(Vec::as_slice).unwrap_or_default();
+        let extra: Vec<_> = current.as_array().expect("measured fan-out targets").iter()
+            .filter(|target| !allowed.contains(target)).collect();
+        if !extra.is_empty() {
+            extra_targets.insert(module, extra);
+        }
+    }
+    let reexports: Vec<_> = old_sink_reexports(metrics).into_iter().map(|row| {
+        json!({"from": row["from"], "to": row["to"], "file": row["file"], "symbol": row["symbol"]})
+    }).collect();
+    json!({
+        "presentation_bypass": bypass_deferrals(&measured.presentation),
+        "research_bypass": bypass_deferrals(&measured.research),
+        "old_sink_reexports": reexports,
+        "fan_out_unrecorded": extra_targets,
+        "fan_out_target": rule_diagnostics(root_final_gate(), "fan_out_target"),
+    })
+}
+
+fn bypass_totals(view: &Value, class: &str, from: &str) -> (usize, u64) {
+    let selected = rows(view, class).iter().filter(|row| row["from"] == from);
+    let uses = selected.clone().try_fold(0_u64, |count, row| {
+        count.checked_add(row["uses"].as_u64().expect("bypass per-file uses"))
+    }).expect("bypass count overflow");
+    (selected.count(), uses)
+}
+
+#[test]
+fn release_3_0_bypasses_do_not_grow() {
+    let measured = root_deferrals();
+    for (class, from, rows_limit, uses_limit) in [
+        ("presentation_bypass", "desktop", 174, 1548),
+        ("presentation_bypass", "cli", 40, 212),
+        ("research_bypass", "desktop", 21, 512),
+    ] {
+        let (rows_now, uses_now) = bypass_totals(measured, class, from);
+        assert!(
+            rows_now <= rows_limit && uses_now <= uses_limit,
+            "3.0 {from} {class}: measured ({rows_now}, {uses_now}) exceeds ({rows_limit}, {uses_limit})"
+        );
+    }
+}
+
+#[test]
+fn release_3_0_reexports_and_fan_out_do_not_grow() {
+    let refreshed = read_json(&common::repo_root(), REFRESH);
+    let actual = root_deferrals();
+    for (key, limit) in [("old_sink_reexports", 36), ("fan_out_target", 3)] {
+        let current = rows(actual, key).len();
+        assert!(current <= limit, "3.0 {key}: measured {current} exceeds {limit}");
+    }
+    let actual_targets = root_metrics()["fan_out"].as_object().expect("measured fan-out");
+    let total: usize = actual_targets.values().map(|targets| targets.as_array().expect("targets").len()).sum();
+    assert!(total <= 201, "3.0 fan-out: measured {total} exceeds 201 total targets");
+    for (module, targets) in actual_targets {
+        let current = targets.as_array().expect("current targets").len();
+        let limit = refreshed["fan_out"].get(module).and_then(Value::as_array).map_or(0, Vec::len);
+        assert!(current <= limit, "3.0 {module} fan-out: measured {current} exceeds {limit}");
+    }
+}
+
+#[test]
+fn release_3_1_deferrals_equal_the_measurement() {
+    let refreshed = read_json(&common::repo_root(), REFRESH);
+    assert_eq!(
+        &refreshed["deferrals_3_1"], root_deferrals(),
+        "3.1 deferrals must exactly describe the current architecture residuals"
+    );
 }

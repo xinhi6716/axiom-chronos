@@ -187,52 +187,38 @@ runner = "Owner-approved Graph A/B evidence run under docs/graph-ab.md. Set AXIO
 
 [[ignore]]
 file = "tests/arch_close.rs"
-test = "pub_mods_equal_facade"
-reason = "arch-close: unapproved facade modules not yet empty: 1 rows; see report.md"
-owner = "arch-close"
-resolution = "remove"
-
-[[ignore]]
-file = "tests/arch_close.rs"
 test = "fan_out_within_structure"
-reason = "arch-close: ruled fan-out violations not yet empty: 4 rows; see report.md"
-owner = "arch-close"
-resolution = "remove"
-
-[[ignore]]
-file = "tests/arch_close.rs"
-test = "no_domain_edge_from_orch_or_bridge"
-reason = "arch-close: domain edges from orch or bridge not yet empty: 1 rows; see report.md"
-owner = "arch-close"
-resolution = "remove"
+reason = "PB-51, AM-202 and AM-208: this branch retains fan-out targets above the strict R4 limits"
+owner = "arch-3-1"
+resolution = "3.1"
 
 [[ignore]]
 file = "tests/arch_close.rs"
 test = "no_reexport_at_old_sink_path"
-reason = "arch-close: old sink re-exports not yet empty: 41 rows; see report.md"
-owner = "arch-close"
-resolution = "remove"
+reason = "PB-51, AM-202 and AM-208: 36 old-sink symbols remain in protected or pinned paths"
+owner = "arch-3-1"
+resolution = "3.1"
 
 [[ignore]]
 file = "tests/arch_close.rs"
 test = "desktop_cli_edges_only_to_base_seams_protocol"
-reason = "arch-close: presentation bypass not yet empty: 216 rows; see report.md"
-owner = "arch-close"
-resolution = "remove"
+reason = "PB-51, AM-202 and AM-208: desktop and CLI presentation bypass remains"
+owner = "arch-3-1"
+resolution = "3.1"
 
 [[ignore]]
 file = "tests/arch_close.rs"
 test = "research_edges_only_through_seams"
-reason = "arch-close: research bypass not yet empty: 39 rows; see report.md"
-owner = "arch-close"
-resolution = "remove"
+reason = "PB-51, AM-202 and AM-208: desktop and protected non-desktop research bypass remains"
+owner = "arch-3-1"
+resolution = "3.1"
 
 [[ignore]]
 file = "tests/arch_close.rs"
 test = "final_architecture_gate_passes"
-reason = "arch-close: final R4 diagnostics not yet empty: 57 rows; see report.md"
-owner = "arch-close"
-resolution = "remove"
+reason = "PB-51, AM-202 and AM-208: full R4 final still reports the recorded 3.1 residuals"
+owner = "arch-3-1"
+resolution = "3.1"
 
 [[ignore]]
 file = "tests/graph_seed_words.rs"
