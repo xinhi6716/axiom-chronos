@@ -94,6 +94,12 @@ pub(super) struct Journal {
     pub entries: BTreeMap<String, Entry>,
 }
 
+impl Journal {
+    fn has_live_leases(&self) -> bool {
+        self.entries.values().any(|e| e.stage.active() || e.stage == Stage::WaitingExpiry)
+    }
+}
+
 pub(super) fn read<T: DeserializeOwned>(path: &Path) -> Res<Option<T>> {
     match fs::read(path) {
         Ok(bytes) => serde_json::from_slice(&bytes)
@@ -248,8 +254,9 @@ pub(super) fn checkpoint(
     from: Stage,
     change: impl FnOnce(&mut Entry),
 ) -> Res<()> {
+    let sampled = now_ms(store)?;
     update(store, |j| {
-        let now = now_ms(store)?;
+        let (_, now) = recheck_clock(store, sampled)?;
         let entry = j
             .entries
             .get_mut(unit)
@@ -320,18 +327,26 @@ pub(super) fn record_failure(
     })
 }
 
+fn recheck_clock(store: &Path, sampled: u64) -> Res<(u64, u64)> {
+    let floor = base::clock::read_floor(store)?.unwrap_or_default().max(0) as u64;
+    let issued = sampled.max(floor);
+    // Fence against time elapsed acquiring the journal lock. Renewals still use issued time.
+    let now = issued.max(base::clock::wall_ms() as u64);
+    Ok((issued, now))
+}
+
 pub(super) fn maintain(store: &Path, owner: &Owner, renew: bool) -> Res<Vec<(String, Entry)>> {
+    if !load(store)?.has_live_leases() {
+        return Ok(Vec::new());
+    }
+    let sampled = now_ms(store)?;
     update(store, |j| {
         let mut changed = false;
         let mut lost = vec![];
-        if !j
-            .entries
-            .values()
-            .any(|e| e.stage.active() || e.stage == Stage::WaitingExpiry)
-        {
+        if !j.has_live_leases() {
             return Ok((lost, false));
         }
-        let now = now_ms(store)?;
+        let (issued, now) = recheck_clock(store, sampled)?;
         for (unit, entry) in &mut j.entries {
             if entry.stage == Stage::WaitingExpiry && entry.lease.expires_ms <= now {
                 entry.stage = Stage::Released;
@@ -343,7 +358,7 @@ pub(super) fn maintain(store: &Path, owner: &Owner, renew: bool) -> Res<Vec<(Str
             }
             if entry.lease.expires_ms > now && entry.lease.owner == *owner {
                 if renew {
-                    entry.lease.expires_ms = now.saturating_add(LEASE_MS);
+                    entry.lease.expires_ms = issued.saturating_add(LEASE_MS);
                     changed = true;
                 }
             } else if entry.lease.expires_ms <= now {
@@ -362,7 +377,7 @@ pub(super) fn maintain(store: &Path, owner: &Owner, renew: bool) -> Res<Vec<(Str
                     })?;
                     entry.lease.fence = j.next_fence;
                     entry.lease.owner = owner.clone();
-                    entry.lease.expires_ms = now.saturating_add(LEASE_MS);
+                    entry.lease.expires_ms = issued.saturating_add(LEASE_MS);
                     entry.stage = stage;
                     changed = true;
                     continue;

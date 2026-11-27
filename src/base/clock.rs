@@ -77,6 +77,15 @@ pub(super) fn event_ms_locked(store: &Path, history: &[events::Event]) -> Res<i6
     issue_with_history(store, wall_ms(), Some(history))
 }
 
+pub(crate) fn read_floor(store: &Path) -> Res<Option<i64>> {
+    match fs::read_to_string(store.join("timestamp.ms")) {
+        Ok(text) => text.trim().parse::<i64>().map(Some)
+            .map_err(|_| Failure::new("invalid_argument", "invalid store timestamp.ms")),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(io_failure(e)),
+    }
+}
+
 /// Issued times include samples not yet written to a receipt.
 fn issue_with_history(
     store: &Path,
@@ -90,15 +99,7 @@ fn issue_with_history(
         locks::Rank::Clock.deadline(),
     )?;
     let path = store.join("timestamp.ms");
-    let previous = match fs::read_to_string(&path) {
-        Ok(text) => Some(
-            text.trim()
-                .parse::<i64>()
-                .map_err(|_| Failure::new("invalid_argument", "invalid store timestamp.ms"))?,
-        ),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-        Err(e) => return Err(io_failure(e)),
-    };
+    let previous = read_floor(store)?;
     let cold = previous.is_none() || SEEDED_STORE.with(|s| s.borrow().as_deref() != Some(store));
     let mut ms = sampled_ms.max(previous.unwrap_or(0));
     let persisted;
