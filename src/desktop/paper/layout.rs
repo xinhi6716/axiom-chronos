@@ -112,6 +112,14 @@ impl Render for PaperPage {
         let full_spacing =
             crate::desktop::layout::Breakpoint::of(f32::from(window.viewport_size().width))
                 != crate::desktop::layout::Breakpoint::Narrow;
+        let stage = Stage::current(self.status.as_ref(), self.estimate.is_some());
+        let stage_heading = stage.heading(
+            self.status.as_ref(),
+            self.estimate.is_some(),
+            self.ack,
+            self.estimate_stale,
+            lang,
+        );
         let mut page = v_flex()
             .id("paper-page")
             .test_support()
@@ -133,12 +141,18 @@ impl Render for PaperPage {
             )
             .child(
                 div()
+                    .flex()
+                    .items_center()
+                    .gap(theme::space(density, theme::Step::Sm))
                     .when(full_spacing, |title| {
                         title
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_size(theme::font(density, theme::TypeSize::Heading))
                     })
-                    .child(tr(lang, "Write paper").test_text(tr(lang, "Write paper"))),
+                    .child(tr(lang, "Write paper").test_text(tr(lang, "Write paper")))
+                    .when(!full_spacing && stage != Stage::Setup, |title| {
+                        title.child(marked("paper-stage", stage_heading.clone()))
+                    }),
             );
         if self.service.is_none() {
             return page
@@ -198,15 +212,8 @@ impl Render for PaperPage {
                 }))
                 .content(move |_, _| status_content.into_any_element()),
         );
-        let stage = Stage::current(self.status.as_ref(), self.estimate.is_some());
-        if stage != Stage::Setup {
-            let heading = stage.heading(
-                self.status.as_ref(),
-                self.estimate.is_some(),
-                self.ack,
-                self.estimate_stale,
-                lang,
-            );
+        if full_spacing && stage != Stage::Setup {
+            let heading = stage_heading;
             page = page.child(
                 div()
                     .font_weight(FontWeight::SEMIBOLD)
@@ -217,7 +224,7 @@ impl Render for PaperPage {
         let form = v_flex()
             .id("paper.form.panel")
             .test_support()
-            .when(stage != Stage::Setup, |form| {
+            .when(full_spacing && stage != Stage::Setup, |form| {
                 form.child(marked(
                     "paper-settings",
                     label(lang, "Models and journal settings", "模型與期刊設定").into(),
@@ -318,7 +325,11 @@ impl Render for PaperPage {
             (!failed, stage.first_section() != Some(*id))
         });
         let form = div()
-            .w(relative(if stage == Stage::Setup { 0.6 } else { 0.4 }))
+            .w(relative(if !full_spacing || stage == Stage::Setup {
+                0.6
+            } else {
+                0.4
+            }))
             .flex_shrink_0()
             .h_full()
             .min_w_0()
@@ -339,6 +350,11 @@ impl Render for PaperPage {
                     theme::TypeSize::Body
                 },
             ))
+            .line_height(if stage == Stage::Setup {
+                theme::font(density, theme::TypeSize::Caption) * (4. / 3.)
+            } else {
+                px(20.)
+            })
             .children(sections.into_iter().map(|(_, element)| element));
         let content = gpui_kit::component::h_flex()
             .items_start()
