@@ -224,17 +224,21 @@ struct State {
     failures: HashMap<String, Failure>,
     calls: Vec<PaperCall>,
 }
+type PreviewLoader = Box<dyn Fn(PreviewInput) -> Res<Preview> + Send + Sync>;
+
 #[derive(Default)]
 pub struct FakePaper {
     state: Mutex<State>,
-    capture_pdf: Option<PathBuf>,
+    preview_loader: Option<PreviewLoader>,
 }
 impl FakePaper {
     pub fn new() -> Self {
         Self::default()
     }
-    pub(crate) fn with_capture_pdf(mut self, pdf: Option<PathBuf>) -> Self {
-        self.capture_pdf = pdf;
+    pub(crate) fn with_preview_loader(
+        mut self, loader: impl Fn(PreviewInput) -> Res<Preview> + Send + Sync + 'static,
+    ) -> Self {
+        self.preview_loader = Some(Box::new(loader));
         self
     }
     pub fn set_status(&self, session: &str, status: impl Into<PaperView>) {
@@ -406,9 +410,8 @@ impl PaperService for FakePaper {
                 Ok(())
             },
         )?;
-        #[cfg(windows)]
-        if let Some(pdf) = &self.capture_pdf {
-            return crate::desktop::ux::real::paper::render_pdf(pdf.clone(), input.page, input.width_px);
+        if let Some(load) = &self.preview_loader {
+            return load(input);
         }
         result.ok_or_else(|| Failure::new("not_found", "no scripted preview"))
     }

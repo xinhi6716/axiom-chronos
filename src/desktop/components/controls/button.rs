@@ -101,6 +101,14 @@ pub(super) fn test_interaction(tokens: &Tokens) {
     assert!(!driver.wants_frame());
 }
 
+#[test]
+fn review_checklist_filters_use_compact_controls() {
+    let tokens = crate::desktop::theme::both()[0];
+    let button = Button::new("todo-filter", "Needs review 3", &tokens).compact();
+    assert_eq!(button.size, Size::XSmall,
+        "all four filters must fit the 300 pixel checklist column");
+}
+
 #[derive(IntoElement)]
 pub struct Button {
     pub(super) id: ElementId,
@@ -230,8 +238,8 @@ impl Button {
         self
     }
 
-    pub(crate) fn with_size(mut self, size: Size) -> Self {
-        self.size = size;
+    pub(crate) fn compact(mut self) -> Self {
+        self.size = Size::XSmall;
         self
     }
     pub(super) fn rounded(mut self, rounded: Radius) -> Self {

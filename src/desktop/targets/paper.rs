@@ -54,7 +54,15 @@ fn fixture(
         ChangeRow, EstimateRow, FakePaper, GateRow, JournalRow, PaperView, PassRow,
         ShortlistView,
     };
-    let fake = std::sync::Arc::new(FakePaper::new().with_capture_pdf(capture_pdf.clone()));
+    let fake = FakePaper::new();
+    #[cfg(windows)]
+    let fake = match capture_pdf.clone() {
+        Some(pdf) => fake.with_preview_loader(move |input| {
+            crate::desktop::ux::real::paper::render_pdf(pdf.clone(), input.page, input.width_px)
+        }),
+        None => fake,
+    };
+    let fake = std::sync::Arc::new(fake);
     let journal = JournalRow {
         id: "sample-journal".into(), title: "Journal of Test Methods".into(),
         hash: "sample-shortlist".into(), bucket: "Needs check".into(),
