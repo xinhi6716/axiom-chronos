@@ -43,6 +43,7 @@ fn approved_owner(id: &str) -> Option<&'static str> {
         "PO-137" | "PO-96" => "pstack-skills-3-1",
         "PM-07" => "race-dispatch",
         "PL-007" | "PL-013" | "PM-43" => "registry-3-1",
+        "PL-018" | "PL-070" | "PL-073" | "PL-098" | "PL-120" | "PM-11" | "PM-16" => "release-3-1",
         "PO-118" | "PO-132" | "PO-36" => "slop-lint-3-1",
         "PK-06" | "PL-046" | "PL-048" | "PL-076" | "PL-167" | "PM-25" | "PM-32"
             | "PO-02" | "PO-06" | "PO-34" => "supervise-3-1",

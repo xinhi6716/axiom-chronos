@@ -53,6 +53,7 @@
 | PL-008 | registry-3-1 | 3.1 | PB-51 |
 | PL-011 | accept-gate-3-1 | 3.1 | PB-51 |
 | PL-013 | registry-3-1 | 3.1 | PB-51 |
+| PL-018 | release-3-1 | 3.1 | PB-51 |
 | PL-022 | briefs-3-1 | 3.1 | PB-51 |
 | PL-025 | pstack-gates-3-1 | 3.1 | PB-51 |
 | PL-026 | registry-3-1 | 3.1 | PB-51 |
@@ -72,14 +73,18 @@
 | PL-062 | worktrees-fu | 3.1 | PB-51 |
 | PL-066 | briefs-3-1 | 3.1 | PB-51 |
 | PL-069 | worktrees-fu | 3.1 | PB-51 |
+| PL-070 | release-3-1 | 3.1 | PB-51 |
+| PL-073 | release-3-1 | 3.1 | PB-51 |
 | PL-076 | supervise-3-1 | 3.1 | PB-51 |
 | PL-083 | briefs-3-1 | 3.1 | PB-51 |
 | PL-084 | accept-gate-3-1 | 3.1 | PB-51 |
 | PL-088 | pstack-gates-3-1 | 3.1 | PB-51 |
+| PL-098 | release-3-1 | 3.1 | PB-51 |
 | PL-099 | design-arms-3-1 | 3.1 | PB-51 |
 | PL-100 | design-arms-3-1 | 3.1 | PB-51 |
 | PL-110 | core-session-3-1 | 3.1 | PB-51 |
 | PL-119 | worktrees-fu | 3.1 | PB-51 |
+| PL-120 | release-3-1 | 3.1 | PB-51 |
 | PL-126 | briefs-3-1 | 3.1 | PB-51 |
 | PL-139 | evolve-loop | 3.1 | PB-51 |
 | PL-154 | worktrees-fu | 3.1 | PB-51 |
@@ -93,8 +98,10 @@
 | PM-07 | race-dispatch | 3.1 | PB-51 |
 | PM-08 | council-3-1 | 3.1 | PB-51 |
 | PM-09 | briefs-3-1 | 3.1 | PB-51 |
+| PM-11 | release-3-1 | 3.1 | PB-51 |
 | PM-12 | briefs-3-1 | 3.1 | PB-51 |
 | PM-13 | briefs-3-1 | 3.1 | PB-51 |
+| PM-16 | release-3-1 | 3.1 | PB-51 |
 | PM-18 | evolve-loop | 3.1 | PB-51 |
 | PM-19 | evolve-loop | 3.1 | PB-51 |
 | PM-24 | core-session-3-1 | 3.1 | PB-51 |
@@ -223,6 +230,8 @@
 
 ### Remaining work under PB-51
 
+AM-2026-11-28-218 assigns the seven release-process rows to `release-3-1`.
+
 | Row | Remaining work |
 | --- | --- |
 | AG-01 | The Rust lane checks structured rows and in-scope encoding proposals. Connect the verified deletion diff, counters and fix handoff. |
@@ -262,6 +271,7 @@
 | PL-008 | The operator resolution test is green but its map first marker is pre-existing. validate.rs requires a beta1-red test for this state change. |
 | PL-011 | Wire the required pre-close independent verification. |
 | PL-013 | Exercise co-core countersigning from the root-layer entry. |
+| PL-018 | Show that the release PR declares its drive mode and reaches the babysit entry point. The current release workflow starts from a tag. |
 | PL-022 | Build or verify Merge-queue conflict goes back to the owning module as a fix unit; the engine assembles one fix brief with every open finding. |
 | PL-025 | Protected findings enter adjudication. Verify all protected classes and retries from the production review path. |
 | PL-026 | The registry test creates a candidate from rejected patterns in isolation. There is no production caller of correction_candidates at wish close. |
@@ -275,14 +285,18 @@
 | PL-055 | Build or verify Modules on a surface or measured path declare LIVE and PERF commands; lint requires them; done_gate checks both recorded. |
 | PL-056 | R13 and the 29-obligation accept-gate pin retain this row. The regression lane exists; the other live-lane requirements still need evidence. |
 | PL-066 | Produce the risks-section lint and its named test. The real-tree map anchor only records the deviation. |
+| PL-070 | Check the release PR's Conventional Commit title, required body section order and length limits. |
+| PL-073 | Add and test a release step that reads live PR state. The current workflow uses `gh release create`. |
 | PL-076 | Standalone wish startup and engine-owned batch handoff still need integration with authoritative planning and the supervised batch lifecycle. |
 | PL-083 | Build or verify brief_gate also requires VERIFY to run a test file in SCOPE (DISPATCH.md:42 is prompt today). |
 | PL-084 | Build or verify Keep; deterministic brief lint replaces sampling of dispatcher briefs. |
 | PL-088 | Exercise the blocked-close refusal through the goal entry while an automatic path exists. |
+| PL-098 | Cite paired before and after measurements in the 3.0.0 release notes and add a named check for the citation. Coordinate the measurements with PO-57 under ab-run. |
 | PL-099 | Enforce prototype scope in briefs and keep prototype units out of the scheduler merge path. |
 | PL-100 | Consume the recorded prototype decision and artifact digest in the actual ruling or parked gate. |
 | PL-110 | Core promotion candidate; confirm the named green tests cover the whole adoption obligation before changing the map state. |
 | PL-119 | The named test injects a merge_queue watch start and validates the alert. It does not prove the real queue emits that watch event. |
+| PL-120 | Test that the release workflow binds the tag to the last candidate tree that passed the release gate. The current workflow verifies the tag with `--verify-tag`. |
 | PL-126 | Build or verify For a visual-parity goal, map lint refuses a parity module whose PATHS span two components' baselines, and requires shared-primitive modules to come first through DEPENDS; writer worktrees keep owners apart. |
 | PL-157 | Connect the selected playbook to all required review lanes. |
 | PL-166 | Bind labelled observation files to the production capture or timing run and its switcher. |
@@ -292,8 +306,10 @@
 | PM-07 | The separately reviewed RACE arena and blind judge remain deferred. |
 | PM-08 | Invoke the gated interrogate path for contested cases. |
 | PM-09 | Build or verify lint_map computes and records the checkpoint (blocking modules, DAG width, SHARED_OWNER hotspots, critical-path depth) into the plan, and flags DEPENDS with no code-level reason. |
+| PM-11 | The technical-writing skill ships. Verify release commit subjects and the required release PR body section order. |
 | PM-12 | Build or verify pre_review_lint gains class `slop`: debug prints (dbg!, console.log), commented-out code blocks, TODO without owner, added dead code, before ACCEPT and review. |
 | PM-13 | Build or verify pre_review_lint class `comment`: added comments matching phase narration (`// Phase n`, `// Step n`) or restating the next line are findings; the review pack lists added comments. |
+| PM-16 | Exercise the real release PR babysit entry after the workflow declares its drive mode. The current release workflow starts from a tag. |
 | PM-18 | Record eligible rejected patterns from the production triage path. |
 | PM-24 | The decline reason is checked. The R13 proposal for candor and tone needs a core ruling before it can be counted as a deviation. |
 | PM-25 | A successful engine decision requires authoritative packets, an idempotent decision writer and authorized journal evidence. |
@@ -404,6 +420,16 @@
 | Follow-up | Owner | Release | Ruling |
 | --- | --- | --- | --- |
 | Bridge judge factory (AM-176) | ro-sandbox | 3.1 | PB-51 |
+
+### Desktop verification follow-up
+
+AM-2026-11-28-219 defers these checks to 3.1 under PB-51.
+
+| Follow-up | Owner | Release | Ruling | Remaining work |
+| --- | --- | --- | --- | --- |
+| Mini saved preference and Retry | capture-harness-3-1 | 3.1 | PB-51 | With desk-mini, prove that the saved preference launches only Mini and that Retry recovers from a failure. Retain the isolated window placement, evidence of no foreground activation, PNGs and frame timings against the existing thresholds. |
+| L136 (PL-166, GD-28) | design-arms-3-1 | 3.1 | PB-51 | Use the isolated live design-arena switcher to produce one capture receipt per label. At close, verify the frame, scratch path, label, observation file and SHA-256. |
+| Polish audit | capture-harness-3-1 | 3.1 | PB-51 | Run the registered `capture_polish_audit_set` and retain the isolated PNGs. |
 
 ## Skipped and ignored
 

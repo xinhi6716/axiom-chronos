@@ -1,0 +1,64 @@
+# AM-2026-11-28-218 assigns these release-process rows to 3.1 under PB-51.
+
+[[entry]]
+id = "PL-018"
+module = "release-3-1"
+state = "planned"
+release = "3.1"
+ruling = "PB-51"
+code = [".github/workflows/release.yml"]
+tests = [{ fn = "tests/release.rs::release_pr_declares_drive_mode_before_babysit", first = "beta1-red" }]
+
+[[entry]]
+id = "PL-070"
+module = "release-3-1"
+state = "planned"
+release = "3.1"
+ruling = "PB-51"
+code = [".github/workflows/release.yml"]
+tests = [{ fn = "tests/release.rs::release_pr_lints_title_body_order_and_length", first = "beta1-red" }]
+
+[[entry]]
+id = "PL-073"
+module = "release-3-1"
+state = "planned"
+release = "3.1"
+ruling = "PB-51"
+code = [".github/workflows/release.yml"]
+tests = [{ fn = "tests/release.rs::release_gate_reads_live_pr_state", first = "beta1-red" }]
+
+[[entry]]
+id = "PL-098"
+module = "release-3-1"
+state = "planned"
+release = "3.1"
+ruling = "PB-51"
+code = ["docs/releases/3.0.0.md", "tools/ab/score.py"]
+tests = [{ fn = "tests/release.rs::release_notes_cite_paired_before_and_after_measurements", first = "beta1-red" }]
+
+[[entry]]
+id = "PL-120"
+module = "release-3-1"
+state = "planned"
+release = "3.1"
+ruling = "PB-51"
+code = [".github/workflows/release.yml"]
+tests = [{ fn = "tests/release.rs::release_tag_matches_last_passing_gate_tree", first = "beta1-red" }]
+
+[[entry]]
+id = "PM-11"
+module = "release-3-1"
+state = "planned"
+release = "3.1"
+ruling = "PB-51"
+code = [".github/workflows/release.yml"]
+tests = [{ fn = "tests/release.rs::release_lint_checks_commit_subjects_and_pr_body_order", first = "beta1-red" }]
+
+[[entry]]
+id = "PM-16"
+module = "release-3-1"
+state = "planned"
+release = "3.1"
+ruling = "PB-51"
+code = [".github/workflows/release.yml"]
+tests = [{ fn = "tests/release.rs::release_pr_reaches_babysit_entry", first = "beta1-red" }]

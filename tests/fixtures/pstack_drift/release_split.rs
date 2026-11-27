@@ -460,6 +460,9 @@ fn fixture_release_split_maps_record_approved_rows() {
             "PL-007", "PL-013", "PM-43",
             "PL-008", "PL-026", "SK-24",
         ]),
+        ("release-3-1", &[
+            "PL-018", "PL-070", "PL-073", "PL-098", "PL-120", "PM-11", "PM-16",
+        ]),
         ("supervise-3-1", &[
             "PK-06", "PL-046", "PL-048", "PL-076", "PL-167", "PM-25", "PM-32",
             "GD-21", "PM-30",
