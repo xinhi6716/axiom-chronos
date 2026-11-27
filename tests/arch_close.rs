@@ -480,3 +480,30 @@ fn research_model_defaults_use_base() {
         row["file"] == "src/paper/models.rs" && row["symbol"] == "base::models::ASTRA"
     ), "research defaults: the old paper model re-export is absent");
 }
+
+#[test]
+fn research_uses_shared_council_types_and_defaults() {
+    let metrics = root_metrics();
+    let uses: Vec<_> = rows(metrics, "uses").iter().chain(rows(metrics, "reexport_uses"))
+        .filter(|usage| {
+            matches!(field(usage, "from"), "paper" | "research_program")
+                && field(usage, "symbol").strip_prefix("council::").is_some_and(|symbol| {
+                    matches!(symbol.split("::").next(),
+                        Some("Status" | "Setup" | "CrossRequest" | "CrossReply" | "FABLE_MODEL" | "DEFAULT_FABLE_CAP_USD"))
+                })
+        }).collect();
+    assert!(uses.is_empty(), "academic DTOs and defaults: shared definitions come from base: {uses:?}");
+}
+
+#[test]
+fn cli_lint_and_review_store_are_installed_at_root() {
+    let metrics = root_metrics();
+    let bypasses: Vec<_> = rows(metrics, "uses").iter().chain(rows(metrics, "reexport_uses"))
+        .filter(|usage| {
+            usage["file"] == "src/cli/compose.rs"
+                && (matches!(field(usage, "to"), "prose" | "slop" | "usage" | "storage")
+                    && field(usage, "symbol") != "prose::install_command_factory")
+        }).collect();
+    assert!(bypasses.is_empty(),
+        "CLI composition: root owns lint and review store dependencies: {bypasses:?}");
+}
