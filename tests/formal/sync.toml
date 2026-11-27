@@ -5,11 +5,11 @@
 [[model]]
 name = "UnitLease"
 covered = ["src/orch/supervise/mod.rs", "src/orch/supervise/state.rs", "src/orch/supervise/cycle.rs", "src/orch/supervise/pool.rs", "src/orch/supervise/decisions.rs", "src/orch/lifecycle.rs", "src/orch/lifecycle/core/claims_impl.rs", "src/orch/lifecycle/core/finish_impl.rs", "src/orch/lifecycle/core/reservation.rs", "src/orch/store.rs"]
-sync_commit = "37f64c10193a7a953010655b3bf575d1cdc49396"
-previous_sync = "16040c70c2d8488ee8ce49c8d5aa093235068dcd"
+sync_commit = "1b1612e269dc1e835d54137054214c696986c8ec"
+previous_sync = "37f64c10193a7a953010655b3bf575d1cdc49396"
 outcomes = ["in_sync"]
-commits_read = ["37f64c10193a7a953010655b3bf575d1cdc49396"]
-note = "perf-final. Re-read 16040c70..37f64c10 on the covered files: only 37f64c10 changes them, in claims_impl.rs. PreparedTree::read now runs git status on a scoped helper thread beside the scope snapshot instead of before it, outside every lock as before (begin_inner calls it from prepare_repo, before the store lock); the dirty baseline and the base tree are still both taken before the reservation is validated under the store lock, and the brief bytes are still re-checked there. Claim, Begin, Finish, Expire and RecordInterruption are unchanged. No modelled lease transition changes."
+commits_read = ["1b1612e269dc1e835d54137054214c696986c8ec", "5020eecf917211d6dfe39580d2fab836ce8a5154", "9fc91442e7cfeeb6b93022d735f397e6c09f21ed"]
+note = "int-final round 20. Re-read 37f64c10..1b1612e2. The 9fc91442 merge retains 37f64c10 on the covered files. In 5020eecf and 1b1612e2 checkpoint and maintain issue the durable store time before taking supervise-state.lock. The journal still rechecks the newest issued floor and wall time, fence, owner, attempt and stage under the lock before a checkpoint. Maintenance uses issued time for renewed deadlines and rechecks expiry under the same lock. An empty journal can be sampled without a write. No modeled transition changes."
 
 [model.as_is]
 StaleFinishRefused = "holds"
@@ -35,11 +35,11 @@ InterruptedNeverRetried = "breaks"
 [[model]]
 name = "LockOrder"
 covered = ["src/base/events.rs", "src/base/locks.rs", "src/base/proc.rs", "src/orch/lifecycle.rs", "src/orch/lifecycle/core/claims_impl.rs", "src/orch/lifecycle/core/claims_leaf.rs", "src/orch/lifecycle/core/finish_impl.rs", "src/orch/lifecycle/core/reservation.rs", "src/orch/receipts.rs", "src/orch/store.rs", "src/orch/store/locking.rs"]
-sync_commit = "9fc91442e7cfeeb6b93022d735f397e6c09f21ed"
-previous_sync = "dea2a609a01b842837aff5283f0fa6b043ce808e"
+sync_commit = "1b1612e269dc1e835d54137054214c696986c8ec"
+previous_sync = "9fc91442e7cfeeb6b93022d735f397e6c09f21ed"
 outcomes = ["in_sync"]
-commits_read = ["37f64c10193a7a953010655b3bf575d1cdc49396", "9fc91442e7cfeeb6b93022d735f397e6c09f21ed"]
-note = "int-final round 12. Re-read dea2a609..9fc91442 on the covered files after merging r14/perf-final at 312b5d91. src/base/proc.rs is as round 11 left it: FixtureLog::record writes one line with one write_all under the fixture transcript lock, outside the ranked locks, with no child and no other lock. 37f64c10 changes claims_impl.rs: PreparedTree::read takes the scope snapshot on the calling thread while git status runs on a scoped helper thread. The calling thread runs base::locks::child_allowed before the helper starts and returns its child_under_lock refusal as the dirty result, so the caller's thread-local HELD stack still gates the child. The helper holds no lock and is joined before read returns. Both callers (begin_inner via prepare_repo, and resume_built) call it outside with_lock. The merge 9fc91442 brings only claims_impl.rs against its first parent among covered files. Acquire order store, events, runs, routing, claims, IncreasingRank, BoundedWait, NoWaitCycle and NoChildUnderLock are unchanged. No modeled lock transition changes."
+commits_read = []
+note = "int-final round 20. Re-read 9fc91442..1b1612e2. No covered file differs. The supervisor journal no longer nests timestamp.lock during time publication. That was outside the D1 projection. The storage paths lock still precedes ledger leases and retention checks in SQLite. The modeled ranks, timeout and reservation rules are unchanged."
 
 [model.as_is]
 NoWaitCycle = "holds"
@@ -65,11 +65,11 @@ FenceUnchanged = "breaks"
 [[model]]
 name = "SteerControl"
 covered = ["src/service/steer.rs", "src/service/protocol.rs", "src/service/server.rs", "src/engine/interjections.rs", "src/goal/mod.rs"]
-sync_commit = "2db0a57fe62ffbd5f83ab07d20cb7d6810ee8d4f"
-previous_sync = "fc7de293ced79ded5f4720881024469b19a3eed5"
+sync_commit = "1b1612e269dc1e835d54137054214c696986c8ec"
+previous_sync = "2db0a57fe62ffbd5f83ab07d20cb7d6810ee8d4f"
 outcomes = ["in_sync"]
-commits_read = ["de072f3cc0583852e5afc65c39d21da6063589fb", "b091f0cf2e6acf47a8cbb23bab4ac56a1ee7e4f7", "03f589bf706cd868ec1970b6e66f3fc3c3693382", "c8decfbae2b6c6debd89795f8c3eeb4379816be4", "ef578f2d923b3a1e8a4adfa4414dd5841082db57", "2603edd61334b25b435c3dd44e676620c6af32a0", "3351dab3afa66def57bfed82beb6678d977d5a16", "5c4fcf7f3d05c80d5dac2358757adbd8f0fb1e6a", "a783be667693d3135b2eb2be43c8dd3ad7beac3c", "e456fc9dc206260e4578db7ac17cf9a1fce9fcbe"]
-note = "int-final round 9 sweep (stale since the round 7 desk-polish merge, not named by the pre-review). Re-read fc7de293..2db0a57f on the covered files. The only covered change at HEAD against fc7de293 is b091f0cf (merged by de072f3c): src/service/protocol.rs gains the plain Neighbour and GraphRef records the desktop graph view reads; no request, event, attach, inject, release or delivery path changes. 3351dab3, 5c4fcf7f, a783be66 and e456fc9d are side-branch commits whose server.rs, interjections.rs, goal/mod.rs and steer.rs content equals fc7de293 at HEAD, and the remaining merges change no covered file against their first parent. No modeled steering transition changes."
+commits_read = []
+note = "int-final round 20. Re-read 2db0a57f..1b1612e2. No covered file differs. Sampling the supervisor clock before taking its journal lock changes no attachment or interjection transition."
 
 [model.as_is]
 OneSteeringClient = "holds"
