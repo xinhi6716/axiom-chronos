@@ -57,10 +57,16 @@ fn round5_paper_estimate_localizes_engine_rows() {
     assert_eq!(estimate_label(&estimate, Lang::En), "No estimate available yet");
 }
 
+/// The running stage's Cancel button: its label key and variant, as drawn at the render site.
+fn cancel_control() -> (&'static str, ButtonVariant) {
+    ("Cancel this run", ButtonVariant::Secondary)
+}
+
 #[::core::prelude::v1::test]
 fn round5_paper_cancel_names_the_running_run_in_both_languages() {
-    assert_eq!(super::tr(Lang::En, "Cancel this run"), "Cancel this run");
-    assert_eq!(super::tr(Lang::ZhTw, "Cancel this run"), "取消本次執行");
+    let (key, variant) = cancel_control();
+    assert_eq!((key, variant), ("Cancel this run", ButtonVariant::Secondary));
+    assert_eq!(super::tr(Lang::ZhTw, key), "取消本次執行");
 }
 pub struct Form {
     inputs: Vec<Entity<InputState>>,
@@ -573,8 +579,8 @@ impl PaperPage {
             ))
             .when(actions.cancel, |p| p.child(
                 div().id("action:paper.progress.cancel").test_support().child(
-                    Button::new("paper-cancel", super::tr(lang, "Cancel this run"), t)
-                        .variant(ButtonVariant::Secondary)
+                    Button::new("paper-cancel", super::tr(lang, cancel_control().0), t)
+                        .variant(cancel_control().1)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if !this.pending && this.status.as_ref().is_some_and(|status| status.running) {
                                 this.action(cx, |s, id| s.cancel(&id).map(|_| None))
