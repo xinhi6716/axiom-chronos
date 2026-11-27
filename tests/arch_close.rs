@@ -756,7 +756,7 @@ fn release_3_0_bypasses_do_not_grow() {
     let measured = root_deferrals();
     for (class, from, rows_limit, uses_limit) in [
         ("presentation_bypass", "desktop", 174, 1548),
-        ("presentation_bypass", "cli", 41, 225),
+        ("presentation_bypass", "cli", 41, 222),
         ("research_bypass", "desktop", 21, 512),
         ("research_bypass", "bridge", 1, 5),
         ("research_bypass", "cli", 2, 11),

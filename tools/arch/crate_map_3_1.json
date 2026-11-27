@@ -1067,14 +1067,6 @@
     {
       "file": "src/cli/mod.rs",
       "from": "cli",
-      "symbol": "setup::invalid",
-      "test_only": false,
-      "to": "setup",
-      "uses": 3
-    },
-    {
-      "file": "src/cli/mod.rs",
-      "from": "cli",
       "symbol": "setup::keep",
       "test_only": false,
       "to": "setup",

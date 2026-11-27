@@ -1,8 +1,8 @@
 {
   "source": "AM-2026-11-27-202, AM-2026-11-27-208 and AM-2026-11-27-211, measured architecture under the existing R4 owner rules",
-  "measured_commit": "0e091252b8af61fc693e63c1393c4e6c188a73e0",
+  "measured_commit": "eb0f16e2a8fb8d293fdb0634c15ca327754bebf1",
   "big_files": [],
-  "commit": "0e091252b8af61fc693e63c1393c4e6c188a73e0",
+  "commit": "eb0f16e2a8fb8d293fdb0634c15ca327754bebf1",
   "cycles": [],
   "domain_edges": [
     {
@@ -841,7 +841,7 @@
           "owner": "arch-layers",
           "test_only": false,
           "to": "setup",
-          "uses": 8
+          "uses": 5
         }
       ],
       "to": "setup"
@@ -3545,7 +3545,7 @@
         "from": "cli",
         "test_only": false,
         "to": "setup",
-        "uses": 8
+        "uses": 5
       },
       {
         "file": "src/cli/launch.rs",
