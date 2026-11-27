@@ -5,8 +5,10 @@ mod activity;
 mod notices;
 mod cards;
 mod columns;
-mod banner;
-use banner::{banner_attention, BannerAttention};
+pub(super) mod banner;
+use banner::BannerAttention;
+#[cfg(test)]
+use banner::banner_attention;
 mod stages;
 use stages::{stage_name, stage_rail};
 mod details;
@@ -17,7 +19,7 @@ use crate::desktop::components::{Button, ButtonVariant, Tag, Progress};
 use crate::desktop::{data, layout};
 use super::i18n::{fill, tr, translate, Lang, Table};
 use super::model::{
-    board_runs_with_prefs, needs_you, panel_state, AppState, Check, CheckStatus, NeedKind, Phase, Run,
+    panel_state, AppState, Check, CheckStatus, NeedKind, Phase, Run,
     RunStatus, Screen, Selection, TextSource, UnitState, Usage, FeedKind,
 };
 use super::model::facade::{settings, usage, work};

@@ -249,7 +249,14 @@ fn estimate_confirmation_precedes_model_settings(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn readiness_panel_has_observable_content(cx: &mut TestAppContext) {
     let _home = Home::new();
-    let (window, _, _) = setup(cx, Lang::En, status());
+    let fake = Arc::new(FakePaper::new());
+    let (state, session) = state(&fake, true);
+    let mut scripted: axiom::desktop::ux::seams::PaperView = status().into();
+    scripted.readiness.push(axiom::desktop::ux::seams::GateRow {
+        label: "Review".into(), ok: true, detail: Some("Review complete".into()),
+    });
+    fake.set_status(&session, scripted);
+    let (window, _) = open(cx, Lang::En, state, Screen::Run);
     capture(cx, window);
     cx.update_window(window, |_, window, _| {
         let panel = ElementId::from("paper.readiness.status");
@@ -286,11 +293,28 @@ macro_rules! declared_target_ids_test {
             let _home = Home::new();
             let fake = Arc::new(FakePaper::new());
             let (state, session) = state(&fake, true);
-            let mut scripted = status();
-            scripted.shortlist = Some(shortlist(true));
-            scripted.estimate = Some(estimate());
-            scripted.running = true;
-            scripted.pdf = Some("target-id.pdf".into());
+            let mut scripted: axiom::desktop::ux::seams::PaperView = status().into();
+            if matches!($target, "paper" | "paper.shortlist" | "paper.estimate") {
+                scripted.shortlist = axiom::desktop::ux::seams::ShortlistView::from(shortlist(true)).rows;
+            }
+            if matches!($target, "paper" | "paper.estimate") {
+                scripted.estimate = Some(estimate().into());
+            }
+            if $target == "paper" {
+                scripted.journal = scripted.shortlist.first().cloned();
+                fake.set_estimate(&session, estimate());
+            }
+            if $target == "paper.progress" {
+                scripted.running = true;
+            }
+            if $target == "paper.preview" {
+                scripted.pdf = Some("target-id.pdf".into());
+            }
+            if $target == "paper.readiness" {
+                scripted.readiness.push(axiom::desktop::ux::seams::GateRow {
+                    label: "Review".into(), ok: true, detail: Some("Review complete".into()),
+                });
+            }
             fake.set_status(&session, scripted);
             fake.set_preview(
                 &session,
@@ -300,6 +324,9 @@ macro_rules! declared_target_ids_test {
                 },
             );
             let (window, _) = open(cx, Lang::En, state, Screen::Run);
+            if $target == "paper" {
+                click(cx, window, "paper-ack");
+            }
             let target = axiom::desktop::targets::find($target).unwrap();
             for &id in target.panels.iter().chain(target.actions.iter()) {
                 assert!(shown(cx, window, id), "{}: missing {id}", target.id);
@@ -444,8 +471,7 @@ fn cannot_start_without_chosen_journal(cx: &mut TestAppContext) {
                 s.choice = Some(choice());
             }
             let (window, fake, _) = setup(cx, lang, s);
-            assert!(shown(cx, window, "paper-start"));
-            click(cx, window, "paper-start");
+            assert!(!shown(cx, window, "paper-start"));
             assert!(!fake
                 .calls()
                 .iter()
@@ -453,6 +479,7 @@ fn cannot_start_without_chosen_journal(cx: &mut TestAppContext) {
             if chosen {
                 assert!(shown(cx, window, "paper-estimate"));
                 click(cx, window, "paper-ack");
+                assert!(shown(cx, window, "paper-start"));
                 click(cx, window, "paper-start");
                 assert!(fake.calls().iter().any(
                     |c| matches!(c, PaperCall::Start(_, digest) if digest == "estimate-digest")
@@ -470,9 +497,9 @@ fn selected_review_venue_is_sent_to_paper_start(cx: &mut TestAppContext) {
     s.choice = Some(choice());
     s.estimate = Some(estimate());
     let (window, fake, session) = setup(cx, Lang::En, s);
+    click(cx, window, "paper-ack");
     assert!(shown(cx, window, "paper-review-venue-iclr"), "ICLR must be selectable before Start");
     click(cx, window, "paper-review-venue-iclr");
-    click(cx, window, "paper-ack");
     click(cx, window, "paper-start");
     assert!(
         fake.calls().contains(&PaperCall::StartWithVenue(
@@ -771,7 +798,7 @@ fn stale_estimate_is_visible_and_blocks_start(cx: &mut TestAppContext) {
         ),
         "{lines:?}"
     );
-    click(cx, window, "paper-start");
+    assert!(!shown(cx, window, "paper-start"));
     assert!(!fake
         .calls()
         .iter()
@@ -924,9 +951,18 @@ fn edited_form_and_cancel(cx: &mut TestAppContext) {
         assert!(fake.calls().iter().any(|c| matches!(c, PaperCall::RequestShortlist(id, req, None) if id == &session && req == &expected.clone().into())), "{:?}", fake.calls());
         s.running = true;
         fake.set_status(&session, s);
-        cx.executor()
-            .advance_clock(std::time::Duration::from_secs(1));
-        capture(cx, window);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !shown(cx, window, "paper-cancel") && std::time::Instant::now() < deadline {
+            cx.executor().advance_clock(std::time::Duration::from_millis(50));
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(shown(cx, window, "paper-cancel"));
+        assert!(!shown(cx, window, "paper-readiness-label"));
+        assert!(!shown(cx, window, "paper-form"));
+        click(cx, window, "paper-settings");
+        assert!(shown(cx, window, "paper-form"));
+        click(cx, window, "paper-settings");
+        assert!(!shown(cx, window, "paper-form"));
         click(cx, window, "paper-cancel");
         assert!(
             fake.calls()
@@ -1240,7 +1276,7 @@ fn late_evidence_and_cleared_estimate_are_applied(cx: &mut TestAppContext) {
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
     assert!(!shown(cx, window, "paper-estimate"));
-    click(cx, window, "paper-start");
+    assert!(!shown(cx, window, "paper-start"));
     assert!(!fake
         .calls()
         .iter()

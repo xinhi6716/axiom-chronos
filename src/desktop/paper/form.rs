@@ -449,21 +449,22 @@ impl Form {
 }
 
 impl PaperPage {
+    pub(super) fn has_chosen_journal(&self) -> bool {
+        self.status.as_ref().is_some_and(|s| {
+            s.shortlist.iter().any(|row| !row.excluded && is_chosen(s.journal.as_ref(), &row.id, &row.hash))
+        })
+    }
+
     pub(super) fn render_estimate(
         &mut self,
         lang: Lang,
         t: &Tokens,
         primary_stage: bool,
+        actions: super::layout::StageActions,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let chosen = self.status.as_ref().is_some_and(|s| {
-            s.shortlist
-                .iter()
-                .any(|row| !row.excluded && is_chosen(s.journal.as_ref(), &row.id, &row.hash))
-        });
-        let busy = self.pending || self.status.as_ref().is_some_and(|s| s.running);
-        let enabled = start_with_estimate(chosen, self.estimate.as_ref(), self.ack, busy);
-        let estimate = self.estimate.clone();
+        let can_request = self.has_chosen_journal() && !self.pending;
+        let estimate = self.estimate.clone().filter(|_| primary_stage);
         let estimate_panel = gpui_kit::component::h_flex()
             .flex_wrap()
             .id("paper.estimate.summary")
@@ -486,7 +487,7 @@ impl PaperPage {
                             .test_support()
                             .child(
                                 Button::new("paper-ack", super::tr(lang, "Acknowledge estimate"), t)
-                                    .variant(if primary_stage && !self.ack && !self.estimate_stale && !busy {
+                                    .variant(if !self.ack && !self.estimate_stale && !self.pending {
                                         ButtonVariant::Primary
                                     } else {
                                         ButtonVariant::Secondary
@@ -502,37 +503,33 @@ impl PaperPage {
                             ),
                     )
             })
-            .child(
+            .when(actions.estimate, |p| p.child(
                 div()
-                    .id("action:paper.estimate.request")
+                    .id("action:paper.form.estimate")
                     .test_support()
                     .child(
-                        Button::new("paper-estimate-request", super::tr(lang, "Get estimate"), t)
-                            .variant(if primary_stage && chosen && !busy && (self.estimate.is_none() || self.estimate_stale) {
+                        Button::new("paper-estimate-request", super::tr(lang, if self.estimate_stale { "Get a new estimate" } else { "Get estimate" }), t)
+                            .variant(if primary_stage && can_request {
                                 ButtonVariant::Primary
                             } else {
                                 ButtonVariant::Secondary
                             })
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                if !chosen || busy {
+                                if !this.has_chosen_journal() || this.pending {
                                     return;
                                 }
                                 this.action(cx, |s, id| s.estimate(&id).map(Some))
                             })),
                     ),
-            )
-            .child(self.form.render_venue(lang, t, cx))
-            .child(
+            ))
+            .when(actions.start, |p| p.child(self.form.render_venue(lang, t, cx)).child(
                 div().id("action:paper.start").test_support().child(
                     Button::new("paper-start", super::tr(lang, "Start"), t)
-                        .variant(if enabled && primary_stage {
-                            ButtonVariant::Primary
-                        } else {
-                            ButtonVariant::Secondary
-                        })
+                        .variant(ButtonVariant::Primary)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if let Some(e) = this.estimate.clone() {
-                                if start_with_estimate(chosen, Some(&e), this.ack, busy) {
+                                let busy = this.pending || this.status.as_ref().is_some_and(|s| s.running);
+                                if start_with_estimate(this.has_chosen_journal(), Some(&e), this.ack, busy) {
                                     this.ack = false;
                                     let venue = this.form.review_venue;
                                     this.action(cx, move |s, id| {
@@ -550,22 +547,18 @@ impl PaperPage {
                         }))
                         .test_text(super::tr(lang, "Start")),
                 ),
-            )
-            .child(
-                div().id("action:paper.cancel").test_support().child(
+            ))
+            .when(actions.cancel, |p| p.child(
+                div().id("action:paper.progress.cancel").test_support().child(
                     Button::new("paper-cancel", super::tr(lang, "Cancel"), t)
-                        .variant(if busy {
-                            ButtonVariant::Primary
-                        } else {
-                            ButtonVariant::Secondary
-                        })
+                        .variant(ButtonVariant::Primary)
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            if busy {
+                            if !this.pending && this.status.as_ref().is_some_and(|status| status.running) {
                                 this.action(cx, |s, id| s.cancel(&id).map(|_| None))
                             }
                         })),
                 ),
-            );
+            ));
         self.panel(
             "paper.estimate.summary",
             estimate_panel.into_any_element(),

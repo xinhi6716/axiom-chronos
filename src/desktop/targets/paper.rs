@@ -89,6 +89,7 @@ fn fixture(
         "paper.shortlist" => view.shortlist.push(journal),
         "paper.progress" => {
             view.passes = (1..=2).map(|number| PassRow { number, status: "Ok".into() }).collect();
+            view.running = true;
         }
         "paper.changelog" => view.changelog.push(ChangeRow {
             pass: 1, member: "Astra".into(), location: "abstract".into(), kind: "Edited".into(),

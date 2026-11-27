@@ -271,6 +271,47 @@ use super::super::demo::sample_run;
     }
 
     #[test]
+    fn pending_approval_names_the_action_and_target() {
+        let state = crate::desktop::demo::state();
+        let run = &state.runs[0];
+        let card = crate::desktop::ux::seams::ApprovalCard {
+            action_id: "publish".into(), version: 1, session: run.session.to_string(),
+            action: "Publish".into(), target: "Research report".into(),
+            scope: "report".into(), cost_usd: None,
+        };
+        let text = super::banner_attention(&state, run, std::slice::from_ref(&card)).text(&brief_of(run), Lang::En);
+        let mut state = state;
+        state.ux.approvals.cards = Some(vec![card]);
+        assert_eq!(super::banner::wish_decision(&state, &state.runs[0], Lang::En).as_deref(),
+            Some("Approve or reject Publish Research report"));
+        assert!(text.contains("Publish Research report"), "{text}");
+    }
+
+    #[test]
+    fn failed_unit_names_the_retry_or_waive_decision() {
+        let mut run = running_run(0);
+        run.status = RunStatus::Blocked;
+        run.needs.clear();
+        run.units[0].state = UnitState::Failed;
+        let decision = super::banner::run_decision(&run, Lang::En);
+        let lines = super::board::board_lines(&run, None, 0, Lang::En, decision.as_deref());
+        let expected = format!("Retry or waive {}", run.units[0].id);
+        assert!(lines.facts.contains(&expected), "{lines:?}");
+    }
+
+    #[test]
+    fn waiting_on_work_is_not_a_pending_decision() {
+        let mut run = running_run(0);
+        run.status = RunStatus::Waiting;
+        run.needs = vec![Need {
+            kind: NeedKind::Waiting, title: "Background batch running".into(), note: "".into(),
+        }];
+        let decision = super::banner::run_decision(&run, Lang::En);
+        let lines = super::board::board_lines(&run, None, 0, Lang::En, decision.as_deref());
+        assert!(!lines.facts.to_lowercase().contains("needs you"), "{lines:?}");
+    }
+
+    #[test]
     fn run_banner_surfaces_approvals_and_wishes_needing_attention() {
         let mut selected = running_run(2);
         selected.session = "selected".into();
@@ -278,6 +319,7 @@ use super::super::demo::sample_run;
         let mut other = running_run(0);
         other.session = "other".into();
         other.status = RunStatus::Blocked;
+        other.needs.push(Need { kind: NeedKind::Blocked, title: "Check input".into(), note: "".into() });
         let card = crate::desktop::ux::seams::ApprovalCard {
             action_id: "publish".into(), version: 1, session: "selected".into(),
             action: "Publish".into(), target: "Research report".into(),

@@ -20,14 +20,6 @@ pub(crate) fn detail_view(state: gpui_kit::Entity<AppState>, window: &mut gpui_k
  cx.new(|cx| crate::desktop::detail::Detail::new(state, window, cx)).into()
 }
 
-/// The approval snapshot shared by the Detail panel and the Run banner.
-pub(crate) fn approvals<'a>(
-    detail: &gpui_kit::AnyView, cx: &'a gpui_kit::App,
-) -> (&'a [crate::desktop::ux::seams::ApprovalCard], bool) {
-    detail.clone().downcast::<crate::desktop::detail::Detail>().ok()
-        .map_or((&[], true), |detail| detail.read(cx).approvals())
-}
-
 /// The module graph (group mesh).
 pub(crate) fn mesh_view(state: gpui_kit::Entity<AppState>, window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) -> gpui_kit::AnyView {
  cx.new(|cx| crate::desktop::mesh::Mesh::new(state, window, cx)).into()

@@ -11,12 +11,14 @@ impl RunView {
     pub(super) fn with_overview(&self, content: AnyElement, run: &Run, selection: &Selection, driver: &mut motion::Driver, cx: &Context<Self>) -> AnyElement {
         let t = cx.tokens();
         let app = self.state.read(cx);
-        let runs = board_runs_with_prefs(app, &settings::Store::current(cx).ux);
+        let lang = *cx.global::<Lang>();
+        let runs = board::board_runs(app, &settings::Store::current(cx).ux, lang);
+        let strip = board::strip_decisions(app, &runs, lang);
         let d = theme::density(cx);
         let padding = f32::from(theme::space(d, Step::Sm));
         let height = self.overview_height.get();
         let layout_height = layout_height(height, app.ux.seams.interjections.is_some(), padding);
-        let layout = board_layout(layout_height, runs.len(), runs.iter().filter(|&&i| needs_you(&app.runs[i])).count(), padding)
+        let layout = board_layout(layout_height, runs.len(), strip.len(), padding)
             .filter(|_| *selection == Selection::None);
         let measured_height = self.overview_height.clone();
         let board = layout.map(|layout| {
@@ -33,12 +35,11 @@ impl RunView {
                 });
             });
             let board = match layout.mode {
-                BoardMode::Strip => board::board_strip(app, cx),
+                BoardMode::Strip => board::board_strip(&strip, cx),
                 BoardMode::Card => board::board_with_hover(app, true, Some(layout.visible), &lift, hover, cx),
             };
             (layout, board)
         });
-        let lang = *cx.global::<Lang>();
         let now = app.ux.now_ms();
         let projection = app.ux.activity.get(&run.session);
         let mut live_cards = Vec::new();

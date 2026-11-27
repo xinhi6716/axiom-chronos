@@ -7,7 +7,7 @@ use super::i18n::{self, tr, Lang, Table};
 use super::model::facade::keys::{keys_of, Global};
 use super::model::facade::settings::{SettingPrior, Store, UxPrefs, WindowMode};
 use super::model::facade::work::{glyph_state, is_unread};
-use super::model::{self, AppState, FeedKind, FeedStatus, RunStatus};
+use super::model::{AppState, FeedKind, FeedStatus, RunStatus};
 use super::ornament::{self, Emblem};
 use super::theme::{self, Step, Tokened as _, TypeSize};
 use crate::base::{Failure, Res};
@@ -33,36 +33,19 @@ const T: Table = &[
     ("Nothing is in progress", "目前沒有進行中的願望"),
     ("{} wish in progress", "{} 個願望進行中"),
     ("{} wishes in progress", "{} 個願望進行中"),
-    ("{}, {} needs you", "{}，{} 個需要你"),
-    ("{}, {} need you", "{}，{} 個需要你"),
     ("{}, {} unread", "{}，{} 個未讀"),
-    ("Needs you", "需要你"),
+    ("Blocked", "已卡住"),
     ("Back to full app", "返回完整應用程式"),
     ("Back to full app ({})", "返回完整應用程式（{}）"),
 ];
 
-#[derive(Debug, PartialEq, Eq)]
-struct MiniRow { session: SharedString, needs_you: bool }
-
-fn rows(state: &AppState, prefs: &UxPrefs) -> Vec<MiniRow> {
-    model::board_runs_with_prefs(state, prefs).into_iter().map(|i| {
-        let run = &state.runs[i];
-        MiniRow { session: run.session.clone(), needs_you: model::needs_you(run) }
-    }).collect()
-}
-
-fn summary_line(open: usize, needs: usize, lang: Lang) -> String {
+fn work_count(open: usize, lang: Lang) -> String {
     if open == 0 { return i18n::translate(lang, T, "Nothing is in progress").into(); }
     let key = if open == 1 { "{} wish in progress" } else { "{} wishes in progress" };
-    let line = i18n::fill(i18n::translate(lang, T, key), &[&open.to_string()]);
-    if needs == 0 { line } else {
-        let key = if needs == 1 { "{}, {} needs you" } else { "{}, {} need you" };
-        i18n::fill(i18n::translate(lang, T, key), &[&line, &needs.to_string()])
-    }
+    i18n::fill(i18n::translate(lang, T, key), &[&open.to_string()])
 }
 
-fn summary_with_unread(open: usize, needs: usize, unread: usize, lang: Lang) -> String {
-    let summary = summary_line(open, needs, lang);
+fn summary_with_unread(summary: String, unread: usize, lang: Lang) -> String {
     if unread > 0 { i18n::fill(i18n::translate(lang, T, "{}, {} unread"), &[&summary, &unread.to_string()]) } else { summary }
 }
 
@@ -158,21 +141,22 @@ struct MiniCard {
 struct MiniSnapshot {
     cards: Vec<MiniCard>,
     open: usize,
-    needs: usize,
     unread: usize,
     feed: FeedStatus,
 }
 
-fn snapshot(state: &AppState, prefs: &UxPrefs, line: impl Fn(usize) -> String) -> MiniSnapshot {
-    let list = rows(state, prefs);
-    let indices = model::board_runs_with_prefs(state, prefs);
+fn snapshot(state: &AppState, prefs: &UxPrefs, lang: Lang, line: impl Fn(usize) -> String) -> MiniSnapshot {
+    let indices = super::targets::mini::board_runs(state, prefs, lang);
+    let open = indices.len();
     let unread = indices.iter().filter(|&&i| is_unread(&state.runs[i], prefs)).count();
     let cards = indices.into_iter().map(|i| {
         let run = &state.runs[i];
         MiniCard { session: run.session.clone(), project: run.project.clone(), status: run.status,
-            verified_end: run.verified_end(), status_label: run.status_label(), line: line(i) }
+            verified_end: run.verified_end(),
+            status_label: if run.status == RunStatus::Blocked { "Blocked" } else { run.status_label() },
+            line: line(i) }
     }).collect();
-    MiniSnapshot { cards, open: list.len(), needs: list.iter().filter(|row| row.needs_you).count(), unread,
+    MiniSnapshot { cards, open, unread,
         feed: state.feeds.get(FeedKind::Runs).clone() }
 }
 
@@ -235,6 +219,7 @@ pub struct MiniView {
 impl MiniView {
     pub(crate) fn new(state: Entity<AppState>, focus_window: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.observe(&state, |_, _, cx| cx.notify()).detach();
+        super::targets::mini::load_approvals(&state, cx);
         let closing_state = state.clone();
         window.on_window_should_close(cx, move |_, cx| {
             super::targets::mini::back_to_full(&closing_state, cx);
@@ -284,16 +269,20 @@ impl Render for MiniView {
         } else { theme::density(cx) };
         let lang = *cx.global::<Lang>();
         let on = Store::current(cx).mini_on_top;
-        let snap = {
+        let (snap, summary) = {
             let app: &App = cx;
             let state = self.state.read(app);
-            snapshot(state, &Store::current(app).ux, |index| super::targets::mini::board_line(state, index, app))
+            let snap = snapshot(state, &Store::current(app).ux, lang, |index| super::targets::mini::board_line(state, index, app));
+            let summary = super::targets::mini::summary_line(state, app);
+            (snap, summary)
         };
         let body_state = self.body_state(&snap.feed, window, cx);
         self.card_focus.retain(|session, _| snap.cards.iter().any(|card| card.session == *session));
-        let summary = summary_with_unread(snap.open, snap.needs, snap.unread, lang);
+        let counts = summary_with_unread(work_count(snap.open, lang), snap.unread, lang);
         let mut list = v_flex().w_full().gap(theme::space(d, Step::Sm))
-            .child(div().text_size(theme::font(d, TypeSize::Body)).text_color(t.muted).child(summary));
+            .when_some(summary, |list, text| list.child(div().id("mini-summary")
+                .text_size(theme::font(d, TypeSize::Body)).child(text.clone().test_text(text))))
+            .child(div().text_size(theme::font(d, TypeSize::Caption)).text_color(t.muted).child(counts));
         for (position, card) in snap.cards.into_iter().enumerate() {
             let focus = self.card_focus.entry(card.session.clone()).or_insert_with(|| cx.focus_handle().tab_stop(true)).clone();
             let ring = focus.is_focused(window);
@@ -384,8 +373,13 @@ mod contract_tests {
         let mut blocked = active.clone();
         blocked.session = "blocked".into();
         blocked.status = RunStatus::Blocked;
+        blocked.needs.push(crate::desktop::model::Need {
+            kind: crate::desktop::model::NeedKind::Blocked,
+            title: "Review the input".into(),
+            note: "".into(),
+        });
         state.runs = vec![active, blocked];
-        let board = snapshot(&state, &UxPrefs::default(), |_| String::new());
+        let board = snapshot(&state, &UxPrefs::default(), Lang::En, |_| String::new());
         let sessions: Vec<_> = board.cards.iter().map(|card| card.session.as_ref()).collect();
         assert_eq!(sessions, ["blocked", "active"], "Mini snapshot preserves board order");
     }
@@ -396,7 +390,7 @@ mod contract_tests {
         let mut completed = crate::desktop::demo::sample_run();
         completed.status = RunStatus::Done;
         state.runs = vec![completed];
-        let board = snapshot(&state, &UxPrefs::default(), |_| String::new());
+        let board = snapshot(&state, &UxPrefs::default(), Lang::En, |_| String::new());
         assert!(board.cards.is_empty(), "Mini snapshot preserves empty board");
     }
 
@@ -463,23 +457,25 @@ mod tests {
     use std::prelude::v1::test;
 
     #[test]
-    fn rows_only_unfinished_needing_you_first() {
+    fn rows_only_unfinished_with_pending_decisions_first() {
+        use super::super::targets::mini::board_runs;
+        use crate::desktop::model::{Need, NeedKind};
         let mut state = demo::state();
-        let prefs = super::super::ux::prefs::UxPrefs::default();
+        let prefs = UxPrefs::default();
         demo::apply_data_scene(&mut state, "at-rest");
-        assert!(rows(&state, &prefs).is_empty());
+        assert!(board_runs(&state, &prefs, Lang::En).is_empty());
         let template = state.runs[0].clone();
         state.runs = (0..6).map(|i| { let mut r = template.clone(); r.session = format!("{i}").into(); r.needs.clear(); r }).collect();
         state.runs[0].status = RunStatus::Active;
         state.runs[1].status = RunStatus::Done;
         state.runs[2].status = RunStatus::Blocked;
+        state.runs[2].needs.push(Need { kind: NeedKind::Blocked, title: "Review the input".into(), note: "".into() });
         state.runs[3].status = RunStatus::LimitWait;
         state.runs[4].status = RunStatus::Waiting;
         state.runs[5].status = RunStatus::Active;
-        let list = rows(&state, &prefs);
-        assert_eq!(list.iter().map(|r| (r.session.as_ref(), r.needs_you)).collect::<Vec<_>>(), [("2", true), ("4", true), ("0", false), ("3", false), ("5", false)]);
+        assert_eq!(board_runs(&state, &prefs, Lang::En), [2, 4, 0, 3, 5]);
         state.runs[2].status = RunStatus::Done;
-        assert_eq!(rows(&state, &prefs).iter().map(|r| (r.session.as_ref(), r.needs_you)).collect::<Vec<_>>(), [("4", true), ("0", false), ("3", false), ("5", false)]);
+        assert_eq!(board_runs(&state, &prefs, Lang::En), [4, 0, 3, 5]);
     }
 
     #[test]
@@ -496,34 +492,20 @@ mod tests {
         change_mark(&state.runs[0], &mut prefs, ReadAction::MarkRead);
         change_mark(&state.runs[2], &mut prefs, ReadAction::Archive);
         change_mark(&state.runs[3], &mut prefs, ReadAction::MarkRead);
-        assert_eq!(rows(&state, &prefs).iter().map(|r| r.session.as_ref()).collect::<Vec<_>>(), ["needed", "unread"]);
+        assert_eq!(super::super::targets::mini::board_runs(&state, &prefs, Lang::En), [3, 1]);
     }
 
     #[test]
-    fn summaries_in_both_languages() {
-        for (open, needs, en, zh) in [
+    fn counts_in_both_languages() {
+        for (open, unread, en, zh) in [
             (0, 0, "Nothing is in progress", "目前沒有進行中的願望"),
             (1, 0, "1 wish in progress", "1 個願望進行中"),
-            (1, 1, "1 wish in progress, 1 needs you", "1 個願望進行中，1 個需要你"),
             (2, 0, "2 wishes in progress", "2 個願望進行中"),
-            (2, 1, "2 wishes in progress, 1 needs you", "2 個願望進行中，1 個需要你"),
-            (2, 2, "2 wishes in progress, 2 need you", "2 個願望進行中，2 個需要你"),
+            (1, 1, "1 wish in progress, 1 unread", "1 個願望進行中，1 個未讀"),
+            (2, 2, "2 wishes in progress, 2 unread", "2 個願望進行中，2 個未讀"),
         ] {
-            assert_eq!(summary_line(open, needs, Lang::En), en);
-            assert_eq!(summary_line(open, needs, Lang::ZhTw), zh);
-        }
-    }
-
-    #[test]
-    fn unread_summaries_in_both_languages() {
-        for (open, needs, unread, en, zh) in [
-            (0, 0, 0, "Nothing is in progress", "目前沒有進行中的願望"),
-            (2, 1, 0, "2 wishes in progress, 1 needs you", "2 個願望進行中，1 個需要你"),
-            (1, 0, 1, "1 wish in progress, 1 unread", "1 個願望進行中，1 個未讀"),
-            (2, 1, 2, "2 wishes in progress, 1 needs you, 2 unread", "2 個願望進行中，1 個需要你，2 個未讀"),
-        ] {
-            assert_eq!(summary_with_unread(open, needs, unread, Lang::En), en);
-            assert_eq!(summary_with_unread(open, needs, unread, Lang::ZhTw), zh);
+            assert_eq!(summary_with_unread(work_count(open, Lang::En), unread, Lang::En), en);
+            assert_eq!(summary_with_unread(work_count(open, Lang::ZhTw), unread, Lang::ZhTw), zh);
         }
     }
 
@@ -556,7 +538,7 @@ mod tests {
     fn translation_keys() {
         for key in ["Chronos", "Stop keeping on top", "Keep on top", "Back to full app",
             "Back to full app ({})", "Nothing is in progress", "{} wish in progress",
-            "{} wishes in progress", "{}, {} needs you", "{}, {} need you"] {
+            "{} wishes in progress"] {
             assert!(T.iter().any(|(en, _)| *en == key), "missing {key}");
         }
     }

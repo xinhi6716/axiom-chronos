@@ -101,7 +101,7 @@ fn cleanup_confirmation_keeps_unmeasured_sizes_unknown(cx: &mut TestAppContext) 
     let fake = Arc::new(FakeStorage::new(vec![unmeasured], None));
     let window = open_storage(cx, Lang::En, &fake);
     for _ in 0..20 {
-        if shows(cx, window, "storage-row", "cache") { break; }
+        if shows_storage_row(cx, window, "Cache — unknown total, unknown reclaimable") { break; }
         tick(cx, window, Duration::from_millis(60));
         std::thread::sleep(Duration::from_millis(55));
     }
@@ -172,6 +172,19 @@ fn tick(cx: &mut TestAppContext, window: AnyWindowHandle, duration: Duration) {
 fn shows(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str, text: &str) -> bool {
     ux_support::shows(&ux_support::capture(cx, window), id, text)
 }
+
+fn shows_storage_row(cx: &mut TestAppContext, window: AnyWindowHandle, text: &str) -> bool {
+    ux_support::capture(cx, window).iter().any(|line| {
+        line.path.last().is_some_and(|id| id == "storage-row") && line.text == text
+    })
+}
+
+fn category_row(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "Cache — 4.0 KiB total, 3.0 KiB reclaimable",
+        Lang::ZhTw => "快取 — 共 4.0 KiB，可清理 3.0 KiB",
+    }
+}
 fn open_storage(cx: &mut TestAppContext, lang: Lang, fake: &Arc<FakeStorage>) -> AnyWindowHandle {
     let mut state = demo::state();
     state.ux.seams.storage = Some(fake.clone());
@@ -187,7 +200,7 @@ fn preview(cx: &mut TestAppContext, window: AnyWindowHandle, lang: Lang) {
     for label in labels {
         assert!(shows(cx, window, "storage-group", label));
     }
-    assert!(shows(cx, window, "storage-row", "cache"), "{:?}", ux_support::capture(cx, window));
+    assert!(shows_storage_row(cx, window, category_row(lang)), "{:?}", ux_support::capture(cx, window));
     click(cx, window, ("storage-group-choice", 1_usize));
     assert!(shows(cx, window, "storage-row", "project"));
     click(cx, window, ("storage-group-choice", 2_usize));
@@ -235,7 +248,7 @@ fn storage_cleanup_flow(cx: &mut TestAppContext) {
         fake.step();
         assert!(fake.deleted().is_empty());
         click(cx, window, "storage-cancel");
-        assert!(shows(cx, window, "storage-row", "cache"));
+        assert!(shows_storage_row(cx, window, category_row(lang)));
         assert!(fake.deleted().is_empty());
         click(cx, window, "storage-back");
         assert!(shows(

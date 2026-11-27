@@ -50,6 +50,7 @@ const TABLE: Table = &[
     ("Cancel", "取消"),
     ("Acknowledge estimate", "確認估算"),
     ("Get estimate", "取得估算"),
+    ("Get a new estimate", "重新取得估算"),
     (
         "Estimate is stale; request a new estimate",
         "估算已過期，請重新取得估算",
@@ -257,6 +258,7 @@ pub struct PaperPage {
     status_error: Option<String>,
     ack: bool,
     pending: bool,
+    settings_expanded: bool,
     form: form::Form,
     initialized: bool,
     models_loaded: bool,
@@ -338,6 +340,7 @@ impl PaperPage {
             status_error: None,
             ack: false,
             pending: false,
+            settings_expanded: false,
             form,
             initialized: false,
             models_loaded: false,

@@ -19,6 +19,9 @@ fn label(lang: Lang, en: &'static str, zh: &'static str) -> &'static str {
 }
 
 impl Stage {
+    fn settings_collapsed(self) -> bool {
+        matches!(self, Self::Progress | Self::Changelog | Self::Readiness | Self::Preview)
+    }
     fn current(status: Option<&PaperView>, estimated: bool) -> Self {
         let Some(status) = status else {
             return Self::Setup;
@@ -105,6 +108,51 @@ impl Stage {
             ),
         }
         .into()
+    }
+}
+
+#[::core::prelude::v1::test]
+fn paper_stage_controls_actions_and_settings() {
+    use crate::desktop::ux::seams::{GateRow, JournalRow};
+
+    let mut status = PaperView::default();
+    let setup = Stage::current(Some(&status), false);
+    status.journal = Some(JournalRow::default());
+    let estimate = Stage::current(Some(&status), true);
+    status.running = true;
+    let running = Stage::current(Some(&status), true);
+    status.running = false;
+    status.pdf = Some("manuscript.pdf".into());
+    let preview = Stage::current(Some(&status), true);
+    status.readiness.push(GateRow { label: "Review".into(), ok: true, detail: None });
+    let readiness = Stage::current(Some(&status), true);
+    for (stage, estimated, can_start, running, expected) in [
+        (setup, false, false, false, (true, false, false, false)),
+        (estimate, true, false, false, (false, false, false, false)),
+        (estimate, true, true, false, (false, true, false, false)),
+        (running, true, false, true, (false, false, true, true)),
+        (running, true, false, false, (false, false, false, true)),
+        (readiness, true, false, false, (false, false, false, true)),
+        (preview, true, false, false, (false, false, false, true)),
+    ] {
+        let actions = stage.actions(estimated, can_start, running);
+        assert_eq!((actions.estimate, actions.start, actions.cancel, stage.settings_collapsed()), expected, "{stage:?}");
+    }
+}
+
+pub(super) struct StageActions {
+    pub(super) estimate: bool,
+    pub(super) start: bool,
+    pub(super) cancel: bool,
+}
+
+impl Stage {
+    fn actions(self, estimated: bool, can_start: bool, running: bool) -> StageActions {
+        StageActions {
+            estimate: !self.settings_collapsed() && !estimated,
+            start: self == Self::Estimate && can_start,
+            cancel: running,
+        }
     }
 }
 
@@ -231,21 +279,31 @@ impl Render for PaperPage {
                     .child(marked("paper-stage", heading)),
             );
         }
+        let collapsible = stage.settings_collapsed();
         let form = v_flex()
             .id("paper.form.panel")
             .test_support()
-            .when(full_spacing && stage != Stage::Setup, |form| {
+            .when(collapsible, |form| {
+                use gpui_kit::component::IconName;
+                let header = label(lang, "Models and journal settings", "模型與期刊設定");
+                form.child(Button::new("paper-settings", header, &t)
+                    .variant(ButtonVariant::Ghost)
+                    .leading_icon(if self.settings_expanded { IconName::ChevronDown } else { IconName::ChevronRight })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.settings_expanded = !this.settings_expanded;
+                        cx.notify();
+                    }))
+                    .test_text(header))
+            })
+            .when(!collapsible && full_spacing && stage != Stage::Setup, |form| {
                 form.child(marked(
                     "paper-settings",
                     label(lang, "Models and journal settings", "模型與期刊設定").into(),
                 ))
             })
-            .child(self.form.render(
-                lang,
-                self.models_loaded && stage == Stage::Setup,
-                self.pending,
-                cx,
-            ));
+            .when(!collapsible || self.settings_expanded, |form| {
+                form.child(self.form.render(lang, self.models_loaded && stage == Stage::Setup, self.pending, cx))
+            });
         let form = self.panel("paper.form.panel", form.into_any_element(), cx);
         let section_status = |id| {
             self.panel_feeds
@@ -290,12 +348,11 @@ impl Render for PaperPage {
         let preview = self.panel("paper.preview.document", preview.into_any_element(), cx);
         let mut readiness = v_flex()
             .id("paper.readiness.status")
-            .test_support()
-            .child(marked(
-                "paper-readiness-label",
-                tr(lang, "Readiness").into(),
-            ));
+            .test_support();
         if let Some(status) = &readiness_status {
+            if !status.readiness.is_empty() {
+                readiness = readiness.child(marked("paper-readiness-label", tr(lang, "Readiness").into()));
+            }
             for gate in &status.readiness {
                 readiness = readiness.child(marked(
                     "paper-readiness-condition",
@@ -376,7 +433,15 @@ impl Render for PaperPage {
         } else {
             content.child(workspace).child(form)
         };
-        let estimate = self.render_estimate(lang, &t, stage == Stage::Estimate, cx);
+        let chosen = self.has_chosen_journal();
+        let running = self.status.as_ref().is_some_and(|s| s.running);
+        let busy = self.pending || running;
+        let actions = stage.actions(
+            self.estimate.is_some() && !self.estimate_stale,
+            start_with_estimate(chosen, self.estimate.as_ref(), self.ack, busy),
+            running,
+        );
+        let estimate = self.render_estimate(lang, &t, stage == Stage::Estimate, actions, cx);
         if stage == Stage::Estimate {
             page.child(estimate).child(content).into_any_element()
         } else {

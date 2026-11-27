@@ -3,66 +3,97 @@ use crate::desktop::ux::seams::ApprovalCard;
 
 const BRIEF_WASH_OPACITY: f32 = 0.08;
 
-pub(super) struct BannerAttention {
+pub(super) struct BannerAttention<'a> {
     pub(super) approvals: usize,
     pub(super) other_wishes: usize,
-    project: SharedString,
-    own_need: Option<String>,
+    run: &'a Run,
+    requests: Vec<&'a ApprovalCard>,
     checking_approvals: bool,
 }
 
-pub(super) fn banner_attention(
+pub(super) fn banner_attention<'a>(
     state: &AppState,
-    selected: &Run,
-    cards: &[ApprovalCard],
-) -> BannerAttention {
+    selected: &'a Run,
+    cards: &'a [ApprovalCard],
+) -> BannerAttention<'a> {
     let mut others: HashSet<&str> = state
         .runs
         .iter()
-        .filter(|run| run.session != selected.session && needs_you(run))
+        .filter(|run| run.session != selected.session && run_decision(run, Lang::En).is_some())
         .map(|run| run.session.as_ref())
         .collect();
-    let mut approvals = 0;
-    for card in cards {
-        let resolved = state
-            .ux
-            .approvals
-            .keys
-            .get(&(card.action_id.clone(), card.version))
-            .is_some_and(|key| state.ux.approvals.receipts.contains_key(key));
-        if !resolved {
-            if card.session == selected.session.as_ref() {
-                approvals += 1;
-            } else {
-                others.insert(&card.session);
-            }
+    let mut requests = Vec::new();
+    for card in cards.iter().filter(|card| state.ux.approvals.is_pending(card)) {
+        if card.session == selected.session.as_ref() {
+            requests.push(card);
+        } else {
+            others.insert(&card.session);
         }
     }
-    let own_need = needs_you(selected).then(|| {
-        selected
-            .needs
-            .iter()
-            .find(|need| need.kind != NeedKind::Interjection)
-            .or_else(|| selected.needs.first())
-            .map_or_else(String::new, |need| clipped_title(&need.title))
-    });
     BannerAttention {
-        approvals,
+        approvals: requests.len(),
         other_wishes: others.len(),
-        own_need,
-        project: selected.project.clone(),
+        run: selected,
+        requests,
         checking_approvals: false,
     }
 }
 
-impl BannerAttention {
+pub(super) fn run_decision(run: &Run, lang: Lang) -> Option<String> {
+    if run.status == RunStatus::Done { return None; }
+    if let Some(need) = run.needs.iter().find(|need|
+        need.kind == NeedKind::Blocked && !need.title.trim().is_empty()
+    ) {
+        return Some(need.title.to_string());
+    }
+    if run.status == RunStatus::Interrupted {
+        return Some(match lang {
+            Lang::En => "Resume the interrupted wish",
+            Lang::ZhTw => "繼續中斷的願望",
+        }.into());
+    }
+    if run.status == RunStatus::Blocked {
+        if let Some(unit) = run.units.iter().find(|unit| unit.state == UnitState::Failed) {
+            return Some(match lang {
+                Lang::En => format!("Retry or waive {}", unit.id),
+                Lang::ZhTw => format!("重試或豁免 {}", unit.id),
+            });
+        }
+    }
+    None
+}
+
+pub(super) fn wish_decision(state: &AppState, run: &Run, lang: Lang) -> Option<String> {
+    let book = &state.ux.approvals;
+    let mut decisions: Vec<_> = book.cards.as_deref().unwrap_or_default().iter()
+        .filter(|card| card.session == run.session.as_ref() && book.is_pending(card))
+        .map(|card| approval_decision(card, lang)).collect();
+    decisions.extend(run_decision(run, lang));
+    (!decisions.is_empty()).then(|| decisions.join(" · "))
+}
+
+fn approval_decision(card: &ApprovalCard, lang: Lang) -> String {
+    let action = card.action_target(lang);
+    match lang {
+        Lang::En => format!("Approve or reject {action}"),
+        Lang::ZhTw => format!("核准或拒絕{action}"),
+    }
+}
+
+pub(super) fn attention_from_state<'a>(state: &'a AppState, run: &'a Run) -> BannerAttention<'a> {
+    let cards = state.ux.approvals.cards.as_deref();
+    banner_attention(state, run, cards.unwrap_or_default())
+        .checking(cards.is_none() && state.ux.seams.approvals.is_some())
+}
+
+impl BannerAttention<'_> {
     pub(super) fn checking(mut self, checking: bool) -> Self {
         self.checking_approvals = checking;
         self
     }
 
     pub(super) fn requires_action(&self) -> bool {
-        self.approvals > 0 || self.other_wishes > 0 || self.own_need.is_some()
+        self.approvals > 0 || self.other_wishes > 0 || run_decision(self.run, Lang::En).is_some()
     }
 
     pub(super) fn text(&self, brief: &Brief, lang: Lang) -> String {
@@ -87,19 +118,10 @@ impl BannerAttention {
                 Lang::En => format!("{count} pending approvals"),
                 Lang::ZhTw => format!("{count} 筆待核准"),
             });
+            parts.extend(self.requests.iter().map(|card| card.action_target(lang)));
         }
-        if let Some(need) = &self.own_need {
-            if !need.is_empty() && !progress.contains(need) {
-                parts.push(need.clone());
-            } else if need.is_empty() && matches!(brief.tone, Tone::Working | Tone::Waiting) {
-                parts.push(
-                    match lang {
-                        Lang::En => "Needs your attention",
-                        Lang::ZhTw => "需要你處理",
-                    }
-                    .into(),
-                );
-            }
+        if let Some(need) = run_decision(self.run, lang).filter(|need| !progress.contains(need)) {
+            parts.push(clipped_title(&need));
         }
         if self.other_wishes > 0 {
             let count = self.other_wishes;
@@ -119,8 +141,35 @@ impl BannerAttention {
             );
         }
         parts.push(progress.to_owned());
-        format!("{} · {}", self.project, parts.join(" · "))
+        format!("{} · {}", self.run.project, parts.join(" · "))
     }
+}
+
+fn brief_text(run: &Run, attention: &BannerAttention, cx: &App) -> (String, String, Tone) {
+    let mut brief = brief_of(run);
+    let mut full_brief = brief.clone();
+    let original = if run.status == RunStatus::Blocked && !brief.args.is_empty() {
+        run.needs.iter().find(|n| n.kind != NeedKind::Interjection).and_then(|need| {
+            let plain = work::plain(cx, &need.title);
+            full_brief.args[0] = plain.shown.to_string();
+            let (arg, original) = blocked_brief_title(plain);
+            brief.args[0] = arg;
+            original
+        })
+    } else {
+        None
+    };
+    let tone = if attention.requires_action() { Tone::NeedsYou } else { brief.tone };
+    let lang = *cx.global::<Lang>();
+    let text = attention.text(&brief, lang);
+    let full_text = attention.text(&full_brief, lang);
+    let tip = original.map_or_else(|| full_text.clone(), |original| format!("{full_text}\n{original}"));
+    (text, tip, tone)
+}
+
+pub(in crate::desktop) fn summary_line(state: &AppState, cx: &App) -> Option<String> {
+    let run = state.run()?;
+    Some(brief_text(run, &attention_from_state(state, run), cx).0)
 }
 
 impl RunView {
@@ -132,27 +181,7 @@ impl RunView {
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let t = cx.tokens();
-        let mut brief = brief_of(run);
-        let mut full_brief = brief.clone();
-        let original = if run.status == RunStatus::Blocked && !brief.args.is_empty() {
-            run.needs
-                .iter()
-                .find(|n| n.kind != NeedKind::Interjection)
-                .and_then(|need| {
-                    let plain = work::plain(cx, &need.title);
-                    full_brief.args[0] = plain.shown.to_string();
-                    let (arg, original) = blocked_brief_title(plain);
-                    brief.args[0] = arg;
-                    original
-                })
-        } else {
-            None
-        };
-        let tone = if attention.requires_action() {
-            Tone::NeedsYou
-        } else {
-            brief.tone
-        };
+        let (text, tip, tone) = brief_text(run, attention, cx);
         let (icon, color) = match tone {
             Tone::Working => (IconName::LoaderCircle, t.run),
             Tone::Waiting => (IconName::Pause, t.review),
@@ -161,12 +190,6 @@ impl RunView {
             Tone::Unsettled => (IconName::TriangleAlert, t.review),
         };
         let lang = *cx.global::<Lang>();
-        let text = attention.text(&brief, lang);
-        let full_text = attention.text(&full_brief, lang);
-        let tip = original.map_or_else(
-            || full_text.clone(),
-            |original| format!("{full_text}\n{original}"),
-        );
         h_flex()
             .id("run-brief")
             .flex_none()

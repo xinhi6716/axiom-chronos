@@ -183,8 +183,7 @@ impl Render for RunView {
             self.glows.set(&key, if state.selection == Selection::Unit(index) { 1.0 } else { 0.0 }, motion::now(cx), state.reduce_motion);
         }
         let status_text = self.status_feed.as_ref().map(|feed| status::panel_text(&feed.snapshot(), lang)).unwrap_or_else(|| status::unavailable(lang));
-        let (cards, loaded) = super::super::targets::run::approvals(&self.detail, cx);
-        let attention = banner_attention(state, run, cards).checking(!loaded);
+        let attention = banner::attention_from_state(state, run);
         if let Some(target) = focus_target(settings::Store::current(cx).mode) {
             let focused = match target {
                 settings::FocusPanel::Graph => div().id("focus.graph.panel").test_support().size_full().child(FaultPanel::new("focus.graph.panel", self.graph_column(run, &mut driver, cx))).into_any_element(),
