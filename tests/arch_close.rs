@@ -104,13 +104,11 @@ impl<'ast> Visit<'ast> for ExternalModules<'_> {
     }
 
     fn visit_use_tree(&mut self, tree: &'ast syn::UseTree) {
-        if let syn::UseTree::Path(path) = tree {
-            if path.ident == "axiom" {
-                self.use_member(&path.tree);
-                return;
-            }
+        match tree {
+            syn::UseTree::Path(path) if path.ident == "axiom" => self.use_member(&path.tree),
+            syn::UseTree::Group(group) => group.items.iter().for_each(|item| self.visit_use_tree(item)),
+            _ => {}
         }
-        visit::visit_use_tree(self, tree);
     }
 }
 
@@ -223,8 +221,10 @@ fn codegraph_paths(repo: &Path) -> Vec<String> {
     if library_modules(repo).1.contains("codegraph") {
         found.push("codegraph module".to_owned());
     }
-    if repo.join("src/codegraph").exists() {
-        found.push("src/codegraph/".to_owned());
+    for path in ["src/codegraph.rs", "src/codegraph/"] {
+        if repo.join(path).exists() && !found.iter().any(|file| file == path) {
+            found.push(path.to_owned());
+        }
     }
     found
 }
@@ -234,13 +234,11 @@ fn library_modules(repo: &Path) -> (BTreeSet<String>, BTreeSet<String>) {
     let mut declared = BTreeSet::new();
     for item in parse(repo, "src/lib.rs").items {
         if let syn::Item::Mod(module) = item {
-            if module.content.is_none() {
-                let name = module.ident.to_string().trim_start_matches("r#").to_owned();
-                if matches!(module.vis, syn::Visibility::Public(_)) {
-                    public.insert(name.clone());
-                }
-                declared.insert(name);
+            let name = module.ident.to_string().trim_start_matches("r#").to_owned();
+            if matches!(module.vis, syn::Visibility::Public(_)) {
+                public.insert(name.clone());
             }
+            declared.insert(name);
         }
     }
     (public, declared)
@@ -403,10 +401,10 @@ fn structural_checks_detect_injected_violations() {
         "layers": [
             {"layer": 0, "modules": ["base"]},
             {"layer": 6, "modules": ["paper"]},
-            {"layer": 8, "modules": ["bridge"]}
+            {"layer": 8, "modules": ["bridge", "unused_inline"]}
         ],
         "upward": [], "presentation_bypass": [], "research_bypass": [],
-        "fan_out_targets": {"base": [], "paper": [], "bridge": ["base"]}
+        "fan_out_targets": {"base": [], "paper": [], "bridge": ["base"], "unused_inline": []}
     }).to_string());
     commit("clean architecture fixture");
 
@@ -419,7 +417,7 @@ fn structural_checks_detect_injected_violations() {
     assert!(workspace_has_map(repo), "fixture: deferred with a map");
     assert_eq!(final_gate(repo).code, 0, "fixture: clean architecture");
 
-    write("src/lib.rs", "pub mod base; pub mod bridge; mod paper;");
+    write("src/lib.rs", "pub mod base; pub mod bridge; mod paper; pub mod unused_inline {}");
     write("src/base.rs", &format!("pub struct ServiceBackground;\nuse crate::bridge::ServiceBackground as Other;\n{}", "\n".repeat(799)));
     write("src/bridge.rs", "pub struct ServiceBackground; use crate::base::ServiceBackground as Other; use crate::paper::Paper;");
     write("src/paper.rs", &format!("pub struct Paper;\n{}", "\n".repeat(1000)));
@@ -429,7 +427,8 @@ fn structural_checks_detect_injected_violations() {
     let bad = measure(repo);
     let (public, used, unapproved) = facade_problem(repo);
     assert_ne!(public, used, "fixture: facade rejects an unused public module");
-    assert_eq!(unapproved, BTreeSet::from(["bridge".to_owned()]), "fixture: facade rejects an unruled module");
+    assert_eq!(unapproved, BTreeSet::from(["bridge".to_owned(), "unused_inline".to_owned()]),
+        "fixture: facade rejects both file-backed and inline unruled modules");
     assert_eq!(service_backgrounds(repo, &rust_paths(repo)).len(), 2, "fixture: background count detects a duplicate");
     let (big, medium) = size_violations(&bad);
     assert_eq!(medium, vec![&json!({"path": "src/base.rs", "lines": 801})], "fixture: rejects 801 lines");
