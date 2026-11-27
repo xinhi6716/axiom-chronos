@@ -336,17 +336,6 @@ fn merge(repo: &Path, tip: &str) -> Res<()> {
     }
     result.map(|_| ())
 }
-fn clean_checkout(repo: &Path, expected: &str) -> Res<()> {
-    if commit(repo, "HEAD")? != expected
-        || !git(repo, &["status", "--porcelain", "--untracked-files=all"])?.is_empty()
-    {
-        return Err(Failure::new(
-            "tree_changed",
-            "validation changed the candidate checkout",
-        ));
-    }
-    Ok(())
-}
 fn input_tips(
     store: &Path,
     repo: &Path,
@@ -790,10 +779,12 @@ fn append(path: &Path, value: &Value) -> Res<()> {
 }
 #[cfg(test)]
 mod startup_tests;
+mod prepare;
 mod push_target;
 mod queue;
 mod verified;
 pub use push_target::{check_git_write, check_session_git_write};
+use prepare::clean_checkout;
 pub(super) use verified::verified_writer;
 pub(crate) use queue::land_policy;
 pub(in crate::orch) use queue::supervise_land;
