@@ -1,7 +1,7 @@
 mod common;
 use axiom::{
     bridge::{call, Bridge, Config},
-    council, orch, setup,
+    cli::setup, council, orch,
     storage::{self, Class, Ledger},
 };
 use serde_json::{json, Value};

@@ -4,7 +4,7 @@ use axiom::{
     goal,
     orch::{self, events},
     session::{self, Clock, Config},
-    setup,
+    cli::setup,
 };
 use serde_json::json;
 use std::{

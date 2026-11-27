@@ -248,7 +248,7 @@ fn offered_generation_accept_requires_retained_pass() {
     let module = axiom::orch::parse_map(&offered).unwrap().modules.remove(0);
     assert_eq!(module.accept_command, "axiom orch setup prove --repo .");
     fs::write(&spec, declaration.to_string()).unwrap();
-    let seed = axiom::setup::start(&inherited, &repo).unwrap();
+    let seed = axiom::cli::setup::start(&inherited, &repo).unwrap();
     assert!(seed.iter().any(|status| status.id == "verify-harness" && status.state == "succeeded"), "{seed:?}");
     let other = home.path().join("orchestrate/conflicting");
     let spec = repo.join(".axiom/verify/driver.json");

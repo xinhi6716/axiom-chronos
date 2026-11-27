@@ -1,7 +1,7 @@
 mod common;
 use axiom::{
     base::proc,
-    setup::{self, StepStatus},
+    cli::setup::{self, StepStatus},
 };
 use serde_json::{json, Value};
 use std::{
