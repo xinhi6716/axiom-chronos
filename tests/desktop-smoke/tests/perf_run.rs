@@ -1,9 +1,4 @@
-//! Run from the repository root after building the release binary:
-//! `cargo build --locked --offline --release --features app --bin chronos`
-//! `cargo test --locked --offline --manifest-path tests/desktop-smoke/Cargo.toml --test perf_run -- pilot::running_app_emits_interactive_and_event_records --ignored --exact`
-//! `cargo test --locked --offline --manifest-path tests/desktop-smoke/Cargo.toml --test perf_run -- measure_before --ignored --exact`
-//! `cargo test --locked --offline --manifest-path tests/desktop-smoke/Cargo.toml --test perf_run -- measure_final --ignored --exact`
-//! `cargo test --locked --offline --manifest-path tests/desktop-smoke/Cargo.toml --test perf_run -- launch_and_traversal_stay_inside_the_frame_budget_while_they_play --ignored --exact --nocapture`
+//! Manual performance runners are orchestrated by F3 f3-run.sh.
 #![cfg(windows)]
 #![allow(dead_code)]
 mod perf_support;
@@ -164,5 +159,17 @@ mod harness {
         let event =
             axiom::orch::events::append_event(&store, "heartbeat", None, None, json!({})).unwrap();
         assert_eq!(event.seq, 1);
+        let mut state = axiom::desktop::demo::state();
+        let memory_home = tempfile::tempdir().unwrap();
+        scenarios::seed_view(memory_home.path(), "memory");
+        axiom::desktop::model::smoke_read(memory_home.path(), &mut state).unwrap();
+        assert!(state.memory.iter().any(|entry| entry.title.starts_with("Memory fixture ")),
+            "real projection sees seeded memory");
+        let paper_home = tempfile::tempdir().unwrap();
+        let paper = scenarios::seed_view(paper_home.path(), "paper.progress");
+        assert!(paper.join("research/paper/passes/1-astra/pass-record.json").is_file());
+        let plaza_home = tempfile::tempdir().unwrap();
+        scenarios::seed_view(plaza_home.path(), "plaza");
+        assert!(plaza_home.path().join("desktop/modes/aliases.json").is_file());
     }
 }

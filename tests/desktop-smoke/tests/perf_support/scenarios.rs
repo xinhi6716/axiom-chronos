@@ -1,7 +1,12 @@
 #[path = "../isolation_support/mod.rs"]
 mod isolation;
+#[path = "app.rs"]
+mod app;
+#[path = "fixtures.rs"]
+mod fixtures;
+use app::{archive_dir, release_executable, App};
 use crate::{
-    perf_support::{results, workload},
+    perf_support::{plan, results, retention, setup, workload, workload_record},
     release_support, win,
 };
 use serde_json::{json, Value};
@@ -9,7 +14,6 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
-    process::Stdio,
     thread,
     time::{Duration, Instant},
 };
@@ -99,48 +103,10 @@ pub fn pairs(log: &Log) -> Result<Vec<Value>, String> {
     Ok(out)
 }
 fn read(path: &Path, require: bool) -> Result<Log, String> {
-    parse(&fs::read_to_string(path).unwrap_or_default(), require)
-}
-struct App {
-    launched: isolation::Launched,
-    log: PathBuf,
-}
-impl App {
-    fn start(exe: &Path, home: &Path, target: &str, name: &str) -> Self {
-        let log = home.join(format!("{name}.jsonl"));
-        let _ = fs::remove_file(&log);
-        let log_arg = log.to_str().expect("perf log path is not UTF-8");
-        let launched = isolation::launch(
-            exe,
-            home,
-            &["--target", target, "--state", "live", "--perf-log", log_arg],
-            Stdio::inherit(),
-        );
-        Self { launched, log }
-    }
-    fn interactive(&mut self) -> (u64, isolation::Shown) {
-        let deadline = Instant::now() + Duration::from_secs(30);
-        let mut next_click = Instant::now();
-        loop {
-            isolation::not_foreground(&self.launched).expect("application took foreground");
-            if let Some(window) = win::window(self.launched.child.id()) {
-                let shown =
-                    isolation::shown(&self.launched, window).expect("invalid window placement");
-                if Instant::now() >= next_click {
-                    isolation::input::post_click(window, (100, 100)).expect("post click");
-                    next_click = Instant::now() + Duration::from_millis(200);
-                }
-                if let Some(t) = read(&self.log, false).unwrap().interactive {
-                    return (t, shown);
-                }
-            }
-            assert!(
-                self.launched.child.try_wait().unwrap().is_none(),
-                "app exited before interactive"
-            );
-            assert!(Instant::now() < deadline, "missing interactive record");
-            thread::sleep(Duration::from_millis(2));
-        }
+    match fs::read_to_string(path) {
+        Ok(text) => parse(&text, require),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => parse("", require),
+        Err(e) => Err(format!("{}: {e}", path.display())),
     }
 }
 fn display(shown: &isolation::Shown) -> String {
@@ -161,9 +127,10 @@ fn write(path: &Path, data: &str) {
 pub(super) fn seed_run(home: &Path) -> PathBuf {
     let store = home.join("orchestrate/proj").join(WISH);
     fs::create_dir_all(&store).unwrap();
+    fs::create_dir_all(home.join("project")).unwrap();
     write(
         &home.join("goals/s1.json"),
-        &json!({"wish":"Performance run","wish_id":WISH,"project":"proj","status":"active"})
+        &json!({"wish":"Performance run","wish_id":WISH,"project":"proj","status":"active","cwd":home.join("project")})
             .to_string(),
     );
     write(
@@ -175,30 +142,33 @@ pub(super) fn seed_run(home: &Path) -> PathBuf {
     );
     store
 }
-fn append(store: &Path, count: usize) {
-    for _ in 0..count {
+fn append(store: &Path, count: usize) -> BTreeSet<u64> {
+    (0..count).map(|_| {
         axiom::orch::events::append_event(store, "heartbeat", None, None, json!({}))
-            .expect("append live run event");
-    }
+            .expect("append live run event").seq
+    }).collect()
 }
-fn wait_events(app: &mut App, count: usize, timeout: Duration) -> Vec<Value> {
+fn wait_events(app: &mut App, expected: &BTreeSet<u64>, timeout: Duration, target: &str) -> Vec<Value> {
     let deadline = Instant::now() + timeout;
     loop {
-        let log = read(&app.log, false).unwrap();
-        if log.events.len() >= count {
+        let mut log = read(&app.log, false).unwrap();
+        let wanted = |v: &Value| v["seq"].as_u64().is_some_and(|seq| expected.contains(&seq));
+        log.events.retain(wanted);
+        log.pixels.retain(wanted);
+        if log.events.len() == expected.len() {
             if let Ok(p) = pairs(&log) {
-                if p.len() >= count {
+                if p.len() == expected.len() {
                     return p;
                 }
             }
         }
-        assert!(
-            app.launched.child.try_wait().unwrap().is_none(),
-            "app exited waiting for events"
-        );
+        app.check();
+        if Instant::now() >= deadline && log.events.is_empty() {
+            panic!("no event records for {target}");
+        }
         assert!(
             Instant::now() < deadline,
-            "missing event/pixel pairs: events={}, pixels={}; {}",
+            "missing event/pixel pairs for {target}: events={}, pixels={}; {}",
             log.events.len(),
             log.pixels.len(),
             pairs(&log).err().unwrap_or_default()
@@ -207,20 +177,17 @@ fn wait_events(app: &mut App, count: usize, timeout: Duration) -> Vec<Value> {
     }
 }
 pub fn pilot() {
-    let exe = release_support::release_exe("chronos").unwrap_or_else(|e| {
-        panic!(
-            "{e}; build with cargo build --locked --offline --release --features app --bin chronos"
-        )
-    });
+    let exe = release_executable();
     let home = release_support::isolated_home();
     let store = seed_run(home.path());
     let mut app = App::start(&exe, home.path(), "run", "pilot");
-    app.interactive();
-    append(&store, 5);
-    let p = wait_events(&mut app, 5, Duration::from_secs(20));
-    let log = read(&app.log, true).unwrap();
+    app.ready(true);
+    let expected = append(&store, 5);
+    let p = wait_events(&mut app, &expected, Duration::from_secs(20), "run");
+    let log = read(&app.log, false).unwrap();
     assert!(!log.frames.is_empty(), "no frame records");
     assert!(p.len() >= 5);
+    app.finish();
 }
 fn seed_wishes(home: &Path) {
     for n in 0..2000 {
@@ -243,6 +210,51 @@ fn seed_wishes(home: &Path) {
         "seed did not produce 2000 wishes"
     );
 }
+fn research_session(home: &Path, root: PathBuf) {
+    axiom::research_workspace::session::save(
+        &home.join("research"),
+        &axiom::research_workspace::session::SessionPrefs {
+            last: Some(axiom::research_workspace::session::ResearchRef { root, store: None }),
+            ..Default::default()
+        },
+    ).unwrap();
+}
+
+pub(super) fn seed_view(home: &Path, target: &str) -> PathBuf {
+    if target == "wishes" {
+        seed_wishes(home);
+        let store = home.join("orchestrate/proj/w-0000000000000-abcdef");
+        fs::create_dir_all(&store).unwrap();
+        return store;
+    }
+    let store = seed_run(home);
+    write(&store.join("astra/council-events.jsonl"),
+        &format!("{}\n", json!({"type":"council","subtype":"turn_start","member":"astra","phase":"A","round":1})));
+    if matches!(target, "mini" | "focus.graph" | "focus.checklist") {
+        write(&store.join("modules.md"), MOTION_MAP);
+        write(&store.join("units.tsv"), MOTION_UNITS);
+    }
+    match target {
+        "memory" => fixtures::memory(home, &store),
+        "paper.progress" | "paper.changelog" => fixtures::paper(&store),
+        "plaza" => fixtures::plaza(home),
+        _ => {}
+    }
+    if target.starts_with("research.") {
+        let fixture = release_support::repo().join("tests/fixtures/research/rram");
+        if matches!(target, "research.map" | "research.sources") {
+            assert!(fixture.is_dir(), "missing research fixture: {}", fixture.display());
+            let root = home.join("research-fixture");
+            retention::copy_tree(&fixture, &root).expect("copy research fixture into isolated home");
+            research_session(home, root);
+        } else {
+            let work = workload::workload(home, 300, workload::REGRESSION_SEED);
+            research_session(home, work.root);
+        }
+    }
+    store
+}
+
 fn record(
     out: &mut Vec<Value>,
     dir: &Path,
@@ -256,9 +268,9 @@ fn record(
     value: Option<f64>,
 ) {
     let path = results::write_raw(dir, phase, &format!("{scenario}.jsonl"), &raw);
-    out.push(results::measurement(
-        gate, view, scenario, &path, &values, value, budgets,
-    ));
+    let mut m = results::measurement(gate, view, scenario, &path, &values, value, budgets);
+    m["samples_sha256"] = json!(retention::hash(&fs::read(dir.join(&path)).unwrap()));
+    out.push(m);
 }
 fn scalar(
     out: &mut Vec<Value>,
@@ -293,22 +305,15 @@ fn frames(
     scenario: &str,
     scrolling: bool,
     out: &mut Vec<Value>,
+    rehearsal: bool,
 ) -> (isolation::Shown, isolation::Place, String) {
     let home = release_support::isolated_home();
-    if scrolling {
-        seed_wishes(home.path());
-    } else {
-        let store = seed_run(home.path());
-        write(
-            &store.join("astra/council-events.jsonl"),
-            &format!(
-                "{}\n",
-                json!({"type":"council","subtype":"turn_start","member":"astra","phase":"A","round":1})
-            ),
-        );
-    }
+    seed_view(home.path(), target);
     let mut app = App::start(exe, home.path(), target, scenario);
-    let (_, shown) = app.interactive();
+    let (_, shown, _) = app.ready(false);
+    if !rehearsal {
+        assert_ne!(target, "chat", "chat: live target creates a fresh transcript without a seedable ID");
+    }
     let device = display(&shown);
     let hz = if let Some((expected, hz)) = expected_display {
         assert_eq!(
@@ -319,7 +324,7 @@ fn frames(
     } else {
         shown.hz
     };
-    thread::sleep(Duration::from_secs(5));
+    let start_ms = retention::now_ms();
     let start = Instant::now();
     let start_us = read(&app.log, true)
         .unwrap()
@@ -327,12 +332,9 @@ fn frames(
         .last()
         .map(|v| v["start_us"].as_u64().unwrap())
         .unwrap_or(0);
-    let w = win::wait_window(&mut app.launched.child);
-    while start.elapsed() < Duration::from_secs(30) {
-        assert!(
-            app.launched.child.try_wait().unwrap().is_none(),
-            "app exited during {scenario}"
-        );
+    let w = shown.hwnd;
+    while start.elapsed() < Duration::from_secs(if rehearsal { 2 } else { 30 }) {
+        app.check();
         if scrolling {
             isolation::input::post_wheel(
                 w,
@@ -346,7 +348,10 @@ fn frames(
         }
         thread::sleep(Duration::from_millis(50));
     }
-    let log = read(&app.log, true).unwrap();
+    let end_ms = retention::now_ms();
+    let pid = app.launched.child.id();
+    let place = app.launched.place;
+    let log = read(&app.log, false).unwrap();
     let raw: Vec<_> = log
         .frames
         .into_iter()
@@ -387,7 +392,13 @@ fn frames(
             None,
         );
     }
-    (shown, app.launched.place, device)
+    app.finish();
+    let n = if hz >= 120 { 2 } else { 1 };
+    let first = out.len() - n;
+    for m in &mut out[first..] {
+        retention::attach(dir, phase, m, start_ms, end_ms, &[pid], &[scenario.into()]);
+    }
+    (shown, place, device)
 }
 /// The modules of the wish the motion scenario launches, as the architect's map records them.
 const MOTION_MAP: &str = "## core\nPURPOSE the core\nKIND library\nPATHS src/core/\nDEPENDS none\nCONTRACT c\nACCEPT test, `cargo test`\n\n## ui\nPURPOSE the ui\nKIND app\nPATHS src/ui/\nDEPENDS core\nSHARED_OWNER core\nCONTRACT c\nACCEPT test, `cargo test`\n\n## docs\nPURPOSE the docs\nKIND docs\nPATHS docs/\nDEPENDS core\nCONTRACT c\nACCEPT test, `cargo test`\n";
@@ -431,7 +442,7 @@ fn wait_motion(app: &mut App, name: &str, after_us: u64, timeout: Duration) -> u
         if let Some(at) = log.motions.iter().filter(|m| m["name"] == name).filter_map(|m| m["at_us"].as_u64()).find(|at| *at > after_us) {
             return at;
         }
-        assert!(app.launched.child.try_wait().unwrap().is_none(), "app exited waiting for the {name} motion");
+        app.check();
         assert!(Instant::now() < deadline, "the {name} motion never started; motions seen: {:?}", log.motions);
         thread::sleep(Duration::from_millis(50));
     }
@@ -457,9 +468,7 @@ fn frames_between(log: &Log, from_us: u64, span: Duration) -> Vec<Value> {
 /// each sampled from the first frame that drew it to the last (the app tags those frames) and
 /// held to the frame budget of the release gates.
 pub fn motion() -> Vec<Value> {
-    let exe = std::env::var_os("DESK_POLISH_EXE").map(PathBuf::from).filter(|p| p.is_file())
-        .map(Ok).unwrap_or_else(|| release_support::release_exe("chronos"))
-        .unwrap_or_else(|e| panic!("{e}; build with cargo build --locked --offline --release --features app --bin chronos"));
+    let exe = release_executable();
     let matrix = release_support::load_matrix();
     let home = release_support::isolated_home();
     let store = seed_run(home.path());
@@ -469,7 +478,7 @@ pub fn motion() -> Vec<Value> {
     axiom::orch::events::append_event(&store, "activity_start", Some("astra"), None, json!({"activity":"plan","actor":"core","phase":"brief"}))
         .expect("append planning event");
     let mut app = App::start(&exe, home.path(), "run", "motion");
-    let _ = app.interactive();
+    let _ = app.ready(true);
     thread::sleep(Duration::from_secs(3));
     write(&store.join("claims.tsv"), &format!("{CLAIMS_HEADER}{}", claim("c1", "core", 101)));
     axiom::orch::events::append_event(&store, "module_claimed", Some("core"), None, json!({})).expect("append module claim");
@@ -478,13 +487,13 @@ pub fn motion() -> Vec<Value> {
     write(&store.join("claims.tsv"), &format!("{CLAIMS_HEADER}{}{}", claim("c1", "core", 101), claim("u1", "ui", 102)));
     let wrote = wait_motion(&mut app, "write", launch + LAUNCH_SPAN.as_micros() as u64, Duration::from_secs(20));
     thread::sleep(WRITE_SPAN + Duration::from_secs(1));
-    let log = read(&app.log, true).unwrap();
+    let log = read(&app.log, false).unwrap();
     let mut out = Vec::new();
     let mut failures = Vec::new();
     let control = frames_between(&log, launch.saturating_sub(2_500_000), Duration::from_millis(2000));
     if !control.is_empty() {
         let costs: Vec<f64> = control.iter().map(|v| v["cost_us"].as_f64().unwrap() / 1000.0).collect();
-        let rel = results::write_raw(home.path(), "final", "control.jsonl", &control);
+        let rel = results::write_raw(&archive_dir(), "final", "control.jsonl", &control);
         println!("control (the same Run view before the claim, nothing launched; not gated): {}", results::measurement("frame", "run", "control", &rel, &costs, None, &matrix.budgets));
     }
     let launched = played(&log, "launch", launch.saturating_sub(1_000_000));
@@ -496,7 +505,7 @@ pub fn motion() -> Vec<Value> {
             if raw.is_empty() { continue; }
         }
         let values: Vec<f64> = raw.iter().map(|v| v["cost_us"].as_f64().unwrap() / 1000.0).collect();
-        let rel = results::write_raw(home.path(), "final", &format!("{scenario}.jsonl"), &raw);
+        let rel = results::write_raw(&archive_dir(), "final", &format!("{scenario}.jsonl"), &raw);
         let m = results::measurement("frame", "run", scenario, &rel, &values, None, &matrix.budgets);
         println!("{scenario}: {m}; costs in order (ms): {:?}", values.iter().map(|v| (v * 10.0).round() / 10.0).collect::<Vec<_>>());
         if m["result"] != "pass" {
@@ -511,77 +520,81 @@ pub fn motion() -> Vec<Value> {
         let after = frames_between(&log, end + 200_000, Duration::from_millis(1000));
         if !after.is_empty() {
             let costs: Vec<f64> = after.iter().map(|v| v["cost_us"].as_f64().unwrap() / 1000.0).collect();
-            let rel = results::write_raw(home.path(), "final", "after.jsonl", &after);
+            let rel = results::write_raw(&archive_dir(), "final", "after.jsonl", &after);
             println!("after (the same Run view once the write has shown; not gated): {}", results::measurement("frame", "run", "after", &rel, &costs, None, &matrix.budgets));
         }
     }
-    drop(app);
+    app.finish();
     assert!(failures.is_empty(), "{}", failures.join("\n"));
     out
 }
 
 pub fn measure(phase: &str) {
-    let exe = release_support::release_exe("chronos").expect("build release chronos first");
     let repo = release_support::repo();
-    let source = release_support::source_id(&repo)
-        .expect("source_id requires committed application sources");
+    let dir = setup::phase_dir(&repo, phase);
+    let archive = archive_dir();
+    let rehearsal = std::env::var_os("AXIOM_PERF_REHEARSAL").is_some();
     let matrix = release_support::load_matrix();
+    let source = release_support::source_id(&repo).expect("committed application sources");
+    if rehearsal {
+        measure_in(phase, &archive, &matrix, &source, true);
+        return;
+    }
+    setup::run(&dir, |stage| {
+        measure_in(phase, &archive, &matrix, &source, false);
+        retention::copy_tree(&archive.join("raw"), &stage.join("raw")).expect("stage raw evidence");
+        fs::copy(archive.join("results.json"), stage.join("results.json")).expect("stage results");
+        fs::write(stage.join(".gitignore"), "/raw/\n").expect("ignore archived raw evidence");
+        let problems = results::validate_structure(&repo, stage, phase, &matrix, &source);
+        assert!(problems.is_empty(), "invalid staged evidence: {problems:#?}");
+    });
+}
+
+fn measure_in(phase: &str, dir: &Path, matrix: &release_support::Matrix, source: &str, rehearsal: bool) {
+    let repo = release_support::repo();
+    let exe = release_executable();
     let budgets = &matrix.budgets;
-    let dir = repo.join("tests/desktop-smoke/perf");
+    let rows = budgets["large_rows"].as_u64().expect("matrix needs large_rows");
+    let final_record = (phase == "final" && !rehearsal).then(|| {
+        workload_record::committed(&repo, rows).expect("committed held-out workload")
+    });
     let mut out = Vec::new();
-    let (first, place, device) = frames(
-        &exe,
-        phase,
-        &dir,
-        budgets,
-        None,
-        "run",
-        "animation",
-        false,
-        &mut out,
-    );
-    let (gpu, hz, dpi) = win::machine(first.hz, first.dpi);
-    let placement = match place {
-        isolation::Place::Secondary => "secondary",
-        isolation::Place::Offscreen => "offscreen",
-    };
-    frames(
-        &exe,
-        phase,
-        &dir,
-        budgets,
-        Some((&device, hz)),
-        "wishes",
-        "scrolling",
-        true,
-        &mut out,
-    );
-    let home = release_support::isolated_home();
-    let store = seed_run(home.path());
-    let mut app = App::start(&exe, home.path(), "run", "events");
-    let (_, shown) = app.interactive();
-    same_display(&shown, &device);
-    append(&store, 200);
-    let raw = wait_events(&mut app, 200, Duration::from_secs(30));
-    assert_eq!(raw.len(), 200, "expected 200 paired events");
-    let vals: Vec<f64> = raw
-        .iter()
-        .map(|v| v["latency_us"].as_f64().unwrap() / 1000.0)
-        .collect();
-    let max = vals.iter().copied().fold(0.0, f64::max);
-    record(
-        &mut out,
-        &dir,
-        phase,
-        budgets,
-        "event_to_pixel",
-        "run",
-        "event_to_pixel",
-        raw,
-        vals,
-        Some(max),
-    );
-    drop(app);
+    let mut machine = None;
+    for (gate, target, scenario) in plan::view_plan(&matrix) {
+        if gate == "frame" {
+            let expected = machine.as_ref().map(|(_, hz, _, _, device): &(String, u32, u32, _, String)| (device.as_str(), *hz));
+            let (shown, place, device) = frames(&exe, phase, &dir, budgets, expected,
+                target, scenario, target != "run", &mut out, rehearsal);
+            machine.get_or_insert_with(|| {
+                let (gpu, hz, dpi) = win::machine(shown.hz, shown.dpi);
+                (gpu, hz, dpi, place, device)
+            });
+        } else {
+            let (_, _, _, _, device) = machine.as_ref().expect("frame measurement must establish display");
+            let home = release_support::isolated_home();
+            let store = seed_view(home.path(), target);
+            let name = format!("events.{scenario}");
+            let mut app = App::start(&exe, home.path(), target, &name);
+            let (_, shown, _) = app.ready(false);
+            same_display(&shown, device);
+            let start = retention::now_ms();
+            let count = if rehearsal { 5 } else { 200 };
+            let expected = append(&store, count);
+            assert!(rehearsal || plan::per_view_store_events(target),
+                "no event records for {target}: the target's data source has no wish-feed pixel attribution");
+            let raw = wait_events(&mut app, &expected, Duration::from_secs(30), target);
+            let end = retention::now_ms();
+            assert_eq!(raw.len(), count, "expected {count} paired events for {target}");
+            let vals: Vec<f64> = raw.iter().map(|v| v["latency_us"].as_f64().unwrap() / 1000.0).collect();
+            let max = vals.iter().copied().fold(0.0, f64::max);
+            record(&mut out, &dir, phase, budgets, gate, target, &name, raw, vals, Some(max));
+            let pid = app.launched.child.id();
+            app.finish();
+            retention::attach(dir, phase, out.last_mut().unwrap(), start, end, &[pid], &[name]);
+        }
+    }
+    let (gpu, hz, dpi, place, device) = machine.expect("matrix needs a frame measurement");
+    let placement = place.name();
     let idle_view = matrix
         .views
         .iter()
@@ -589,37 +602,50 @@ pub fn measure(phase: &str) {
         .expect("matrix needs non-animated research target");
     let home = release_support::isolated_home();
     let mut app = App::start(&exe, home.path(), &idle_view.id, "idle");
-    let (_, shown) = app.interactive();
+    let (_, shown, _) = app.ready(false);
     same_display(&shown, &device);
-    thread::sleep(Duration::from_secs(10));
+    let idle_pid = app.launched.child.id();
+    let memory_start = retention::now_ms();
     let idle = win::private_mib(&app.launched.child);
+    let memory_end = retention::now_ms();
     scalar(&mut out, &dir, phase, budgets, "memory", vec![idle]);
+    let cpu_start = retention::now_ms();
     let t = Instant::now();
     let cpu = win::cpu_ticks(win::handle(&app.launched.child));
-    thread::sleep(Duration::from_secs(60));
-    assert!(
-        app.launched.child.try_wait().unwrap().is_none(),
-        "idle app exited during CPU sampling"
-    );
+    while t.elapsed() < Duration::from_secs(if rehearsal { 2 } else { 60 }) {
+        app.check();
+        thread::sleep(Duration::from_millis(50));
+    }
     let pct = win::cpu_percent(
         cpu,
         win::cpu_ticks(win::handle(&app.launched.child)),
         t.elapsed(),
     );
-    scalar(&mut out, &dir, phase, budgets, "idle_cpu", vec![pct]);
-    drop(app);
+    let cpu_end = retention::now_ms();
+    scalar(&mut out, dir, phase, budgets, "idle_cpu", vec![pct]);
+    app.finish();
+    let n = out.len();
+    retention::attach(dir, phase, &mut out[n - 2], memory_start, memory_end, &[idle_pid], &["idle".into()]);
+    retention::attach(dir, phase, &mut out[n - 1], cpu_start, cpu_end, &[idle_pid], &["idle".into()]);
     let mut starts = Vec::new();
     let mut start_raw = Vec::new();
-    for n in 0..20 {
+    let mut cold_pids = Vec::new();
+    let mut cold_logs = Vec::new();
+    let cold_start = retention::now_ms();
+    for n in 0..if rehearsal { 2 } else { 20 } {
         let home = release_support::isolated_home();
         let now = Instant::now();
-        let mut app = App::start(&exe, home.path(), "run", &format!("cold{n}"));
-        let (since_start_us, shown) = app.interactive();
+        let name = format!("cold{n}");
+        let mut app = App::start(&exe, home.path(), "run", &name);
+        cold_logs.push(name);
+        cold_pids.push(app.launched.child.id());
+        let (since_start_us, shown, seen) = app.ready(true);
         same_display(&shown, &device);
         // The writer and poll introduce a small delay after the recorded input.
-        let elapsed = now.elapsed().as_secs_f64();
+        let elapsed = seen.duration_since(now).as_secs_f64();
         starts.push(elapsed);
         start_raw.push(json!({"value":elapsed,"since_start_us":since_start_us}));
+        app.finish();
     }
     record(
         &mut out,
@@ -633,47 +659,30 @@ pub fn measure(phase: &str) {
         starts,
         None,
     );
+    retention::attach(dir, phase, out.last_mut().unwrap(), cold_start, retention::now_ms(),
+        &cold_pids, &cold_logs);
     let home = release_support::isolated_home();
-    let work = workload::workload(home.path(), workload::HELDOUT_ROWS, workload::HELDOUT_SEED);
-    axiom::research_workspace::session::save(
-        &home.path().join("research"),
-        &axiom::research_workspace::session::SessionPrefs {
-            last: Some(axiom::research_workspace::session::ResearchRef {
-                root: work.root.clone(),
-                store: None,
-            }),
-            ..Default::default()
-        },
-    )
-    .unwrap();
+    let seed = final_record.as_ref().map_or(workload::REGRESSION_SEED, |r| r["seed"].as_u64().unwrap());
+    let work = workload::workload(home.path(), if rehearsal { 300 } else { usize::try_from(rows).unwrap() }, seed);
+    if let Some(record) = &final_record {
+        assert_eq!(record["sha256"].as_str(), Some(work.sha256.as_str()), "regenerated workload sha256 differs");
+    }
+    let workload = final_record.unwrap_or_else(|| json!({"rows":work.rows,"seed":work.seed,"sha256":work.sha256}));
+    research_session(home.path(), work.root.clone());
     let mut app = App::start(&exe, home.path(), "research", "large");
+    let (_, shown, _) = app.ready(false);
+    same_display(&shown, &device);
+    let start_ms = retention::now_ms();
     let start = Instant::now();
-    // PrivateUsage has no peak field; retain every observed sample.
     let mut samples = Vec::new();
-    let mut interactive = false;
-    let mut next_click = Instant::now();
-    while start.elapsed() < Duration::from_secs(30) {
-        assert!(
-            app.launched.child.try_wait().unwrap().is_none(),
-            "research app exited during sampling"
-        );
-        samples.push((
-            start.elapsed().as_secs_f64(),
-            win::private_mib(&app.launched.child),
-        ));
-        isolation::not_foreground(&app.launched).expect("application took foreground");
-        if let Some(w) = win::window(app.launched.child.id()) {
-            let shown = isolation::shown(&app.launched, w).expect("invalid window placement");
-            same_display(&shown, &device);
-            if !interactive && Instant::now() >= next_click {
-                isolation::input::post_click(w, (100, 100)).expect("post click");
-                next_click = Instant::now() + Duration::from_millis(200);
-            }
-            interactive = read(&app.log, false).unwrap().interactive.is_some();
-        }
+    while start.elapsed() < Duration::from_secs(if rehearsal { 2 } else { 30 }) {
+        app.check();
+        samples.push((start.elapsed().as_secs_f64(), win::private_mib(&app.launched.child)));
         thread::sleep(Duration::from_millis(10));
     }
-    assert!(interactive, "research app never became interactive");
+    let end_ms = retention::now_ms();
+    let pid = app.launched.child.id();
+    app.finish();
     let restored = axiom::research_workspace::session::load(&home.path().join("research"));
     assert!(
         restored.recent.iter().any(|r| r.root == work.root),
@@ -697,6 +706,8 @@ pub fn measure(phase: &str) {
         values,
         Some(extra),
     );
+    retention::attach(dir, phase, out.last_mut().unwrap(), start_ms, end_ms, &[pid], &["large".into()]);
+    let exe_start = retention::now_ms();
     scalar(
         &mut out,
         &dir,
@@ -705,8 +716,11 @@ pub fn measure(phase: &str) {
         "exe_size",
         vec![fs::metadata(&exe).unwrap().len() as f64 / 1048576.0],
     );
+    retention::attach(dir, phase, out.last_mut().unwrap(), exe_start, retention::now_ms(), &[], &[]);
+    let size = fs::metadata(&exe).expect("release executable metadata").len();
+    let binary_id = axiom::engine::binary_id(&exe).expect("release executable identity");
     results::write_results(
         &dir,
-        &json!({"source_id":source,"commit":release_support::commit(&repo),"machine":{"gpu":gpu,"refresh_hz":hz,"dpi":dpi,"display":device,"placement":placement},"phase":phase,"measurements":out,"workload":{"rows":work.rows,"seed":work.seed,"sha256":work.sha256}}),
+        &json!({"source_id":source,"commit":release_support::commit(&repo),"machine":{"gpu":gpu,"refresh_hz":hz,"dpi":dpi,"display":device,"placement":placement},"phase":phase,"rehearsal":rehearsal,"measurements":out,"workload":workload,"exe":{"binary_id":binary_id,"size_bytes":size}}),
     );
 }
