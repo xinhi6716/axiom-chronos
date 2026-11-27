@@ -44,6 +44,7 @@ fn display_record(id: u32, displays: &[super::targets::place::DisplayInfo], plac
 
 pub fn install(path: PathBuf, started: Instant, _cx: &mut App) { install_recorder(path, started); }
 fn install_recorder(path: PathBuf, started: Instant) {
+ let _ = crate::paper::service::PROGRESS_OBSERVER.set(paper_progress);
  let drop_path = path.with_extension("drops");
  write_drop_count(&drop_path, 0);
  let fixture = std::fs::read(path.with_extension("target"))
@@ -126,7 +127,7 @@ pub(crate) fn session_frames(id: &str, frames: &[crate::desktop::ux::seams::Fram
  }
 }
 
-pub(crate) fn paper_progress(store: &Path, passes: &[PassRecord]) {
+fn paper_progress(store: &Path, passes: &[PassRecord]) {
  if let Some(r) = recorder().lock().unwrap().as_mut() {
   let states: Vec<_> = passes.iter().map(|pass| (pass.pass, pass.status)).collect();
   let entry = r.paper.entry(store.into()).or_insert_with(|| (states.clone(), 0));
@@ -168,6 +169,10 @@ fn frame_end(start: Instant, window: Option<(&Window, &App)>, motions: &[&'stati
    r.content_ready = send(r, format!("{{\"t\":\"content_ready\",\"since_start_us\":{}}}", us(now.saturating_duration_since(r.started))));
   }
   for (source, seq, at) in std::mem::take(&mut r.pending) {
+   if source.is_some() && start < at {
+    r.pending.push((source, seq, at));
+    continue;
+   }
    let tag = source_field(source);
    send(r, format!("{{\"t\":\"pixel\",\"seq\":{seq},\"latency_us\":{}{tag}}}", us(now.saturating_duration_since(at))));
   }
@@ -247,8 +252,9 @@ pub(crate) mod tests {
   log.draw_at(Duration::from_secs(1));
   let records = log.records();
   for kind in ["event", "pixel"] {
-   let attributed: Vec<_> = records.iter().filter(|r| r["t"] == kind && r["source"] == source).collect();
+   let attributed: Vec<_> = records.iter().filter(|r| r["t"] == kind).collect();
    assert_eq!(attributed.len(), 1, "{source}: expected one attributed {kind}: {records:?}");
+   assert_eq!(attributed[0]["source"], source);
    assert_eq!(attributed[0]["seq"], seq);
    let field = if kind == "event" { "at_us" } else { "latency_us" };
    assert!(attributed[0][field].is_u64());
@@ -297,6 +303,7 @@ pub(crate) mod tests {
   use crate::{paper::{http::Offline, service::PaperSession}, seams::SystemClock};
   use std::sync::Arc;
   let log = PerfLog::new();
+  let _ = crate::paper::service::PROGRESS_OBSERVER.set(paper_progress);
   let temp = tempfile::tempdir().unwrap();
   let home = temp.path();
   let path = home.join("research/paper/passes/1-astra/pass-record.json");
