@@ -272,6 +272,27 @@ pub(crate) mod tests {
  fn drop_total() -> u64 { recorder().lock().unwrap().as_ref().unwrap().dropped.get() }
 
  #[test]
+ fn attributed_event_waits_for_a_frame_that_started_after_receipt() {
+  let log = PerfLog::new();
+  {
+   let mut guard = recorder().lock().unwrap();
+   let r = guard.as_mut().unwrap();
+   record_event(r, Some("session"), 1);
+  }
+  frame_end(log.started - Duration::from_micros(1), None, &[]);
+  let early = log.records();
+  assert!(!early.iter().any(|r| r["t"] == "pixel"), "an already-started frame cannot acknowledge new feed data");
+  log.draw_at(Duration::from_secs(1));
+  assert_eq!(log.records().iter().filter(|r| r["t"] == "pixel" && r["source"] == "session").count(), 1);
+ }
+
+ #[test]
+ fn paper_progress_preserves_the_paper_service_dependency_direction() {
+  let service = include_str!("../paper/service.rs");
+  assert!(!service.contains("crate::desktop"), "paper may publish an observer event without depending on desktop");
+ }
+
+ #[test]
  fn paper_progress_attributes_one_pass_status_transition() {
   use crate::{paper::{http::Offline, service::PaperSession}, seams::SystemClock};
   use std::sync::Arc;
