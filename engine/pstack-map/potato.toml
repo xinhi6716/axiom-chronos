@@ -682,8 +682,10 @@ ruling = "PB-51"
 [[entry]]
 id = "PO-104"
 disposition = "adapt"
-owner = "modes-followup"
+owner = "modes-live"
 state = "planned"
+release = "3.1"
+ruling = "PB-51"
 
 [[entry]]
 id = "PO-105"

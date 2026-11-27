@@ -7,7 +7,7 @@ fn approved_owner(id: &str) -> Option<&'static str> {
         "PM-19" | "SK-25" | "SK-40" | "SK-51" | "GD-74" | "GD-75" | "GD-76" | "GD-79"
         | "PL-032" | "PL-033" | "PL-139" | "PO-09" | "PO-46" | "PO-47" | "PO-102"
         | "PO-103" | "PO-139" | "PO-146" => "evolve-loop",
-        "AU-01" | "AU-02" | "AU-04" | "AU-07" => "modes-live",
+        "AU-01" | "AU-02" | "AU-04" | "AU-07" | "PO-104" => "modes-live",
         "PL-037" | "PL-062" | "PL-069" | "PL-154" | "PL-159" | "PL-164" | "PR-24"
         | "GD-55" | "GD-56" => "worktrees-fu",
         "SK-09" | "GD-26" => "race-dispatch",

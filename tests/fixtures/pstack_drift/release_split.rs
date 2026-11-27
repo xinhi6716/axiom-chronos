@@ -475,6 +475,7 @@ fn fixture_release_split_maps_record_approved_rows() {
         ("PO-111", "ab-run"),
         ("PO-139", "evolve-loop"),
         ("PO-146", "evolve-loop"),
+        ("PO-104", "modes-live"),
     ];
     let mut potato_deferrals = String::new();
     for (id, owner) in expected_potato {
