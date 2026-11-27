@@ -32,8 +32,9 @@ fn fresh_writer_preparation_keeps_its_git_process_budget() {
         Ok(())
     }).unwrap();
     let processes = git_calls::take();
+    let linked = writer.path.join(".git").is_file();
     release_writer(&store, &repo, "u").unwrap();
-    assert!(writer.path.join(".git").is_file());
+    assert!(linked);
     assert!(processes <= 19,
         "fresh writer preparation started {processes} Git processes (budget 19)");
 }
