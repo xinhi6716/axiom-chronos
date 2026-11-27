@@ -1,13 +1,12 @@
 use gpui_kit::*;
 use crate::{
- base::{domain::{Status, PAPER_PROGRESS_OBSERVER}, Res},
+ base::Res,
  desktop::data::{Cursor, Delta, Source},
 };
 use std::{cell::Cell, collections::HashMap, path::Path};
 use std::{fs::OpenOptions, io::{BufWriter, Write}, path::PathBuf, sync::{mpsc::{sync_channel, SyncSender}, Mutex, OnceLock}, time::Instant};
 
 struct Recorder { tx: SyncSender<String>, started: Instant, last: Option<Instant>, first: bool, first_at: Option<Instant>, content_ready: bool, interactive: bool, pending: Vec<(Option<&'static str>, u64, Instant)>,
- paper: HashMap<PathBuf, (Vec<(u8, Status)>, u64)>,
  session: HashMap<String, u64>,
  fixture: Option<serde_json::Value>,
  dropped: Cell<u64>,
@@ -15,6 +14,18 @@ struct Recorder { tx: SyncSender<String>, started: Instant, last: Option<Instant
 }
 static RECORDER: OnceLock<Mutex<Option<Recorder>>> = OnceLock::new();
 fn recorder() -> &'static Mutex<Option<Recorder>> { RECORDER.get_or_init(|| Mutex::new(None)) }
+#[cfg(test)]
+std::thread_local! {
+ static TEST_RECORDER: std::cell::RefCell<Option<Recorder>> = const { std::cell::RefCell::new(None) };
+ static TEST_GLOBAL: Cell<bool> = const { Cell::new(false) };
+}
+fn with_recorder<R>(f: impl FnOnce(Option<&mut Recorder>) -> R) -> R {
+ #[cfg(test)]
+ if !TEST_GLOBAL.with(Cell::get) {
+  return TEST_RECORDER.with(|recorder| f(recorder.borrow_mut().as_mut()));
+ }
+ f(recorder().lock().unwrap().as_mut())
+}
 fn send(r: &Recorder, line: String) -> bool {
  if r.tx.try_send(line).is_ok() {
   return true;
@@ -42,7 +53,6 @@ fn display_record(id: u32, displays: &[super::targets::place::DisplayInfo], plac
 
 pub fn install(path: PathBuf, started: Instant, _cx: &mut App) { install_recorder(path, started); }
 fn install_recorder(path: PathBuf, started: Instant) {
- let _ = PAPER_PROGRESS_OBSERVER.set(paper_progress);
  let drop_path = path.with_extension("drops");
  write_drop_count(&drop_path, 0);
  let fixture = std::fs::read(path.with_extension("target"))
@@ -53,16 +63,19 @@ fn install_recorder(path: PathBuf, started: Instant) {
   let mut writer = BufWriter::new(file);
   while let Ok(line) = rx.recv() { if writeln!(writer, "{line}").is_err() { break; } let _ = writer.flush(); }
  });
- *recorder().lock().unwrap() = Some(Recorder { tx, started, last: None, first: false, first_at: None, content_ready: false, interactive: false, pending: Vec::new(), paper: HashMap::new(), session: HashMap::new(), fixture, dropped: Cell::new(0), drop_path: Some(drop_path) });
+ *recorder().lock().unwrap() = Some(Recorder { tx, started, last: None, first: false, first_at: None, content_ready: false, interactive: false, pending: Vec::new(), session: HashMap::new(), fixture, dropped: Cell::new(0), drop_path: Some(drop_path) });
 }
 pub fn interactive(_cx: &App) { mark_interactive(); }
 fn mark_interactive() {
- if let Some(r) = recorder().lock().unwrap().as_mut() { if !r.interactive { r.interactive = true; send(r, format!("{{\"t\":\"interactive\",\"since_start_us\":{}}}", us(r.started.elapsed()))); } }
+ with_recorder(|r| if let Some(r) = r.filter(|r| !r.interactive) {
+  r.interactive = true;
+  send(r, format!("{{\"t\":\"interactive\",\"since_start_us\":{}}}", us(r.started.elapsed())));
+ });
 }
-pub fn event_received(seq: u64) {
- if let Some(r) = recorder().lock().unwrap().as_mut() {
-  record_event(r, None, seq);
- }
+pub fn event_received(seq: u64) { attributed_event(None, seq); }
+
+fn attributed_event(source: Option<&'static str>, seq: u64) {
+ with_recorder(|r| if let Some(r) = r { record_event(r, source, seq); });
 }
 
 fn source_field(source: Option<&str>) -> String {
@@ -78,9 +91,10 @@ fn record_event(r: &mut Recorder, source: Option<&'static str>, seq: u64) {
 }
 
 pub(crate) fn fixture_target(source: &str) -> Option<String> {
- let guard = recorder().lock().unwrap();
- let fixture = guard.as_ref()?.fixture.as_ref()?;
- (fixture["source"] == source).then(|| fixture["id"].as_str()).flatten().map(str::to_owned)
+ with_recorder(|r| {
+  let fixture = r?.fixture.as_ref()?;
+  (fixture["source"] == source).then(|| fixture["id"].as_str()).flatten().map(str::to_owned)
+ })
 }
 
 pub(crate) struct TranscriptSource<S, F> {
@@ -98,7 +112,7 @@ impl<T: 'static, S: Source<T>, F: Fn(&T) -> Vec<u64> + Send + 'static> Source<T>
  fn poll(&mut self, cursor: Cursor) -> Res<(Delta<T>, Cursor)> {
   let next = self.inner.poll(cursor)?;
   if let Delta::Replace(view) = &next.0 {
-   if let Some(r) = recorder().lock().unwrap().as_mut() {
+   with_recorder(|r| if let Some(r) = r {
     let sequences = (self.sequences)(view);
     let latest = sequences.last().copied().unwrap_or(0);
     let previous = self.newest.replace(latest.max(self.newest.unwrap_or(0)));
@@ -107,14 +121,14 @@ impl<T: 'static, S: Source<T>, F: Fn(&T) -> Vec<u64> + Send + 'static> Source<T>
       record_event(r, Some(self.source), seq);
      }
     }
-   }
+   });
   }
   Ok(next)
  }
 }
 
 pub(crate) fn session_frames(id: &str, frames: &[crate::desktop::ux::seams::Frame]) {
- if let Some(r) = recorder().lock().unwrap().as_mut() {
+ with_recorder(|r| if let Some(r) = r {
   let latest = frames.last().map_or(0, |f| f.seq);
   let previous = r.session.entry(id.into()).or_insert(latest);
   let after = *previous;
@@ -122,28 +136,20 @@ pub(crate) fn session_frames(id: &str, frames: &[crate::desktop::ux::seams::Fram
   for frame in frames.iter().filter(|f| f.seq > after) {
    record_event(r, Some("session"), frame.seq);
   }
- }
+ });
 }
 
-fn paper_progress(store: &Path, states: Vec<(u8, Status)>) {
- if let Some(r) = recorder().lock().unwrap().as_mut() {
-  let entry = r.paper.entry(store.into()).or_insert_with(|| (states.clone(), 0));
-  if entry.0 != states {
-   entry.0 = states;
-   entry.1 += 1;
-   let seq = entry.1;
-   record_event(r, Some("paper.progress"), seq);
-  }
- }
+pub(crate) fn paper_progress(seq: u64) {
+ attributed_event(Some("paper.progress"), seq);
 }
 /// Marks the moment an animation that a frame-time scenario measures begins to play.
 pub fn motion_started(name: &str) {
- if let Some(r) = recorder().lock().unwrap().as_mut() {
+ with_recorder(|r| if let Some(r) = r {
   send(r, serde_json::json!({ "t": "motion", "name": name, "at_us": us(r.started.elapsed()) as u64 }).to_string());
- }
+ });
 }
 fn frame_end(start: Instant, window: Option<(&Window, &App)>, motions: &[&'static str], view_ready: bool) {
- if let Some(r) = recorder().lock().unwrap().as_mut() {
+ with_recorder(|r| if let Some(r) = r {
   let now = Instant::now();
   #[cfg(test)]
   let now = tests::FRAME_CLOCK.with(|clock| clock.get()).unwrap_or(now);
@@ -173,7 +179,7 @@ fn frame_end(start: Instant, window: Option<(&Window, &App)>, motions: &[&'stati
    let tag = source_field(source);
    send(r, format!("{{\"t\":\"pixel\",\"seq\":{seq},\"latency_us\":{}{tag}}}", us(now.saturating_duration_since(at))));
   }
- }
+ });
 }
 pub struct Root { view: AnyView, witness: Option<fn(&App) -> bool> }
 impl Root {
@@ -194,7 +200,7 @@ impl Render for Root {
     let drawn = cx.default_global::<super::motion::Drawn>().take();
     let ready = witness.is_none_or(|check| check(cx));
     frame_end(start, Some((window, cx)), &drawn, ready);
-    if recorder().lock().unwrap().as_ref().is_some_and(|r| !r.content_ready) { window.request_animation_frame(); }
+    if with_recorder(|r| r.is_some_and(|r| !r.content_ready)) { window.request_animation_frame(); }
    }).absolute().size_full())
  }
 }
@@ -203,12 +209,11 @@ impl Render for Root {
 pub(crate) mod tests {
  use super::*;
  use std::prelude::v1::test;
- use std::{cell::Cell, sync::{mpsc::Receiver, MutexGuard}, time::Duration};
+ use std::{cell::Cell, sync::mpsc::Receiver, time::Duration};
 
  std::thread_local! {
   pub(super) static FRAME_CLOCK: Cell<Option<Instant>> = const { Cell::new(None) };
  }
- static RECORDER_TEST_LOCK: Mutex<()> = Mutex::new(());
 
  pub(crate) fn transcript_fixture(id: &str) -> (tempfile::TempDir, PathBuf) {
   let home = tempfile::tempdir().unwrap();
@@ -235,28 +240,31 @@ pub(crate) mod tests {
  pub(crate) struct PerfLog {
   started: Instant,
   lines: Receiver<String>,
-  previous: Option<Recorder>,
-  _exclusive: MutexGuard<'static, ()>,
  }
  impl PerfLog {
   pub(crate) fn new() -> Self {
    Self::with_capacity(1024)
   }
-  pub(crate) fn observe_paper(&self) {
-   let _ = PAPER_PROGRESS_OBSERVER.set(paper_progress);
+  pub(crate) fn set_fixture(&self, fixture: Option<serde_json::Value>) {
+   with_recorder(|r| r.unwrap().fixture = fixture);
   }
   fn with_capacity(capacity: usize) -> Self {
-   let exclusive = RECORDER_TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
    let started = Instant::now();
    let (tx, lines) = sync_channel(capacity);
-   let previous = recorder().lock().unwrap().replace(Recorder {
+   TEST_RECORDER.with(|recorder| {
+    assert!(recorder.borrow().is_none());
+    *recorder.borrow_mut() = Some(Recorder {
     tx, started, last: None, first: false, first_at: None, content_ready: false, interactive: false, pending: Vec::new(),
-    paper: HashMap::new(), session: HashMap::new(), fixture: None, dropped: Cell::new(0), drop_path: None,
+    session: HashMap::new(), fixture: None, dropped: Cell::new(0), drop_path: None,
+    });
    });
-   Self { started, lines, previous, _exclusive: exclusive }
+   Self { started, lines }
   }
   pub(crate) fn draw_at(&self, since_start: Duration) {
    self.draw_at_with_ready(since_start, true);
+  }
+  pub(crate) fn draw_after_receipt(&self) {
+   self.draw_at(self.started.elapsed() + Duration::from_micros(1));
   }
   fn draw_at_with_ready(&self, since_start: Duration, ready: bool) {
    let now = self.started + since_start;
@@ -288,12 +296,12 @@ pub(crate) mod tests {
  impl Drop for PerfLog {
   fn drop(&mut self) {
    FRAME_CLOCK.with(|clock| clock.set(None));
-   *recorder().lock().unwrap() = self.previous.take();
+   TEST_RECORDER.with(|recorder| *recorder.borrow_mut() = None);
   }
  }
 
  pub(crate) fn assert_attributed(log: &PerfLog, source: &str, seq: u64) {
-  log.draw_at(Duration::from_secs(1));
+  log.draw_after_receipt();
   let records = log.records();
   for kind in ["event", "pixel"] {
    let attributed: Vec<_> = records.iter().filter(|r| r["t"] == kind).collect();
@@ -306,11 +314,27 @@ pub(crate) mod tests {
  }
 
  #[test]
+ fn unrelated_thread_cannot_record_into_a_test_log() {
+  let log = PerfLog::new();
+  std::thread::spawn(|| event_received(2)).join().unwrap();
+  assert!(log.records().is_empty(), "an unrelated thread wrote into this test's log");
+ }
+
+ #[test]
+ fn attribution_accepts_receipts_more_than_one_second_after_start() {
+  let mut log = PerfLog::new();
+  log.started -= Duration::from_secs(2);
+  with_recorder(|r| r.unwrap().started = log.started);
+  attributed_event(Some("session"), 1);
+  assert_attributed(&log, "session", 1);
+ }
+
+ #[test]
  fn full_channel_counts_a_dropped_record() {
   let log = PerfLog::with_capacity(1);
   let dir = tempfile::tempdir().unwrap();
   let path = dir.path().join("run.drops");
-  recorder().lock().unwrap().as_mut().unwrap().drop_path = Some(path.clone());
+  with_recorder(|r| r.unwrap().drop_path = Some(path.clone()));
   event_received(1);
   event_received(2);
   let records = log.records();
@@ -319,27 +343,33 @@ pub(crate) mod tests {
   assert_eq!(std::fs::read_to_string(path).unwrap(), "1\n");
  }
 
- fn drop_total() -> u64 { recorder().lock().unwrap().as_ref().unwrap().dropped.get() }
+ fn drop_total() -> u64 { with_recorder(|r| r.unwrap().dropped.get()) }
+
+ #[test]
+ fn chat_fixture_target_requires_a_matching_source() {
+  let log = PerfLog::new();
+  assert_eq!(fixture_target("chat"), None);
+  log.set_fixture(Some(serde_json::json!({"source": "session", "id": "s1"})));
+  assert_eq!(fixture_target("chat"), None);
+  log.set_fixture(Some(serde_json::json!({"source": "chat", "id": "thread1"})));
+  assert_eq!(fixture_target("chat").as_deref(), Some("thread1"));
+ }
 
  #[test]
  fn attributed_event_waits_for_a_frame_that_started_after_receipt() {
   let log = PerfLog::new();
-  {
-   let mut guard = recorder().lock().unwrap();
-   let r = guard.as_mut().unwrap();
-   record_event(r, Some("session"), 1);
-  }
+  attributed_event(Some("session"), 1);
   frame_end(log.started - Duration::from_micros(1), None, &[], true);
   let early = log.records();
   assert!(!early.iter().any(|r| r["t"] == "pixel"), "an already-started frame cannot acknowledge new feed data");
-  log.draw_at(Duration::from_secs(1));
+  log.draw_after_receipt();
   assert_eq!(log.records().iter().filter(|r| r["t"] == "pixel" && r["source"] == "session").count(), 1);
  }
 
  #[test]
  fn paper_progress_preserves_the_paper_service_dependency_direction() {
   let service = include_str!("../paper/service.rs");
-  assert!(!service.contains("crate::desktop"), "paper may publish an observer event without depending on desktop");
+  assert!(!service.contains("crate::desktop"), "paper service must stay independent of desktop");
  }
 
  #[test]
@@ -484,7 +514,7 @@ pub(crate) mod tests {
  }
  #[test]
  fn bounded_writer_records_frames_events_and_pixels() {
-  let _exclusive = RECORDER_TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+  TEST_GLOBAL.with(|global| global.set(true));
   *recorder().lock().unwrap() = None;
   event_received(1); frame_end(Instant::now(), None, &[], true); mark_interactive();
   assert!(recorder().lock().unwrap().is_none());

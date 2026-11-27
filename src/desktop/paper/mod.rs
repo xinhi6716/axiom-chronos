@@ -194,6 +194,35 @@ impl Source<PaperView> for SectionSource {
     }
 }
 
+struct ProgressSource {
+    inner: SectionSource,
+    run: Option<(Option<Vec<super::ux::seams::PassRow>>, u64)>,
+}
+
+pub(crate) fn section_source(
+    service: Arc<dyn PaperService>, session: &str, id: &str,
+) -> impl Source<PaperView> {
+    ProgressSource {
+        inner: SectionSource { service, session: session.to_owned(), previous: None },
+        run: (id == "paper.progress.passes").then_some((None, 0)),
+    }
+}
+
+impl Source<PaperView> for ProgressSource {
+    fn poll(&mut self, cursor: Cursor) -> Res<(Delta<PaperView>, Cursor)> {
+        let next = self.inner.poll(cursor)?;
+        if let (Some((previous, sequence)), Delta::Replace(view)) = (&mut self.run, &next.0)
+        {
+            if previous.as_ref().is_some_and(|previous| *previous != view.passes) {
+                *sequence += 1;
+                super::perf::paper_progress(*sequence);
+            }
+            *previous = Some(view.passes.clone());
+        }
+        Ok(next)
+    }
+}
+
 #[derive(Clone)]
 struct PreviewSnapshot {
     generation: u64,
@@ -313,11 +342,7 @@ impl PaperPage {
                 ]
                 .into_iter()
                 .map(|id| {
-                    let source = SectionSource {
-                        service: service.clone(),
-                        session: session.to_string(),
-                        previous: None,
-                    };
+                    let source = section_source(service.clone(), &session, id);
                     let feed =
                         data::Feed::spawn(id, source, Duration::from_secs(STATUS_POLL_SECONDS), cx);
                     feed.observe(cx);

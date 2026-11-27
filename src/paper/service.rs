@@ -23,7 +23,7 @@ use super::{
 };
 use super::{citations::CitationReport, tectonic::CompileReport, Disclosure};
 use crate::{
-    base::{self, domain::{PaperMembers, PAPER_PROGRESS_OBSERVER}, Failure, Res},
+    base::{self, domain::PaperMembers, Failure, Res},
     seams::{sha256_hex, Clock},
 };
 use serde::{de::DeserializeOwned, Serialize};
@@ -33,8 +33,6 @@ use std::{
     path::{Path, PathBuf},
     sync::{atomic::AtomicBool, Arc},
 };
-static PROGRESS_READ: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
 #[derive(Debug, Clone)]
 pub struct PaperStatus {
     pub steps: Vec<(Step, bool, Option<String>)>,
@@ -79,8 +77,6 @@ impl PaperSession {
         })
     }
     pub fn status(&self) -> Res<PaperStatus> {
-        let observer = PAPER_PROGRESS_OBSERVER.get();
-        let _ordered_status = observer.map(|_| PROGRESS_READ.lock().unwrap());
         let dir = super::paper_dir(&self.store);
         let st = state::load(&self.store)?;
         let steps = st
@@ -119,7 +115,7 @@ impl PaperSession {
         } else {
             None
         };
-        let result = PaperStatus {
+        Ok(PaperStatus {
             steps,
             evidence: evidence::load(&self.store)?.map(|e| e.hash),
             requirements: read_optional(&dir.join("requirements.json"))?,
@@ -131,11 +127,7 @@ impl PaperSession {
             pdf: Some(readiness::pdf_path(&self.store)).filter(|path| path.is_file()),
             running: status.as_ref().and_then(|s| s["running"].as_bool()).unwrap_or(false),
             last_error,
-        };
-        if let Some(observe) = observer {
-            observe(&self.store, result.passes.iter().map(|pass| (pass.pass.number(), pass.status)).collect());
-        }
-        Ok(result)
+        })
     }
     pub fn build_evidence(&self, inputs: &BundleInputs) -> Res<EvidenceBundle> {
         let bundle = evidence::build(inputs)?;

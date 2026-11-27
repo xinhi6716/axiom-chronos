@@ -20,10 +20,6 @@ pub enum Status {
     Failed,
 }
 
-pub(crate) type PaperProgressObserver = fn(&Path, Vec<(u8, Status)>);
-pub(crate) static PAPER_PROGRESS_OBSERVER: std::sync::OnceLock<PaperProgressObserver> =
-    std::sync::OnceLock::new();
-
 pub struct CouncilSetup {
     pub argon_every_round: bool,
     pub fable: Res<Vec<String>>,

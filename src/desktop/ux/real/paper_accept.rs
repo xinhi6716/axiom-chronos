@@ -137,11 +137,15 @@ impl Rig {
 
 #[test]
 fn paper_progress_attributes_one_pass_status_transition() {
+    use crate::desktop::data::{Cursor, Delta, Source};
+    use crate::desktop::paper::section_source;
     use crate::desktop::perf::tests::{assert_attributed, PerfLog};
+    use std::sync::Arc;
 
     let log = PerfLog::new();
-    log.observe_paper();
     let rig = Rig::new();
+    let reader = SessionPaper::with_data_home(rig.home.path(), rig.home.path());
+    let mut progress = section_source(Arc::new(reader), SESSION, "paper.progress.passes");
     let path = rig.store.join("research/paper/passes/1-astra/pass-record.json");
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     let mut pass = serde_json::json!({
@@ -152,13 +156,20 @@ fn paper_progress_attributes_one_pass_status_transition() {
         "at": "2026-01-01T00:00:00.000Z"
     });
     fs::write(&path, pass.to_string()).unwrap();
-    assert_eq!(rig.paper.status(SESSION).unwrap().passes.len(), 1);
+    let (baseline, cursor) = progress.poll(Cursor(0)).unwrap();
+    assert!(matches!(baseline, Delta::Replace(view) if view.passes.len() == 1));
     assert!(log.records().is_empty(), "the initial state is a baseline");
     pass["status"] = serde_json::json!("ok");
     fs::write(&path, pass.to_string()).unwrap();
     for _ in 0..2 {
         assert_eq!(rig.paper.status(SESSION).unwrap().passes[0].status, "Ok");
     }
+    log.draw_after_receipt();
+    assert!(!log.records().iter().any(|r| r["t"] == "event" || r["t"] == "pixel"),
+        "a status reader outside the progress feed must not record an event or pixel");
+    let (changed, cursor) = progress.poll(cursor).unwrap();
+    assert!(matches!(changed, Delta::Replace(view) if view.passes[0].status == "Ok"));
+    assert!(matches!(progress.poll(cursor).unwrap().0, Delta::Unchanged));
     assert_attributed(&log, "paper.progress", 1);
 }
 

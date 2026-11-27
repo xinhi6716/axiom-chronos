@@ -36,6 +36,40 @@ fn prepare_rejects_unfilled_pairs() {
  let target = find("run").unwrap(); assert!(prepare(&target,CaptureState::Live,&mut state).is_ok());
  let target = find("paper.preview").unwrap(); assert_eq!(prepare(&target,CaptureState::Action,&mut state),Err(Unregistered { target: target.id.into(), state: CaptureState::Action }));
 }
+
+#[test]
+fn perf_session_target_uses_the_requested_session() {
+    use crate::desktop::{
+        perf::tests::PerfLog,
+        ux::seams::{FakeSessions, SessionKind, WorkerSession},
+    };
+    use std::sync::Arc;
+
+    let log = PerfLog::new();
+    let target = find("session").unwrap();
+    let mut state = crate::desktop::demo::state();
+    state.ux.seams.sessions = Some(Arc::new(FakeSessions::new(vec![WorkerSession {
+        id: "fallback".into(), run: "demo".into(), unit: None,
+        title: "Fixture session".into(), kind: SessionKind::Terminal,
+    }])));
+    log.set_fixture(Some(serde_json::json!({"source": "session", "id": "s1"})));
+    assert_eq!(prepare(&target, CaptureState::Live, &mut state), Ok(()));
+    assert_eq!(state.ux.page, Some(Page::Session("s1".into())));
+}
+
+#[test]
+fn perf_session_target_falls_through_without_a_session_fixture() {
+    use crate::desktop::{perf::tests::PerfLog, ux::seams::FakeSessions};
+    let log = PerfLog::new();
+    let target = find("session").unwrap();
+    let mut state = crate::desktop::demo::state();
+    state.ux.seams.sessions = Some(std::sync::Arc::new(FakeSessions::default()));
+    for fixture in [None, Some(serde_json::json!({"source": "chat", "id": "s1"}))] {
+        log.set_fixture(fixture);
+        assert_eq!(prepare(&target, CaptureState::Live, &mut state),
+            Err(Unregistered { target: target.id.into(), state: CaptureState::Live }));
+    }
+}
 #[test]
 fn routine_production_reads_the_configured_store() {
     use crate::desktop::ux::seams::RoutineRow;
