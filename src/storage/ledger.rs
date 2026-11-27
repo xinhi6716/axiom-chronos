@@ -112,6 +112,8 @@ pub(crate) fn now() -> i64 {
 }
 /// Canonicalize the existing prefix, preserving a possibly nonexistent suffix.
 pub fn normalize(path: &Path) -> PathBuf {
+    #[cfg(test)]
+    tests::during_normalize();
     let absolute = if path.is_absolute() {
         path.to_path_buf()
     } else {
@@ -240,6 +242,10 @@ fn decode(row: &rusqlite::Row<'_>) -> rusqlite::Result<Entry> {
 }
 const COLUMNS: &str =
     "id,path,class,project,wish,created_ms,last_used_ms,size_bytes,measured_ms,state,meta";
+#[cfg(test)]
+#[path = "ledger_tests.rs"]
+mod tests;
+
 impl Ledger {
     pub fn open(home: &Path) -> Res<Self> {
         fs::create_dir_all(super::dir(home)).map_err(err)?;
