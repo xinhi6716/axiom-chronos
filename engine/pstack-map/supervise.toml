@@ -223,84 +223,6 @@ tests = [
 ]
 
 [[entry]]
-id = "PL-076"
-module = "supervise"
-state = "planned"
-adds_change = true
-code = ["src/orch/supervise/mod.rs"]
-tests = [
-  { fn = "tests/supervise.rs::killed_launcher_leaves_real_units_progressing", first = "pre-existing" },
-]
-remaining = "Standalone wish startup and engine-owned batch handoff still need integration with authoritative planning and the supervised batch lifecycle."
-deviation = { reason = "enforced mechanism kept; upstream text removed in 0.15.43: Orchestrate left upstream; the supervisor keeps no polling or relay by the core. Listed for 3.1.", evidence = ["tests/supervise.rs::killed_launcher_leaves_real_units_progressing"], ruling = "AM-2026-11-25-193" }
-
-[[entry]]
-id = "PM-25"
-module = "supervise"
-state = "planned"
-adds_change = true
-code = ["src/orch/supervise/mod.rs"]
-tests = [
-  { fn = "tests/supervise.rs::killed_launcher_leaves_real_units_progressing", first = "pre-existing" },
-]
-remaining = "A successful engine decision requires authoritative packets, an idempotent decision writer and authorized journal evidence."
-
-[[entry]]
-id = "PM-32"
-module = "supervise"
-state = "planned"
-adds_change = true
-code = ["src/orch/supervise/mod.rs"]
-tests = [
-  { fn = "tests/supervise.rs::killed_launcher_leaves_real_units_progressing", first = "pre-existing" },
-]
-remaining = "The durable unit journal does not prove the wish-level setup, architect skip, ordered playbook, close, and merge-queue outcomes."
-
-[[entry]]
-id = "PL-046"
-module = "supervise"
-state = "planned"
-adds_change = true
-code = ["src/orch/supervise/mod.rs"]
-tests = [
-  { fn = "tests/supervise.rs::killed_launcher_leaves_real_units_progressing", first = "pre-existing" },
-]
-remaining = "The durable unit journal does not prove the wish-level setup, architect skip, ordered playbook, close, and merge-queue outcomes."
-
-[[entry]]
-id = "PL-048"
-module = "supervise"
-state = "planned"
-adds_change = true
-code = ["src/orch/supervise/mod.rs"]
-tests = [
-  { fn = "tests/supervise.rs::killed_launcher_leaves_real_units_progressing", first = "pre-existing" },
-]
-remaining = "The durable unit journal does not prove the wish-level setup, architect skip, ordered playbook, close, and merge-queue outcomes."
-
-[[entry]]
-id = "PL-167"
-module = "supervise"
-state = "planned"
-adds_change = true
-code = ["src/orch/supervise/mod.rs"]
-tests = [
-  { fn = "tests/supervise.rs::killed_launcher_leaves_real_units_progressing", first = "pre-existing" },
-]
-remaining = "The durable unit journal does not prove the wish-level setup, architect skip, ordered playbook, close, and merge-queue outcomes."
-
-[[entry]]
-id = "PK-06"
-module = "supervise"
-state = "planned"
-adds_change = true
-code = ["src/orch/supervise/mod.rs"]
-tests = [
-  { fn = "tests/supervise.rs::killed_launcher_leaves_real_units_progressing", first = "pre-existing" },
-]
-remaining = "The durable unit journal does not prove the wish-level setup, architect skip, ordered playbook, close, and merge-queue outcomes."
-
-[[entry]]
 id = "GD-21"
 module = "supervise"
 state = "planned"
@@ -311,14 +233,3 @@ tests = [
   { fn = "tests/core_packet.rs::packet_includes_project_digest", first = "beta1-red" },
 ]
 remaining = "The durable unit journal does not prove the wish-level setup, architect skip, ordered playbook, close, and merge-queue outcomes."
-
-[[entry]]
-id = "PM-07"
-module = "supervise"
-state = "planned"
-adds_change = true
-code = ["src/orch/supervise/mod.rs"]
-tests = [
-  { fn = "tests/supervise.rs::killed_launcher_leaves_real_units_progressing", first = "pre-existing" },
-]
-remaining = "The separately reviewed RACE arena and blind judge remain deferred."

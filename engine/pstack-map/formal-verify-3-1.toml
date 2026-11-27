@@ -1,0 +1,26 @@
+[[entry]]
+id = "SK-35"
+module = "formal-verify-3-1"
+today = "prompt only"
+state = "planned"
+release = "3.1"
+ruling = "PB-51"
+pending_owner = "formal-verify"
+adds_change = true
+code = ["tests/formal/checker.rs", "tests/formal/unit_lease.rs", "tests/formal/lock_order.rs", "tests/formal/steer.rs", "src/orch/lifecycle/core/claims_leaf.rs"]
+tests = [
+  { fn = "tests/formal_models.rs::fixture_unit_lease_holds_and_broken_variants_fail", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/formal_models.rs::fixture_lock_order_follows_d1_and_broken_variants_fail", first = "beta1-red", platforms = ["windows", "linux"] },
+]
+
+[[entry]]
+id = "GD-54"
+module = "formal-verify-3-1"
+today = "absent"
+state = "planned"
+release = "3.1"
+ruling = "PB-51"
+pending_owner = "desk-run"
+adds_change = true
+code = ["tests/formal/statechart.rs::compile", "tests/formal/charts/UnitLease.chart.mmd"]
+tests = [{ fn = "tests/formal_verify.rs::statechart_regenerated_from_model_matches_committed", first = "beta1-red", platforms = ["windows", "linux"] }]

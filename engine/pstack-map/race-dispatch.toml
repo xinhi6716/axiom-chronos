@@ -23,3 +23,16 @@ tests = [
   { fn = "tests/unit_dag.rs::twenty_wide_dag_returns_twenty_ready", first = "beta1-red" },
   { fn = "tests/supervise.rs::eight_ready_units_start_within_target", first = "beta1-red" },
 ]
+
+[[entry]]
+id = "PM-07"
+module = "race-dispatch"
+state = "planned"
+release = "3.1"
+ruling = "PB-51"
+adds_change = true
+code = ["src/orch/supervise/mod.rs"]
+tests = [
+  { fn = "tests/supervise.rs::killed_launcher_leaves_real_units_progressing", first = "pre-existing" },
+]
+remaining = "The separately reviewed RACE arena and blind judge remain deferred."

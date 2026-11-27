@@ -7,7 +7,7 @@ fn approved_owner(id: &str) -> Option<&'static str> {
         "PM-19" | "SK-25" | "SK-40" | "SK-51" | "GD-74" | "GD-75" | "GD-76" | "GD-79"
         | "PL-032" | "PL-033" | "PL-139" | "PO-09" | "PO-46" | "PO-47" | "PO-102"
         | "PO-103" | "PO-139" | "PO-146" => "evolve-loop",
-        "AU-01" | "AU-02" | "AU-04" | "AU-07" => "modes-live",
+        "AU-01" | "AU-02" | "AU-04" | "AU-07" | "PO-104" => "modes-live",
         "PL-037" | "PL-062" | "PL-069" | "PL-154" | "PL-159" | "PL-164" | "PR-24"
         | "GD-55" | "GD-56" => "worktrees-fu",
         "SK-09" | "GD-26" => "race-dispatch",
@@ -16,6 +16,40 @@ fn approved_owner(id: &str) -> Option<&'static str> {
         "SK-46" | "GD-53" => "formal-template",
         "PO-55" => "workspace-split",
         "PO-59" => "comment-purge",
+        "PO-116" | "PO-131" | "PO-141" => "arch-live-3-1",
+        "GD-18" | "GD-23" | "GD-24" | "GD-29" | "GD-42" | "GD-46" | "GD-83"
+            | "PL-022" | "PL-027" | "PL-029" | "PL-035" | "PL-049" | "PL-055" | "PL-083"
+            | "PL-126" | "PM-04" | "PM-09" | "PM-12" | "PM-13" | "PO-03" | "PO-35"
+            | "PO-40" | "PO-41" | "PO-60" | "PO-63" | "PO-82" | "PO-83" | "PR-03"
+            | "PR-08" | "PR-09" | "PR-13" | "PR-21" | "SK-01" | "SK-03" | "SK-04"
+            | "SK-06" | "SK-11" | "SK-21" | "SK-38" | "SK-48" | "SK-54" => "briefs-3-1",
+        "PO-10" | "PO-65" | "PO-69" => "capture-harness-3-1",
+        "PO-48" | "PO-81" | "PO-99" => "core-session-3-1",
+        "PM-08" | "PO-77" => "council-3-1",
+        "PO-130" => "council-followup-3-1",
+        "GD-25" | "GD-28" | "GD-85" | "PL-099" | "PL-100" | "PL-166" | "PO-11"
+            | "PR-05" | "SK-02" | "SK-07" | "SK-08" => "design-arms-3-1",
+        "PO-136" => "desk-gates-3-1",
+        "PM-18" | "PM-40" | "PO-140" => "evolve-loop",
+        "GD-54" | "PO-19" | "PO-73" | "PO-74" | "SK-35" => "formal-verify-3-1",
+        "GD-52" | "PO-08" | "SK-34" => "modes-live",
+        "PO-112" | "PO-87" => "orch-core-3-1",
+        "PL-157" | "PO-92" | "PO-93" => "playbook-router-3-1",
+        "PO-135" | "PO-26" | "PO-27" => "proof-receipts-3-1",
+        "GD-02" | "PK-03" => "pstack-drift-guard-3-1",
+        "AG-01" | "GD-27" | "GD-43" | "GD-63" | "PK-02" | "PL-005" | "PL-025"
+            | "PL-028" | "PL-088" | "PM-29" | "PO-07" | "PO-22" | "PO-25" | "PO-39"
+            | "PO-61" | "PO-64" | "SK-18" | "SK-23" | "SK-39" | "SK-57" => "pstack-gates-3-1",
+        "PO-137" | "PO-96" => "pstack-skills-3-1",
+        "PM-07" => "race-dispatch",
+        "PL-007" | "PL-013" | "PM-43" => "registry-3-1",
+        "PO-118" | "PO-132" | "PO-36" => "slop-lint-3-1",
+        "PK-06" | "PL-046" | "PL-048" | "PL-076" | "PL-167" | "PM-25" | "PM-32"
+            | "PO-02" | "PO-06" | "PO-34" => "supervise-3-1",
+        "AU-03" | "AU-05" | "AU-06" | "GD-50" | "PO-138" | "PO-42" | "PO-72"
+            | "SK-33" => "verify-harness-3-1",
+        "PO-67" => "watch-3-1",
+        "SK-12" | "SK-13" | "SK-58" => "why-sources",
         _ => return None,
     })
 }

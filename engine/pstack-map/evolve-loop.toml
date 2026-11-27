@@ -126,3 +126,32 @@ code = ["src/evolve/reflect.rs"]
 tests = [
   { fn = "tests/evolve_harness.rs::judge_same_family_as_candidate_refused", first = "beta1-red" },
 ]
+
+[[entry]]
+id = "PM-40"
+module = "evolve-loop"
+today = "partial"
+state = "planned"
+release = "3.1"
+ruling = "PB-51"
+owner = "pstack-gates + registry"
+remaining = "Join eligible rejection observations into the persistent candidate and strong-pattern triage."
+code = ["src/engine/finding_verification.rs"]
+tests = [
+  { fn = "tests/gate_registry.rs::recurring_rejected_pattern_preclassifies_dismiss", first = "beta1-red" },
+]
+
+[[entry]]
+id = "PM-18"
+module = "evolve-loop"
+owner = "pstack-gates"
+today = "mechanism"
+state = "planned"
+release = "3.1"
+ruling = "PB-51"
+adds_change = true
+code = ["src/orch/registry.rs::correction_candidates"]
+tests = [
+  { fn = "tests/gate_registry.rs::rejected_pattern_becomes_candidate_entry", first = "beta1-red" },
+]
+remaining = "Record eligible rejected patterns from the production triage path."

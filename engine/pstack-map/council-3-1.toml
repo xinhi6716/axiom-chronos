@@ -1,0 +1,15 @@
+[[entry]]
+id = "PM-08"
+# Council and pstack-gates own contested-review dispatch and the decision defaults.
+module = "council-3-1"
+today = "partial"
+state = "planned"
+release = "3.1"
+ruling = "PB-51"
+adds_change = true
+code = ["src/bridge/tools.rs", "src/engine/dual_core.rs"]
+tests = [
+  { fn = "tests/dual_core.rs::module_map_decision_runs_co_core_by_default", first = "beta1-red" },
+]
+owner = "council + pstack-gates"
+remaining = "Invoke the gated interrogate path for contested cases."

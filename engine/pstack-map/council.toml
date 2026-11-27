@@ -1,18 +1,4 @@
 [[entry]]
-id = "PM-08"
-# Council and pstack-gates own contested-review dispatch and the decision defaults.
-module = "council"
-today = "partial"
-state = "planned"
-adds_change = true
-code = ["src/bridge/tools.rs", "src/engine/dual_core.rs"]
-tests = [
-  { fn = "tests/dual_core.rs::module_map_decision_runs_co_core_by_default", first = "beta1-red" },
-]
-owner = "council + pstack-gates"
-remaining = "Invoke the gated interrogate path for contested cases."
-
-[[entry]]
 id = "PR-06"
 # The research ruling is enforced in production::upheld_complexity_requires_a_changed_plan_before_publication.
 # Briefs owns the wish UI capture and error-state review gate.
@@ -32,7 +18,7 @@ id = "SK-30"
 # Orch-core owns the general report opening and core-session owns the wish brief.
 module = "council"
 today = "partial"
-state = "planned"
+state = "mechanism"
 adds_change = true
 code = ["engine/research/audit.schema.json", "engine/research/review.schema.json", "src/research_program/runner.rs"]
 tests = [
@@ -55,7 +41,7 @@ id = "SK-31"
 # published plan. Core-session still owns delivery of sharpen in the wish brief.
 module = "council"
 today = "partial"
-state = "planned"
+state = "mechanism"
 adds_change = true
 code = ["engine/research/audit.schema.json", "src/research_program/plan_schema.rs"]
 tests = [
@@ -70,7 +56,7 @@ id = "GD-10"
 # or answer goal's first recorded restatement before dispatch.
 module = "council"
 today = "absent"
-state = "planned"
+state = "mechanism"
 adds_change = true
 code = ["engine/research/audit.schema.json", "engine/research/review.schema.json"]
 tests = [{ fn = "tests/plan_schema.rs::plan_without_restated_problem_refused", first = "beta1-red" }]

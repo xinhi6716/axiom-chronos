@@ -1,0 +1,29 @@
+[[entry]]
+id = "GD-02"
+module = "pstack-drift-guard-3-1"
+today = "deviation"
+state = "planned"
+release = "3.1"
+ruling = "PB-51"
+pending_owner = "pstack-gates"
+adds_change = true
+code = ["src/engine/policy.rs", "src/codex/routing.rs"]
+tests = [
+  { fn = "tests/models_policy.rs::budget_dial_moves_effort_not_spend", first = "beta1-red" },
+  { fn = "tests/model_floor.rs::worker_route_comes_from_engineer_role", first = "beta1-red" },
+]
+
+[[entry]]
+id = "PK-03"
+module = "pstack-drift-guard-3-1"
+today = "deviation"
+state = "planned"
+release = "3.1"
+ruling = "PB-51"
+pending_owner = "pstack-gates"
+adds_change = true
+code = ["src/engine/policy.rs", "src/codex/routing.rs"]
+tests = [
+  { fn = "tests/models_policy.rs::unavailable_slug_gives_notice_not_fallback", first = "beta1-red" },
+  { fn = "tests/model_floor.rs::worker_route_comes_from_engineer_role", first = "beta1-red" },
+]
