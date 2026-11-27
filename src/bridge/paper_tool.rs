@@ -1,8 +1,5 @@
 use crate::{
-    council::{
-        self,
-        Status,
-    },
+    council::Status,
     engine::budgets::{self, Role},
     base::{domain::{CrossReply, CrossRequest, DomainHost, MemberCall, MemberReply, PaperMember, PaperMembers, PaperProviders, ResearchMember}, models::ASTRA},
 };
@@ -163,7 +160,7 @@ mod tests {
             wsl: None,
             on_windows: false,
         });
-        let setup = council::Setup::new(Ok(vec![]), Ok(vec![]));
+        let setup = crate::council::Setup::new(Ok(vec![]), Ok(vec![]));
         let host = bridge.domain_host(&setup, dir.path());
         let members = ProductionMembers::new(&host, dir.path());
         let stop = AtomicBool::new(false);
@@ -191,7 +188,7 @@ mod tests {
             wsl: None,
             on_windows: false,
         });
-        let setup = council::Setup::new(Ok(vec![]), Ok(vec![]));
+        let setup = crate::council::Setup::new(Ok(vec![]), Ok(vec![]));
         let host = bridge.domain_host(&setup, dir.path());
         let members = ProductionMembers::new(&host, dir.path());
         for member in [&members.astra, &members.reviewer] {
