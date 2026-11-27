@@ -84,12 +84,20 @@ owner = "perf-final"
 resolution = "remove"
 
 [[ignore]]
+file = "tests/desktop-smoke/tests/perf_gates.rs"
+test = "heldout::record_workload"
+reason = "records a new held-out seed before the F3 performance run"
+owner = "perf-final"
+resolution = "manual_runner"
+runner = "F3 f3-run.sh, Windows; evidence: committed workload.json"
+
+[[ignore]]
 file = "tests/desktop-smoke/tests/perf_run.rs"
 test = "launch_and_traversal_stay_inside_the_frame_budget_while_they_play"
 reason = "measures live launch and traversal animation frame budgets on a quiet Windows machine"
 owner = "perf-final"
 resolution = "manual_runner"
-runner = "perf-final, Windows, quiet machine (cargo test --locked --offline --manifest-path tests/desktop-smoke/Cargo.toml --test perf_run -- --ignored --exact launch_and_traversal_stay_inside_the_frame_budget_while_they_play --nocapture)"
+runner = "F3 f3-run.sh, Windows, quiet machine; evidence: F3 run log directory"
 
 [[ignore]]
 file = "tests/desktop-smoke/tests/perf_run.rs"
@@ -97,7 +105,7 @@ test = "measure_before"
 reason = "launches release chronos.exe to capture baseline performance measurements"
 owner = "perf-final"
 resolution = "manual_runner"
-runner = "perf-final, Windows, quiet machine (cargo test --locked --offline --manifest-path tests/desktop-smoke/Cargo.toml --test perf_run -- measure_before --ignored --exact); evidence: tests/desktop-smoke/perf/"
+runner = "F3 f3-run.sh omits the baseline; PO-57 is owned by 3.1 ab-run"
 
 [[ignore]]
 file = "tests/desktop-smoke/tests/perf_run.rs"
@@ -105,7 +113,7 @@ test = "measure_final"
 reason = "launches release chronos.exe to capture final performance measurements"
 owner = "perf-final"
 resolution = "manual_runner"
-runner = "perf-final, Windows, quiet machine (cargo test --locked --offline --manifest-path tests/desktop-smoke/Cargo.toml --test perf_run -- measure_final --ignored --exact); evidence: tests/desktop-smoke/perf/"
+runner = "F3 f3-run.sh, Windows, quiet machine; evidence: F3 run log directory"
 
 [[ignore]]
 file = "tests/desktop-smoke/tests/perf_run.rs"
@@ -113,7 +121,7 @@ test = "pilot::running_app_emits_interactive_and_event_records"
 reason = "launches release chronos.exe for performance pilot verification"
 owner = "perf-final"
 resolution = "manual_runner"
-runner = "perf-final, Windows, quiet machine (cargo test --locked --offline --manifest-path tests/desktop-smoke/Cargo.toml --test perf_run -- pilot::running_app_emits_interactive_and_event_records --ignored --exact); evidence: tests/desktop-smoke/perf/"
+runner = "F3 f3-run.sh, Windows, quiet machine; evidence: F3 run log directory"
 
 [[ignore]]
 file = "tests/desktop-smoke/tests/polish_audit.rs"
