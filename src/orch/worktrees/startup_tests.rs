@@ -16,27 +16,45 @@ fn repository(root: &Path) -> PathBuf {
     repo
 }
 
-#[test]
-fn fresh_writer_preparation_keeps_its_git_process_budget() {
-    let temp = tempfile::tempdir().unwrap();
-    let repo = repository(temp.path());
-    let store = temp.path().join("home/orchestrate/demo").join(WISH);
+fn writer_fixture(root: &Path) -> (PathBuf, PathBuf) {
+    let repo = repository(root);
+    let store = root.join("home/orchestrate/demo").join(WISH);
     fs::create_dir_all(&store).unwrap();
     fs::write(store.join("units.tsv"), "id\ttrack\tstate\tbranch\tpr\tsha\tbrief\nu\tm\tpending\t\t\t\t\n").unwrap();
     fs::write(store.join("modules.md"), "## m\nPURPOSE fixture\nPATHS Cargo.toml\nDEPENDS none\nCONTRACT fixture\nACCEPT check `echo ok`\n").unwrap();
     git(&repo, &["update-ref", &format!("refs/heads/integration/{WISH}"), "HEAD"]).unwrap();
+    (store, repo)
+}
 
+fn fake_build(path: &Path, _: &str) -> Res<()> {
+    assert!(path.join("Cargo.toml").is_file());
+    Ok(())
+}
+
+#[test]
+fn fresh_writer_preparation_keeps_its_git_process_budget() {
+    let temp = tempfile::tempdir().unwrap();
+    let (store, repo) = writer_fixture(temp.path());
     git_calls::take();
-    let writer = writer_for_with(&store, &repo, "u", &|path, _| {
-        assert!(path.join("Cargo.toml").is_file());
-        Ok(())
-    }).unwrap();
+    let writer = writer_for_with(&store, &repo, "u", &fake_build).unwrap();
     let processes = git_calls::take();
     let linked = writer.path.join(".git").is_file();
     release_writer(&store, &repo, "u").unwrap();
     assert!(linked);
-    assert!(processes <= 19,
-        "fresh writer preparation started {processes} Git processes (budget 19)");
+    assert!(processes <= 16,
+        "fresh writer preparation started {processes} Git processes (budget 16)");
+}
+
+#[test]
+fn a_writer_retries_the_peer_commondir_race_on_its_new_branch() {
+    let temp = tempfile::tempdir().unwrap();
+    let (store, repo) = writer_fixture(temp.path());
+    git_calls::fail_next_worktree_add();
+    let result = writer_for_with(&store, &repo, "u", &fake_build);
+    assert!(result.is_ok(), "a peer commondir race must not strand a newly created writer: {result:?}");
+    let writer = result.unwrap();
+    assert_eq!(git(&writer.path, &["symbolic-ref", "HEAD"]).unwrap(), format!("refs/heads/w/{WISH}/u"));
+    release_writer(&store, &repo, "u").unwrap();
 }
 
 #[test]

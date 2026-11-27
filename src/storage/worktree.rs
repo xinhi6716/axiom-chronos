@@ -220,6 +220,8 @@ pub(crate) fn git_worktree(
     path: &Path,
     after: &[&str],
 ) -> Res<String> {
+    #[cfg(test)]
+    git_calls::inject_worktree_add_failure(repo, before, after)?;
     let args = before
         .iter()
         .map(OsStr::new)
