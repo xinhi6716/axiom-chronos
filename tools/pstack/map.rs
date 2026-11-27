@@ -1,5 +1,8 @@
 use serde_json::{Map, Value};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+
+#[path = "../../src/slop/rules/ignore_deferral.rs"]
+mod ignore_deferral;
 
 #[derive(Debug)]
 pub struct Mapping {
@@ -239,23 +242,23 @@ pub(super) fn parse_manual_runners(text: &str) -> Result<BTreeSet<String>, Strin
             _ => return Err(format!("unsupported ignore registry table {section}")),
         };
 
-        let mut row = Map::new();
+        let mut row = BTreeMap::new();
         while let Some(line) = lines.next_if(|line| !line.starts_with('[')) {
             let (key, value) = registry_assignment(line)?;
             let allowed = matches!(
                 key.as_str(),
-                "file" | "test" | "reason" | "owner" | "resolution" | "runner"
+                "file" | "test" | "reason" | "owner" | "resolution" | "runner" | "ruling" | "readiness"
             ) || key == "group" && group_skip;
-            if !allowed
-                || value.as_str().is_none_or(|text| text.trim().is_empty())
-                || row.insert(key.clone(), value).is_some()
-            {
+            let Value::String(value) = value else {
+                return Err(format!("invalid {section} field {key}"));
+            };
+            if !allowed || value.trim().is_empty() || row.insert(key.clone(), value).is_some() {
                 return Err(format!("invalid {section} field {key}"));
             }
         }
         let required = |key: &str| {
             row.get(key)
-                .and_then(Value::as_str)
+                .map(String::as_str)
                 .ok_or_else(|| format!("{section} needs {key}"))
         };
         let file = required("file")?;
@@ -271,7 +274,18 @@ pub(super) fn parse_manual_runners(text: &str) -> Result<BTreeSet<String>, Strin
         if !seen.insert(format!("{file}::{test}")) {
             return Err(format!("duplicate ignore registration {file}::{test}"));
         }
-        match required("resolution")? {
+        let resolution = required("resolution")?;
+        if resolution != "deferred_3_1" {
+            for field in ["ruling", "readiness"] {
+                if row.contains_key(field) {
+                    return Err(format!("invalid {section} field {field}"));
+                }
+            }
+        }
+        match resolution {
+            "deferred_3_1" => {
+                ignore_deferral::readiness_note(&row)?;
+            }
             "remove" if !row.contains_key("runner") => {}
             "manual_runner" => {
                 required("runner")?;
