@@ -4,31 +4,6 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub fn executable(
-    _repo: &Path,
-    requested: Option<&Path>,
-    target: Option<&Path>,
-) -> Result<PathBuf, String> {
-    let exe = requested.ok_or("AXIOM_PERF_EXE must be cargo's reported executable")?;
-    let release = target
-        .ok_or("CARGO_TARGET_DIR is required")?
-        .join("release")
-        .canonicalize()
-        .map_err(|e| format!("canonical release directory: {e}"))?;
-    let exe = exe
-        .canonicalize()
-        .map_err(|e| format!("canonical AXIOM_PERF_EXE: {e}"))?;
-    if exe.parent() != Some(release.as_path())
-        || !exe.is_file()
-        || !exe
-            .file_name()
-            .is_some_and(|s| s.eq_ignore_ascii_case("chronos.exe"))
-    {
-        return Err("AXIOM_PERF_EXE must be chronos.exe under CARGO_TARGET_DIR/release".into());
-    }
-    Ok(exe)
-}
-
 pub fn ready(text: &str) -> bool {
     let mut first = None;
     for record in text

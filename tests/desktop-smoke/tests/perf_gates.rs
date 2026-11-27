@@ -13,7 +13,9 @@ mod rules {
         let stale = dir.path().join("target/release/chronos.exe");
         std::fs::create_dir_all(stale.parent().unwrap()).unwrap();
         std::fs::write(&stale, b"stale").unwrap();
-        let result = super::perf_support::setup::executable(dir.path(), None, Some(&dir.path().join("pool")));
+        let result = super::release_support::evidence_exe(
+            dir.path(), None, super::release_support::candidate_build,
+        );
         assert!(result.is_err(), "an unreported stale exe must be refused: {result:?}");
     }
 
