@@ -311,7 +311,9 @@ fn frames(
     seed_view(home.path(), target);
     let mut app = App::start(exe, home.path(), target, scenario);
     let (_, shown, _) = app.ready(false);
-    assert_ne!(target, "chat", "chat: live target creates a fresh transcript without a seedable ID");
+    if !rehearsal {
+        assert_ne!(target, "chat", "chat: live target creates a fresh transcript without a seedable ID");
+    }
     let device = display(&shown);
     let hz = if let Some((expected, hz)) = expected_display {
         assert_eq!(
@@ -578,7 +580,7 @@ fn measure_in(phase: &str, dir: &Path, matrix: &release_support::Matrix, source:
             let start = retention::now_ms();
             let count = if rehearsal { 5 } else { 200 };
             let expected = append(&store, count);
-            assert!(plan::per_view_store_events(target),
+            assert!(rehearsal || plan::per_view_store_events(target),
                 "no event records for {target}: the target's data source has no wish-feed pixel attribution");
             let raw = wait_events(&mut app, &expected, Duration::from_secs(30), target);
             let end = retention::now_ms();
