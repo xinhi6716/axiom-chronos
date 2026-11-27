@@ -72,7 +72,7 @@ The engine maps record each adopted mechanism and its checks. This table records
 | Entry | Deviation | Ruling |
 | --- | --- | --- |
 | GD-05 | The owner forbids cutting work for budget; the receipt path meters usage without enforcing spend caps. | R13 |
-| GD-06 | Upstream 0.15.43 dropped the skip: <reason> rule; Potato PO-86 still requires a skipped step to keep its reason, so the step-journal gate stays. | AM-2026-11-25-193 |
+| GD-06 | `Upstream 0.15.43 dropped the skip: <reason> rule; Potato PO-86 still requires a skipped step to keep its reason, so the step-journal gate stays.` | AM-2026-11-25-193 |
 | GD-16 | A wish does not invoke individual skills. Explicit wish markers provide overrides instead of listing skills in prompts. | R13 |
 | GD-33 | Critic findings on abstract plans are limited to intent, scope, and evidence checks. Bug and regression review is for built code. | R13 |
 | GD-58 | D8 disallows a global pilot barrier; detached-batch pilot and verification-path gates remain separate from DAG admission. | R13 |

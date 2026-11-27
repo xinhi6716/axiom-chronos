@@ -2,7 +2,7 @@
 
 ## 3.0.0
 
-Windows x64 release with `axiom.exe` and `chronos.exe`. Quit Chronos from the system tray before upgrading from 2.0.1 or 3.0.0-beta.1. Windows x64 正式版，含 CLI 與桌面應用程式。從 2.0.1 或 3.0.0-beta.1 升級前，請在系統匣選擇 Quit。
+Windows x64 release with `axiom.exe` and `chronos.exe`. Before upgrading from 2.0.1, close both programs. Before upgrading from 3.0.0-beta.1, choose **Quit** in the Windows system tray. Windows x64 正式版，含 CLI 與桌面應用程式。從 2.0.1 升級前，請先關閉兩個程式。從 3.0.0-beta.1 升級前，請先在 Windows 系統匣選擇 **Quit**。
 
 - **Wish execution.** The map arena compares candidate plans for multi-module work. Codex workers use Sol by default and build in separate worktrees. UI work requires a journey proof. 跨模組工作透過模組圖競技場比較方案。Codex 工作者預設使用 Sol，各自在獨立 worktree 實作。介面工作須有操作流程證據。
 - **Pstack 0.15.48.** Core stages default to Opus at xhigh. The Gemini Neon xhigh seat is available, and `axiom reframe` prints a problem-framing prompt. 核心階段預設使用 Opus xhigh，支援 Gemini Neon xhigh，並加入 `axiom reframe`。

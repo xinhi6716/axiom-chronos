@@ -19,7 +19,7 @@ Give Chronos a change to make in your Git repository. It turns the request into 
   <img src="assets/chronos-process.svg" width="1200" alt="Astra plans, the critic reviews the plan, the architect defines module contracts, Codex workers use Sol by default, reviewers check the units, and acceptance checks and a report close the wish." />
 </picture>
 
-After setup, Astra plans every wish. `chronos:critic` reviews the plan, and the core rules on it before any unit is built.
+Note: Every wish starts with Astra: Astra plans the change, `chronos:critic` reviews the plan, and the core rules on it before any unit is built.
 
 For work spanning modules, the architect compares candidate maps from different model families and records a cross-family judgment. The map specifies contracts and acceptance checks. The scheduler releases modules when their dependencies pass and gives each writer a separate worktree.
 
@@ -39,7 +39,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
 
 The installer adds the programs to your user PATH and installs or updates the Chronos plugin when `claude` is available. Open a new terminal and run `axiom doctor` to check your setup. See `INSTALL.txt` for installation options.
 
-For upgrades from 2.0.1 or 3.0.0-beta.1, choose **Quit** in the Windows system tray first. Run the installer over your existing installation. Restart Claude Code after a plugin update.
+Before upgrading from 2.0.1, close both `axiom.exe` and `chronos.exe`. Before upgrading from 3.0.0-beta.1, choose **Quit** in the Windows system tray. Run the installer over your existing installation. Restart Claude Code after a plugin update.
 
 ## Make your first wish
 
@@ -59,7 +59,7 @@ On Windows, open **Axiom Chronos** from the Start menu or run `chronos`. Press C
 
 In Run, select a unit to see its brief, report, verification output and review. Mini shows the run in a compact window. The bottom strip shows quota windows from fresh plan snapshots and uses celestial vector glyphs for live per-model concurrency. Mini shows the parallel total when space is short.
 
-Usage shows recorded tokens and cost. Settings offers English and Traditional Chinese, light and dark themes, and model choices for core, council, engineer, reviewer and arena roles. The summary board defaults to Codex luna with a Haiku fallback. In Settings you can choose Haiku or turn summaries off.
+Usage shows recorded tokens and cost. Settings offers English and Traditional Chinese and light and dark themes. The summary board defaults to Codex luna with a Haiku fallback. In Settings you can choose Haiku or turn summaries off.
 
 Closing the window leaves service-hosted wishes running. See the [desktop guide](docs/app-design.md#closing-the-window).
 

@@ -1,6 +1,6 @@
 # Integration 3.0
 
-This record describes the earlier r9 integration. See the [3.0 release draft](releases/3.0.0.md) for the current release scope.
+This record describes the earlier r9 integration. See the [3.0.0 release notes](releases/3.0.0.md) for the current release scope.
 
 ## Merges
 
@@ -138,13 +138,12 @@ Environmental and load-sensitive, not regressions:
 
 ## Limitations
 
+These limitations were recorded during r9. See the [seams reference](seams.md#council-evidence-and-usage) for the current council sandbox and usage records.
+
 - Owner-only checks still open: real tray icon, real login registration.
 - The paid live A/B was not run by this integration.
 - Vault and memory slot: not in this version (phase 6 shelved).
 - Optimizer and github seams stay on their fallbacks.
-- Astra read-only tools are enforced only by the prompt (`src/codex/run.rs`).
-- The Claude runner charges no usage on unparseable replies (`council/member.rs`).
-- The desktop live path connects through the `ServiceBackground` adapter installed by production wiring.
 - Short CJK graph queries s02 and s04 get no seeds.
 - Windows named-pipe os error 5 flakiness under parallel service tests.
 - os error 1455 (page-file exhaustion) was seen once during a run.

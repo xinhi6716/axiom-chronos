@@ -39,7 +39,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
 
 安裝程式會將程式加入使用者 PATH，並在找到 `claude` 時安裝或更新 Chronos 插件。開啟新的終端機，執行 `axiom doctor` 檢查設定。安裝選項見安裝包內的 `INSTALL.txt`。
 
-從 2.0.1 或 3.0.0-beta.1 升級時，先在 Windows 系統匣選擇 **Quit**，再執行安裝程式原地升級。更新插件後請重新啟動 Claude Code。
+從 2.0.1 升級前，請先關閉 `axiom.exe` 和 `chronos.exe`。從 3.0.0-beta.1 升級前，請先在 Windows 系統匣選擇 **Quit**。接著執行安裝程式原地升級。更新插件後請重新啟動 Claude Code。
 
 ## 許下第一個願望
 
@@ -59,7 +59,7 @@ axiom wish "替 CLI 加一個空輸入檔案的測試"
 
 在 Run 選取單元後，可以查看工作簡報、報告、驗證輸出與審查結果。迷你視窗以緊湊版面呈現進度。底欄顯示新鮮方案快照中的額度視窗，並以天體向量圖符呈現各模型即時並行數。迷你視窗空間不足時顯示並行總數。
 
-Usage 顯示記錄的 token 與費用。Settings 可切換英文、繁體中文與深淺色主題，也可選擇核心、議會、工程師、審查員及競技場角色的模型。摘要面板預設使用 Codex luna，失敗時改用 Haiku。你也可以直接選用 Haiku 或關閉摘要。
+Usage 顯示記錄的 token 與費用。Settings 可切換英文、繁體中文與深淺色主題。摘要面板預設使用 Codex luna，失敗時改用 Haiku。你也可以直接選用 Haiku 或關閉摘要。
 
 關閉視窗後，背景服務託管的願望會繼續執行。詳見[桌面應用程式指南](docs/app-design.md#closing-the-window)。
 

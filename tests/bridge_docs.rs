@@ -52,7 +52,7 @@ fn bridge_documentation_contract() {
             "Unit reviews go to the Astra reviewer (Codex) by default in routed stores when policy.json has no `reviewer` key; an explicit value wins. `chronos:reviewer` is the Claude policy option or fallback; `chronos:critic` reviews the Astra plan; `chronos:narrator` (Haiku) writes the final report from the run digest and the core's rulings.",
         ]),
         ("README.md", &[
-            "After setup, Astra plans every wish. `chronos:critic` reviews the plan, and the core rules on it before any unit is built.",
+            "Every wish starts with Astra: Astra plans the change, `chronos:critic` reviews the plan, and the core rules on it before any unit is built.",
             "In routed wishes (the architect routes every map), unit reviews go to the Astra reviewer on Codex unless policy sets `reviewer` (`claude`, `astra-max` or `both`). Claude makes one verification pass for Astra's blocker and major findings. Codex verifies blocker and major findings from Claude. `chronos:critic` (Claude) reviews the plan, and a Haiku narrator writes the final report from the engine digest and the core's rulings.",
         ]),
         ("README.zh-TW.md", &[
