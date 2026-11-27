@@ -29,6 +29,7 @@ fn ambient_elapsed(start: Instant, now: Instant) -> f32 {
     now.saturating_duration_since(start).as_secs_f32()
 }
 
+#[cfg(test)]
 #[::core::prelude::v1::test]
 fn review_frozen_clock_holds_live_graph_animation() {
     use std::time::Duration;
