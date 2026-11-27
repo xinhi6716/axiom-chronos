@@ -15,7 +15,7 @@ id = "PL-008"
 module = "registry"
 owner = "supervise"
 today = "partial"
-state = "planned"
+state = "mechanism"
 adds_change = true
 code = ["engine/registry/gates.json", "src/orch/registry.rs::check_change_at"]
 tests = [{ fn = "tests/gate_registry.rs::trusted_operator_resolution_permits_action_on_its_tree", first = "pre-existing" }]
@@ -24,7 +24,7 @@ tests = [{ fn = "tests/gate_registry.rs::trusted_operator_resolution_permits_act
 id = "PM-22"
 module = "registry"
 today = "partial"
-state = "planned"
+state = "mechanism"
 adds_change = true
 code = [
     "src/hook/policy.rs::shell_reason",
@@ -66,7 +66,7 @@ id = "PL-103"
 module = "registry"
 owner = "release"
 today = "partial"
-state = "planned"
+state = "mechanism"
 adds_change = true
 code = ["engine/registry/gates.json", "src/orch/registry.rs::check_change_at"]
 tests = [{ fn = "tests/gate_registry.rs::live_legacy_entry_blocks_release", first = "beta1-red" }]

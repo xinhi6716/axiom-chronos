@@ -20,7 +20,7 @@ tests = [{ fn = "tests/fix_units.rs::scope_rule_failure_keeps_parent_route", fir
 id = "PR-01"
 module = "briefs"
 today = "partial"
-state = "planned"
+state = "mechanism"
 adds_change = true
 code = ["src/orch/premise.rs::record", "src/orch/premise.rs::route", "src/engine/adjudicator.rs::adjudicate", "src/engine/adjudicator.rs::apply", "src/bridge/tools.rs::dual"]
 tests = [
@@ -63,7 +63,7 @@ deviation = { reason = "enforced mechanism kept; upstream text removed in 0.15.4
 id = "PM-01"
 module = "briefs"
 today = "partial"
-state = "planned"
+state = "mechanism"
 adds_change = true
 code = ["src/orch/brief_gate.rs"]
 tests = [{ fn = "tests/brief_gate.rs::brief_without_restated_wish_goal_refused", first = "beta1-red" }]
@@ -108,7 +108,7 @@ tests = [{ fn = "tests/brief_gate.rs::phase_narration_comment_yields_finding_and
 id = "PM-14"
 module = "briefs"
 today = "partial"
-state = "planned"
+state = "mechanism"
 adds_change = true
 code = ["src/orch/findings.rs"]
 tests = [{ fn = "tests/module_map.rs::desktop_module_without_surface_accept_refused", first = "beta1-red" }]
@@ -153,7 +153,7 @@ tests = [{ fn = "tests/module_map.rs::checkpoint_recorded_in_plan", first = "bet
 id = "PL-036"
 module = "briefs"
 today = "mechanism"
-state = "planned"
+state = "mechanism"
 adds_change = true
 code = ["src/orch/brief_gate.rs"]
 tests = [{ fn = "tests/brief_gate.rs::unit_add_without_contract_refused", first = "beta1-red" }]
@@ -190,7 +190,7 @@ deviation = { reason = "upstream text removed in 0.15.43: multi-phase-plan dropp
 id = "PL-078"
 module = "briefs"
 today = "partial"
-state = "planned"
+state = "mechanism"
 adds_change = true
 code = ["src/orch/restore.rs"]
 tests = [{ fn = "tests/brief_gate.rs::nine_kb_contract_kept_by_reference", first = "beta1-red" }]
