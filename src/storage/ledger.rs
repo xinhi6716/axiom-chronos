@@ -161,7 +161,10 @@ pub fn normalize(path: &Path) -> PathBuf {
     result
 }
 fn key(path: &Path) -> String {
-    let s = normalize(path).to_string_lossy().into_owned();
+    normalized_key(&normalize(path))
+}
+fn normalized_key(path: &Path) -> String {
+    let s = path.to_string_lossy().into_owned();
     #[cfg(windows)]
     let s = s.to_lowercase();
     s
@@ -315,11 +318,12 @@ impl Ledger {
         Ok(())
     }
     pub fn register(&self, path: &Path, class: Class, owner: &Owner, meta: Value) -> Res<Entry> {
-        self.transaction(|| self.register_inner(path, class, owner, meta, false))
+        let path = normalize(path);
+        self.transaction(|| self.register_inner(&path, class, owner, meta, false))
     }
     fn register_inner(
         &self,
-        path: &Path,
+        normalized: &Path,
         class: Class,
         owner: &Owner,
         meta: Value,
@@ -328,30 +332,30 @@ impl Ledger {
         if owner.project != super::SYSTEM_PROJECT {
             base::require_slug("project", &owner.project)?;
         }
-        let normalized = normalize(path);
-        let k = key(&normalized);
+        let k = normalized_key(normalized);
         let t = now();
         if let Some(mut existing) = self.get_key(&k)? {
             let system_handoff = take_over && existing.owner.project == super::SYSTEM_PROJECT
                 && existing.owner.wish.is_none() && owner.project != super::SYSTEM_PROJECT
                 && owner.wish.as_deref().is_some_and(base::is_wish_id);
             if existing.class != class || (existing.owner != *owner && !system_handoff) {
-                return Err(Failure::new("ownership_conflict", format!("ownership conflict: {}", path.display())));
+                return Err(Failure::new("ownership_conflict", format!("ownership conflict: {}", normalized.display())));
             }
             if existing.state == EntryState::Deleted {
-                self.invalidate_ancestors(&normalized)?;
+                self.invalidate_ancestors(normalized)?;
                 self.conn.execute("UPDATE ledger_entries SET size_bytes=NULL, measured_ms=NULL WHERE id=?1", [existing.id]).map_err(err)?;
             }
             merge(&mut existing.meta, meta);
             self.conn.execute("UPDATE ledger_entries SET last_used_ms=?1, state='present', meta=?2, project=?3, wish=?4 WHERE path_key=?5", params![t, existing.meta.to_string(), owner.project, owner.wish, k]).map_err(err)?;
         } else {
-            self.invalidate_ancestors(&normalized)?;
+            self.invalidate_ancestors(normalized)?;
             self.conn.execute("INSERT INTO ledger_entries(path,path_key,class,project,wish,created_ms,last_used_ms,state,meta) VALUES(?1,?2,?3,?4,?5,?6,?6,'present',?7)", params![normalized.to_string_lossy(), k, class.as_str(), owner.project, owner.wish, t, meta.to_string()]).map_err(err)?;
         }
         self.get_key(&k)?.ok_or_else(|| err("entry disappeared"))
     }
     pub fn take_over(&self, path: &Path, class: Class, owner: &Owner, meta: Value) -> Res<Entry> {
-        self.transaction(|| self.register_inner(path, class, owner, meta, true))
+        let path = normalize(path);
+        self.transaction(|| self.register_inner(&path, class, owner, meta, true))
     }
     pub fn touch(&self, path: &Path, now_ms: i64) -> Res<()> {
         self.conn
@@ -441,8 +445,9 @@ impl Ledger {
         }
         let size = walk(&p, &descendants, Some(hook))?;
         let stored = i64::try_from(size).map_err(err)?;
+        let path_key = key(&p);
         self.transaction(|| {
-            if !self.get_key(&key(&p))?.is_some_and(|e| e.id == entry.id && e.state == EntryState::Present) {
+            if !self.get_key(&path_key)?.is_some_and(|e| e.id == entry.id && e.state == EntryState::Present) {
                 return Ok(None);
             }
             // A registration during the walk changes which bytes belong to this entry.
@@ -487,13 +492,14 @@ impl Ledger {
         Ok(n)
     }
     pub fn mark_deleted(&self, path: &Path, now_ms: i64) -> Res<()> {
-        let k = key(path);
+        let path = normalize(path);
+        let k = normalized_key(&path);
         self.transaction(|| {
             if self
                 .get_key(&k)?
                 .is_some_and(|e| e.state == EntryState::Present)
             {
-                self.invalidate_ancestors(&normalize(path))?;
+                self.invalidate_ancestors(&path)?;
             }
             self.conn
                 .execute(
@@ -547,21 +553,22 @@ impl Ledger {
     }
 
     pub fn lease(&self, path: &Path) -> Res<Lease> {
+        let conn = Connection::open(&self.db).map_err(err)?;
+        conn.busy_timeout(Duration::from_secs(10)).map_err(err)?;
         let _paths = self.lock_paths()?;
         let path_key = key(path);
         super::retention::check_claim(self, Path::new(&path_key))?;
-        let conn = Connection::open(&self.db).map_err(err)?;
-        conn.busy_timeout(Duration::from_secs(10)).map_err(err)?;
         let id = Self::insert_lease(&conn, &path_key)?;
         Ok(Lease { ledger: Self { conn, db: self.db.clone() }, id: Some(id) })
     }
 
     pub(crate) fn register_scratch_and_lease(self, path: &Path, owner: &Owner) -> Res<Lease> {
         let _paths = self.lock_paths()?;
-        let path_key = key(path);
+        let normalized = normalize(path);
+        let path_key = normalized_key(&normalized);
         super::retention::check_claim(&self, Path::new(&path_key))?;
         let id = self.transaction(|| {
-            self.register_inner(path, Class::Scratch, owner, serde_json::json!({}), false)?;
+            self.register_inner(&normalized, Class::Scratch, owner, serde_json::json!({}), false)?;
             Self::insert_lease(&self.conn, &path_key)
         })?;
         Ok(Lease { ledger: self, id: Some(id) })
