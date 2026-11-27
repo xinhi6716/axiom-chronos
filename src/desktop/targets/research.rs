@@ -54,6 +54,10 @@ pub(super) fn prepare(
             Ok(())
         }
         Opening::ResearchTab("map" | "sources" | "evidence" | "dataset" | "exports") => {
+            if state.scene.as_deref() == Some("capture") {
+                let home = crate::base::axiom_home().map_err(|_| unavailable(t, s))?;
+                state.ux.research.research_home = Some(home.join("research"));
+            }
             state.ux.page = Some(Page::Research);
             Ok(())
         },

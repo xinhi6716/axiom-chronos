@@ -105,8 +105,13 @@ impl ResearchPage {
             );
         }
         let mut list = div().flex().flex_col();
+        let isolated = crate::desktop::targets::place::installed(cx).is_some();
         for (i, r) in recent.into_iter().enumerate() {
-            let title = r.root.display().to_string();
+            let title = if isolated {
+                r.root.file_name().unwrap_or_default().to_string_lossy().into_owned()
+            } else {
+                r.root.display().to_string()
+            };
             let handle = self.wb.clone();
             list = list.child(
                 div()

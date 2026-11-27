@@ -722,6 +722,15 @@ pub(crate) fn register_workbench(wb: &gpui_kit::Entity<super::Workbench>, cx: &m
     }
 }
 
+pub(crate) fn capture_content_ready(cx: &gpui_kit::App) -> bool {
+    cx.try_global::<ResearchTarget>()
+        .and_then(|target| target.active.as_ref()?.upgrade())
+        .is_some_and(|wb| {
+            let wb = wb.read(cx);
+            matches!(wb.load, super::LoadState::Ready) && !wb.map_pending
+        })
+}
+
 pub(crate) fn open_target(tab: Option<dto::Tab>, already_open: bool, cx: &mut gpui_kit::App) {
     if cx.try_global::<ResearchTarget>().is_none() {
         cx.set_global(ResearchTarget::default());

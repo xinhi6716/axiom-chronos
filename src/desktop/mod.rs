@@ -288,6 +288,10 @@ pub fn run(options: Options) -> i32 {
         }
         initial.view = options.view.unwrap_or(prefs.last_screen);
         let capture = options.target.as_deref().and_then(targets::find);
+        let stable_capture = options.demo && options.scene.as_deref() == Some("capture") && capture.is_some();
+        let wait_for_research = stable_capture && capture.as_ref().is_some_and(|target| {
+            matches!(target.opening, targets::Opening::ResearchTab(_))
+        });
         let state = cx.new(|_| initial);
         if let Some(home) = home {
             live::connect(state.clone(), home, cx);
@@ -332,7 +336,9 @@ pub fn run(options: Options) -> i32 {
         // The launch starts with the window; a scene that holds it freezes the motion clock there.
         let start = std::time::Instant::now();
         let scene = options.scene.as_deref();
-        if let Some(ms) = launch::held_ms(scene) {
+        if stable_capture {
+            motion::freeze(start, cx);
+        } else if let Some(ms) = launch::held_ms(scene) {
             motion::freeze(start + Duration::from_millis(ms), cx);
         }
         let opening = if launch::plays(skips_intro(&options), scene, cx.reduce_motion()) {
@@ -378,7 +384,7 @@ pub fn run(options: Options) -> i32 {
                 let (handle, _) = gpui_kit::open_window(window, cx, |window, cx| {
                     let view = cx.new(|cx| shell::Shell::new(state.clone(), may_flash, window, cx).with_launch(opening));
                     shell = Some(view.clone());
-                    cx.new(|_| perf::Root::new(view.into()))
+                    cx.new(|_| perf::Root::new(view.into()).wait_for_research(wait_for_research))
                 }).expect("could not open the main window");
                 #[cfg(windows)]
                 if let Some(chosen) = placement {

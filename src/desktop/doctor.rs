@@ -240,6 +240,13 @@ pub struct DoctorView {
     // ux: end
 }
 
+fn data_folder_label(folder: &crate::base::Res<PathBuf>, isolated: bool) -> String {
+    if isolated {
+        return "~/.axiom".into();
+    }
+    folder.as_ref().map_or_else(ToString::to_string, |path| path.display().to_string())
+}
+
 impl DoctorView {
     pub fn new(state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.observe(&state, |this, state, cx| {
@@ -419,7 +426,7 @@ impl DoctorView {
         let themes = [("theme-system", tr(cx, T, "System"), ThemeChoice::System), ("theme-light", tr(cx, T, "Light"), ThemeChoice::Light), ("theme-dark", tr(cx, T, "Dark"), ThemeChoice::Dark)];
         let boards = [("board-luna", tr(cx, T, "luna"), BoardChoice::Luna), ("board-haiku", tr(cx, T, "Haiku"), BoardChoice::Haiku), ("board-off", tr(cx, T, "Off"), BoardChoice::Off)];
         let densities = [("density-comfortable", tr(cx, T, "Comfortable"), Density::Comfortable), ("density-dense", tr(cx, T, "Dense"), Density::Dense)];
-        let folder: SharedString = self.data_folder.as_ref().map_or_else(ToString::to_string, |path| path.display().to_string()).into();
+        let folder: SharedString = data_folder_label(&self.data_folder, super::targets::place::installed(cx).is_some()).into();
         let error = Store::last_error(cx).map(|error| fill(tr(cx, T, "Settings could not be saved: {}"), &[&error]));
         card(&t, tr(cx, T, "Preferences"), None, d)
             // ux: begin storage and extreme preferences
@@ -672,6 +679,14 @@ mod tests {
 
     fn check(name: &'static str, status: CheckStatus, detail: &'static str) -> Check {
         Check { name: name.into(), status, detail: detail.into() }
+    }
+
+    #[test]
+    fn review_settings_hides_the_isolated_home_path() {
+        let folder = Ok(PathBuf::from("sample-test-home").join("private-segment"));
+        assert!(!data_folder_label(&folder, true).contains("private-segment"),
+            "isolated Settings must not display its private home path");
+        assert!(data_folder_label(&folder, false).contains("private-segment"));
     }
 
     #[test]
