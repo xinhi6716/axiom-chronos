@@ -276,8 +276,7 @@ fn spawn_isolated<T>(
     record(path, pid, start);
     Ok((launched, start, observer))
 }
-pub fn target_window(pid: u32, role: axiom::desktop::targets::place::WindowRole) -> Result<HWND, String> {
-    use axiom::desktop::targets::place::window_role;
+fn target_window_snapshot(pid: u32) -> Result<Vec<WinInfo>, String> {
     let mut snapshot = WindowSnapshot { pid, windows: Vec::new(), errors: Vec::new() };
     if unsafe { EnumWindows(Some(visit_watched_window), &mut snapshot as *mut _ as LPARAM) } == 0 {
         return Err(format!("cannot enumerate application windows: {}", std::io::Error::last_os_error()));
@@ -285,9 +284,24 @@ pub fn target_window(pid: u32, role: axiom::desktop::targets::place::WindowRole)
     if !snapshot.errors.is_empty() {
         return Err(snapshot.errors.join("\n"));
     }
-    select_window(&snapshot.windows, pid, role, |hwnd| {
-        if unsafe { IsIconic(hwnd as HWND) } != 0 { None } else { window_role(hwnd as isize) }
-    }).map(|hwnd| hwnd as HWND)
+    Ok(snapshot.windows)
+}
+
+fn visible_role(hwnd: usize) -> Option<axiom::desktop::targets::place::WindowRole> {
+    if unsafe { IsIconic(hwnd as HWND) } != 0 { None } else {
+        axiom::desktop::targets::place::window_role(hwnd as isize)
+    }
+}
+
+pub fn target_window(pid: u32, role: axiom::desktop::targets::place::WindowRole) -> Result<HWND, String> {
+    select_window(&target_window_snapshot(pid)?, pid, role, visible_role).map(|hwnd| hwnd as HWND)
+}
+
+pub fn storm_window(
+    pid: u32, role: axiom::desktop::targets::place::WindowRole,
+) -> Result<(HWND, axiom::desktop::targets::place::WindowRole), String> {
+    select_storm_window(&target_window_snapshot(pid)?, pid, role, visible_role)
+        .map(|(hwnd, role)| (hwnd as HWND, role))
 }
 pub fn launch_watched(
     exe: &Path,

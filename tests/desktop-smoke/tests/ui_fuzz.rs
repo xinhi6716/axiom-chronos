@@ -384,12 +384,12 @@ fn close_dialog_storm(seed: u64, session: &drive::Session) -> Vec<Input> {
 #[cfg(windows)]
 fn post_storm_event(
     dir: &std::path::Path, session: &drive::Session, event: Input,
-) -> Result<(), String> {
+) -> Result<axiom::desktop::targets::place::WindowRole, String> {
     supervisor::check(dir, session)?;
     if !isolation::instance_alive(session.pid, session.start) {
         return Err(format!("application pid {} exited", session.pid));
     }
-    let window = isolation::target_window(session.pid, session.window_role)?;
+    let (window, role) = isolation::storm_window(session.pid, session.window_role)?;
     match event {
         Input::Click { x, y } => isolation::input::post_click(window, (x, y)),
         Input::Wheel(delta) => isolation::input::post_wheel(window, delta),
@@ -397,7 +397,19 @@ fn post_storm_event(
             window, keys::key_code(key).ok_or_else(|| format!("unknown storm key {key}"))?,
         ),
     }?;
-    supervisor::check(dir, session)
+    supervisor::check(dir, session)?;
+    Ok(role)
+}
+
+#[cfg(windows)]
+fn follow_storm_window(dir: &std::path::Path, session: &mut drive::Session) -> Result<(), String> {
+    supervisor::check(dir, session)?;
+    let (_, role) = isolation::storm_window(session.pid, session.window_role)?;
+    if role != session.window_role {
+        session.window_role = role;
+        session.save(dir)?;
+    }
+    Ok(())
 }
 
 fn check_panic_log(log: &str, seed: u64, view: &str) -> Result<(), String> {
@@ -449,7 +461,7 @@ fn seeded_storm_keeps_app_alive() {
             "ui_fuzz seed {seed} ({view}): the instance must never be placed on the primary display: {launched}");
         app.ok(view, &["perf", "wait-ready", "--timeout", "30"]);
         let (width, height) = client_size(&app.ok(view, &["inspect", "screenshot"]));
-        let session = drive::Session::load(&app.session).expect("session before the storm");
+        let mut session = drive::Session::load(&app.session).expect("session before the storm");
         isolation::verify_instance(session.pid, &exe).unwrap_or_else(|error| {
             panic!("ui_fuzz seed {seed} ({view}): {error}\nreplay: {SEED_VAR}={seed}")
         });
@@ -459,16 +471,25 @@ fn seeded_storm_keeps_app_alive() {
             view_storm(seed, view, width, height)
         };
         let posting = Instant::now();
+        let mut last_role = session.window_role;
         for (index, input) in events.into_iter().enumerate() {
-            post_storm_event(&app.session, &session, input).unwrap_or_else(|error| {
+            let role = post_storm_event(&app.session, &session, input).unwrap_or_else(|error| {
                 panic!("ui_fuzz seed {seed} ({view} event {index} {input:?}): {error}\nreplay: {SEED_VAR}={seed}")
             });
+            if role != last_role {
+                eprintln!("ui_fuzz seed {seed} ({view} event {index}): follow {} window", role.key());
+                last_role = role;
+            }
         }
         let post_time = posting.elapsed();
         app.ok(view, &["health", "doctor"]);
+        follow_storm_window(&app.session, &mut session)
+            .unwrap_or_else(|error| panic!("ui_fuzz seed {seed} ({view} before readiness): {error}"));
         wait_after_storm(&session.stderr_log, std::time::Duration::from_secs(30), || {
             app.ok(view, &["act", "key", "F12"]);
         }).unwrap_or_else(|error| panic!("ui_fuzz seed {seed} ({view}): {error}\nreplay: {SEED_VAR}={seed}"));
+        follow_storm_window(&app.session, &mut session)
+            .unwrap_or_else(|error| panic!("ui_fuzz seed {seed} ({view} before screenshot): {error}"));
         app.ok(view, &["inspect", "screenshot"]);
         let log = std::fs::read_to_string(&session.stderr_log)
             .unwrap_or_else(|error| panic!("ui_fuzz seed {seed} ({view}): read {}: {error}", session.stderr_log.display()));
