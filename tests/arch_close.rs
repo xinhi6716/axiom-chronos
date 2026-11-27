@@ -42,6 +42,137 @@ fn parse(repo: &Path, file: &str) -> syn::File {
     syn::parse_file(&source).unwrap_or_else(|err| panic!("{file}: {err}"))
 }
 
+const ROOT_ENTRY_POINTS: &[&str] = &[
+    "compose_graph",
+    "compose_routines",
+    "install_arena_records",
+    "install_cli_candidate_lint",
+    "install_cli_engine_commands",
+    "install_cli_evidence_gates",
+    "install_cli_laya_receipt_reader",
+    "install_cli_owner_lint",
+    "install_cli_review_store",
+    "install_cli_schedule_ports",
+    "install_council_transport",
+];
+
+struct RootReferences<'a> {
+    blocked: &'a BTreeSet<String>,
+    depth: usize,
+    found: BTreeSet<String>,
+}
+
+impl RootReferences<'_> {
+    fn check_path(&mut self, parts: &[String]) {
+        let member = match parts {
+            [root, member, ..] if root == "crate" => Some(member),
+            _ => {
+                let parents = parts.iter().take_while(|part| *part == "super").count();
+                (parents == self.depth).then(|| parts.get(parents)).flatten()
+            }
+        };
+        match member.map(String::as_str) {
+            Some("*") if !self.blocked.is_empty() => self.found.insert("crate-root glob".into()),
+            Some(name) if self.blocked.contains(name) => self.found.insert(name.into()),
+            _ => false,
+        };
+    }
+
+    fn check_tokens(&mut self, tokens: proc_macro2::TokenStream) {
+        use proc_macro2::TokenTree;
+        let tokens: Vec<_> = tokens.into_iter().collect();
+        for (index, token) in tokens.iter().enumerate() {
+            match token {
+                TokenTree::Group(group) => self.check_tokens(group.stream()),
+                TokenTree::Ident(root) if root == "crate" => {
+                    if let [TokenTree::Punct(a), TokenTree::Punct(b), TokenTree::Ident(member), ..] =
+                        &tokens[index + 1..]
+                    {
+                        if a.as_char() == ':' && b.as_char() == ':' {
+                            self.check_path(&[root.to_string(), member.to_string()]);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn check_use(&mut self, prefix: &mut Vec<String>, tree: &syn::UseTree) {
+        match tree {
+            syn::UseTree::Path(path) => {
+                prefix.push(path.ident.to_string());
+                self.check_use(prefix, &path.tree);
+                prefix.pop();
+            }
+            syn::UseTree::Group(group) => {
+                for item in &group.items {
+                    self.check_use(prefix, item);
+                }
+            }
+            leaf => {
+                prefix.push(match leaf {
+                    syn::UseTree::Name(name) => name.ident.to_string(),
+                    syn::UseTree::Rename(rename) => rename.ident.to_string(),
+                    syn::UseTree::Glob(_) => "*".into(),
+                    _ => unreachable!(),
+                });
+                self.check_path(prefix);
+                prefix.pop();
+            }
+        }
+    }
+}
+
+impl<'ast> Visit<'ast> for RootReferences<'_> {
+    fn visit_path(&mut self, path: &'ast syn::Path) {
+        self.check_path(&path.segments.iter().map(|segment| segment.ident.to_string()).collect::<Vec<_>>());
+        visit::visit_path(self, path);
+    }
+
+    fn visit_item_use(&mut self, item: &'ast syn::ItemUse) {
+        self.check_use(&mut Vec::new(), &item.tree);
+    }
+
+    fn visit_item_mod(&mut self, module: &'ast syn::ItemMod) {
+        self.depth += 1;
+        visit::visit_item_mod(self, module);
+        self.depth -= 1;
+    }
+
+    fn visit_macro(&mut self, node: &'ast syn::Macro) {
+        visit::visit_macro(self, node);
+        self.check_tokens(node.tokens.clone());
+    }
+}
+
+#[test]
+fn only_composition_entry_points_may_be_named_at_crate_root() {
+    let repo = common::repo_root();
+    let repo = std::env::var_os("ARCH_CLOSE_RED_TREE").map(std::path::PathBuf::from).unwrap_or(repo);
+    let blocked = parse(&repo, "src/lib.rs").items.into_iter().filter_map(|item| match item {
+        syn::Item::Const(item) => Some(item.ident.to_string()),
+        syn::Item::Static(item) => Some(item.ident.to_string()),
+        syn::Item::Fn(item) if !ROOT_ENTRY_POINTS.iter().any(|name| item.sig.ident == *name) => {
+            Some(item.sig.ident.to_string())
+        }
+        _ => None,
+    }).collect();
+    let mut violations = Vec::new();
+    for file in rust_paths(&repo).into_iter().filter(|file| {
+        file.starts_with("src/") && !file.starts_with("src/bin/")
+            && !matches!(file.as_str(), "src/lib.rs" | "src/main.rs")
+    }) {
+        let depth = file.matches('/').count() - usize::from(file.ends_with("/mod.rs"));
+        let mut references = RootReferences { blocked: &blocked, depth, found: BTreeSet::new() };
+        references.visit_file(&parse(&repo, &file));
+        violations.extend(references.found.into_iter().map(|name| format!("{file}: {name}")));
+    }
+    assert!(violations.is_empty(),
+        "crate root: only allowlisted compose/install functions may be named outside entry files:\n{}",
+        violations.join("\n"));
+}
+
 fn read_json(repo: &Path, file: &str) -> Value {
     let bytes = fs::read(repo.join(file)).unwrap_or_else(|err| panic!("{file}: {err}"));
     serde_json::from_slice(&bytes).unwrap_or_else(|err| panic!("{file}: {err}"))
