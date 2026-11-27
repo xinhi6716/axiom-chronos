@@ -2,6 +2,8 @@
 mod isolation;
 #[path = "app.rs"]
 mod app;
+#[path = "fixtures.rs"]
+mod fixtures;
 use app::{archive_dir, release_executable, App};
 use crate::{
     perf_support::{plan, results, retention, setup, workload, workload_record},
@@ -101,7 +103,11 @@ pub fn pairs(log: &Log) -> Result<Vec<Value>, String> {
     Ok(out)
 }
 fn read(path: &Path, require: bool) -> Result<Log, String> {
-    parse(&fs::read_to_string(path).unwrap_or_default(), require)
+    match fs::read_to_string(path) {
+        Ok(text) => parse(&text, require),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => parse("", require),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
 }
 fn display(shown: &isolation::Shown) -> String {
     win::display_device(shown.hwnd)
@@ -121,9 +127,10 @@ fn write(path: &Path, data: &str) {
 pub(super) fn seed_run(home: &Path) -> PathBuf {
     let store = home.join("orchestrate/proj").join(WISH);
     fs::create_dir_all(&store).unwrap();
+    fs::create_dir_all(home.join("project")).unwrap();
     write(
         &home.join("goals/s1.json"),
-        &json!({"wish":"Performance run","wish_id":WISH,"project":"proj","status":"active"})
+        &json!({"wish":"Performance run","wish_id":WISH,"project":"proj","status":"active","cwd":home.join("project")})
             .to_string(),
     );
     write(
@@ -213,7 +220,7 @@ fn research_session(home: &Path, root: PathBuf) {
     ).unwrap();
 }
 
-fn seed_view(home: &Path, target: &str) -> PathBuf {
+pub(super) fn seed_view(home: &Path, target: &str) -> PathBuf {
     if target == "wishes" {
         seed_wishes(home);
         let store = home.join("orchestrate/proj/w-0000000000000-abcdef");
@@ -226,6 +233,12 @@ fn seed_view(home: &Path, target: &str) -> PathBuf {
     if matches!(target, "mini" | "focus.graph" | "focus.checklist") {
         write(&store.join("modules.md"), MOTION_MAP);
         write(&store.join("units.tsv"), MOTION_UNITS);
+    }
+    match target {
+        "memory" => fixtures::memory(home, &store),
+        "paper.progress" | "paper.changelog" => fixtures::paper(&store),
+        "plaza" => fixtures::plaza(home),
+        _ => {}
     }
     if target.starts_with("research.") {
         let fixture = release_support::repo().join("tests/fixtures/research/rram");
@@ -298,6 +311,7 @@ fn frames(
     seed_view(home.path(), target);
     let mut app = App::start(exe, home.path(), target, scenario);
     let (_, shown, _) = app.ready(false);
+    assert_ne!(target, "chat", "chat: live target creates a fresh transcript without a seedable ID");
     let device = display(&shown);
     let hz = if let Some((expected, hz)) = expected_display {
         assert_eq!(
@@ -564,6 +578,8 @@ fn measure_in(phase: &str, dir: &Path, matrix: &release_support::Matrix, source:
             let start = retention::now_ms();
             let count = if rehearsal { 5 } else { 200 };
             let expected = append(&store, count);
+            assert!(plan::per_view_store_events(target),
+                "no event records for {target}: the target's data source has no wish-feed pixel attribution");
             let raw = wait_events(&mut app, &expected, Duration::from_secs(30), target);
             let end = retention::now_ms();
             assert_eq!(raw.len(), count, "expected {count} paired events for {target}");

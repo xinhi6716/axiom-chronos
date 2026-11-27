@@ -16,3 +16,7 @@ pub fn view_plan(matrix: &Matrix) -> Vec<Scenario<'_>> {
         })
         .collect()
 }
+
+pub fn per_view_store_events(view: &str) -> bool {
+    !matches!(view, "session" | "paper.progress" | "chat" | "plaza")
+}

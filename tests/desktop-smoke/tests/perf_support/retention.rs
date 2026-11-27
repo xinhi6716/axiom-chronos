@@ -2,7 +2,8 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
-    fs, io,
+    fs,
+    io::{self, Write},
     path::{Component, Path},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -260,4 +261,10 @@ pub fn attach(
             json!({"path":path,"sha256":hash(&bytes)})
         })
         .collect::<Vec<_>>());
+    let mut progress = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join("measurements.jsonl"))
+        .expect("open performance progress trace");
+    writeln!(progress, "{m}").expect("write performance progress trace");
 }
