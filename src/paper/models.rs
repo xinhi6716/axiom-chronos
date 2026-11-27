@@ -17,7 +17,7 @@ impl Default for PassModels {
         Self {
             astra_draft: ASTRA.into(),
             fable_revise: FABLE_MODEL.into(),
-            gemini_revise: crate::usage::pools::HYDROGEN_XHIGH.into(),
+            gemini_revise: crate::PAPER_PORTS.gemini_model.into(),
             fable_style: FABLE_MODEL.into(),
         }
     }

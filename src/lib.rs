@@ -63,6 +63,27 @@ pub fn compose_graph() {
     });
 }
 
+const PAPER_PORTS: seams::paper::Ports = seams::paper::Ports {
+    fable: council::paper_ports::fable,
+    gemini: council::paper_ports::gemini,
+    gemini_model: usage::pools::HYDROGEN_XHIGH,
+    check_model: |store, home, member, model| {
+        engine::budgets::check_model(store, home, paper_role(member), "paper", model)
+    },
+    charge: |store, home, member, model, total, usd, receipt| {
+        engine::budgets::record_receipt(store, paper_role(member), receipt, "paper")?;
+        usage::pools::charge(home, model, total, usd, "paper").map(|_| ())
+    },
+};
+
+fn paper_role(member: &str) -> engine::budgets::Role {
+    if member == "reviewer" {
+        engine::budgets::Role::Reviewer
+    } else {
+        engine::budgets::Role::CouncilMember
+    }
+}
+
 fn install_council_transport() {
     council::install_gemini_transport(paper::http::CurlTransport::gemini_json);
 }
