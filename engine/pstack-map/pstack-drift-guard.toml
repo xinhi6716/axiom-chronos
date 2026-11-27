@@ -989,19 +989,6 @@ tests = [
 ]
 
 [[entry]]
-id = "GD-02"
-module = "pstack-drift-guard"
-today = "deviation"
-state = "planned"
-pending_owner = "pstack-gates"
-adds_change = true
-code = ["src/engine/policy.rs", "src/codex/routing.rs"]
-tests = [
-  { fn = "tests/models_policy.rs::budget_dial_moves_effort_not_spend", first = "beta1-red" },
-  { fn = "tests/model_floor.rs::worker_route_comes_from_engineer_role", first = "beta1-red" },
-]
-
-[[entry]]
 id = "GD-16"
 module = "pstack-drift-guard"
 today = "deviation"
@@ -1022,19 +1009,6 @@ code = []
 tests = [
 ]
 deviation = { reason = "Chronos has no Grok Bot integration or webhook trigger; its desktop and routines provide the supported surfaces.", evidence = ["tools/pstack/validate.rs", "engine/skills/wish/SKILL.md"], ruling = "R13" }
-
-[[entry]]
-id = "PK-03"
-module = "pstack-drift-guard"
-today = "deviation"
-state = "planned"
-pending_owner = "pstack-gates"
-adds_change = true
-code = ["src/engine/policy.rs", "src/codex/routing.rs"]
-tests = [
-  { fn = "tests/models_policy.rs::unavailable_slug_gives_notice_not_fallback", first = "beta1-red" },
-  { fn = "tests/model_floor.rs::worker_route_comes_from_engineer_role", first = "beta1-red" },
-]
 
 [[entry]]
 id = "PK-08"

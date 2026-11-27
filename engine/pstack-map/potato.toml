@@ -7,14 +7,18 @@ reason = "The roles and volume figures are historical context. PO-12 tracks qual
 [[entry]]
 id = "PO-02"
 disposition = "adopt"
-owner = "supervise"
+owner = "supervise-3-1"
 state = "planned"
+release = "3.1"
+ruling = "PB-51"
 
 [[entry]]
 id = "PO-03"
 disposition = "adopt"
-owner = "briefs"
+owner = "briefs-3-1"
 state = "planned"
+release = "3.1"
+ruling = "PB-51"
 
 [[entry]]
 id = "PO-04"
@@ -32,20 +36,26 @@ reason = "The mental-model heading introduces PO-06 through PO-11."
 [[entry]]
 id = "PO-06"
 disposition = "adopt"
-owner = "supervise"
+owner = "supervise-3-1"
 state = "planned"
+release = "3.1"
+ruling = "PB-51"
 
 [[entry]]
 id = "PO-07"
 disposition = "adapt"
-owner = "pstack-gates"
+owner = "pstack-gates-3-1"
 state = "planned"
+release = "3.1"
+ruling = "PB-51"
 
 [[entry]]
 id = "PO-08"
 disposition = "adopt"
-owner = "serve-steer"
+owner = "modes-live"
 state = "planned"
+release = "3.1"
+ruling = "PB-51"
 
 [[entry]]
 id = "PO-09"
@@ -58,14 +68,18 @@ ruling = "PB-51"
 [[entry]]
 id = "PO-10"
 disposition = "adapt"
-owner = "capture-harness"
+owner = "capture-harness-3-1"
 state = "planned"
+release = "3.1"
+ruling = "PB-51"
 
 [[entry]]
 id = "PO-11"
 disposition = "adopt"
-owner = "design-arms"
+owner = "design-arms-3-1"
 state = "planned"
+release = "3.1"
+ruling = "PB-51"
 
 [[entry]]
 id = "PO-12"
@@ -118,8 +132,10 @@ tests = ["tests/slop_lint.rs::each_rule_fires_on_fixture_and_not_on_clean", "tes
 [[entry]]
 id = "PO-19"
 disposition = "adapt"
-owner = "formal-verify"
+owner = "formal-verify-3-1"
 state = "planned"
+release = "3.1"
+ruling = "PB-51"
 
 [[entry]]
 id = "PO-20"
@@ -138,8 +154,10 @@ tests = ["tests/pstack_mechanisms.rs::approach_question_refused_with_prototype_r
 [[entry]]
 id = "PO-22"
 disposition = "adapt"
-owner = "pstack-gates"
+owner = "pstack-gates-3-1"
 state = "planned"
+release = "3.1"
+ruling = "PB-51"
 
 [[entry]]
 id = "PO-23"
@@ -157,20 +175,26 @@ tests = ["tests/gate_registry.rs::change_loosening_its_own_gate_refused"]
 [[entry]]
 id = "PO-25"
 disposition = "adopt"
-owner = "pstack-gates"
+owner = "pstack-gates-3-1"
 state = "planned"
+release = "3.1"
+ruling = "PB-51"
 
 [[entry]]
 id = "PO-26"
 disposition = "adopt"
-owner = "proof-receipts"
+owner = "proof-receipts-3-1"
 state = "planned"
+release = "3.1"
+ruling = "PB-51"
 
 [[entry]]
 id = "PO-27"
 disposition = "adopt"
-owner = "proof-receipts"
+owner = "proof-receipts-3-1"
 state = "planned"
+release = "3.1"
+ruling = "PB-51"
 
 [[entry]]
 id = "PO-28"
@@ -217,20 +241,26 @@ tests = ["tests/proof_receipts.rs::non_class_check_not_run_naming_tool_passes_an
 [[entry]]
 id = "PO-34"
 disposition = "adopt"
-owner = "supervise"
+owner = "supervise-3-1"
 state = "planned"
+release = "3.1"
+ruling = "PB-51"
 
 [[entry]]
 id = "PO-35"
 disposition = "adopt"
-owner = "briefs"
+owner = "briefs-3-1"
 state = "planned"
+release = "3.1"
+ruling = "PB-51"
 
 [[entry]]
 id = "PO-36"
 disposition = "adopt"
-owner = "slop-lint"
+owner = "slop-lint-3-1"
 state = "planned"
+release = "3.1"
+ruling = "PB-51"
 
 [[entry]]
 id = "PO-37"
@@ -249,26 +279,34 @@ tests = ["tests/pstack_skills.rs::role_loads_three_aos_roles"]
 [[entry]]
 id = "PO-39"
 disposition = "adopt"
-owner = "pstack-gates"
+owner = "pstack-gates-3-1"
 state = "planned"
+release = "3.1"
+ruling = "PB-51"
 
 [[entry]]
 id = "PO-40"
 disposition = "adopt"
-owner = "briefs"
+owner = "briefs-3-1"
 state = "planned"
+release = "3.1"
+ruling = "PB-51"
 
 [[entry]]
 id = "PO-41"
 disposition = "adopt"
-owner = "briefs"
+owner = "briefs-3-1"
 state = "planned"
+release = "3.1"
+ruling = "PB-51"
 
 [[entry]]
 id = "PO-42"
 disposition = "adopt"
-owner = "verify-harness"
+owner = "verify-harness-3-1"
 state = "planned"
+release = "3.1"
+ruling = "PB-51"
 
 [[entry]]
 id = "PO-43"
@@ -310,8 +348,10 @@ ruling = "PB-51"
 [[entry]]
 id = "PO-48"
 disposition = "adapt"
-owner = "core-session"
+owner = "core-session-3-1"
 state = "planned"
+release = "3.1"
+ruling = "PB-51"
 
 [[entry]]
 id = "PO-49"
@@ -393,14 +433,18 @@ ruling = "PB-51"
 [[entry]]
 id = "PO-60"
 disposition = "adopt"
-owner = "briefs"
+owner = "briefs-3-1"
 state = "planned"
+release = "3.1"
+ruling = "PB-51"
 
 [[entry]]
 id = "PO-61"
 disposition = "adopt"
-owner = "pstack-gates"
+owner = "pstack-gates-3-1"
 state = "planned"
+release = "3.1"
+ruling = "PB-51"
 
 [[entry]]
 id = "PO-62"
@@ -412,20 +456,26 @@ tests = ["tests/slop_lint.rs::keep_list_maps_vendored_five_classes", "tests/slop
 [[entry]]
 id = "PO-63"
 disposition = "adopt"
-owner = "briefs"
+owner = "briefs-3-1"
 state = "planned"
+release = "3.1"
+ruling = "PB-51"
 
 [[entry]]
 id = "PO-64"
 disposition = "adopt"
-owner = "pstack-gates"
+owner = "pstack-gates-3-1"
 state = "planned"
+release = "3.1"
+ruling = "PB-51"
 
 [[entry]]
 id = "PO-65"
 disposition = "adapt"
-owner = "capture-harness"
+owner = "capture-harness-3-1"
 state = "planned"
+release = "3.1"
+ruling = "PB-51"
 
 [[entry]]
 id = "PO-66"
@@ -437,8 +487,10 @@ tests = ["tests/desktop-smoke/tests/desk_drive.rs::cli_lists_six_groups_without_
 [[entry]]
 id = "PO-67"
 disposition = "adopt"
-owner = "watch"
+owner = "watch-3-1"
 state = "planned"
+release = "3.1"
+ruling = "PB-51"
 
 [[entry]]
 id = "PO-68"
@@ -450,8 +502,10 @@ tests = ["tests/accept_gate.rs::parallel_units_get_distinct_axiom_home", "tests/
 [[entry]]
 id = "PO-69"
 disposition = "adapt"
-owner = "capture-harness"
+owner = "capture-harness-3-1"
 state = "planned"
+release = "3.1"
+ruling = "PB-51"
 
 [[entry]]
 id = "PO-70"
@@ -470,20 +524,26 @@ tests = ["tests/proof_receipts.rs::writing_journey_without_side_effect_check_blo
 [[entry]]
 id = "PO-72"
 disposition = "adopt"
-owner = "verify-harness"
+owner = "verify-harness-3-1"
 state = "planned"
+release = "3.1"
+ruling = "PB-51"
 
 [[entry]]
 id = "PO-73"
 disposition = "adapt"
-owner = "formal-verify"
+owner = "formal-verify-3-1"
 state = "planned"
+release = "3.1"
+ruling = "PB-51"
 
 [[entry]]
 id = "PO-74"
 disposition = "adapt"
-owner = "formal-verify"
+owner = "formal-verify-3-1"
 state = "planned"
+release = "3.1"
+ruling = "PB-51"
 
 [[entry]]
 id = "PO-75"
@@ -500,8 +560,10 @@ reason = "This heading introduces PO-77 through PO-84."
 [[entry]]
 id = "PO-77"
 disposition = "adapt"
-owner = "council"
+owner = "council-3-1"
 state = "planned"
+release = "3.1"
+ruling = "PB-51"
 
 [[entry]]
 id = "PO-78"
@@ -527,20 +589,26 @@ ruling = "PB-51"
 [[entry]]
 id = "PO-81"
 disposition = "adopt"
-owner = "core-session"
+owner = "core-session-3-1"
 state = "planned"
+release = "3.1"
+ruling = "PB-51"
 
 [[entry]]
 id = "PO-82"
 disposition = "adapt"
-owner = "briefs"
+owner = "briefs-3-1"
 state = "planned"
+release = "3.1"
+ruling = "PB-51"
 
 [[entry]]
 id = "PO-83"
 disposition = "adopt"
-owner = "briefs"
+owner = "briefs-3-1"
 state = "planned"
+release = "3.1"
+ruling = "PB-51"
 
 [[entry]]
 id = "PO-84"
@@ -566,8 +634,10 @@ tests = ["tests/playbook_router.rs::unresolved_playbook_step_blocks_done"]
 [[entry]]
 id = "PO-87"
 disposition = "adopt"
-owner = "orch-core"
+owner = "orch-core-3-1"
 state = "planned"
+release = "3.1"
+ruling = "PB-51"
 
 [[entry]]
 id = "PO-88"
@@ -600,14 +670,18 @@ tests = ["tests/playbook_router.rs::answer_playbooks_never_enter_tdd_pipeline"]
 [[entry]]
 id = "PO-92"
 disposition = "adopt"
-owner = "playbook-router"
+owner = "playbook-router-3-1"
 state = "planned"
+release = "3.1"
+ruling = "PB-51"
 
 [[entry]]
 id = "PO-93"
 disposition = "adopt"
-owner = "playbook-router"
+owner = "playbook-router-3-1"
 state = "planned"
+release = "3.1"
+ruling = "PB-51"
 
 [[entry]]
 id = "PO-94"
@@ -626,8 +700,10 @@ tests = ["tests/accept_gate.rs::unrelated_tree_change_keeps_key", "tests/accept_
 [[entry]]
 id = "PO-96"
 disposition = "adopt"
-owner = "pstack-skills"
+owner = "pstack-skills-3-1"
 state = "planned"
+release = "3.1"
+ruling = "PB-51"
 
 [[entry]]
 id = "PO-97"
@@ -646,8 +722,10 @@ tests = ["tests/perf_claims.rs::performance_unit_not_done_without_vetted_results
 [[entry]]
 id = "PO-99"
 disposition = "adopt"
-owner = "core-session"
+owner = "core-session-3-1"
 state = "planned"
+release = "3.1"
+ruling = "PB-51"
 
 [[entry]]
 id = "PO-100"
@@ -736,8 +814,10 @@ ruling = "PB-51"
 [[entry]]
 id = "PO-112"
 disposition = "adopt"
-owner = "orch-core"
+owner = "orch-core-3-1"
 state = "planned"
+release = "3.1"
+ruling = "PB-51"
 
 [[entry]]
 id = "PO-113"
@@ -760,8 +840,10 @@ state = "planned"
 [[entry]]
 id = "PO-116"
 disposition = "adopt"
-owner = "arch-live"
+owner = "arch-live-3-1"
 state = "planned"
+release = "3.1"
+ruling = "PB-51"
 
 [[entry]]
 id = "PO-117"
@@ -773,8 +855,10 @@ tests = ["tests/proof_receipts.rs::vacuous_check_blocks_before_review"]
 [[entry]]
 id = "PO-118"
 disposition = "adopt"
-owner = "slop-lint"
+owner = "slop-lint-3-1"
 state = "planned"
+release = "3.1"
+ruling = "PB-51"
 
 [[entry]]
 id = "PO-119"
@@ -849,20 +933,26 @@ tests = ["tests/shared_types.rs::event_is_one_type", "tests/shared_types.rs::kee
 [[entry]]
 id = "PO-130"
 disposition = "adopt"
-owner = "council-followup"
+owner = "council-followup-3-1"
 state = "planned"
+release = "3.1"
+ruling = "PB-51"
 
 [[entry]]
 id = "PO-131"
 disposition = "adapt"
-owner = "arch-live"
+owner = "arch-live-3-1"
 state = "planned"
+release = "3.1"
+ruling = "PB-51"
 
 [[entry]]
 id = "PO-132"
 disposition = "adopt"
-owner = "slop-lint"
+owner = "slop-lint-3-1"
 state = "planned"
+release = "3.1"
+ruling = "PB-51"
 
 [[entry]]
 id = "PO-133"
@@ -881,26 +971,34 @@ tests = ["tests/proof_receipts.rs::vacuous_check_blocks_before_review"]
 [[entry]]
 id = "PO-135"
 disposition = "adopt"
-owner = "proof-receipts"
+owner = "proof-receipts-3-1"
 state = "planned"
+release = "3.1"
+ruling = "PB-51"
 
 [[entry]]
 id = "PO-136"
 disposition = "adapt"
-owner = "desk-gates"
+owner = "desk-gates-3-1"
 state = "planned"
+release = "3.1"
+ruling = "PB-51"
 
 [[entry]]
 id = "PO-137"
 disposition = "adopt"
-owner = "pstack-skills"
+owner = "pstack-skills-3-1"
 state = "planned"
+release = "3.1"
+ruling = "PB-51"
 
 [[entry]]
 id = "PO-138"
 disposition = "adopt"
-owner = "verify-harness"
+owner = "verify-harness-3-1"
 state = "planned"
+release = "3.1"
+ruling = "PB-51"
 
 [[entry]]
 id = "PO-139"
@@ -913,14 +1011,18 @@ ruling = "PB-51"
 [[entry]]
 id = "PO-140"
 disposition = "adapt"
-owner = "laya-distill"
+owner = "evolve-loop"
 state = "planned"
+release = "3.1"
+ruling = "PB-51"
 
 [[entry]]
 id = "PO-141"
 disposition = "adopt"
-owner = "serve-steer, arch-live"
+owner = "arch-live-3-1"
 state = "planned"
+release = "3.1"
+ruling = "PB-51"
 
 [[entry]]
 id = "PO-142"

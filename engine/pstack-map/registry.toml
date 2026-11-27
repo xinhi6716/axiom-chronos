@@ -1,16 +1,4 @@
 [[entry]]
-id = "PL-007"
-module = "registry"
-today = "partial"
-state = "planned"
-adds_change = true
-code = ["src/orch/registry.rs::check_change_at"]
-tests = [
-  { fn = "tests/gate_registry.rs::change_cannot_loosen_own_gate", first = "beta1-red" },
-]
-remaining = "Fix-round waivers use co-core by default. Connect terminal automatic paths to the goal predicate."
-
-[[entry]]
 id = "PL-008"
 module = "registry"
 owner = "supervise"
@@ -38,18 +26,6 @@ tests = [
     { fn = "tests/gate_registry.rs::trusted_operator_resolution_permits_action_on_its_tree", first = "beta1-red" },
     { fn = "tests/approvals.rs::execution_checks_action_after_approval", first = "pre-existing" },
 ]
-
-[[entry]]
-id = "PL-013"
-module = "registry"
-today = "partial"
-state = "planned"
-adds_change = true
-code = ["src/orch/registry/trusted.rs::check_diff"]
-tests = [
-  { fn = "tests/gate_registry.rs::added_ignore_attribute_refused_without_ruling", first = "beta1-red" },
-]
-remaining = "Exercise co-core countersigning from the root-layer entry."
 
 [[entry]]
 id = "PL-026"
@@ -81,19 +57,6 @@ code = ["src/orch/registry/trusted.rs::check_diff"]
 tests = [{ fn = "tests/gate_registry.rs::png_threshold_change_refused_without_ruling", first = "beta1-red" }]
 
 [[entry]]
-id = "PM-18"
-module = "registry"
-owner = "pstack-gates"
-today = "mechanism"
-state = "planned"
-adds_change = true
-code = ["src/orch/registry.rs::correction_candidates"]
-tests = [
-  { fn = "tests/gate_registry.rs::rejected_pattern_becomes_candidate_entry", first = "beta1-red" },
-]
-remaining = "Record eligible rejected patterns from the production triage path."
-
-[[entry]]
 id = "PM-21"
 module = "registry"
 today = "absent"
@@ -101,21 +64,6 @@ state = "mechanism"
 adds_change = true
 code = ["src/orch/registry.rs::validate_source"]
 tests = [{ fn = "tests/gate_registry.rs::ruling_citing_missing_principle_refused", first = "beta1-red" }]
-
-[[entry]]
-id = "PM-43"
-module = "registry"
-owner = "pstack-gates"
-today = "absent"
-state = "planned"
-adds_change = true
-code = ["engine/registry/bugbot-patterns.toml", "src/orch/registry.rs::triage_pattern"]
-tests = [
-  { fn = "tests/gate_registry.rs::vendored_bugbot_patterns_seeded_with_vendored_confidence", first = "beta1-red" },
-  { fn = "tests/gate_registry.rs::candidate_pattern_never_auto_dismisses", first = "beta1-red" },
-  { fn = "tests/gate_registry.rs::verify_first_pattern_requires_test_run", first = "beta1-red" },
-]
-remaining = "Verify every ask-by-default class through the composed review triage."
 
 [[entry]]
 id = "PR-04"

@@ -54,3 +54,29 @@ tests = [
   { fn = "tests/routines.rs::template_with_unfilled_placeholder_refused", first = "beta1-red" },
   { fn = "tests/pstack_skills.rs::benny_templates_installed_and_loadable", first = "beta1-red" },
 ]
+
+[[entry]]
+id = "SK-34"
+module = "modes-live"
+today = "absent"
+state = "planned"
+release = "3.1"
+ruling = "PB-51"
+adds_change = true
+owner = "modes-live + modes-followup"
+code = ["src/verify_harness/maintain.rs::maintenance_policy"]
+tests = [{ fn = "tests/verify_harness.rs::maintain_verify_template_daily_covers_verify_chronos", first = "beta1-red", red_commit = "29ec684b" }]
+remaining = "Register and execute the daily maintain-verify routine through the production routine store."
+
+[[entry]]
+id = "GD-52"
+module = "modes-live"
+today = "absent"
+state = "planned"
+release = "3.1"
+ruling = "PB-51"
+adds_change = true
+owner = "verify-harness + modes-followup"
+code = ["src/verify_harness/maintain.rs::maintenance", "src/verify_harness/maintain.rs::maintenance_policy"]
+tests = [{ fn = "tests/verify_skill.rs::maintain_routine_never_writes_outside_verify_dir", first = "beta1-red", red_commit = "29ec684b" }]
+remaining = "Schedule the daily routine and have it pass parallel source reads and actual live observations to the validator."

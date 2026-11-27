@@ -12,3 +12,46 @@ tests = [
   { fn = "tests/pstack_skills.rs::source_roster_installed_with_probes", first = "beta1-red" },
 ]
 remaining = "Thin trails record Git and authenticated GitHub investigations, with null and skipped results. Wire the configured project MCP source adapter."
+
+[[entry]]
+id = "SK-12"
+module = "why-sources"
+today = "partial"
+state = "planned"
+release = "3.1"
+ruling = "PB-51"
+owner = "pstack-gates"
+remaining = "Fix-round adjudication records Git line history and authenticated PR discussions. Feed prior-failure and rearchitecture entries through the same trail."
+code = ["src/engine/adjudicator.rs"]
+tests = [
+  { fn = "tests/adjudicator.rs::why_ruling_without_record_trail_refused", first = "beta1-red" },
+]
+
+[[entry]]
+id = "SK-13"
+module = "why-sources"
+today = "partial"
+state = "planned"
+release = "3.1"
+ruling = "PB-51"
+owner = "pstack-gates + prose-lint"
+remaining = "Adjudicator, verifier and co-core validate direct citations. Preserve the tiers and evidence in investigation and reporting."
+code = ["src/memory/lint.rs", "src/council/converge.rs", "src/engine/finding_verification.rs"]
+tests = [
+  { fn = "tests/adjudicator.rs::direct_claim_without_resolving_quote_refused", first = "beta1-red" },
+  { fn = "tests/prose_lint.rs::narrator_preserves_confidence_tier", first = "beta1-red" },
+]
+
+[[entry]]
+id = "SK-58"
+module = "why-sources"
+today = "partial"
+state = "planned"
+release = "3.1"
+ruling = "PB-51"
+owner = "pstack-gates"
+remaining = "Fix-round adjudication verifies cited PR text and records an unanswered response after a rejected retry. Connect the other why entry points."
+code = ["src/engine/adjudicator.rs"]
+tests = [
+  { fn = "tests/adjudicator.rs::why_answer_quote_not_in_trail_refused", first = "beta1-red" },
+]

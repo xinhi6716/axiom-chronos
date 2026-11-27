@@ -1,0 +1,44 @@
+[[entry]]
+id = "PL-007"
+module = "registry-3-1"
+today = "partial"
+state = "planned"
+release = "3.1"
+ruling = "PB-51"
+adds_change = true
+code = ["src/orch/registry.rs::check_change_at"]
+tests = [
+  { fn = "tests/gate_registry.rs::change_cannot_loosen_own_gate", first = "beta1-red" },
+]
+remaining = "Fix-round waivers use co-core by default. Connect terminal automatic paths to the goal predicate."
+
+[[entry]]
+id = "PL-013"
+module = "registry-3-1"
+today = "partial"
+state = "planned"
+release = "3.1"
+ruling = "PB-51"
+adds_change = true
+code = ["src/orch/registry/trusted.rs::check_diff"]
+tests = [
+  { fn = "tests/gate_registry.rs::added_ignore_attribute_refused_without_ruling", first = "beta1-red" },
+]
+remaining = "Exercise co-core countersigning from the root-layer entry."
+
+[[entry]]
+id = "PM-43"
+module = "registry-3-1"
+owner = "pstack-gates"
+today = "absent"
+state = "planned"
+release = "3.1"
+ruling = "PB-51"
+adds_change = true
+code = ["engine/registry/bugbot-patterns.toml", "src/orch/registry.rs::triage_pattern"]
+tests = [
+  { fn = "tests/gate_registry.rs::vendored_bugbot_patterns_seeded_with_vendored_confidence", first = "beta1-red" },
+  { fn = "tests/gate_registry.rs::candidate_pattern_never_auto_dismisses", first = "beta1-red" },
+  { fn = "tests/gate_registry.rs::verify_first_pattern_requires_test_run", first = "beta1-red" },
+]
+remaining = "Verify every ask-by-default class through the composed review triage."

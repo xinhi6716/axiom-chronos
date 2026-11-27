@@ -92,19 +92,6 @@ decision = "adopt"
 
 # orch-core and release own the claims seam and dependency pins. Model sync follows landed code.
 [[entry]]
-id = "SK-35"
-module = "formal-verify"
-today = "prompt only"
-state = "planned"
-pending_owner = "formal-verify"
-adds_change = true
-code = ["tests/formal/checker.rs", "tests/formal/unit_lease.rs", "tests/formal/lock_order.rs", "tests/formal/steer.rs", "src/orch/lifecycle/core/claims_leaf.rs"]
-tests = [
-  { fn = "tests/formal_models.rs::fixture_unit_lease_holds_and_broken_variants_fail", first = "beta1-red", platforms = ["windows", "linux"] },
-  { fn = "tests/formal_models.rs::fixture_lock_order_follows_d1_and_broken_variants_fail", first = "beta1-red", platforms = ["windows", "linux"] },
-]
-
-[[entry]]
 id = "SK-36"
 module = "formal-verify"
 today = "absent"
@@ -161,13 +148,3 @@ tests = [
   { fn = "tests/statechart.rs::review_parent_shared_exit_uses_one_arrow", first = "beta1-red", platforms = ["windows"] },
 ]
 deviation = { reason = "PB-8 ports chart, pipeline and corpus assertions to Rust, including single-level parent arrows. The TLC frontend and image-render suites apply to the upstream toolchain. Parallel regions and deeper composite views remain pending.", evidence = ["tests/statechart.rs", "tests/formal/golden/statechart/Counter.report.md"], ruling = "R13" }
-
-[[entry]]
-id = "GD-54"
-module = "formal-verify"
-today = "absent"
-state = "planned"
-pending_owner = "desk-run"
-adds_change = true
-code = ["tests/formal/statechart.rs::compile", "tests/formal/charts/UnitLease.chart.mmd"]
-tests = [{ fn = "tests/formal_verify.rs::statechart_regenerated_from_model_matches_committed", first = "beta1-red", platforms = ["windows", "linux"] }]
