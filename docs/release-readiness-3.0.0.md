@@ -423,13 +423,26 @@ AM-2026-11-28-218 assigns the seven release-process rows to `release-3-1`.
 
 ### Desktop verification follow-up
 
-AM-2026-11-28-219 defers these checks to 3.1 under PB-51.
+AM-2026-11-28-219 and AM-2026-11-28-225 defer this work to 3.1 under PB-51.
 
 | Follow-up | Owner | Release | Ruling | Remaining work |
 | --- | --- | --- | --- | --- |
 | Mini saved preference and Retry | capture-harness-3-1 | 3.1 | PB-51 | With desk-mini, prove that the saved preference launches only Mini and that Retry recovers from a failure. Retain the isolated window placement, evidence of no foreground activation, PNGs and frame timings against the existing thresholds. |
 | L136 (PL-166, GD-28) | design-arms-3-1 | 3.1 | PB-51 | Use the isolated live design-arena switcher to produce one capture receipt per label. At close, verify the frame, scratch path, label, observation file and SHA-256. |
 | Polish audit | capture-harness-3-1 | 3.1 | PB-51 | Run the registered `capture_polish_audit_set` and retain the isolated PNGs. |
+| Astra M1 | desk-3-1 | 3.1 | PB-51 | Name the failed area and what Retry will retry. |
+| Astra M2 | desk-3-1 | 3.1 | PB-51 | Keep key work labels readable as the graph zooms out. |
+| Astra M3 | desk-3-1 | 3.1 | PB-51 | Clarify the work-mode entry points and subpage navigation. |
+| Astra M4 | desk-3-1 | 3.1 | PB-51 | Improve the Plaza layout for messages, pins and selection reasons. |
+| Astra M5 | desk-3-1 | 3.1 | PB-51 | Clarify roles, values and thresholds in Usage and refine the Research graph palette. |
+| Astra M6 | desk-3-1 | 3.1 | PB-51 | Refine Traditional Chinese terms for statuses, schedules and roles. |
+| Astra M7 | desk-3-1 | 3.1 | PB-51 | Add the auto-evolve entry point to the empty Usage view. |
+| Astra L1 | desk-3-1 | 3.1 | PB-51 | Use consistent destination icons in the sidebar and command palette. |
+| Astra L2 | desk-3-1 | 3.1 | PB-51 | Clarify the order of the interjection draft, options and submission. |
+| Astra re-check L | desk-3-1 | 3.1 | PB-51 | Give the narrow Traditional Chinese focus graph more height by fitting the exit control on an existing row. |
+| L8 | capture-harness-3-1 | 3.1 | PB-51 | Keep the bottom row in the wish form scroll area whole at supported sizes. |
+| L9 | capture-harness-3-1 | 3.1 | PB-51 | Keep the bottom row in the Research Map scroll area whole at supported sizes. |
+| L10 | capture-harness-3-1 | 3.1 | PB-51 | Keep the bottom row in the Research Dataset scroll area whole at supported sizes. |
 
 ## Skipped and ignored
 
@@ -450,6 +463,12 @@ AM-2026-11-28-219 defers these checks to 3.1 under PB-51.
 ## Potato adoption
 
 The [Potato map](../engine/pstack-map/potato.toml) records each disposition and its checks.
+
+## Desktop release evidence
+
+PL-058 requires a checked before/after pair for each fixed interaction finding. The Windows matrix gate checks the review ledger and retained pair hashes. PL-127 requires exact pixel parity against the reviewed matrix. Both mechanisms have fixture checks and await the integrated Windows capture for release evidence.
+
+PO-75 uses the registered Windows storm runner. At `40f6972f`, seeds 42 and 1795799708382161700 each passed 35 views with 500 events per view, including the Mini-to-Main transition.
 
 ## Fail-first evidence
 
@@ -851,6 +870,8 @@ The table records the named RED assertions. Final Windows verification is tracke
 | `tests/writer_worktrees.rs::two_units_get_clean_isolated_worktrees` | stub tree 317866d8 (RED commit of worktrees) | FAIL | assertion at tests/writer_worktrees.rs:78: parallel writers must both get their own trees: Err(Failure { kind: "not_implemented", message: "writer_for_with" }); Err(Failure { kind: "not_implemented", mes (log sha256 23f09b3fdf98) |
 | `tests/writer_worktrees.rs::writer_branch_bases_only_on_dag_inputs` | stub tree 284896be (stub) | FAIL | assertion at tests/writer_worktrees.rs:443: dependent writer must contain its verified cross-module input (log sha256 f41307ad435a) |
 | `tests/writer_worktrees.rs::writer_worktrees_register_in_storage_ledger` | stub tree 317866d8 (RED commit of worktrees) | FAIL | assertion at tests/writer_worktrees.rs:45: isolated writer must be allocated and built: Err(Failure { kind: "not_implemented", message: "writer_for_with" }) (log sha256 c983149f95b1) |
+| `tests/desktop-smoke/tests/png_gates.rs::rules::parity_mode_requires_zero_diff` | stub tree e91d07a8 (detached integration stub) | FAIL | assertion at tests/desktop-smoke/tests/png_gates.rs:162: parity must refuse a nonzero diff even with an approval: () (log sha256 a796672e65f9) |
+| `tests/desktop-smoke/tests/release_gates.rs::interaction_module_has_before_after_pairs` | stub tree e91d07a8 (detached integration stub) | FAIL | assertion at tests/desktop-smoke/tests/release_gates.rs:11: a fixed interaction finding without a before/after pair must fail: () (log sha256 9234250c7506) |
 
 ## Pstack adoption
 
