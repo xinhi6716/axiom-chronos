@@ -126,6 +126,14 @@ pub fn isolated_home() -> tempfile::TempDir {
         .expect("create isolated home in system temporary directory")
 }
 
+#[cfg(windows)]
+pub fn lease_executable(path: &Path) -> Result<std::fs::File, String> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+    std::fs::OpenOptions::new().read(true).share_mode(FILE_SHARE_READ)
+        .open(path).map_err(|error| format!("cannot hold build fixed: {error}"))
+}
+
 #[derive(Clone, Debug)]
 pub struct View {
     pub id: String,

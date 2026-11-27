@@ -84,6 +84,10 @@ pub fn launch(
     }
 }
 impl App {
+    pub fn placement(&self) -> &'static str {
+        self.child.lock().unwrap().place.name()
+    }
+
     /// Complete the whole run, including DPI queries and PNG persistence.
     /// Keep watching until the launched process has actually exited.
     pub fn finish(&self) -> Result<(), String> {

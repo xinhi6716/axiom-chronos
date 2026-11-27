@@ -628,6 +628,8 @@ fn capture_phase(phase: &str) {
     let pilot = std::env::var("CAPTURE_PILOT").as_deref() == Ok("1");
     let views = std::env::var_os("CAPTURE_VIEWS");
     let out = std::env::var_os("CAPTURE_OUT");
+    let compare = std::env::var_os("CAPTURE_COMPARE_OUT").map(std::path::PathBuf::from);
+    assert!(compare.is_none() || out.is_some(), "noise measurement requires a separate CAPTURE_OUT");
     let cases = capture_cases(&matrix, pilot, views.as_ref().map(|s| s.to_str().expect("UTF-8 views")))
         .expect("capture cases");
     let output = capture_output(&repo, pilot || views.is_some(), out.as_deref().map(std::path::Path::new))
@@ -636,11 +638,14 @@ fn capture_phase(phase: &str) {
     let requested = std::env::var_os("DESK_DRIVE_EXE");
     let exe = release_support::evidence_exe(&repo, requested.as_deref().map(std::path::Path::new), release_support::candidate_build)
         .expect("release executable");
+    let _build_lease = release_support::lease_executable(&exe).expect("fixed release build");
+    let binary = axiom::engine::binary_id(&exe).expect("candidate binary id");
     assert_eq!(release_support::source_id(&repo).unwrap(), source, "source changed during release build");
     let folder = root.join("files").join(phase);
     fs::create_dir_all(&folder).expect("capture folder");
     let mut entries = Vec::new();
     for (view, state, lang, theme, size) in cases {
+        let started = std::time::Instant::now();
         let home = release_support::isolated_home();
         let app = png_support::launch(
             &exe,
@@ -658,11 +663,24 @@ fn capture_phase(phase: &str) {
         let bytes = image.encode().expect("encode PNG");
         let name = format!("{view}.{state}.{lang}.{theme}.{size}.png");
         let file = format!("files/{phase}/{name}");
+        let placement = app.placement();
         fs::write(root.join(&file), &bytes).expect("write PNG");
-        entries.push(json!({"view":view,"state":state,"lang":lang,"theme":theme,"size":size,"dpi":dpi,"source_id":source,"commit":commit,"scenario":format!("{view}/{state}/{lang}/{theme}/{size}"),"file":file,"sha256":png_support::hash(&bytes),"width":image.width,"height":image.height}));
+        entries.push(json!({"view":view,"state":state,"lang":lang,"theme":theme,"size":size,"dpi":dpi,"source_id":source,"binary_id":binary,"commit":commit,"placement":placement,"scenario":format!("{view}/{state}/{lang}/{theme}/{size}"),"file":file,"sha256":png_support::hash(&bytes),"width":image.width,"height":image.height}));
         app.finish().unwrap_or_else(|e| panic!("{view}/{state}/{lang}/{theme}/{size}: {e}"));
+        eprintln!("{view}/{state}/{lang}/{theme}/{size}: {placement} at {dpi} DPI, {:.3} s", started.elapsed().as_secs_f64());
     }
     assert_eq!(release_support::source_id(&repo).unwrap(), source, "source changed during capture");
+    if let Some(previous) = compare {
+        let previous = previous.canonicalize().expect("reference capture folder");
+        assert_ne!(&previous, root, "noise measurement needs two independent captures");
+        let index = previous.join(format!("files/capture-{phase}.json"));
+        let earlier: Vec<serde_json::Value> = serde_json::from_slice(&fs::read(index).expect("reference capture index"))
+            .expect("reference capture entries");
+        let diffs = png_support::compare_same_build((&previous, &earlier), (root, &entries), phase)
+            .expect("same-build noise");
+        let report = serde_json::to_vec_pretty(&diffs).expect("serialize noise measurements");
+        axiom::base::atomic_write(&root.join("noise.json"), &report).expect("write noise measurements");
+    }
     let (index, content) = if let Some(mut manifest) = output.manifest {
         manifest[if phase == "before" {
             "baseline"

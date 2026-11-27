@@ -421,8 +421,7 @@ fn panic_log_refuses_storm_and_names_replay_seed() {
 #[test]
 #[ignore = "launches isolated real Chronos instances and posts a seeded input storm to every view"]
 fn seeded_storm_keeps_app_alive() {
-    use std::{fs::OpenOptions, os::windows::fs::OpenOptionsExt, time::Instant};
-    use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+    use std::time::Instant;
     for name in ["AXIOM_CLAUDE_CMD", "AXIOM_AGY_CMD", "AXIOM_CODEX_CMD"] {
         assert!(std::env::var_os(name).is_some(), "{name} must point at a fake member; a storm may press send");
     }
@@ -434,8 +433,7 @@ fn seeded_storm_keeps_app_alive() {
         requested.as_deref().map(std::path::Path::new),
         release_support::candidate_build,
     ).expect("release executable for the tree under test");
-    let _build_lease = OpenOptions::new().read(true).share_mode(FILE_SHARE_READ)
-        .open(&exe).expect("hold release build fixed while posting events");
+    let _build_lease = release_support::lease_executable(&exe).expect("fixed release build");
     for view in views() {
         let session = tempfile::Builder::new().prefix(&format!("ui-fuzz-{view}-"))
             .tempdir().expect("create isolated storm session").keep();

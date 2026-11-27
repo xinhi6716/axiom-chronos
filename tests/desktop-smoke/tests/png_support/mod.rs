@@ -1,4 +1,5 @@
 #![allow(dead_code)]
+pub mod review;
 use crate::release_support::Matrix;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -151,6 +152,10 @@ impl Png {
             && (bottom - top + 1) * 2 <= h
     }
     pub fn diff(&self, other: &Self) -> f64 {
+        self.diff_at(other, 8)
+    }
+
+    fn diff_at(&self, other: &Self, tolerance: u8) -> f64 {
         if self.width != other.width || self.height != other.height {
             return 1.0;
         }
@@ -158,7 +163,7 @@ impl Png {
             .rgba
             .chunks_exact(4)
             .zip(other.rgba.chunks_exact(4))
-            .filter(|(a, b)| (0..4).any(|i| a[i].abs_diff(b[i]) > 8))
+            .filter(|(a, b)| (0..4).any(|i| a[i].abs_diff(b[i]) > tolerance))
             .count();
         count as f64 / (self.width as f64 * self.height as f64)
     }
@@ -269,11 +274,64 @@ fn read_entry(root: &Path, e: &Value, phase: &str) -> Result<Png, String> {
     }
     Ok(png)
 }
+
+pub fn compare_same_build(
+    reference: (&Path, &[Value]), current: (&Path, &[Value]), phase: &str,
+) -> Result<Vec<(String, f64)>, String> {
+    let first = reference.1.first().ok_or("empty reference capture")?;
+    let source = string(first, "source_id")?;
+    let binary = string(first, "binary_id")?;
+    let mut earlier = HashMap::new();
+    for entry in reference.1 {
+        if string(entry, "source_id")? != source || string(entry, "binary_id")? != binary {
+            return Err("reference capture contains multiple builds".into());
+        }
+        if earlier.insert(key(entry)?, entry).is_some() {
+            return Err("duplicate reference capture case".into());
+        }
+    }
+    let mut diffs = Vec::new();
+    for entry in current.1 {
+        if string(entry, "source_id")? != source || string(entry, "binary_id")? != binary {
+            return Err("noise capture requires the same source and binary id".into());
+        }
+        let key = key(entry)?;
+        let old = earlier.remove(&key).ok_or_else(|| format!("no matching reference for {key:?}"))?;
+        let a = read_entry(reference.0, old, phase)?;
+        let b = read_entry(current.0, entry, phase)?;
+        let (view, state, lang, theme, size) = key;
+        diffs.push((format!("{view}/{state}/{lang}/{theme}/{size}"), b.diff(&a)));
+    }
+    if !earlier.is_empty() {
+        return Err("noise capture omitted reference cases".into());
+    }
+    diffs.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(diffs)
+}
 pub fn validate(
     root: &Path,
     manifest: &Value,
     expected: &[(String, String, String, String, String)],
     source: &str,
+) -> Result<(), String> {
+    validate_matrix(root, manifest, expected, source, false)
+}
+
+pub fn validate_parity(
+    root: &Path,
+    manifest: &Value,
+    expected: &[(String, String, String, String, String)],
+    source: &str,
+) -> Result<(), String> {
+    validate_matrix(root, manifest, expected, source, true)
+}
+
+fn validate_matrix(
+    root: &Path,
+    manifest: &Value,
+    expected: &[(String, String, String, String, String)],
+    source: &str,
+    parity: bool,
 ) -> Result<(), String> {
     if !root.join("files/before").is_dir() || !root.join("files/after").is_dir() {
         return Err("missing PNG folder".into());
@@ -291,6 +349,7 @@ pub fn validate(
     }
     let mut seen = HashSet::new();
     let mut hashes: HashMap<String, String> = HashMap::new();
+    let mut changed = Vec::new();
     for e in current {
         let k = key(e)?;
         if !seen.insert(k.clone()) {
@@ -321,13 +380,23 @@ pub fn validate(
                 && a["reason"].as_str().is_some_and(|s| !s.trim().is_empty())
                 && a["commit"].as_str().is_some_and(|s| !s.trim().is_empty())
         });
-        if image.diff(&base) > threshold && !approved {
+        if parity {
+            let diff = image.diff_at(&base, 0);
+            if diff > 0. {
+                let (view, state, lang, theme, size) = &k;
+                changed.push(format!("{view}/{state}/{lang}/{theme}/{size} {diff:.9}"));
+            }
+        } else if image.diff(&base) > threshold && !approved {
             return Err("diff exceeds threshold".into());
         }
     }
     let expected: HashSet<_> = expected.iter().cloned().collect();
     if seen != expected {
         return Err("current matrix incomplete or has extra cases".into());
+    }
+    if !changed.is_empty() {
+        changed.sort();
+        return Err(format!("parity failed in {} cases\n{}", changed.len(), changed.join("\n")));
     }
     Ok(())
 }

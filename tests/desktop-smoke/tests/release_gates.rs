@@ -1,4 +1,21 @@
 mod release_support;
+#[path = "png_support/review.rs"]
+mod review;
+
+#[test]
+fn interaction_module_has_before_after_pairs() {
+    use serde_json::json;
+    let visual_review = "- H1 [run.png] sidebar: clipped label -> fixed 123abcd";
+    let empty = json!({"pairs":[]});
+    let error = review::validate_pair_manifest(visual_review, &empty)
+        .expect_err("a fixed interaction finding without a before/after pair must fail");
+    assert!(error.contains("H1"), "{error}");
+    let pair = json!({"finding":"H1",
+        "before":{"file":"files/pairs/H1.before.png","sha256":"a".repeat(64)},
+        "after":{"file":"files/pairs/H1.after.png","sha256":"b".repeat(64)}});
+    assert!(review::validate_pair_manifest(visual_review, &json!({"pairs":[pair.clone()]})).is_ok());
+    assert!(review::validate_pair_manifest(visual_review, &json!({"pairs":[pair.clone(), pair]})).is_err());
+}
 
 mod rules {
     use super::release_support::{counts_as_pass, fresh, validate, GateResult, Matrix};
