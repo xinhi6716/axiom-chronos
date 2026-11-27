@@ -198,20 +198,6 @@ tests = [
 deviation = { reason = "enforced mechanism kept; upstream text removed in 0.15.43: Orchestrate left upstream; the pool keeps rolling refill of free slots.", evidence = ["tests/supervise.rs::slot_refilled_on_settle_within_target"], ruling = "AM-2026-11-25-193" }
 
 [[entry]]
-id = "PM-30"
-module = "supervise"
-state = "planned"
-adds_change = true
-code = ["src/orch/supervise/pool.rs", "src/session/decision.rs::run_pending"]
-tests = [
-  { fn = "tests/supervise.rs::slot_refilled_on_settle_within_target", first = "beta1-red" },
-  { fn = "tests/supervise.rs::eight_free_slots_start_eight_eligible_workers", first = "beta1-red" },
-  { fn = "tests/supervise.rs::refill_uses_a_fresh_thread_on_an_idle_transport", first = "beta1-red" },
-  { fn = "tests/supervise.rs::eligible_slot_idle_and_refill", first = "beta1-red" },
-  { fn = "tests/core_packet.rs::three_triggers_start_fresh_session_with_packet", first = "beta1-red" },
-]
-
-[[entry]]
 id = "PM-28"
 module = "supervise"
 state = "mechanism"
@@ -221,15 +207,3 @@ tests = [
   { fn = "tests/unit_cycle.rs::success_and_plain_share_bounded_shape", first = "beta1-red" },
   { fn = "tests/unit_cycle.rs::accept_lists_other_review_units_when_trigger_review_is_carried", first = "beta1-red" },
 ]
-
-[[entry]]
-id = "GD-21"
-module = "supervise"
-state = "planned"
-adds_change = true
-code = ["src/orch/supervise/mod.rs", "src/session/recall.rs::collect"]
-tests = [
-  { fn = "tests/supervise.rs::killed_launcher_leaves_real_units_progressing", first = "pre-existing" },
-  { fn = "tests/core_packet.rs::packet_includes_project_digest", first = "beta1-red" },
-]
-remaining = "The durable unit journal does not prove the wish-level setup, architect skip, ordered playbook, close, and merge-queue outcomes."

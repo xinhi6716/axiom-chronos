@@ -50,6 +50,19 @@ fn approved_owner(id: &str) -> Option<&'static str> {
             | "SK-33" => "verify-harness-3-1",
         "PO-67" => "watch-3-1",
         "SK-12" | "SK-13" | "SK-58" => "why-sources",
+        "PO-57" => "ab-run",
+        "GD-30" | "GD-31" | "GD-35" | "GD-36" | "PL-011" | "PL-056" | "PL-084"
+            | "SK-10" => "accept-gate-3-1",
+        "PO-113" | "PO-114" | "PO-115" | "PO-123" | "PO-125" | "PO-126" | "PO-127"
+            | "PO-17" => "arch-3-1",
+        "PL-066" | "PM-27" | "SK-05" => "briefs-3-1",
+        "GD-22" | "GD-73" | "GD-82" | "PL-110" | "PM-24" | "PR-12" | "SK-26" => "core-session-3-1",
+        "PR-06" => "council-3-1",
+        "PM-03" => "orch-core-3-1",
+        "PL-008" | "PL-026" | "SK-24" => "registry-3-1",
+        "SK-14" => "scheduler-3-1",
+        "GD-21" | "PM-30" => "supervise-3-1",
+        "PL-119" => "worktrees-fu",
         _ => return None,
     })
 }

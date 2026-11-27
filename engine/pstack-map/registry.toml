@@ -1,14 +1,4 @@
 [[entry]]
-id = "PL-008"
-module = "registry"
-owner = "supervise"
-today = "partial"
-state = "planned"
-adds_change = true
-code = ["engine/registry/gates.json", "src/orch/registry.rs::check_change_at"]
-tests = [{ fn = "tests/gate_registry.rs::trusted_operator_resolution_permits_action_on_its_tree", first = "pre-existing" }]
-
-[[entry]]
 id = "PM-22"
 module = "registry"
 today = "partial"
@@ -26,16 +16,6 @@ tests = [
     { fn = "tests/gate_registry.rs::trusted_operator_resolution_permits_action_on_its_tree", first = "beta1-red" },
     { fn = "tests/approvals.rs::execution_checks_action_after_approval", first = "pre-existing" },
 ]
-
-[[entry]]
-id = "PL-026"
-module = "registry"
-owner = "pstack-gates"
-today = "partial"
-state = "planned"
-adds_change = true
-code = ["src/orch/registry.rs::correction_candidates"]
-tests = [{ fn = "tests/gate_registry.rs::rejected_pattern_becomes_candidate_entry", first = "beta1-red" }]
 
 [[entry]]
 id = "PL-103"
@@ -73,20 +53,6 @@ state = "mechanism"
 adds_change = true
 code = ["engine/registry/gates.json", "src/orch/registry.rs"]
 tests = [{ fn = "tests/gate_registry.rs::every_rule_names_enforcer_and_test", first = "beta1-red" }]
-
-[[entry]]
-id = "SK-24"
-module = "registry"
-owner = "pstack-gates"
-today = "partial"
-state = "planned"
-adds_change = true
-code = ["src/orch/registry.rs::correction_candidates", "src/orch/registry.rs"]
-tests = [
-  { fn = "tests/gate_registry.rs::rule_without_enforcer_refused", first = "beta1-red" },
-  { fn = "tests/gate_registry.rs::rule_without_past_failure_refused", first = "beta1-red" },
-  { fn = "tests/gate_registry.rs::repeated_correction_opens_candidate", first = "beta1-red" },
-]
 
 [[entry]]
 id = "GD-61"

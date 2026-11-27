@@ -98,3 +98,14 @@ code = ["src/orch/evidence/gates.rs::record_ci_observation", "src/orch/evidence/
 tests = [
   { fn = "tests/accept_gate.rs::ci_failure_for_candidate_tree_blocks_integration", first = "beta1-red", platforms = ["windows", "linux"] },
 ]
+
+[[entry]]
+id = "PL-119"
+module = "worktrees-fu"
+today = "absent"
+state = "planned"
+release = "3.1"
+ruling = "PB-51"
+adds_change = true
+code = ["src/orch/worktrees/queue.rs::merge_next_with"]
+tests = [{ fn = "tests/no_silent_waits.rs::stalled_merge_candidate_alerts", first = "pre-existing" }]

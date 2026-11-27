@@ -744,6 +744,7 @@ fn owner_map_lists_all_29_obligations_and_deviations() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("engine/pstack-map");
     let map = fs::read_to_string(root.join("accept-gate.toml")).unwrap();
     let followup = fs::read_to_string(root.join("worktrees-fu.toml")).unwrap();
+    let deferred_accept = fs::read_to_string(root.join("accept-gate-3-1.toml")).unwrap();
     let gd56 = |entry: &&str| entry.lines().any(|line| line == "id = \"GD-56\"");
     let deferred: Vec<_> = followup.split("[[entry]]").filter(gd56).collect();
     assert_eq!(deferred.len(), 1, "GD-56 still needs an owner row");
@@ -752,9 +753,13 @@ fn owner_map_lists_all_29_obligations_and_deviations() {
         && deferred[0].contains("ruling = \"PB-51\""));
     assert!(!map.split("[[entry]]").any(|entry| gd56(&entry)));
     assert!(
-        map.matches("[[entry]]").count() + deferred.len() == 29
+        map.matches("[[entry]]").count()
+            + deferred.len()
+            + deferred_accept.matches("[[entry]]").count()
+            == 29
             && ["PL-017", "PL-056", "PL-064"].iter().all(|id| map
                 .split("[[entry]]")
+                .chain(deferred_accept.split("[[entry]]"))
                 .any(|e| e.contains(id) && e.contains("R13"))),
         "every owner row and all three R13 rulings are mapped"
     );

@@ -42,3 +42,43 @@ tests = [
   { fn = "tests/gate_registry.rs::verify_first_pattern_requires_test_run", first = "beta1-red" },
 ]
 remaining = "Verify every ask-by-default class through the composed review triage."
+
+[[entry]]
+id = "PL-008"
+module = "registry-3-1"
+owner = "supervise"
+today = "partial"
+state = "planned"
+release = "3.1"
+ruling = "PB-51"
+adds_change = true
+code = ["engine/registry/gates.json", "src/orch/registry.rs::check_change_at"]
+tests = [{ fn = "tests/gate_registry.rs::trusted_operator_resolution_permits_action_on_its_tree", first = "pre-existing" }]
+
+[[entry]]
+id = "PL-026"
+module = "registry-3-1"
+owner = "pstack-gates"
+today = "partial"
+state = "planned"
+release = "3.1"
+ruling = "PB-51"
+adds_change = true
+code = ["src/orch/registry.rs::correction_candidates"]
+tests = [{ fn = "tests/gate_registry.rs::rejected_pattern_becomes_candidate_entry", first = "beta1-red" }]
+
+[[entry]]
+id = "SK-24"
+module = "registry-3-1"
+owner = "pstack-gates"
+today = "partial"
+state = "planned"
+release = "3.1"
+ruling = "PB-51"
+adds_change = true
+code = ["src/orch/registry.rs::correction_candidates", "src/orch/registry.rs"]
+tests = [
+  { fn = "tests/gate_registry.rs::rule_without_enforcer_refused", first = "beta1-red" },
+  { fn = "tests/gate_registry.rs::rule_without_past_failure_refused", first = "beta1-red" },
+  { fn = "tests/gate_registry.rs::repeated_correction_opens_candidate", first = "beta1-red" },
+]

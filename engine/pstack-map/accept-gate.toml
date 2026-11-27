@@ -127,20 +127,6 @@ tests = [
 ]
 
 [[entry]]
-id = "PL-011"
-module = "accept-gate"
-today = "partial"
-state = "planned"
-adds_change = true
-code = ["src/orch/validation.rs::run_once_checked"]
-tests = [
-  { fn = "tests/accept_gate.rs::rebase_only_change_reuses_verdict_on_identical_key", first = "beta1-red", platforms = ["windows", "linux"] },
-  { fn = "tests/finding_verification.rs::blocker_without_evidence_rejected", first = "beta1-red", platforms = ["windows", "linux"] },
-]
-owner = "accept-gate + pstack-gates"
-remaining = "Wire the required pre-close independent verification."
-
-[[entry]]
 id = "PL-017"
 module = "accept-gate"
 today = "partial"
@@ -161,18 +147,6 @@ adds_change = true
 code = ["src/orch/validation.rs::run_once_checked"]
 tests = [
   { fn = "tests/accept_gate.rs::rebase_only_change_reuses_verdict_on_identical_key", first = "beta1-red", platforms = ["windows", "linux"] },
-]
-
-[[entry]]
-id = "PL-084"
-module = "accept-gate"
-today = "mechanism"
-state = "planned"
-adds_change = true
-code = ["src/orch/report.rs::review_pack"]
-tests = [
-  { fn = "tests/verdict.rs::review_requires_latest_verify_not_an_earlier_matching_tree", first = "pre-existing", platforms = ["windows", "linux"] },
-  { fn = "tests/brief_gate.rs::every_dispatcher_brief_linted_before_first_dispatch", first = "beta1-red", platforms = ["windows", "linux"] },
 ]
 
 [[entry]]
@@ -199,19 +173,6 @@ tests = [
 ]
 
 [[entry]]
-id = "SK-10"
-module = "accept-gate"
-today = "partial"
-state = "planned"
-adds_change = true
-code = ["src/orch/report.rs::review_pack", "src/orch/evidence/blast.rs::check_blast_radius_dependents"]
-tests = [
-  { fn = "tests/accept_gate.rs::review_pack_lists_out_of_scope_dependents", first = "beta1-red", platforms = ["windows", "linux"] },
-  { fn = "tests/accept_gate.rs::listed_dependent_neither_risk_nor_cleared_gets_major_finding", first = "beta1-red", platforms = ["windows", "linux"] },
-  { fn = "tests/brief_gate.rs::cross_module_unit_without_run_proof_gets_major_finding", first = "beta1-red", platforms = ["windows", "linux"] },
-]
-
-[[entry]]
 id = "SK-45"
 module = "accept-gate"
 today = "absent"
@@ -222,52 +183,6 @@ tests = [
   { fn = "tests/accept_gate.rs::blast_radius_risk_without_resolving_file_line_refused", first = "beta1-red", platforms = ["windows", "linux"] },
   { fn = "tests/accept_gate.rs::blast_radius_cleared_item_without_why_refused", first = "beta1-red", platforms = ["windows", "linux"] },
   { fn = "tests/accept_gate.rs::catching_test_and_cleared_items_listed_in_report", first = "beta1-red", platforms = ["windows", "linux"] },
-]
-
-[[entry]]
-id = "GD-30"
-module = "accept-gate"
-today = "partial"
-state = "planned"
-planned_owner = "orch-core and accept-gate"
-adds_change = true
-code = ["src/orch/evidence/gates.rs::check_module_red", "src/orch/evidence/gates.rs::record_module_red"]
-tests = [
-  { fn = "tests/accept_gate.rs::module_without_red_accept_on_base_tree_not_claimable", first = "beta1-red", platforms = ["windows", "linux"] },
-]
-
-[[entry]]
-id = "GD-31"
-module = "accept-gate"
-today = "absent"
-state = "planned"
-planned_owner = "briefs and accept-gate"
-adds_change = true
-code = ["src/orch/evidence/gates.rs::record_parity_baseline", "src/orch/evidence/gates.rs::check_parity"]
-tests = [
-  { fn = "tests/accept_gate.rs::migration_parity_diff_fails_on_changed_output", first = "beta1-red", platforms = ["windows", "linux"] },
-]
-
-[[entry]]
-id = "GD-35"
-module = "accept-gate"
-today = "absent"
-state = "planned"
-adds_change = true
-code = ["src/orch/evidence/runner.rs::record_verify"]
-tests = [
-  { fn = "tests/brief_gate.rs::unchanged_command_output_diff_fails_unit", first = "beta1-red", platforms = ["windows", "linux"] },
-]
-
-[[entry]]
-id = "GD-36"
-module = "accept-gate"
-today = "absent"
-state = "planned"
-adds_change = true
-code = ["src/orch/evidence/runner.rs::record_verify"]
-tests = [
-  { fn = "tests/playbook_router.rs::refactoring_goal_without_baseline_capture_refused", first = "beta1-red", platforms = ["windows", "linux"] },
 ]
 
 [[entry]]
@@ -297,19 +212,6 @@ tests = [
   { fn = "tests/writer_worktrees.rs::real_merge_refuses_a_busy_lane_and_stays_runnable", first = "beta1-red", red_commit = "ebdd4a02", platforms = ["windows"] },
   { fn = "tests/writer_worktrees.rs::failed_candidate_review_cannot_be_rerolled", first = "beta1-red", red_commit = "8adc6d9b", platforms = ["windows"] },
 ]
-
-[[entry]]
-id = "PL-056"
-module = "accept-gate"
-today = "absent"
-state = "planned"
-planned_owner = "pstack-gates and accept-gate"
-adds_change = true
-code = ["src/orch/evidence/gates.rs::run_regression_lane"]
-tests = [
-  { fn = "tests/accept_gate.rs::regression_lane_runs_base_and_head", first = "beta1-red", platforms = ["windows", "linux"] },
-]
-deviation = { reason = "Ten cloud VMs cannot be reproduced on one host with desktop isolation; the regression-lane obligation remains.", evidence = ["src/orch/evidence/gates.rs"], ruling = "R13" }
 
 [[entry]]
 id = "PL-064"

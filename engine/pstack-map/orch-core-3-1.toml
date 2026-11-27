@@ -1,0 +1,11 @@
+[[entry]]
+id = "PM-03"
+module = "orch-core-3-1"
+today = "partial"
+# Orch-core owns prototype units, parking and defaults.
+state = "planned"
+release = "3.1"
+ruling = "PB-51"
+adds_change = true
+code = ["src/hook/policy.rs::question_reason"]
+tests = [{ fn = "tests/pstack_mechanisms.rs::approach_question_refused_with_prototype_route", first = "beta1-red" }]

@@ -62,15 +62,3 @@ adds_change = true
 code = ["src/orch/dag.rs::ready_units"]
 tests = [{ fn = "tests/unit_dag.rs::independent_modules_start_in_parallel_one_failing", first = "beta1-red" }]
 deviation = { reason = "D8 disallows a global pilot barrier; detached-batch pilot and verification-path gates remain separate from DAG admission.", evidence = ["tests/unit_dag.rs::independent_modules_start_in_parallel_one_failing"], ruling = "R13" }
-
-[[entry]]
-id = "SK-14"
-module = "scheduler"
-state = "planned"
-adds_change = true
-code = ["src/orch/dag.rs::risk", "engine/research/audit.schema.json", "src/research_program/plan_schema.rs"]
-tests = [
-  { fn = "tests/unit_dag.rs::riskiest_unknown_first_among_equal_critical_path", first = "beta1-red" },
-  { fn = "tests/plan_schema.rs::plan_without_done_predicate_rejected", first = "beta1-red" },
-  { fn = "tests/plan_schema.rs::change_without_baseline_rejected", first = "beta1-red" },
-]

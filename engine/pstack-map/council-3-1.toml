@@ -13,3 +13,19 @@ tests = [
 ]
 owner = "council + pstack-gates"
 remaining = "Invoke the gated interrogate path for contested cases."
+
+[[entry]]
+id = "PR-06"
+# The research ruling is enforced in production::upheld_complexity_requires_a_changed_plan_before_publication.
+# Briefs owns the wish UI capture and error-state review gate.
+module = "council-3-1"
+today = "partial"
+state = "planned"
+release = "3.1"
+ruling = "PB-51"
+adds_change = true
+code = ["engine/research/audit.schema.json", "src/research_program/plan_schema.rs", "src/research_program/adjudication.rs", "src/research_program/runner.rs"]
+tests = [
+  { fn = "tests/plan_schema.rs::change_without_user_or_justification_refused", first = "beta1-red" },
+  { fn = "tests/council_followup.rs::research_regressions::a_narrowed_complexity_ruling_cannot_publish_the_original_change", first = "beta1-red", red_commit = "d353968a" },
+]

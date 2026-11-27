@@ -216,15 +216,6 @@ code = ["src/orch/worktrees/queue.rs::next_row"]
 tests = [{ fn = "tests/writer_worktrees.rs::queue_advances_dependency_before_dependant", first = "beta1-red" }]
 
 [[entry]]
-id = "PL-119"
-module = "worktrees"
-today = "absent"
-state = "planned"
-adds_change = true
-code = ["src/orch/worktrees/queue.rs::merge_next_with"]
-tests = [{ fn = "tests/no_silent_waits.rs::stalled_merge_candidate_alerts", first = "pre-existing" }]
-
-[[entry]]
 id = "PL-133"
 module = "worktrees"
 today = "partial"

@@ -653,12 +653,12 @@ print(json.dumps([] if case == "empty" else [{"number": 7, "title": "Still repro
 fn core_session_map_has_owned_rows() {
     let maps = Path::new(env!("CARGO_MANIFEST_DIR")).join("engine/pstack-map");
     let core_session = [
-        "PL-093", "PL-110", "PR-12", "SK-26", "GD-22", "PL-050", "PL-089", "PL-112",
-        "PL-114", "PR-18", "GD-13", "GD-59", "GD-73", "PM-24", "PL-113", "GD-82",
+        "PL-093", "PL-050", "PL-089", "PL-112", "PL-114", "PR-18", "GD-13", "GD-59", "PL-113",
     ];
     for (owner, ids) in [
         ("core-session", core_session.as_slice()),
-        ("supervise", ["PM-30", "GD-21"].as_slice()),
+        ("core-session-3-1", ["PL-110", "PR-12", "SK-26", "GD-22", "GD-73", "PM-24", "GD-82"].as_slice()),
+        ("supervise-3-1", ["PM-30", "GD-21"].as_slice()),
     ] {
         let map = fs::read_to_string(maps.join(format!("{owner}.toml"))).unwrap();
         for id in ids {

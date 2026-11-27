@@ -1795,12 +1795,12 @@ fn real_tree_multi_phase_plan_rows_sit_on_the_steps_that_carry_them() {
         !plan.to_lowercase().contains("appendix") && !plan.contains("Risks"),
         "0.15.48 multi-phase-plan carries no appendices, so PL-066 has no upstream text"
     );
-    let briefs = real_map(&repo, "briefs.toml");
+    let briefs = real_map(&repo, "briefs-3-1.toml");
     let pl066 = briefs
         .entries
         .iter()
         .find(|entry| entry["id"] == "PL-066")
-        .expect("briefs.toml keeps PL-066");
+        .expect("briefs-3-1.toml keeps PL-066");
     assert_eq!(
         pl066.get("deviation").and_then(|d| d["ruling"].as_str()),
         Some("AM-2026-11-25-193"),

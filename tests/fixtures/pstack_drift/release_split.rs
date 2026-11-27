@@ -421,7 +421,7 @@ fn fixture_release_split_maps_record_approved_rows() {
         ("modes-live", &["AU-01", "AU-02", "AU-04", "AU-07", "GD-52", "SK-34"]),
         (
             "worktrees-fu",
-            &["PL-037", "PL-062", "PL-069", "PL-154", "PL-159", "PL-164", "PR-24", "GD-55", "GD-56"],
+            &["PL-037", "PL-062", "PL-069", "PL-154", "PL-159", "PL-164", "PR-24", "GD-55", "GD-56", "PL-119"],
         ),
         ("race-dispatch", &["SK-09", "GD-26", "PM-07"]),
         ("why-sources", &["SK-56", "SK-12", "SK-13", "SK-58"]),
@@ -433,9 +433,11 @@ fn fixture_release_split_maps_record_approved_rows() {
             "PM-09", "PM-12", "PM-13", "PR-03", "PR-08", "PR-09", "PR-13", "PR-21",
             "SK-01", "SK-03", "SK-04", "SK-06", "SK-11", "SK-21", "SK-38", "SK-48",
             "SK-54",
+            "PL-066", "PM-27", "SK-05",
         ]),
         ("council-3-1", &[
             "PM-08",
+            "PR-06",
         ]),
         ("design-arms-3-1", &[
             "GD-25", "GD-28", "GD-85", "PL-099", "PL-100", "PL-166", "PR-05", "SK-02",
@@ -456,12 +458,26 @@ fn fixture_release_split_maps_record_approved_rows() {
         ]),
         ("registry-3-1", &[
             "PL-007", "PL-013", "PM-43",
+            "PL-008", "PL-026", "SK-24",
         ]),
         ("supervise-3-1", &[
             "PK-06", "PL-046", "PL-048", "PL-076", "PL-167", "PM-25", "PM-32",
+            "GD-21", "PM-30",
         ]),
         ("verify-harness-3-1", &[
             "AU-03", "AU-05", "AU-06", "GD-50", "SK-33",
+        ]),
+        ("accept-gate-3-1", &[
+            "GD-30", "GD-31", "GD-35", "GD-36", "PL-011", "PL-056", "PL-084", "SK-10",
+        ]),
+        ("core-session-3-1", &[
+            "GD-22", "GD-73", "GD-82", "PL-110", "PM-24", "PR-12", "SK-26",
+        ]),
+        ("orch-core-3-1", &[
+            "PM-03",
+        ]),
+        ("scheduler-3-1", &[
+            "SK-14",
         ]),
     ];
     let maps = repo().join("engine/pstack-map");
@@ -497,6 +513,21 @@ fn fixture_release_split_maps_record_approved_rows() {
         let path = format!("{owner}.toml");
         fs::copy(maps.join(&path), fixture.maps.join(path)).unwrap();
     }
+    // Copy the real evidence referred to by deviations on the deferred rows.
+    for path in [
+        "src/orch/evidence/gates.rs",
+        "tests/models_policy.rs",
+        "tests/pstack_drift.rs",
+        "tests/supervise.rs",
+    ] {
+        put(&fixture.repo, path, &fs::read_to_string(repo().join(path)).unwrap());
+    }
+    let crosswalk = "pstack-drift-guard.toml";
+    let map = fs::read_to_string(fixture.maps.join(crosswalk)).unwrap();
+    put(&fixture.maps, crosswalk, &map.replace(
+        "rulings = [",
+        r#"rulings = ["AM-2026-11-25-193", "#,
+    ));
     assert_clean(&fixture.check(), "all 3.1 fragments pass normal map validation");
     let potato = release_split_map("potato");
     let expected_potato = [
@@ -564,6 +595,15 @@ fn fixture_release_split_maps_record_approved_rows() {
         ("PO-93", "playbook-router-3-1"),
         ("PO-96", "pstack-skills-3-1"),
         ("PO-99", "core-session-3-1"),
+        ("PO-113", "arch-3-1"),
+        ("PO-114", "arch-3-1"),
+        ("PO-115", "arch-3-1"),
+        ("PO-123", "arch-3-1"),
+        ("PO-125", "arch-3-1"),
+        ("PO-126", "arch-3-1"),
+        ("PO-127", "arch-3-1"),
+        ("PO-17", "arch-3-1"),
+        ("PO-57", "ab-run"),
     ];
     let mut potato_deferrals = String::new();
     for (id, owner) in expected_potato {

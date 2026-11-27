@@ -43,16 +43,6 @@ code = ["src/hook/pre_tool.rs::handle", "src/hook/policy.rs::dispatcher_brief"]
 tests = [{ fn = "tests/pstack_mechanisms.rs::dispatcher_edit_of_project_file_denied", first = "beta1-red" }]
 
 [[entry]]
-id = "PM-03"
-module = "prompts"
-today = "partial"
-# Orch-core owns prototype units, parking and defaults.
-state = "planned"
-adds_change = true
-code = ["src/hook/policy.rs::question_reason"]
-tests = [{ fn = "tests/pstack_mechanisms.rs::approach_question_refused_with_prototype_route", first = "beta1-red" }]
-
-[[entry]]
 id = "AG-02"
 module = "prompts"
 today = "partial"

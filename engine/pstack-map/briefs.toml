@@ -8,15 +8,6 @@ code = ["src/orch/brief_gate.rs::pre_review_lint", "src/orch/hooks.rs::require_r
 tests = [{ fn = "tests/brief_gate.rs::diff_outside_paths_yields_scope_finding", first = "beta1-red" }, { fn = "tests/brief_gate.rs::review_pack_command_rejects_lint_before_publishing", first = "beta1-red", red_commit = "757c755f" }]
 
 [[entry]]
-id = "PM-27"
-module = "briefs"
-today = "mechanism"
-state = "planned"
-adds_change = true
-code = ["src/orch/brief_gate.rs::fix_route", "src/orch/premise.rs::route"]
-tests = [{ fn = "tests/fix_units.rs::scope_rule_failure_keeps_parent_route", first = "beta1-red" }]
-
-[[entry]]
 id = "PR-01"
 module = "briefs"
 today = "partial"
@@ -87,16 +78,6 @@ code = ["src/orch/brief_gate.rs"]
 tests = [{ fn = "tests/brief_gate.rs::unit_add_without_contract_refused", first = "beta1-red" }]
 
 [[entry]]
-id = "PL-066"
-module = "briefs"
-today = "partial"
-state = "planned"
-adds_change = true
-code = ["src/orch/findings.rs"]
-tests = [{ fn = "tests/module_map.rs::plan_without_risks_section_refused", first = "beta1-red" }]
-deviation = { reason = "upstream text removed in 0.15.43: multi-phase-plan dropped its appendices. Chronos keeps the risks-section plan lint as its own planned mechanism for the plan file of step 3; it is not built yet, so this row stays planned.", evidence = ["tests/pstack_drift.rs::real_tree_multi_phase_plan_rows_sit_on_the_steps_that_carry_them"], ruling = "AM-2026-11-25-193" }
-
-[[entry]]
 id = "PL-078"
 module = "briefs"
 today = "partial"
@@ -113,12 +94,3 @@ state = "mechanism"
 adds_change = true
 code = ["src/orch/brief_gate.rs"]
 tests = [{ fn = "tests/brief_gate.rs::state_machine_brief_without_state_type_refused", first = "beta1-red" }]
-
-[[entry]]
-id = "SK-05"
-module = "briefs"
-today = "partial"
-state = "planned"
-adds_change = true
-code = ["src/orch/parse.rs::parse_map", "src/orch/parse.rs::module_kind", "src/orch/dag.rs::ready_units"]
-tests = [{ fn = "tests/module_map.rs::scaffold_kind_parses_and_dependents_start_together", first = "beta1-red", red_commit = "757c755f" }, { fn = "tests/unit_dag.rs::modules_depending_only_on_scaffold_ready_in_parallel", first = "beta1-red" }]
