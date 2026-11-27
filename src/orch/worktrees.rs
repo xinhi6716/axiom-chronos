@@ -336,7 +336,6 @@ fn merge(repo: &Path, tip: &str) -> Res<()> {
     }
     result.map(|_| ())
 }
-
 fn clean_checkout(repo: &Path, expected: &str) -> Res<()> {
     if commit(repo, "HEAD")? != expected
         || !git(repo, &["status", "--porcelain", "--untracked-files=all"])?.is_empty()
@@ -348,7 +347,6 @@ fn clean_checkout(repo: &Path, expected: &str) -> Res<()> {
     }
     Ok(())
 }
-
 fn input_tips(
     store: &Path,
     repo: &Path,
@@ -790,6 +788,8 @@ fn append(path: &Path, value: &Value) -> Res<()> {
         .map_err(io)?;
     file.sync_data().map_err(io)
 }
+#[cfg(test)]
+mod startup_tests;
 mod push_target;
 mod queue;
 mod verified;

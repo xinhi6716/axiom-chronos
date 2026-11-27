@@ -47,6 +47,21 @@ pub struct Worktree {
     pub last_used_ms: i64,
 }
 
+#[cfg(test)]
+pub(crate) mod git_calls {
+    use std::cell::Cell;
+
+    thread_local! { static CALLS: Cell<usize> = const { Cell::new(0) }; }
+
+    pub(crate) fn record() {
+        CALLS.set(CALLS.get() + 1);
+    }
+
+    pub(crate) fn take() -> usize {
+        CALLS.replace(0)
+    }
+}
+
 fn io(e: impl std::fmt::Display) -> Failure {
     Failure::new("io", e.to_string())
 }
@@ -55,6 +70,8 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
+    #[cfg(test)]
+    git_calls::record();
     let child = base::proc::cmd("git")
         .current_dir(cwd)
         .args(args)
@@ -143,6 +160,8 @@ pub(crate) fn run_git(
     args: impl IntoIterator<Item = impl AsRef<OsStr>>,
     input: Option<&str>,
 ) -> Res<Output> {
+    #[cfg(test)]
+    git_calls::record();
     let mut cmd = base::proc::cmd("git");
     cmd.args(["-c", "commit.gpgsign=false"])
         .args(args)

@@ -26,6 +26,8 @@ pub(crate) fn worktree_root(cwd: &Path) -> Res<Option<&Path>> {
 }
 
 fn git(cwd: &Path, args: &[&str]) -> Res<Vec<u8>> {
+    #[cfg(test)]
+    worktree::git_calls::record();
     let out = base::proc::cmd("git")
         .current_dir(cwd)
         .args(args)
