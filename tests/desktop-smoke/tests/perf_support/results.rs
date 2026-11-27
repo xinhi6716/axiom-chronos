@@ -99,6 +99,25 @@ pub fn write_results(perf_dir: &Path, doc: &Value) {
     .expect("write results");
 }
 
+const GLOBAL_GATES: [&str; 5] = ["idle_cpu", "cold_start", "memory", "exe_size", "large_data"];
+
+pub fn required_gates(matrix: &Matrix) -> Vec<(&'static str, &str)> {
+    let mut required = Vec::new();
+    for view in &matrix.views {
+        for gate in ["frame", "event_to_pixel"] {
+            if view
+                .gates
+                .as_array()
+                .is_some_and(|gates| gates.iter().any(|g| g.as_str() == Some(gate)))
+            {
+                required.push((gate, view.id.as_str()));
+            }
+        }
+    }
+    required.extend(GLOBAL_GATES.map(|gate| (gate, "*")));
+    required
+}
+
 pub fn validate(
     perf_dir: &Path,
     phase: &str,
@@ -128,19 +147,7 @@ pub fn validate(
         problems.push("missing measurements".into());
         return problems;
     };
-    let mut required = Vec::new();
-    for view in &matrix.views {
-        for gate in ["frame", "event_to_pixel"] {
-            if view
-                .gates
-                .as_array()
-                .is_some_and(|gates| gates.iter().any(|g| g.as_str() == Some(gate)))
-            {
-                required.push((gate, view.id.as_str()));
-            }
-        }
-    }
-    for gate in ["idle_cpu", "cold_start", "memory", "exe_size"] {
+    for gate in GLOBAL_GATES[..4].iter().copied() {
         if !matrix
             .global_gates
             .as_array()
@@ -148,9 +155,8 @@ pub fn validate(
         {
             problems.push(format!("missing global gate {gate} in matrix"));
         }
-        required.push((gate, "*"));
     }
-    required.push(("large_data", "*"));
+    let required = required_gates(matrix);
     for (gate, view) in required {
         let found: Vec<_> = measurements
             .iter()

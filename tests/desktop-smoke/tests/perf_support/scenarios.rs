@@ -1,7 +1,7 @@
 #[path = "../isolation_support/mod.rs"]
 mod isolation;
 use crate::{
-    perf_support::{results, workload},
+    perf_support::{plan, results, workload},
     release_support, win,
 };
 use serde_json::{json, Value};
@@ -529,14 +529,16 @@ pub fn measure(phase: &str) {
     let budgets = &matrix.budgets;
     let dir = repo.join("tests/desktop-smoke/perf");
     let mut out = Vec::new();
+    let view_plan = plan::view_plan(&matrix);
+    let (_, target, scenario) = view_plan[0];
     let (first, place, device) = frames(
         &exe,
         phase,
         &dir,
         budgets,
         None,
-        "run",
-        "animation",
+        target,
+        scenario,
         false,
         &mut out,
     );
@@ -545,20 +547,22 @@ pub fn measure(phase: &str) {
         isolation::Place::Secondary => "secondary",
         isolation::Place::Offscreen => "offscreen",
     };
+    let (_, target, scenario) = view_plan[1];
     frames(
         &exe,
         phase,
         &dir,
         budgets,
         Some((&device, hz)),
-        "wishes",
-        "scrolling",
+        target,
+        scenario,
         true,
         &mut out,
     );
+    let (gate, target, scenario) = view_plan[2];
     let home = release_support::isolated_home();
     let store = seed_run(home.path());
-    let mut app = App::start(&exe, home.path(), "run", "events");
+    let mut app = App::start(&exe, home.path(), target, "events");
     let (_, shown) = app.interactive();
     same_display(&shown, &device);
     append(&store, 200);
@@ -574,9 +578,9 @@ pub fn measure(phase: &str) {
         &dir,
         phase,
         budgets,
-        "event_to_pixel",
-        "run",
-        "event_to_pixel",
+        gate,
+        target,
+        scenario,
         raw,
         vals,
         Some(max),
