@@ -113,6 +113,7 @@ const OWN_FILES: &[(&str, &str)] = &[
     ("pstack-map/accept-gate.toml", include_str!("../../engine/pstack-map/accept-gate.toml")),
     ("pstack-map/bench.toml", include_str!("../../engine/pstack-map/bench.toml")),
     ("pstack-map/briefs.toml", include_str!("../../engine/pstack-map/briefs.toml")),
+    ("pstack-map/captures-final.toml", include_str!("../../engine/pstack-map/captures-final.toml")),
     ("pstack-map/council-gate.toml", include_str!("../../engine/pstack-map/council-gate.toml")),
     ("pstack-map/council.toml", include_str!("../../engine/pstack-map/council.toml")),
     ("pstack-map/core-session.toml", include_str!("../../engine/pstack-map/core-session.toml")),
