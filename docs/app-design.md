@@ -98,7 +98,7 @@ A dialog with:
 
 Enter inserts a newline here; Ctrl+Enter starts.
 
-**Advanced research.** The composer starts with the council switch off. A wish can opt into discussion by Astra, Fable and Argon. See the [council guide](../engine/research/COUNCIL.md) for the current round order and metering. The composer still displays legacy budget labels in this draft's build. The council engine uses the round setting and meters tokens and cost without a cutoff. The composer checks for `claude` and `agy` and identifies unavailable seats.
+**Advanced research.** The composer starts with the council switch off. Enable it to invite Astra, Fable and Argon to the wish. The engine applies a round limit and meters each member's tokens and cost. Gemini uses an API key by default. The composer checks CLI availability for its seat hints, including the optional personal Antigravity CLI. See the [council guide](../engine/research/COUNCIL.md).
 
 **Pointing at files with `@`.** Typing `@` in the wish opens a list of the project's files and folders, ranked by what has been typed after it with the matched letters in bold. It is read in the background: from git when the folder is a repository (so `.gitignore` is followed), otherwise by walking the folder and skipping hidden folders, `node_modules`, `__pycache__`, `target` and what the top-level `.gitignore` names. A very large project is cut off and the list says so. Up and Down choose, Enter or Tab inserts the path (quoted if it contains spaces), and Escape closes the list. The list has at most 50 rows, scrolls, and shrinks to stay inside the window; it is drawn over the controls below the wish box. With no folder chosen, or when the files cannot be read, it says why.
 
@@ -181,7 +181,7 @@ Closing the window always detaches without a dialog; wishes continue in the back
 
 On Windows the real tray offers **Open**, **Pause all** and **Quit**. Pause all stops hosted running wishes so they can be resumed and marks them user-stopped. Quit with running wishes broadcasts `quit_requested` and requests a desktop with `--confirm-quit`, including when none is attached. The existing alert offers **Stop and quit** or **Keep working**; Keep working cancels quitting. With no running wishes, Quit exits the service.
 
-Settings has **Start at login**, off by default. A login launch resumes eligible interrupted wishes, but not wishes marked user-stopped. Windows uses login registration, Linux uses XDG autostart when available, and macOS login registration is a no-op. The macOS and Linux tray is a no-op. Tests exercise the tray and login registration through recording adapters, not the real tray icon or real login registration; the owner checks those by hand.
+Settings has **Start at login**, off by default. On Windows a login launch resumes eligible interrupted wishes. Wishes marked user-stopped stay stopped. Tests use recording adapters for tray actions and login registration.
 
 When disk space pauses a wish, the desktop shows the disk notice; free space and resume the wish. See [storage](storage.md).
 
