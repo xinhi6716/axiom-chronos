@@ -250,6 +250,18 @@ pub fn run(options: Options) -> i32 {
     if options.target.is_some() { store.settings.mode = settings::WindowMode::Full; }
     if let Some(density) = options.density { store.settings.density = density; }
     let prefs = store.settings.clone();
+    #[cfg(windows)]
+    let _activation_guard = if options.offscreen || options.place.is_some() {
+        match targets::place::ActivationGuard::install() {
+            Ok(guard) => Some(guard),
+            Err(error) => {
+                eprintln!("cannot protect isolated window activation: {error}");
+                return 1;
+            }
+        }
+    } else {
+        None
+    };
     gpui_kit::application().with_assets(ornament::Assets).run(move |cx| {
         if options.offscreen { targets::place::install(targets::place::Place::Offscreen, cx); }
         else if let Some(place) = options.place { targets::place::install(place, cx); }
