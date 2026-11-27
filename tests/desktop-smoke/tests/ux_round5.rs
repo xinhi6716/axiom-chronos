@@ -268,7 +268,14 @@ fn round5_frame_composer_keeps_the_research_summary_in_view(cx: &mut TestAppCont
     open_target(window, &shell, &state, cx, "dialog.composer");
     window.update(cx, |_, w, cx| {
         w.render_frame(cx);
-        w.click("composer-research-switch", cx);
+        for _ in 0..20 {
+            if w.find("composer-research-switch").focused() == Some(true) {
+                break;
+            }
+            w.press("tab", cx);
+        }
+        assert_eq!(w.find("composer-research-switch").focused(), Some(true));
+        w.press("space", cx);
     }).unwrap();
     cx.run_until_parked();
     window.update(cx, |_, w, cx| {
