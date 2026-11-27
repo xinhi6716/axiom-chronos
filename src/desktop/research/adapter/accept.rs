@@ -2,6 +2,30 @@ use super::*;
 use crate::desktop::data::{Cursor, Delta, Source};
 
 #[test]
+fn round5_research_reports_progress_and_keeps_retry_time_together() {
+    use crate::desktop::ux::seams::research::ResearchPort;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("source");
+    copy_fixture(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/research/rram"), &root);
+    let progress = root.join("project/state/progress");
+    std::fs::remove_file(progress.join("driver.json")).unwrap();
+    let assert_status = |retry: Option<&str>, en, zh| {
+        let mut data = serde_json::json!({ "stage": "screen", "total": 172, "done": 152, "pending": 20 });
+        if let Some(retry) = retry { data["rate_limited_until"] = retry.into(); }
+        std::fs::write(progress.join("screen.json"), data.to_string()).unwrap();
+        let adapter = ResearchAdapter::new(ResearchSeams::default(), None);
+        adapter.open(root.join("project"), Some(root.join("store")));
+        adapter.flush();
+        let map = adapter.map().unwrap();
+        assert_eq!((map.status.as_str(), map.status_zh.as_str()), (en, zh));
+    };
+    assert_status(None, "In progress", "進行中");
+    assert_status(Some("2026-11-28T10:00:00Z"),
+        "Screening · rate limited (152/172) · retry at 2026-11-28T10:00:00Z",
+        "篩選 · 達到速率限制 (152/172) · 重試時間 2026-11-28T10:00:00Z");
+}
+
+#[test]
 fn feed_source_patches_appends_and_reports_unchanged() {
     let shared = SharedRows::<String>::default();
     let mut source = shared.source();

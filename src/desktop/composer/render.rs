@@ -404,6 +404,8 @@ impl Composer {
         let view = cx.weak_entity();
         let state = tr(cx, T, if self.creative { "On" } else { "Off" });
         h_flex()
+            .id("composer-creative-row")
+            .test_support()
             .gap_2()
             .child(
                 Toggle::new("composer-creative", state, &t)
@@ -436,6 +438,7 @@ impl Composer {
         let shortfall = self.members.and_then(Members::shortfall).map(|text| tr(cx, T, text));
         div()
             .id("composer-research")
+            .test_support()
             .relative()
             .w_full()
             .rounded(theme::RADIUS)

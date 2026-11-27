@@ -312,6 +312,40 @@ use super::super::demo::sample_run;
     }
 
     #[test]
+    fn round5_waiting_and_interjection_keep_the_ordinary_brief() {
+        let mut state = crate::desktop::demo::state();
+        for (status, kind) in [(RunStatus::Waiting, NeedKind::Waiting), (RunStatus::Active, NeedKind::Interjection)] {
+            let mut run = running_run(2);
+            run.status = status;
+            run.needs = vec![Need { kind, title: "Background work".into(), note: "".into() }];
+            state.runs = vec![run];
+            let run = &state.runs[0];
+            let attention = super::banner_attention(&state, run, &[]);
+            assert!(!attention.requires_action());
+            for lang in [Lang::En, Lang::ZhTw] {
+                let brief = brief_of(run);
+                assert_eq!(attention.text(&brief, lang), brief.text(lang));
+            }
+        }
+    }
+
+    #[test]
+    fn round5_batch_card_says_no_action_is_needed() {
+        let state = crate::desktop::demo::state();
+        let run = state.runs.iter().find(|run| run.status == RunStatus::Waiting).unwrap();
+        let entry = state.board.get(&run.session);
+        assert!(entry.is_some());
+        for (lang, expected) in [
+            (Lang::En, "Waiting for the batch to finish; nothing needed from you now"),
+            (Lang::ZhTw, "等待批次完成，目前無須操作"),
+        ] {
+            let decision = super::banner::wish_decision(&state, run, lang);
+            let lines = super::board::board_lines(run, entry, 0, lang, decision.as_deref());
+            assert_eq!(super::board::board_line(&lines, lang), expected);
+        }
+    }
+
+    #[test]
     fn run_banner_surfaces_approvals_and_wishes_needing_attention() {
         let mut selected = running_run(2);
         selected.session = "selected".into();

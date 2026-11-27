@@ -146,6 +146,16 @@ pub(super) struct StageActions {
     pub(super) cancel: bool,
 }
 
+#[::core::prelude::v1::test]
+fn round5_paper_failure_before_first_pass_offers_retry() {
+    let status = PaperView { last_error: Some(("estimate_changed".into(), "estimate has changed".into())), ..PaperView::default() };
+    let stage = Stage::current(Some(&status), true);
+    assert_eq!(stage.heading(Some(&status), true, false, false, Lang::En), "Run stopped · estimate_changed");
+    assert_eq!(stage.heading(Some(&status), true, false, false, Lang::ZhTw), "執行已停止 · estimate_changed");
+    assert!(stage.actions(false, false, false).estimate);
+    assert!(stage.actions(true, true, false).start);
+}
+
 impl Stage {
     fn actions(self, estimated: bool, can_start: bool, running: bool) -> StageActions {
         StageActions {

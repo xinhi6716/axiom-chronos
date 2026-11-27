@@ -82,6 +82,10 @@ pub struct FakeApprovals {
     state: Mutex<State>,
 }
 impl FakeApprovals {
+    pub fn add(&self, card: ApprovalCard) {
+        self.state.lock().unwrap().cards.push(card);
+    }
+
     pub fn new(cards: Vec<ApprovalCard>) -> Self {
         Self {
             state: Mutex::new(State {

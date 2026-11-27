@@ -188,6 +188,13 @@ fn review_storage_categories_are_localized_without_renaming_projects() {
         "Storage must localize category keys in its breakdown");
     assert_eq!(group_title("artifacts", GroupBy::Project, Lang::ZhTw), "artifacts");
 }
+
+#[::core::prelude::v1::test]
+fn round5_production_storage_categories_are_localized() {
+    use crate::storage::Class;
+    let expected = ["工作樹", "建置快取", "單元儲存區", "暫存檔", "引擎副本", "紀錄", "證據", "研究快取", "下載"];
+    assert_eq!(Class::ALL.map(|class| group_title(class.as_str(), GroupBy::Category, Lang::ZhTw)), expected);
+}
 impl StoragePage {
     pub fn new(state: Entity<AppState>, cx: &mut Context<Self>) -> Self {
         let service = state.read(cx).ux.seams.storage.clone();

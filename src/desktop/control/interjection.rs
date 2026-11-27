@@ -76,6 +76,13 @@ fn review_interjection_work_stage_is_localized() {
         "the running-work summary must translate a known phase");
     assert_eq!(running_stage("Building", Lang::En), "Building");
 }
+
+#[::core::prelude::v1::test]
+fn round5_production_goal_statuses_are_localized() {
+    for (status, label) in [("active", "進行中"), ("waiting", "等待中"), ("blocked", "受阻"), ("done", "已完成"), ("inconclusive", "未有定論")] {
+        assert_eq!(running_stage(status, Lang::ZhTw), label, "{status}");
+    }
+}
 pub fn new_client_id(session: &str, now_ms: i64, n: u64) -> String {
     format!("{session}:{now_ms}:{n}")
 }

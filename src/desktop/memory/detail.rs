@@ -113,6 +113,7 @@ impl MemoryView {
             } else {
                 v_flex()
                     .id(("memory-body", entry.id as u64))
+                    .test_support()
                     .flex_1()
                     .min_h(body_min_height(d))
                     .overflow_y_scrollbar()

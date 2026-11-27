@@ -45,11 +45,15 @@ fn estimate_label(estimate: &EstimateRow, lang: Lang) -> String {
 }
 
 #[::core::prelude::v1::test]
-fn review_paper_estimate_label_localizes_the_amount_prefix() {
-    let estimate = EstimateRow { digest: "sample".into(), usd: Some(1.25), tokens: None,
-        stale: false, line: "Estimated $1.25".into() };
-    assert_eq!(estimate_label(&estimate, Lang::ZhTw), "預估 $1.25",
-        "the Paper estimate prefix must be in the interface language");
+fn round5_paper_estimate_localizes_engine_rows() {
+    let mut estimate = EstimateRow { digest: "sample".into(), usd: Some(1.25), tokens: None,
+        stale: false, line: "estimate from 1 past runs: claude $1.25; priced total $1.25; pass models: astra, fable, gemini, fable".into() };
+    assert_eq!(estimate_label(&estimate, Lang::ZhTw), "預估 $1.25");
+    assert_eq!(estimate_label(&estimate, Lang::En), "Estimated $1.25");
+    estimate.usd = None;
+    estimate.line = "no history for paper_four_pass with astra, fable, gemini: no estimate; pass models: astra, fable, gemini, fable".into();
+    assert_eq!(estimate_label(&estimate, Lang::ZhTw), "目前無可用估算");
+    assert_eq!(estimate_label(&estimate, Lang::En), "No estimate available yet");
 }
 pub struct Form {
     inputs: Vec<Entity<InputState>>,

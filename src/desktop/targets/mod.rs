@@ -1,4 +1,6 @@
 use super::{model::{AppState, Screen}, ux::Page};
+/// Holds animation time for a frame captured through the target harness.
+pub use super::motion::freeze as freeze_capture_time;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CaptureState { Live, Empty, Error, Action }
 impl Default for CaptureState { fn default() -> Self { Self::Live } }
