@@ -169,8 +169,8 @@ pub fn review_with_venue(
         Err(e) => return Err(io(e)),
     }
     fs::create_dir_all(&input).map_err(io)?;
-    let instructions = crate::engine::asset("paper/prompts/review.md")
-        .and_then(|asset| asset.split_once("<!-- venue review -->"))
+    let instructions = include_str!("../../engine/paper/prompts/review.md")
+        .split_once("<!-- venue review -->")
         .ok_or_else(|| Failure::new("not_ready", "review instructions missing"))?;
     let mut prompt = format!("{}\n\n", instructions.0);
     if let Some(rubric) = &rubric {

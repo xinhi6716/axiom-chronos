@@ -235,13 +235,9 @@ pub fn run_passes(
             }
             fs::create_dir_all(&dir).map_err(|e| Failure::new("io", e.to_string()))?;
             let instructions = match pass {
-                PassId::AstraDraft => crate::engine::asset("paper/prompts/draft.md")
-                    .unwrap_or_default()
-                    .to_owned(),
+                PassId::AstraDraft => include_str!("../../engine/paper/prompts/draft.md").to_owned(),
                 PassId::FableRevise => style::revise_instructions(),
-                PassId::GeminiRevise => crate::engine::asset("paper/prompts/critique.md")
-                    .unwrap_or_default()
-                    .to_owned(),
+                PassId::GeminiRevise => include_str!("../../engine/paper/prompts/critique.md").to_owned(),
                 PassId::FableStyle => style::style_instructions(),
             };
             let mut prompt = format!("{instructions}\n\nJournal template rules:\n{template_rules}\n\nEvidence bundle:\n{bundle_json}");

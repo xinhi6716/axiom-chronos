@@ -8,8 +8,7 @@ struct Catalog {
 }
 
 pub fn policies() -> Res<Vec<AiPolicy>> {
-    let asset = crate::engine::asset("paper/policies/ai-use.json")
-        .ok_or_else(|| Failure::new("policy_unknown", "AI-use policy catalog is missing"))?;
+    let asset = include_str!("../../engine/paper/policies/ai-use.json");
     serde_json::from_str::<Catalog>(asset)
         .map(|catalog| catalog.policies)
         .map_err(|e| Failure::new("malformed", format!("invalid AI-use policy catalog: {e}")))
