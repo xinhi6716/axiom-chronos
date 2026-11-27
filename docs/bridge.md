@@ -12,12 +12,12 @@
 
 | Tool | Backend | Use |
 | --- | --- | --- |
-| `codex_run` | one long-lived `codex app-server` (JSON-RPC over stdio), one ephemeral thread per call | Send a brief to a `terra` worker or a `sol` integrator; the role resolves to a model the signed-in account lists |
+| `codex_run` | one long-lived `codex app-server` (JSON-RPC over stdio), one ephemeral thread per call | Send a brief to a Codex worker. The route resolves to a model the signed-in account lists. |
 | `orch` | in process | Units, inbox, gates and status for one program, a bounded `report` digest for the core and a `review-pack` of each unit's contract and diff for the reviewer; the store lives under `CLAUDE_PLUGIN_DATA` (or `AXIOM_DATA_HOME`) so it survives plugin updates |
 | `memory_record`, `memory_search`, `memory_get`, `memory_digest` | SQLite FTS5 (trigram) in the same data directory | Long-run memory: verified units distilled for later briefs, and a one-line-per-wish history per project. Original-wish text remains searchable even when summaries are English. CJK query runs become bigrams; matching uses stored terms, not translation. Each entry hashes its files and reports `stale` once they change |
 | `bridge_status` | `--version` probe | Resolved Codex executable, whether the app-server is up, and how the installed Codex compares with the versions Chronos has been tested with (`codex.version_check`) |
 
-`axiom wish` runs the [wish skill](../engine/skills/wish/SKILL.md) in a headless Claude Code session. The [dispatcher agent](../engine/agents/dispatcher.md) (`chronos:dispatcher`, Sonnet) splits the wish into units, pastes relevant memory into each brief, dispatches terra workers, verifies from the command record, and only calls a sol integrator when the full suite fails. The [memory keeper](../engine/agents/memory-keeper.md) (`chronos:memory-keeper`, Haiku) then records what later units can reuse.
+`axiom wish` runs the [wish skill](../engine/skills/wish/SKILL.md) in a headless Claude Code session. The supervisor starts workers for planned units through the engineer role, which defaults to Sol. Terra and Astra selections follow recorded routing decisions. Fix routing can promote to Astra after two evidenced failed Sol rounds. The [memory keeper](../engine/agents/memory-keeper.md) (`chronos:memory-keeper`, Haiku) records what later units can reuse.
 
 Every wish runs Astra first; no option or marker skips it.
 
@@ -45,7 +45,7 @@ Every result carries `status`; anything other than `completed` carries `error.ki
 - `cwd` must be an existing absolute directory; give each writer its own worktree.
 - `sandbox` is `read-only` or `workspace-write`. The bridge never exposes `danger-full-access`, and `approvalPolicy` is fixed to `never`; stray approval requests are refused and listed in `refused_requests`.
 - Codex threads are ephemeral, so workers keep no memory between calls.
-- `lean` (default on) changes that thread only: it asks the app-server which plugins and configured MCP servers are enabled and turns them all off, along with the apps connector, goals, the skills catalog, the personality section and the web search tool (`web_search: true` keeps it). `keep_plugins` exempts named plugins. Remote plugins (marketplaces such as `openai-curated-remote`) ignore that config switch, so lean mode also sends their ids as the turn's `disabledPluginIds`; on an account with one remote MCP server this cut a one-word call from 10,410 to 9,630 input tokens. The report lists what was disabled, which MCP servers actually started, and the thread's token `usage`.
+- `lean` defaults to on for the worker thread. It asks the app-server which plugins and configured MCP servers are enabled and turns them off along with the apps connector, goals, skills catalog and personality. The worker can keep web search with `web_search: true` and named plugins with `keep_plugins`. Lean mode passes remote plugin IDs in the turn's `disabledPluginIds`. The report lists what was disabled, which MCP servers started and the thread's token `usage`.
 - When the [optional code graph](#code-graph) is active, lean mode leaves that one server running; every other configured server is still turned off.
 - Upstream API rejections that Codex labels `other` are reported by their provider code, such as `model_not_found`. Available models depend on the signed-in account; `model/list` is the source of truth.
 
@@ -80,9 +80,9 @@ ROUTING
 
 A unit line overrides default. Precedence is same-attempt snapshot, fix record, map unit line, map default line, brief TIER+EFFORT, brief RISK rubric, explicit model. A disagreeing brief is refused (`routing_mismatch`); a lone TIER or EFFORT gives `routing_incomplete`, and no source gives `routing_missing`. In unit mode role is only a label, not a model or effort choice; settings.models.worker is not consulted. Terra is the floor; luna is refused (`model_floor`). Routing is resolved once per attempt, saved in `routing/<unit>.attempt.json`, and reused on resume; `receipts/routing.jsonl` records assignments and reasons.
 
-Astra assigns units in the plan and the architect writes the map. For an unrouted unit the RISK rubric is trivial terra/medium, standard sol/high, state_machine, concurrency, migration, parser, security, privacy, cross_module and prior_failure sol/xhigh, and novel astra/xhigh. Choose stronger when unsure. The plan records the rubric and each assignment; receipts record resolved routing. The first-pass table summarised in Astra's brief groups historical results by model, effort and risk class; rates require at least three units, with at most 40 rows and 4,000 bytes, including a cutoff and truncation note.
+Astra assigns units in the plan and the architect writes the map. An unrouted bridge unit with a `RISK` line uses Sol for every risk class. Effort is `high` for `trivial` and `standard`, and `xhigh` for `state_machine`, `concurrency`, `migration`, `parser`, `security`, `privacy`, `cross_module`, `prior_failure` and `novel`. The plan records each assignment. Receipts record the resolved route.
 
-`unit add --fixes <old>` climbs one step: terra/any and sol/low or medium → sol/high; sol/high → sol/xhigh → astra/xhigh → astra/max; sol/max → astra/max; astra/high → astra/xhigh. Astra/max is saturated (`escalation_saturated`). A plan exception uses `unit add ... --fixes <old> --routing <tier>/<effort> --reason <text>`; the last two flags require each other and a nonempty reason. Orch writes TIER/EFFORT after GOAL in the fix brief and rejects disagreement.
+`unit add --fixes <old>` uses the parent's route and failure record. A fix stays on Sol if the next step is Astra and fewer than two failed Sol rounds have evidence. Astra/max is saturated (`escalation_saturated`). An explicit plan exception uses `unit add ... --fixes <old> --routing <tier>/<effort> --reason <text>`. Supply both flags and a nonempty reason. Orch writes TIER/EFFORT after GOAL in the fix brief and rejects disagreement.
 
 CONTRACT and TEST_MATRIX are paired worker-visible sections between GOAL and CONTEXT. Each matrix row is:
 
@@ -92,7 +92,7 @@ CONTRACT and TEST_MATRIX are paired worker-visible sections between GOAL and CON
 
 Test files must be in SCOPE. Both sections are mandatory in routed stores; a present matrix is always enforced, including in legacy stores. For a wish without a map, dispatchers write both in every brief. The worker writes tests first in a separate RED turn in the same attempt; the engine runs each row command and records RED evidence against the observed test-file tree before implementation. Valid RED reports a failing test whose name contains that row's case. Compile errors, missing commands (127/9009 or command-not-found), and bare nonzero exits without a failing test are not RED; stub signatures so assertions fail. Changing matrix test files in the implementation turn fails with `red_tampered`; self-check may strengthen them. VERIFY runs the matrix commands.
 
-After VERIFY and before review, the engine runs self-check (default sol/xhigh). It compares CONTRACT, TEST_MATRIX, tests and diff, may fix only inside SCOPE, and writes evidence kind `selfcheck` and `reports/<unit>.selfcheck.json`. Self-check reports contain `untested`, `vacuous_check` and `contract_mismatch` findings with their fixes. Review-pack limitation: the current `orch::report::review_pack` includes CONTRACT, TEST_MATRIX and RED/matrix results but does not embed the self-check report; findings are persisted in `reports/<unit>.selfcheck.json`, not automatically supplied to the reviewer. Reviewers are fresh and bound to the verified tree. Only blocker and major findings get one quick Claude verification; minor findings do not. Default routed-store reviewer mode is `astra-max`; explicit `reviewer` values (`claude`, `astra-max`, `both`) win.
+After VERIFY and before review, the engine runs self-check (default sol/xhigh). It compares CONTRACT, TEST_MATRIX, tests and diff, can fix within SCOPE, and writes evidence kind `selfcheck` and `reports/<unit>.selfcheck.json`. Self-check reports contain `untested`, `vacuous_check` and `contract_mismatch` findings with their fixes. The review pack includes CONTRACT, TEST_MATRIX and RED and matrix results. The self-check report stays in its own file. Reviewers are fresh and bound to the verified tree. Claude verifies Astra's blocker and major findings. Codex verifies Claude's blocker and major findings. The routed-store default is `astra-max`. Policy can set `reviewer` to `claude`, `astra-max` or `both`.
 
 The self-check brief carries RECORDED ENGINE EVIDENCE: the unit's latest VERIFY, each TEST_MATRIX row of the current attempt and the module ACCEPT, each only when the engine ran it on the unit's current scope tree, with its exit code, test counts and a bounded output tail (4 KB VERIFY and ACCEPT, 2 KB per matrix row). The engine runs these outside the Codex sandbox; the self-check runs inside it, where Windows may refuse to start subprocesses or build scripts (0xc0000142, STATUS_DLL_INIT_FAILED). The role therefore counts a recorded run as evidence, reserves `untested` for a clause no test covers, never reports such an environmental failure of a re-run as a finding, and re-runs a command only when its recorded evidence is missing. The current attempt is the attempt whose worker built the unit: attempt ids number the runs, so a routing snapshot left by an attempt that ended before its worker ran (for example on `red_invalid`) does not replace it, and does not make a passed self-check stale. When no RED, matrix or self-check row names the built attempt, the snapshot's attempt stays current.
 
@@ -109,18 +109,6 @@ The engine first switches via a `control_request` with subtype `set_model`; on e
 Settings need no restart: slot cap is read on each acquire, Codex command when constructing the bridge (next wish), and models at new turn boundaries. Started attempts retain their routing snapshot. Resume reruns no verified or built unit; an interrupted unit resumes its own attempt, without superseding it.
 
 Codex's base instructions (~3.5k tokens) stay in place because they teach the shell and patch tools.
-
-<details>
-<summary><strong>Recorded lean-mode measurements</strong></summary>
-
-Measured with `gpt-5.6-terra` at low effort:
-
-| Brief | Inherited config | Lean |
-| --- | --- | --- |
-| One-word reply | 19,863 input tokens | 8,457 |
-| Write a module and its tests, then run them | 149,414 input tokens, FAIL (detoured into Pstack skills, then sandbox-blocked) | 29,084, PASS |
-
-</details>
 
 ### Native graph and memory
 
@@ -150,7 +138,7 @@ The bridge resolves `codex` from `PATH`. Override it with a JSON array, e.g. `AX
 - Each Codex thread gets the same server with `cwd` set to the thread's directory, and lean mode does not disable it.
 - The server runs with `CODEGRAPH_TELEMETRY=0`. A daemon CodeGraph already started for the project without it keeps its own setting until it exits; `codegraph telemetry off` covers every process.
 
-`chronos:architect`, `chronos:dispatcher` and `chronos:reviewer` list that tool; Claude Code drops the entry when the server is absent. If either condition is missing, launch arguments and thread settings are exactly what they were without this feature. `axiom doctor` reports what it found and never fails because of it. A server that does not start only leaves its tool unavailable; the run continues without it. No benchmark has measured a saving inside Chronos yet.
+`chronos:architect`, `chronos:dispatcher` and `chronos:reviewer` list that tool. Claude Code drops the entry when the server is absent. The run can continue if the server fails to start.
 
 ### Codex versions
 

@@ -1,5 +1,15 @@
 # Changelog
 
+## 3.0.0
+
+Windows x64 release with `axiom.exe` and `chronos.exe`. Before upgrading from 2.0.1, close both programs. Before upgrading from 3.0.0-beta.1, choose **Quit** in the Windows system tray. Windows x64 正式版，含 CLI 與桌面應用程式。從 2.0.1 升級前，請先關閉兩個程式。從 3.0.0-beta.1 升級前，請先在 Windows 系統匣選擇 **Quit**。
+
+- **Wish execution.** The map arena compares candidate plans for multi-module work. Codex workers use Sol by default and build in separate worktrees. UI work requires a journey proof. 跨模組工作透過模組圖競技場比較方案。Codex 工作者預設使用 Sol，各自在獨立 worktree 實作。介面工作須有操作流程證據。
+- **Pstack 0.15.48.** Core stages default to Opus at xhigh. The Gemini Neon xhigh seat is available, and `axiom reframe` prints a problem-framing prompt. 核心階段預設使用 Opus xhigh，支援 Gemini Neon xhigh，並加入 `axiom reframe`。
+- **Research.** The opt-in council uses the Gemini API by default for its Argon seat and records usage and cost for each member. 進階研究需主動開啟。Argon 預設透過 Gemini API 執行，議會逐席記錄用量與費用。
+
+See [3.0.0 release notes / 發行說明](docs/releases/3.0.0.md).
+
 ## 3.0.0-beta.1
 
 GitHub pre-release of 3.0. Data in `~/.axiom` from 2.0.x stays readable, and a wish stopped under 2.0.1 resumes without running or charging its verified units again. 3.0 的 GitHub 預先發行版；2.0.x 資料仍可讀取，2.0.1 的願望可接續且不重跑已驗證單元。

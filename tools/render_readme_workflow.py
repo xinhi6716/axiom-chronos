@@ -8,7 +8,36 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 PRODUCT = 'chronos'
-COPY = {'en': {'title': 'From a wish to verified work', 'desc': 'Astra plans, the critic reviews the plan, the architect splits modules, Codex writes tests first and builds each unit at its routed tier, the Astra reviewer checks the exact files by default with a Claude check on major findings, then full tests, CI and memory close the loop.', 'steps': [['Astra', 'Define the change', 'Plan first'], ['Critic', 'Review the plan', 'Core rules before build'], ['Architect', 'Split into modules', 'Contracts + tests'], ['Codex', 'Tests first, then build', 'Tier: terra, sol or astra'], ['Unit review', 'Astra reviews exact files', 'Claude checks major findings'], ['Verify', 'Full tests + CI', 'Record what changed']], 'note': 'Review each diff before committing.', 'mobile_title': ['From a wish', 'to verified work']}, 'zh-TW': {'title': '從願望到驗證完成', 'desc': 'Astra 先規劃、critic 審查計畫、architect 切模組、Codex 依路由等級先寫測試再實作、預設由 Astra 審查確切檔案並由 Claude 複核重大發現，最後由完整測試、CI 與記憶收尾。', 'steps': [['Astra', '定義修改目標', '先完成計畫'], ['Critic', '審查計畫', '核心裁決後才施工'], ['Architect', '切分工作模組', '介面規格與驗收測試'], ['Codex', '先寫測試再實作', '等級 terra、sol 或 astra'], ['單元審查', 'Astra 審查確切檔案', '重大發現由 Claude 複核'], ['驗證', '完整測試與 CI', '保存工作紀錄']], 'note': '每次 commit 前請檢查 diff。', 'mobile_title': ['從願望', '到驗證完成']}}
+COPY = {
+    "en": {
+        "title": "How a wish runs",
+        "desc": "Astra plans, the critic reviews the plan, the architect defines module contracts, Codex workers use Sol by default, reviewers check the units, and acceptance checks and a report close the wish.",
+        "steps": [
+            ("Astra", "Plan the change", "Read project context"),
+            ("Critic", "Review the plan", "Core rules on findings"),
+            ("Architect", "Split larger changes", "Define contracts and checks"),
+            ("Codex", "Build each unit", "Sol by default"),
+            ("Unit review", "Check the changes", "Record findings"),
+            ("Close", "Run project checks", "Report the outcome"),
+        ],
+        "note": "Review each diff before committing.",
+        "mobile_title": ["How a wish", "runs"],
+    },
+    "zh-TW": {
+        "title": "一個願望怎麼跑",
+        "desc": "Astra 規劃，critic 審查計畫，架構師定義模組契約，Codex 工作者預設使用 Sol，單元經審查與驗收後以報告結案。",
+        "steps": [
+            ("Astra", "規劃變更", "讀取專案脈絡"),
+            ("規劃審查", "檢查方案", "核心裁決審查結果"),
+            ("架構師", "拆分較大的變更", "訂定規格與檢查方式"),
+            ("Codex", "實作各單元", "預設使用 Sol"),
+            ("單元審查", "檢查變更", "記錄審查發現"),
+            ("結案", "執行專案檢查", "報告執行結果"),
+        ],
+        "note": "每次 commit 前請檢查 diff。",
+        "mobile_title": ["一個願望", "怎麼跑"],
+    },
+}
 PALETTES = {
     "light": dict(bg="#f4efe3", panel="#fbf8f0", ink="#101a22", muted="#5b5548",
                   gold="#7e5c22", line="#cabc9e", ornament="#8d6b2d"),

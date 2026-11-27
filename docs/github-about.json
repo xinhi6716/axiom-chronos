@@ -1,0 +1,10 @@
+{
+  "description": "Plan, build and verify code changes with Claude and Codex. Includes a CLI and desktop app for Windows x64.",
+  "topics": [
+    "codex",
+    "claude-code",
+    "coding-agents",
+    "rust",
+    "developer-tools"
+  ]
+}

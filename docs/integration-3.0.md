@@ -1,5 +1,7 @@
 # Integration 3.0
 
+This record describes the earlier r9 integration. See the [3.0.0 release notes](releases/3.0.0.md) for the current release scope.
+
 ## Merges
 
 ### r9/p2b — f407deaa
@@ -81,7 +83,7 @@ Production desktop wiring is installed by `ux::real::wiring::production` on a no
 | `interjections` | wired | `EngineInterjections` with `ServiceTransport`; sending requires the service. |
 | `approvals` | wired | `EngineApprovals`. |
 | `storage` | wired | `LedgerStorage`. |
-| `background` | wired | `real::background::ServiceBackground`. After startup, `desktop::live::connect_service` installs its own private `ServiceBackground`, outside this wiring's scope. |
+| `background` | wired | Production wiring installs `real::background::ServiceBackground`. `desktop::live::connect_service` uses the installed adapter. |
 | `modes` | wired | `ModesEngine`; see launch and provider/router details below. |
 | `sessions` | wired | `ServiceSessions` over the service snapshot and subscribe (`Client::snapshot`, `Client::subscribe`), client side only. Take-over, input and hand-back return a `Controller::Refused` reason because the protocol has no such operations. |
 | `unit_actions` | wired | `OrchUnitActions`. |
@@ -136,13 +138,12 @@ Environmental and load-sensitive, not regressions:
 
 ## Limitations
 
+These limitations were recorded during r9. See the [seams reference](seams.md#council-evidence-and-usage) for the current council sandbox and usage records.
+
 - Owner-only checks still open: real tray icon, real login registration.
 - The paid live A/B was not run by this integration.
 - Vault and memory slot: not in this version (phase 6 shelved).
 - Optimizer and github seams stay on their fallbacks.
-- Astra read-only tools are enforced only by the prompt (`src/codex/run.rs`).
-- The Claude runner charges no usage on unparseable replies (`council/member.rs`).
-- connect_service still installs the private ServiceBackground in desktop::live.
 - Short CJK graph queries s02 and s04 get no seeds.
 - Windows named-pipe os error 5 flakiness under parallel service tests.
 - os error 1455 (page-file exhaustion) was seen once during a run.
