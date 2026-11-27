@@ -201,7 +201,10 @@ fn final_gate(repo: &Path) -> ratchet::GateOutcome {
 
 fn root_final_gate() -> &'static ratchet::GateOutcome {
     static GATE: OnceLock<ratchet::GateOutcome> = OnceLock::new();
-    GATE.get_or_init(|| final_gate(&common::repo_root()))
+    GATE.get_or_init(|| {
+        root_metrics();
+        final_gate(&common::repo_root())
+    })
 }
 
 fn rule_diagnostics(gate: &ratchet::GateOutcome, rule: &str) -> Vec<String> {
