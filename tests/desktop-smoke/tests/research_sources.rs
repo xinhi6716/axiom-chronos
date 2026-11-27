@@ -72,10 +72,21 @@ fn wait_for(
         std::thread::sleep(Duration::from_millis(2));
     }
 }
+fn research_capture_hash(dir: &Path) -> Option<String> {
+    match std::fs::symlink_metadata(dir) {
+        Ok(metadata) => {
+            assert!(metadata.is_dir(), "captures/research must be a directory");
+            Some(tree_hash(dir))
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => panic!("cannot inspect captures/research: {error}"),
+    }
+}
+
 #[gpui_kit::test]
 fn sources_funnel_is_visible(cx: &mut TestAppContext) {
     let research_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("captures/research");
-    let captures_before = tree_hash(&research_dir);
+    let captures_before = research_capture_hash(&research_dir);
     let copy = fixture_copy("rram");
     let before = tree_hash(&copy);
     let wb = opened_workbench(cx, &copy.join("project"), &copy.join("store"));
@@ -320,7 +331,7 @@ fn sources_funnel_is_visible(cx: &mut TestAppContext) {
     click(cx, reopened, "research-sources-previous");
     wait_for(cx, reopened, "research-sources-page", "1–200 / 241");
     assert_eq!(
-        tree_hash(&research_dir),
+        research_capture_hash(&research_dir),
         captures_before,
         "research_sources must not write captures/research"
     );
