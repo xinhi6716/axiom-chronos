@@ -441,12 +441,14 @@ impl Render for PaperPage {
             start_with_estimate(chosen, self.estimate.as_ref(), self.ack, busy),
             running,
         );
-        let estimate = self.render_estimate(lang, &t, stage == Stage::Estimate, actions, cx);
-        if stage == Stage::Estimate {
-            page.child(estimate).child(content).into_any_element()
+        let estimate = self.render_estimate(lang, &t, stage == Stage::Estimate, &actions, cx);
+        let page = if stage == Stage::Estimate {
+            page.child(estimate).child(content)
         } else {
-            page.child(content).child(estimate).into_any_element()
-        }
+            page.child(content).child(estimate)
+        };
+        page.when(actions.start, |page| page.child(self.render_start(lang, &t, cx)))
+            .into_any_element()
     }
 }
 

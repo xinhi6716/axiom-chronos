@@ -19,13 +19,17 @@ fn press(cx: &mut TestAppContext, window: AnyWindowHandle, key: &str) {
 }
 fn open(cx: &mut TestAppContext, chinese: bool) -> (AnyWindowHandle, Entity<AppState>) {
     cx.update(|cx| { gpui_kit::init(cx); theme::apply(ThemeMode::Dark, None, cx); i18n::set(i18n::Lang::En, cx); cx.set_global(Store::open(true).unwrap()); });
-    let state = cx.new(|_| demo::state());
+    let state = cx.new(|_| {
+        let mut state = demo::state();
+        if chinese { demo::localize(&mut state, i18n::Lang::ZhTw); }
+        state
+    });
     let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(Bounds { origin: Point::default(), size: size(px(1440.), px(900.)) })), ..Default::default() };
     let shell_state = state.clone();
     let (main, _) = cx.update(|cx| gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Shell::new(shell_state, false, window, cx)))).unwrap();
     frame(cx, main);
     if chinese {
-        for id in ["nav-doctor", "lang-zh"] {
+        for id in ["nav-doctor", "lang-zh", "nav-run"] {
             cx.update_window(main, |_, window, cx| window.click(id, cx)).unwrap();
             frame(cx, main);
         }
@@ -106,14 +110,32 @@ fn cards_follow_board_and_language(cx: &mut TestAppContext) {
     let mut other = cx.new_app();
     let mut results = Vec::new();
     for (app, zh) in [(cx, false), (&mut other, true)] {
-        let (mini, state) = open(app, zh);
-        let expected = state.read_with(app, |s, _| model::board_runs(s).into_iter().map(|i| (s.runs[i].project.to_string(), s.runs[i].status_label().to_string())).collect::<Vec<_>>());
+        let (mini, _) = open(app, zh);
+        let expected = if zh {
+            [
+                ("billing", "已卡住", "需要正式環境的憑證"),
+                ("sample-lab", "進行中", "核准或拒絕發布研究報告"),
+                ("rram-batch", "等待批次", "工作進度已更新"),
+            ]
+        } else {
+            [
+                ("billing", "Blocked", "A production credential is needed"),
+                ("sample-lab", "Running", "Approve or reject Publish Research report"),
+                ("rram-batch", "Waiting on batch", "Work progress has been updated"),
+            ]
+        };
+        let main = app.windows().into_iter().find(|window| *window != mini).unwrap();
+        frame(app, main);
+        frame(app, mini);
+        let banner = texts(app, main, "run-brief-text".into());
+        let summary = texts(app, mini, "mini-summary".into());
+        assert_eq!(summary, banner, "Mini uses the same summary as the Run banner");
+        assert!(summary[0].contains(if zh { "發布研究報告" } else { "Publish Research report" }));
         let mut all = String::new();
-        for (position, (project, status)) in expected.iter().enumerate() {
+        for (position, &(project, status, decision)) in expected.iter().enumerate() {
             let card = texts(app, mini, ("mini-card", position).into()).join(" ");
-            let translated = if zh { i18n::COMMON.iter().find(|(en, _)| *en == status).map(|(_, zh)| *zh).unwrap_or(status) } else { status };
-            results.push(card.contains(project) && card.contains(translated)
-                && card.contains(if zh { "工作進度已更新" } else { "Work progress has been updated" })
+            results.push(card.contains(project) && card.contains(status)
+                && card.contains(decision)
                 && texts(app, mini, ("mini-row", position).into()).is_empty());
             all.push_str(&card);
         }
@@ -153,20 +175,20 @@ fn tab_focus_and_enter_controls(cx: &mut TestAppContext) {
     let back_prior = Undoable::Setting(preferences.set_mode(mini_mode));
     result.push(back_app.update(|cx| format!("{:?}", Store::current(cx).mode)) == "Full" && state.read_with(&back_app, |s, _| s.undo.len() == undo + 1 && s.undo.clone().pop() == Some(back_prior)));
     let (mini, state) = open(&mut card_app, false);
-    let expected = state.read_with(&card_app, |s, _| model::board_runs(s)[0]);
+    let expected = state.read_with(&card_app, |s, _| s.runs.iter().position(|run| run.project == "billing"));
     press(&mut card_app, mini, "tab");
     press(&mut card_app, mini, "tab");
     send_key(&mut card_app, mini, "enter");
     card_app.run_until_parked();
-    result.push(card_app.update(|cx| format!("{:?}", Store::current(cx).mode)) == "Full" && state.read_with(&card_app, |s, _| s.current) == Some(expected));
+    result.push(card_app.update(|cx| format!("{:?}", Store::current(cx).mode)) == "Full" && state.read_with(&card_app, |s, _| s.current) == expected);
     let (mini, state) = open(&mut click_app, false);
-    let expected = state.read_with(&click_app, |s, _| model::board_runs(s)[1]);
+    let expected = state.read_with(&click_app, |s, _| s.runs.iter().position(|run| run.project == "sample-lab"));
     let present = click_app.update_window(mini, |_, window, _| window.try_find(("mini-card", 1_usize)).is_some()).unwrap();
     if present {
         click_app.update_window(mini, |_, window, cx| window.click(("mini-card", 1_usize), cx)).unwrap();
         click_app.run_until_parked();
     }
-    result.push(present && click_app.update(|cx| format!("{:?}", Store::current(cx).mode)) == "Full" && state.read_with(&click_app, |s, _| s.current) == Some(expected));
+    result.push(present && click_app.update(|cx| format!("{:?}", Store::current(cx).mode)) == "Full" && state.read_with(&click_app, |s, _| s.current) == expected);
     assert_eq!(result, vec![true; count + 6], "Tab order, visible gold focus and activation effects");
 }
 

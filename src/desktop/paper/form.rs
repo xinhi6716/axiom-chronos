@@ -455,12 +455,45 @@ impl PaperPage {
         })
     }
 
+    pub(super) fn render_start(&self, lang: Lang, t: &Tokens, cx: &mut Context<Self>) -> impl IntoElement {
+        gpui_kit::component::h_flex()
+            .flex_wrap()
+            .gap(theme::space(theme::density(cx), theme::Step::Sm))
+            .child(self.form.render_venue(lang, t, cx))
+            .child(
+                div().id("action:paper.start").test_support().child(
+                    Button::new("paper-start", super::tr(lang, "Start"), t)
+                        .variant(ButtonVariant::Primary)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(e) = this.estimate.clone() {
+                                let busy = this.pending || this.status.as_ref().is_some_and(|s| s.running);
+                                if start_with_estimate(this.has_chosen_journal(), Some(&e), this.ack, busy) {
+                                    this.ack = false;
+                                    let venue = this.form.review_venue;
+                                    this.action(cx, move |s, id| {
+                                        let input = StartInput {
+                                            estimate_digest: e.digest,
+                                        };
+                                        match venue {
+                                            Some(venue) => s.start_with_venue(&id, input, venue),
+                                            None => s.start(&id, input),
+                                        }
+                                        .map(|_| None)
+                                    });
+                                }
+                            }
+                        }))
+                        .test_text(super::tr(lang, "Start")),
+                ),
+            )
+    }
+
     pub(super) fn render_estimate(
         &mut self,
         lang: Lang,
         t: &Tokens,
         primary_stage: bool,
-        actions: super::layout::StageActions,
+        actions: &super::layout::StageActions,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let can_request = self.has_chosen_journal() && !self.pending;
@@ -521,32 +554,6 @@ impl PaperPage {
                                 this.action(cx, |s, id| s.estimate(&id).map(Some))
                             })),
                     ),
-            ))
-            .when(actions.start, |p| p.child(self.form.render_venue(lang, t, cx)).child(
-                div().id("action:paper.start").test_support().child(
-                    Button::new("paper-start", super::tr(lang, "Start"), t)
-                        .variant(ButtonVariant::Primary)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(e) = this.estimate.clone() {
-                                let busy = this.pending || this.status.as_ref().is_some_and(|s| s.running);
-                                if start_with_estimate(this.has_chosen_journal(), Some(&e), this.ack, busy) {
-                                    this.ack = false;
-                                    let venue = this.form.review_venue;
-                                    this.action(cx, move |s, id| {
-                                        let input = StartInput {
-                                            estimate_digest: e.digest,
-                                        };
-                                        match venue {
-                                            Some(venue) => s.start_with_venue(&id, input, venue),
-                                            None => s.start(&id, input),
-                                        }
-                                        .map(|_| None)
-                                    });
-                                }
-                            }
-                        }))
-                        .test_text(super::tr(lang, "Start")),
-                ),
             ))
             .when(actions.cancel, |p| p.child(
                 div().id("action:paper.progress.cancel").test_support().child(

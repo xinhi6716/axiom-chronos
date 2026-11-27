@@ -220,7 +220,7 @@ fn approvals_are_idempotent_and_require_fresh_review(cx: &mut TestAppContext) {
         let approvals = Arc::new(FakeApprovals::new(vec![card(&s, "approve")]));
         s.ux.seams.approvals = Some(approvals.clone());
         let (w, state) = ux_support::open(cx, lang, s, Screen::Run);
-        shows(cx, w, "approval-card", "Publish");
+        shows(cx, w, "approval-action", "sample-lab · Publish Report");
         click(cx, w, "approval-approve");
         press(cx, w, "enter");
         receipt_on_run(

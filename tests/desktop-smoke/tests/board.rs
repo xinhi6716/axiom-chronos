@@ -89,11 +89,17 @@ fn strip_does_not_reserve_a_row_when_no_run_needs_attention(cx: &mut TestAppCont
 
 #[gpui_kit::test]
 fn settings_language_changes_demo_board_sentence(cx: &mut TestAppContext) {
-    let (window, _) = open(cx, 1440., 900.);
+    let (window, state) = open(cx, 1440., 900.);
+    state.update(cx, |state, cx| {
+        state.runs.retain(|run| run.project == "rram-batch");
+        state.current = Some(0);
+        cx.notify();
+    });
+    frame(cx, window);
     let en = board_texts(cx, window, "overview-board").join(" ");
     click(cx, window, "nav-doctor");
     click(cx, window, "lang-zh");
     click(cx, window, "nav-run");
     let zh = board_texts(cx, window, "overview-board").join(" ");
-    assert_eq!((en.contains("A production credential is needed"), zh.contains("需要正式環境的憑證")), (true, true));
+    assert_eq!((en.contains("Work progress has been updated"), zh.contains("工作進度已更新")), (true, true));
 }

@@ -90,7 +90,7 @@ fn storage_groups_render_only_measured_totals(cx: &mut TestAppContext) {
         "mixed — at least 1 B total, at least 1 B reclaimable",
         "overflow — unknown total, unknown reclaimable",
     ] {
-        assert!(ux_support::shows(&lines, "storage-row", label),
+        assert!(lines.iter().any(|line| line.path.last().is_some_and(|id| id == "storage-row") && line.text == label),
             "storage group heading must distinguish exact, partial and unknown sizes: {label}; {lines:?}");
     }
 }
@@ -179,11 +179,15 @@ fn shows_storage_row(cx: &mut TestAppContext, window: AnyWindowHandle, text: &st
     })
 }
 
-fn category_row(lang: Lang) -> &'static str {
+fn breakdown_row(name: &str, lang: Lang) -> String {
     match lang {
-        Lang::En => "Cache — 4.0 KiB total, 3.0 KiB reclaimable",
-        Lang::ZhTw => "快取 — 共 4.0 KiB，可清理 3.0 KiB",
+        Lang::En => format!("{name} — 4.0 KiB total, 3.0 KiB reclaimable"),
+        Lang::ZhTw => format!("{name} — 共 4.0 KiB，可清理 3.0 KiB"),
     }
+}
+
+fn category_row(lang: Lang) -> String {
+    breakdown_row(if lang == Lang::En { "Cache" } else { "快取" }, lang)
 }
 fn open_storage(cx: &mut TestAppContext, lang: Lang, fake: &Arc<FakeStorage>) -> AnyWindowHandle {
     let mut state = demo::state();
@@ -200,11 +204,11 @@ fn preview(cx: &mut TestAppContext, window: AnyWindowHandle, lang: Lang) {
     for label in labels {
         assert!(shows(cx, window, "storage-group", label));
     }
-    assert!(shows_storage_row(cx, window, category_row(lang)), "{:?}", ux_support::capture(cx, window));
+    assert!(shows_storage_row(cx, window, &category_row(lang)), "{:?}", ux_support::capture(cx, window));
     click(cx, window, ("storage-group-choice", 1_usize));
-    assert!(shows(cx, window, "storage-row", "project"));
+    assert!(shows_storage_row(cx, window, &breakdown_row("project", lang)));
     click(cx, window, ("storage-group-choice", 2_usize));
-    assert!(shows(cx, window, "storage-row", "wish"));
+    assert!(shows_storage_row(cx, window, &breakdown_row("wish", lang)));
     click(cx, window, ("storage-group-choice", 0_usize));
     click(cx, window, ("storage-item", 0_usize));
     click(cx, window, ("storage-item", 1_usize));
@@ -248,7 +252,7 @@ fn storage_cleanup_flow(cx: &mut TestAppContext) {
         fake.step();
         assert!(fake.deleted().is_empty());
         click(cx, window, "storage-cancel");
-        assert!(shows_storage_row(cx, window, category_row(lang)));
+        assert!(shows_storage_row(cx, window, &category_row(lang)));
         assert!(fake.deleted().is_empty());
         click(cx, window, "storage-back");
         assert!(shows(
