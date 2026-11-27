@@ -12046,6 +12046,72 @@
         "file": "files/pairs/H13.after.png",
         "sha256": "53304b15d5d6bdc04a16ac1fda7247d69540559c5e62628522f75bac9fac0054"
       }
+    },
+    {
+      "finding": "H6",
+      "before": {
+        "file": "files/pairs/H6.before.png",
+        "sha256": "3ce996cfad01ba0ddf0aadd7b3fd708aad5cf3d6a72c4000d3629a3816248d7c",
+        "source_commit": "8ac27f4bd518298ec26a3275a2df2663eefcad0c"
+      },
+      "after": {
+        "file": "files/pairs/H6.after.png",
+        "sha256": "0b646678fbca07731357f3a461c10a0ff04d14ae3289cbb9fbfaefe201bc0790"
+      }
+    },
+    {
+      "finding": "H7",
+      "before": {
+        "ruling": "AM-2026-11-28-219",
+        "monitor": {
+          "file": "files/pairs/H7.monitor.txt",
+          "sha256": "bc786120d582edb57a2dd4b89bf581335706890d55780f9154f4d8fc90b004c5"
+        },
+        "failure_log": {
+          "file": "files/pairs/H7.failure.log",
+          "sha256": "0cfa34e675de50627fc8696213de9c0c467f722e261a77593f358a85273b5c37"
+        }
+      },
+      "after": {
+        "file": "files/pairs/H7.after.png",
+        "sha256": "7b44690818ade7352c6f0cf9ad0689c343d3dfb1fc0fe084903f971942500df9"
+      }
+    },
+    {
+      "finding": "H14",
+      "before": {
+        "file": "files/pairs/H14.before.png",
+        "sha256": "2ce676ffaf43014e15b2cb3b6eea4b07e7722a54e0630cd627d26d755c79e7c5",
+        "source_commit": "b295fd3be5a3dffb9565e635d1d099a7f0c37858"
+      },
+      "after": {
+        "file": "files/pairs/H14.after.png",
+        "sha256": "893febc010f8b33ef0383444dee7acb7c9e0168a16f26b44abb889fdfc0fb952"
+      }
+    },
+    {
+      "finding": "M27",
+      "before": {
+        "file": "files/pairs/M27.before.png",
+        "sha256": "4ffc2bf1aae504e9aab0df4e8a650317712116eacedc8c89f0f839ba0535a8b5",
+        "source_commit": "43b4b407e524d016ff85659417b9bdeb5eb576f3"
+      },
+      "after": {
+        "file": "files/pairs/M27.after.png",
+        "sha256": "4b3c3b68d9d175d6df090ea9452f862b1aecb5849fa9b3fb59430e6760c48818"
+      }
+    },
+    {
+      "finding": "M28",
+      "before": {
+        "file": "files/pairs/M28.before.png",
+        "sha256": "d8a43a7cc8a9c0830568127e71aefb77c93fa4f1b92d114048504dd434b504e5",
+        "source_commit": "43b4b407e524d016ff85659417b9bdeb5eb576f3"
+      },
+      "after": {
+        "file": "files/pairs/M28.after.png",
+        "sha256": "df99bdb954b29114187ead1214bc35d894c192939c17317dec21fad847f6270d"
+      }
     }
   ]
 }
