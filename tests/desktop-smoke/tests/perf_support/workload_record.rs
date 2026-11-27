@@ -13,7 +13,11 @@ pub fn git(repo: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
         .output()
         .map_err(|e| format!("git {}: {e}", args.join(" ")))?;
     if !out.status.success() {
-        return Err(format!("git {}: {}", args.join(" "), String::from_utf8_lossy(&out.stderr)));
+        return Err(format!(
+            "git {}: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&out.stderr)
+        ));
     }
     Ok(out.stdout)
 }
@@ -28,7 +32,13 @@ fn read(path: &Path) -> Result<(Vec<u8>, Value), String> {
     Ok((bytes, doc))
 }
 
-pub fn validate(repo: &Path, dir: &Path, commit: &str, rows: u64, value: &Value) -> Result<(), String> {
+pub fn validate(
+    repo: &Path,
+    dir: &Path,
+    commit: &str,
+    rows: u64,
+    value: &Value,
+) -> Result<(), String> {
     if !value.is_object() {
         return Err("missing workload".into());
     }
@@ -52,7 +62,9 @@ pub fn validate(repo: &Path, dir: &Path, commit: &str, rows: u64, value: &Value)
     if !matches!(commit.len(), 40 | 64) || !commit.bytes().all(|c| c.is_ascii_hexdigit()) {
         return Err("invalid workload evidence commit".into());
     }
-    if git(repo, &["cat-file", "blob", &format!("{commit}:{RECORD}")]).as_deref() != Ok(bytes.as_slice()) {
+    if git(repo, &["cat-file", "blob", &format!("{commit}:{RECORD}")]).as_deref()
+        != Ok(bytes.as_slice())
+    {
         return Err("workload.json is not tracked byte for byte at evidence commit".into());
     }
     let draw_head = record["head"].as_str().unwrap_or("");
@@ -79,7 +91,12 @@ pub fn committed(repo: &Path, rows: u64) -> Result<Value, String> {
     Ok(doc)
 }
 
-pub fn record(repo: &Path, output: &Path, seed: u64, supersedes: Option<&str>) -> Result<(), String> {
+pub fn record(
+    repo: &Path,
+    output: &Path,
+    seed: u64,
+    supersedes: Option<&str>,
+) -> Result<(), String> {
     if !valid_seed(seed) {
         return Err("seed is zero or burned".into());
     }
@@ -91,8 +108,13 @@ pub fn record(repo: &Path, output: &Path, seed: u64, supersedes: Option<&str>) -
         }
         let old = git(repo, &["log", "-1", "--format=%H", "--", RECORD])?;
         let old = std::str::from_utf8(&old).map_err(|e| e.to_string())?.trim();
-        if old.is_empty() || supersedes != Some(old) || !git(repo, &["status", "--porcelain=v1", "--", RECORD])?.is_empty() {
-            return Err("workload.json exists; supply the clean record's commit to supersede".into());
+        if old.is_empty()
+            || supersedes != Some(old)
+            || !git(repo, &["status", "--porcelain=v1", "--", RECORD])?.is_empty()
+        {
+            return Err(
+                "workload.json exists; supply the clean record's commit to supersede".into(),
+            );
         }
     }
     let temp = release_support::isolated_home();
@@ -107,4 +129,3 @@ pub fn record(repo: &Path, output: &Path, seed: u64, supersedes: Option<&str>) -
     file.persist(output).map_err(|e| e.to_string())?;
     Ok(())
 }
-

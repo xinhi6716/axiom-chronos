@@ -104,7 +104,10 @@ mod rules {
         let load = results::write_raw(&perf, "final", "fixture.load.jsonl",
             &[load_sample(1000, json!([])), load_sample(2000, json!([]))]);
         let frame = json!({"t":"frame","start_us":1,"cost_us":1000,"interval_us":1000});
-        let log = format!("{frame}\n{frame}\n");
+        let event = json!({"t":"event","seq":1,"at_us":10});
+        let pixel = json!({"t":"pixel","seq":1,"latency_us":1000});
+        let interactive = json!({"t":"interactive","since_start_us":200});
+        let log = format!("{frame}\n{frame}\n{event}\n{pixel}\n{interactive}\n");
         let log_path = "raw/final/logs/test.jsonl";
         std::fs::create_dir_all(perf.join("raw/final/logs")).unwrap();
         std::fs::write(perf.join(log_path), &log).unwrap();
@@ -120,8 +123,12 @@ mod rules {
             ("exe_size", "*", 1.0),
             ("large_data", "*", 1.0),
         ] {
-            let raw_samples = if gate == "frame" { [frame.clone(), frame.clone()] }
-                else { [json!(v), json!(v)] };
+            let raw_samples = match gate {
+                "frame" => vec![frame.clone(), frame.clone()],
+                "event_to_pixel" => vec![json!({"seq":1,"at_us":10,"latency_us":1000})],
+                "cold_start" => vec![json!({"value":v,"since_start_us":200})],
+                _ => vec![json!(v), json!(v)],
+            };
             let raw = results::write_raw(
                 &perf,
                 "final",
@@ -133,10 +140,12 @@ mod rules {
                 view,
                 "synthetic",
                 &raw,
-                &[v, v],
+                &vec![v; raw_samples.len()],
                 Some(v),
                 &matrix.budgets,
             );
+            m["samples_sha256"] = json!(super::perf_support::retention::hash(&std::fs::read(perf.join(&raw)).unwrap()));
+            m["load_sha256"] = json!(super::perf_support::retention::hash(&std::fs::read(perf.join(&load)).unwrap()));
             m["load"] = json!(load);
             m["start_ms"] = json!(1000);
             m["end_ms"] = json!(2000);

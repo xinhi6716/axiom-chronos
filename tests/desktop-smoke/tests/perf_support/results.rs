@@ -125,6 +125,27 @@ pub fn validate(
     matrix: &Matrix,
     current_source_id: &str,
 ) -> Vec<String> {
+    validate_impl(repo, perf_dir, phase, matrix, current_source_id, true)
+}
+
+pub fn validate_structure(
+    repo: &Path,
+    dir: &Path,
+    phase: &str,
+    matrix: &Matrix,
+    source_id: &str,
+) -> Vec<String> {
+    validate_impl(repo, dir, phase, matrix, source_id, false)
+}
+
+fn validate_impl(
+    repo: &Path,
+    perf_dir: &Path,
+    phase: &str,
+    matrix: &Matrix,
+    current_source_id: &str,
+    check_budgets_and_quiet: bool,
+) -> Vec<String> {
     let mut problems = Vec::new();
     let doc: Value = match fs::read(perf_dir.join("results.json"))
         .ok()
@@ -144,9 +165,18 @@ pub fn validate(
     ) {
         problems.push("source_id is missing or stale".into());
     }
-    let record = matrix.budgets["large_rows"].as_u64().ok_or("missing large_rows budget".to_string())
-        .and_then(|rows| super::workload_record::validate(
-            repo, perf_dir, doc["commit"].as_str().unwrap_or(""), rows, &doc["workload"]));
+    let record = matrix.budgets["large_rows"]
+        .as_u64()
+        .ok_or("missing large_rows budget".to_string())
+        .and_then(|rows| {
+            super::workload_record::validate(
+                repo,
+                perf_dir,
+                doc["commit"].as_str().unwrap_or(""),
+                rows,
+                &doc["workload"],
+            )
+        });
     if phase == "final" {
         if let Err(error) = record {
             problems.push(error);
@@ -182,8 +212,9 @@ pub fn validate(
         }
         for m in found {
             let label = format!("{gate}/{view}");
-            if m.get("result").and_then(Value::as_str) != Some("pass")
-                || !within_budget(m, gate, &matrix.budgets)
+            if check_budgets_and_quiet
+                && (m.get("result").and_then(Value::as_str) != Some("pass")
+                    || !within_budget(m, gate, &matrix.budgets))
             {
                 problems.push(format!("{label} does not pass its budgets"));
             }
@@ -200,16 +231,37 @@ pub fn validate(
                 if !matches!(parts.as_slice(), [Component::Normal(a), Component::Normal(b), Component::Normal(_)] if *a == "raw" && *b == phase) { return None; }
                 fs::read_to_string(perf_dir.join(rel)).ok()
             });
-            match raw {
-                Some(raw)
-                    if m.get("n")
-                        .and_then(Value::as_u64)
-                        .is_some_and(|n| n > 0 && n == raw.lines().count() as u64)
-                        && raw
-                            .lines()
-                            .all(|line| serde_json::from_str::<Value>(line).is_ok()) => {}
+            let samples: Option<Vec<Value>> = raw.as_ref().and_then(|text| {
+                let values = text
+                    .lines()
+                    .map(serde_json::from_str::<Value>)
+                    .collect::<Result<Vec<_>, _>>()
+                    .ok()?;
+                (m["n"].as_u64() == Some(values.len() as u64) && !values.is_empty())
+                    .then_some(values)
+            });
+            match (samples, raw) {
+                (Some(samples), Some(raw)) => {
+                    if m["samples_sha256"].as_str()
+                        != Some(super::retention::hash(raw.as_bytes()).as_str())
+                    {
+                        problems.push(format!("{label} raw samples sha256 differs"));
+                    }
+                    if phase == "final" {
+                        problems.extend(
+                            super::retention::log_violations(perf_dir, gate, m, &samples)
+                                .into_iter()
+                                .map(|e| format!("{label}: {e}")),
+                        );
+                    }
+                }
                 _ => problems.push(format!("{label} missing or invalid raw samples/count")),
             }
+            problems.extend(
+                super::retention::load_violations(perf_dir, phase, m, check_budgets_and_quiet)
+                    .into_iter()
+                    .map(|e| format!("{label}: {e}")),
+            );
         }
     }
     problems

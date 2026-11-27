@@ -1,13 +1,28 @@
 use serde_json::Value;
-use std::{fs, path::{Path, PathBuf}};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
-pub fn executable(_repo: &Path, requested: Option<&Path>, target: Option<&Path>) -> Result<PathBuf, String> {
+pub fn executable(
+    _repo: &Path,
+    requested: Option<&Path>,
+    target: Option<&Path>,
+) -> Result<PathBuf, String> {
     let exe = requested.ok_or("AXIOM_PERF_EXE must be cargo's reported executable")?;
-    let release = target.ok_or("CARGO_TARGET_DIR is required")?.join("release").canonicalize()
+    let release = target
+        .ok_or("CARGO_TARGET_DIR is required")?
+        .join("release")
+        .canonicalize()
         .map_err(|e| format!("canonical release directory: {e}"))?;
-    let exe = exe.canonicalize().map_err(|e| format!("canonical AXIOM_PERF_EXE: {e}"))?;
-    if exe.parent() != Some(release.as_path()) || !exe.is_file()
-        || !exe.file_name().is_some_and(|s| s.eq_ignore_ascii_case("chronos.exe"))
+    let exe = exe
+        .canonicalize()
+        .map_err(|e| format!("canonical AXIOM_PERF_EXE: {e}"))?;
+    if exe.parent() != Some(release.as_path())
+        || !exe.is_file()
+        || !exe
+            .file_name()
+            .is_some_and(|s| s.eq_ignore_ascii_case("chronos.exe"))
     {
         return Err("AXIOM_PERF_EXE must be chronos.exe under CARGO_TARGET_DIR/release".into());
     }
@@ -16,13 +31,18 @@ pub fn executable(_repo: &Path, requested: Option<&Path>, target: Option<&Path>)
 
 pub fn ready(text: &str) -> bool {
     let mut first = None;
-    for record in text.split_inclusive('\n').filter(|line| line.ends_with('\n'))
+    for record in text
+        .split_inclusive('\n')
+        .filter(|line| line.ends_with('\n'))
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
     {
         match record["t"].as_str() {
             Some("first_frame") if first.is_none() => first = record["since_start_us"].as_u64(),
-            Some("content_ready") => return first.zip(record["since_start_us"].as_u64())
-                .is_some_and(|(first, ready)| ready >= first),
+            Some("content_ready") => {
+                return first
+                    .zip(record["since_start_us"].as_u64())
+                    .is_some_and(|(first, ready)| ready >= first)
+            }
             _ => {}
         }
     }
@@ -44,14 +64,18 @@ pub fn phase_dir(repo: &Path, phase: &str) -> PathBuf {
 
 pub fn run(dir: &Path, operation: impl FnOnce(&Path)) {
     let parent = dir.parent().expect("evidence directory needs parent");
-    let stage = tempfile::Builder::new().prefix(".perf-stage-").tempdir_in(parent)
+    let stage = tempfile::Builder::new()
+        .prefix(".perf-stage-")
+        .tempdir_in(parent)
         .expect("create sibling evidence staging directory");
     let record = dir.join("workload.json");
     if record.is_file() {
         fs::copy(record, stage.path().join("workload.json")).expect("stage workload record");
     }
     operation(stage.path());
-    let backup = tempfile::Builder::new().prefix(".perf-backup-").tempdir_in(parent)
+    let backup = tempfile::Builder::new()
+        .prefix(".perf-backup-")
+        .tempdir_in(parent)
         .expect("create evidence backup directory");
     let previous = backup.path().join("previous");
     let had_previous = dir.exists();
@@ -62,10 +86,12 @@ pub fn run(dir: &Path, operation: impl FnOnce(&Path)) {
         if had_previous {
             if let Err(restore) = fs::rename(&previous, dir) {
                 let location = backup.keep();
-                panic!("publish evidence: {error}; restore from {}: {restore}", location.display());
+                panic!(
+                    "publish evidence: {error}; restore from {}: {restore}",
+                    location.display()
+                );
             }
         }
         panic!("publish evidence: {error}");
     }
 }
-

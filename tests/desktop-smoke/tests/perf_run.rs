@@ -1,9 +1,4 @@
-//! Run from the repository root after building the release binary:
-//! `cargo build --locked --offline --release --features app --bin chronos`
-//! `cargo test --locked --offline --manifest-path tests/desktop-smoke/Cargo.toml --test perf_run -- pilot::running_app_emits_interactive_and_event_records --ignored --exact`
-//! `cargo test --locked --offline --manifest-path tests/desktop-smoke/Cargo.toml --test perf_run -- measure_before --ignored --exact`
-//! `cargo test --locked --offline --manifest-path tests/desktop-smoke/Cargo.toml --test perf_run -- measure_final --ignored --exact`
-//! `cargo test --locked --offline --manifest-path tests/desktop-smoke/Cargo.toml --test perf_run -- launch_and_traversal_stay_inside_the_frame_budget_while_they_play --ignored --exact --nocapture`
+//! Manual performance runners are orchestrated by F3 f3-run.sh.
 #![cfg(windows)]
 #![allow(dead_code)]
 mod perf_support;
