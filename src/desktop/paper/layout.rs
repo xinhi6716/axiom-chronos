@@ -53,6 +53,16 @@ impl Stage {
         }
     }
 
+    fn section_order(self, id: &str) -> u8 {
+        if self.first_section() == Some(id) {
+            0
+        } else if self == Self::Readiness && id == "paper.preview.document" {
+            1
+        } else {
+            2
+        }
+    }
+
     fn heading(
         self,
         status: Option<&PaperView>,
@@ -322,7 +332,7 @@ impl Render for PaperPage {
                         crate::desktop::components::panel::PanelState::Ready
                     )
                 });
-            (!failed, stage.first_section() != Some(*id))
+            (!failed, stage.section_order(id))
         });
         let form = div()
             .w(relative(if !full_spacing || stage == Stage::Setup {
@@ -344,13 +354,13 @@ impl Render for PaperPage {
             .overflow_y_scrollbar()
             .text_size(theme::font(
                 density,
-                if stage == Stage::Setup {
+                if !full_spacing || stage == Stage::Setup {
                     theme::TypeSize::Caption
                 } else {
                     theme::TypeSize::Body
                 },
             ))
-            .line_height(if stage == Stage::Setup {
+            .line_height(if !full_spacing || stage == Stage::Setup {
                 theme::font(density, theme::TypeSize::Caption) * (4. / 3.)
             } else {
                 px(20.)
@@ -406,6 +416,10 @@ fn review_stages_promote_the_next_pass_and_readiness() {
         "就緒檢查已完成 · 目前無法開啟 PDF"
     );
     status.pdf = Some("manuscript.pdf".into());
+    assert!(
+        stage.section_order("paper.preview.document")
+            < stage.section_order("paper.progress.passes")
+    );
     assert_eq!(
         stage.heading(Some(&status), true, false, false, Lang::En),
         "Readiness checks complete · Open the manuscript"

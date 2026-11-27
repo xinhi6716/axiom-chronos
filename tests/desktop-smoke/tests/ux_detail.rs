@@ -298,6 +298,11 @@ fn an_approval_in_one_wish_keeps_another_wishs_live_overview(cx: &mut TestAppCon
     s.ux.seams.approvals = Some(approvals.clone());
     let mut other = s.runs[0].clone();
     let (w, state) = ux_support::open_sized(cx, Lang::En, s, Screen::Run, gpui_kit::size(gpui_kit::px(1440.), gpui_kit::px(1200.)));
+    shows(cx, w, "run-brief-text", "1 pending approval");
+    state.update(cx, |s, cx| s.select(Selection::Unit(0), cx));
+    ux_support::capture(cx, w);
+    click(cx, w, "run-review-approvals");
+    assert_eq!(state.read_with(cx, |s, _| s.selection.clone()), Selection::None);
     click(cx, w, "approval-approve");
     press(cx, w, "enter");
     assert_eq!(approvals.executions("approve"), 1, "record a real approval before switching wishes");
