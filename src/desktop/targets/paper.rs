@@ -70,7 +70,7 @@ fn fixture(
     };
     let estimate = EstimateRow {
         digest: "sample-estimate".into(), usd: Some(1.25), tokens: None, stale: false,
-        line: "Estimated $1.25".into(),
+        line: "estimate from 1 past runs: claude $1.25; priced total $1.25; pass models: astra, fable, gemini, fable".into(),
     };
     fake.set_shortlist(session, ShortlistView { rows: vec![journal.clone()] });
     fake.set_estimate(session, estimate.clone());

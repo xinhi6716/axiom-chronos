@@ -25,20 +25,6 @@ const FADE_TRANSPARENT_ALPHA_2: f32 = 0.0;
 const OVERSCAN: f32 = 240.0;
 const FADE_H: f32 = 22.0;
 
-fn ambient_elapsed(start: Instant, now: Instant) -> f32 {
-    now.saturating_duration_since(start).as_secs_f32()
-}
-
-#[cfg(test)]
-#[::core::prelude::v1::test]
-fn review_frozen_clock_holds_live_graph_animation() {
-    use std::time::Duration;
-
-    let start = Instant::now() - Duration::from_secs(5);
-    assert_eq!(ambient_elapsed(start, start + Duration::from_millis(250)), 0.25,
-        "graph particles and glow must use the held capture phase");
-}
-
 impl Mesh {
     /// Builds the panel once its size is known, so the layout and the drawing use the same frame.
     pub(super) fn graph_view(&mut self, panel: Size<Pixels>, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -123,7 +109,7 @@ impl Mesh {
                 _ => {}
             }
         }
-        let time = moving.then(|| ambient_elapsed(self.clock, frames.now()));
+        let time = moving.then(|| frames.now().saturating_duration_since(self.clock).as_secs_f32());
         let breath = time.map_or(0.0, ornament::breath);
         let reach = Rect { x: -OVERSCAN, y: -OVERSCAN, w: width + OVERSCAN * 2.0, h: view_h + OVERSCAN * 2.0 };
         let nodes: std::collections::HashSet<Node> = graph.modules.iter().map(|m| Node::Module(m.index))

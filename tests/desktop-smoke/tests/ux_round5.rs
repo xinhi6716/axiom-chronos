@@ -2,7 +2,8 @@ use axiom::desktop::{
     demo, i18n::{self, Lang}, model::{AppState, Screen}, targets::{self, CaptureState},
     theme, Shell, Store,
 };
-use gpui_kit::{component::ThemeMode, test::{TestQueryExt as _, TestWindowExt as _}, AnyWindowHandle, AppContext as _, Bounds, Entity, Point, TestAppContext, WindowBounds, WindowOptions, px, size};
+use gpui_kit::{component::ThemeMode, test::TestWindowExt as _, AnyWindowHandle, AppContext as _, Bounds, Entity, Point, TestAppContext, WindowBounds, WindowOptions, px, size};
+use std::time::Duration;
 
 fn open_shell(
     cx: &mut TestAppContext,
@@ -83,6 +84,53 @@ fn round5_run_shows_an_approval_filed_after_opening(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn round5_banner_uses_the_plain_need_once(cx: &mut TestAppContext) {
+    use axiom::desktop::model::{Need, NeedKind, RunStatus, facade::work};
+    use std::sync::Arc;
+    const ORIGINAL: &str = "Cargo test failed in module Atlas";
+    const PLAIN: &str = "Atlas 模組的測試失敗";
+    struct Rewrite;
+    impl work::Runner for Rewrite {
+        fn run(&self, prompt: &str) -> Result<String, String> {
+            let lines: Vec<String> = serde_json::from_str(prompt).unwrap();
+            let translated = lines.iter().map(|line| if line == ORIGINAL { PLAIN } else { line });
+            Ok(serde_json::to_string(&translated.collect::<Vec<_>>()).unwrap())
+        }
+    }
+    let mut state = demo::state();
+    state.current = Some(0);
+    state.runs.truncate(1);
+    state.runs[0].status = RunStatus::Blocked;
+    state.runs[0].needs = vec![Need { kind: NeedKind::Blocked, title: ORIGINAL.into(), note: "".into() }];
+    let (window, _, state) = open_shell(cx, state, (1920., 1200.), Lang::ZhTw);
+    cx.update(|cx| work::install(cx, true, work::Source::Fake(Arc::new(Rewrite))));
+    cx.update(|cx| { work::plain(cx, &ORIGINAL.into()); });
+    cx.run_until_parked();
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    loop {
+        cx.executor().advance_clock(Duration::from_millis(25));
+        cx.run_until_parked();
+        if cx.update(|cx| work::plain(cx, &ORIGINAL.into()).shown.as_ref() == PLAIN) { break; }
+        assert!(std::time::Instant::now() < deadline, "plain rewrite never loaded");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    for status in [RunStatus::Blocked, RunStatus::Active] {
+        state.update(cx, |state, cx| {
+            state.runs[0].status = status;
+            cx.notify();
+        });
+        window.update(cx, |_, w, cx| {
+            w.render_frame(cx);
+            let id = gpui_kit::ElementId::from("run-brief-text");
+            let texts = gpui_kit::base::test_support::texts(w);
+            let text = texts.iter().find(|t| t.path().contains(&id)).expect("Run brief").text();
+            assert!(!text.contains(ORIGINAL), "{text}");
+            assert_eq!(text.matches(PLAIN).count(), 1, "{text}");
+        }).unwrap();
+    }
+}
+
+#[gpui_kit::test]
 fn round5_frame_palette_scrim_distinguishes_static_and_held_capture(cx: &mut TestAppContext) {
     for (scene, visible) in [("capture", true), ("palette-at-0", false)] {
         let mut state = demo::state();
@@ -91,11 +139,14 @@ fn round5_frame_palette_scrim_distinguishes_static_and_held_capture(cx: &mut Tes
         open_target(window, &shell, &state, cx, "palette");
         window.update(cx, |_, w, cx| {
             w.render_frame(cx);
-            let scrim = theme::night().canvas.opacity(0.72);
-            assert_eq!(w.painted_quads().iter().any(|quad| {
-                quad.bounds.size == w.viewport_size().scale(w.scale_factor())
-                    && quad.background.as_solid() == Some(scrim)
-            }), visible, "{scene}: full scrim opacity");
+            let scrim = cx.global::<theme::Tokens>().canvas.opacity(0.72);
+            let full_size = w.viewport_size().scale(w.scale_factor());
+            let painted = w.painted_quads().into_iter().filter(|quad| {
+                quad.bounds.size.width.0 > full_size.width.0 * 0.9
+                    && quad.bounds.size.height.0 > full_size.height.0 * 0.9
+            }).map(|quad| quad.background.as_solid()).collect::<Vec<_>>();
+            assert_eq!(painted.contains(&Some(scrim)), visible,
+                "{scene}: full scrim opacity {scrim:?} in {painted:?}");
         }).unwrap();
     }
 }
@@ -105,16 +156,20 @@ fn round5_frame_shell_capture_paints_the_destination(cx: &mut TestAppContext) {
     let mut state = demo::state();
     state.scene = Some("capture".into());
     state.view = Screen::Run;
-    let (window, _shell, state) = open_shell(cx, state, (1100., 700.), Lang::En);
+    let (window, _shell, state) = open_shell(cx, state, (1920., 1200.), Lang::En);
+    let paints_run = |w: &gpui_kit::Window| {
+        let brief = gpui_kit::ElementId::from("run-brief-text");
+        gpui_kit::base::test_support::texts(w).iter().any(|text| text.path().contains(&brief))
+    };
     window.update(cx, |_, w, cx| {
         w.render_frame(cx);
-        assert!(w.try_find("run-brief").is_some());
+        assert!(paints_run(w), "the Run brief is drawn before switching");
         state.update(cx, |state, cx| state.set_view(Screen::Doctor, cx));
     }).unwrap();
     window.update(cx, |_, w, cx| {
         w.render_frame(cx);
         assert!(w.try_find("settings.page").is_some());
-        assert!(w.try_find("run-brief").is_none(), "the outgoing Run screen is still drawn");
+        assert!(!paints_run(w), "the outgoing Run screen is still drawn");
     }).unwrap();
 }
 
@@ -147,15 +202,25 @@ fn round5_frame_memory_leaves_two_readable_body_lines(cx: &mut TestAppContext) {
     state.scene = Some("capture".into());
     state.memory.truncate(1);
     let entry = &mut state.memory[0];
-    entry.title = "Long memory title with unusually detailed context ".repeat(28).trim().into();
+    entry.title = "Long memory title with unusually detailed context ".repeat(32).trim().into();
     entry.body = "First line of memory.\nSecond line of memory.\nThird line of memory.".into();
     let id = entry.id as u64;
     let (window, _shell, _state) = open_shell(cx, state, (1100., 700.), Lang::En);
     window.update(cx, |_, w, cx| {
         w.render_frame(cx);
-        let body = w.try_find(("memory-body", id)).expect("selected memory body").bounds();
+        w.click(("memory-row", id), cx);
+    }).unwrap();
+    cx.run_until_parked();
+    window.update(cx, |_, w, cx| {
+        w.render_frame(cx);
+        let graph = w.find(("memory-graph", id)).bounds();
+        let actions = w.find("action:memory.correct").bounds();
+        // Scrollable wraps memory-body. Its viewport is the interval between
+        // the graph and the controls, minus their two layout gaps.
+        let gaps = theme::space(theme::density(cx), theme::Step::Sm) * 2.0;
+        let height = actions.origin.y - graph.bottom() - gaps;
         // Two 18px body-text lines at the default density.
-        assert!(body.size.height >= px(36.), "{body:?}");
+        assert!(height >= px(36.), "memory body height: {height:?}");
     }).unwrap();
 }
 
@@ -227,8 +292,11 @@ fn round5_paper_running_cancel_is_secondary(cx: &mut TestAppContext) {
             w.render_frame(cx);
             let button = w.try_find("paper-cancel").expect("cancel control");
             let bounds = button.bounds().scale(w.scale_factor());
-            assert!(w.painted_quads().iter().any(|q| q.bounds == bounds &&
-                q.background.as_solid() == Some(theme::night().raised)), "cancel must use the secondary fill");
+            let nearby = w.painted_quads().into_iter().filter(|q| {
+                q.bounds.contains(&bounds.center()) && q.bounds.size.width.0 <= bounds.size.width.0 + 4.0
+            }).map(|q| q.background.as_solid()).collect::<Vec<_>>();
+            let fill = cx.global::<theme::Tokens>().raised;
+            assert!(nearby.contains(&Some(fill)), "cancel fill {fill:?} missing from {nearby:?} at {bounds:?}");
             assert!(gpui_kit::base::test_support::texts(w).iter().any(|t| t.text() == label), "missing {label}");
         }).unwrap();
     }

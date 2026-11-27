@@ -32,15 +32,16 @@ const TABLE: Table = &[
     ("Save models", "儲存模型"),
     ("Review venue", "審查評分規準"),
     ("Estimated {}", "預估 {}"),
+    ("No estimate available yet", "目前無可用估算"),
     ("None", "無"),
 ];
 fn tr(l: Lang, k: &'static str) -> &'static str {
     i18n::translate(l, TABLE, k)
 }
 fn estimate_label(estimate: &EstimateRow, lang: Lang) -> String {
-    estimate.line.strip_prefix("Estimated ").map_or_else(
-        || estimate.line.clone(),
-        |amount| tr(lang, "Estimated {}").replace("{}", amount),
+    estimate.usd.map_or_else(
+        || tr(lang, "No estimate available yet").into(),
+        |amount| tr(lang, "Estimated {}").replace("{}", &format!("${amount:.2}")),
     )
 }
 
@@ -54,6 +55,12 @@ fn round5_paper_estimate_localizes_engine_rows() {
     estimate.line = "no history for paper_four_pass with astra, fable, gemini: no estimate; pass models: astra, fable, gemini, fable".into();
     assert_eq!(estimate_label(&estimate, Lang::ZhTw), "目前無可用估算");
     assert_eq!(estimate_label(&estimate, Lang::En), "No estimate available yet");
+}
+
+#[::core::prelude::v1::test]
+fn round5_paper_cancel_names_the_running_run_in_both_languages() {
+    assert_eq!(super::tr(Lang::En, "Cancel this run"), "Cancel this run");
+    assert_eq!(super::tr(Lang::ZhTw, "Cancel this run"), "取消本次執行");
 }
 pub struct Form {
     inputs: Vec<Entity<InputState>>,
@@ -511,7 +518,12 @@ impl PaperPage {
                 crate::desktop::theme::Step::Sm,
             ))
             .when_some(estimate, |p, e| {
-                p.child(marked("paper-estimate", estimate_label(&e, lang)))
+                let text = estimate_label(&e, lang);
+                p.child(div().id("paper-estimate").test_support()
+                    .tooltip(move |window, cx| crate::desktop::components::tooltip(
+                        "paper-estimate-detail", e.line.clone(), Some(theme::READ_WIDTH), window, cx,
+                    ))
+                    .child(text.clone().test_text(text)))
                     .when(self.estimate_stale, |p| {
                         p.child(marked(
                             "paper-estimate-stale",
@@ -561,8 +573,8 @@ impl PaperPage {
             ))
             .when(actions.cancel, |p| p.child(
                 div().id("action:paper.progress.cancel").test_support().child(
-                    Button::new("paper-cancel", super::tr(lang, "Cancel"), t)
-                        .variant(ButtonVariant::Primary)
+                    Button::new("paper-cancel", super::tr(lang, "Cancel this run"), t)
+                        .variant(ButtonVariant::Secondary)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if !this.pending && this.status.as_ref().is_some_and(|status| status.running) {
                                 this.action(cx, |s, id| s.cancel(&id).map(|_| None))

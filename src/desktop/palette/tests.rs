@@ -414,16 +414,3 @@ fn every_string_shown_has_a_chinese_translation() {
         assert!(found, "missing translation: {key}");
     }
 }
-#[test]
-fn review_static_capture_shows_the_open_palette_at_full_opacity() {
-    let mut state = crate::desktop::demo::state();
-    let now = std::time::Instant::now();
-    let mut presence = Presence::default();
-    presence.show(now);
-    state.scene = Some("capture".into());
-    let reduced = |state: &AppState| motion::capture_motion_reduced(state.reduce_motion, state.scene.as_deref(), true);
-    assert_eq!(presence.level(now, reduced(&state)), 1.0,
-        "a registered Palette capture must draw the open overlay");
-    state.scene = Some("palette-at-0".into());
-    assert_eq!(presence.level(now, reduced(&state)), 0.0);
-}

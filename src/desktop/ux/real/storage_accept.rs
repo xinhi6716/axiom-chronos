@@ -1,7 +1,7 @@
 use super::storage::LedgerStorage;
 use crate::{
     desktop::{
-        doctor::storage::{group, item_size_text, GroupBy},
+        doctor::storage::{group, group_title, item_size_text, GroupBy},
         i18n::Lang,
         ux::seams::{CleanupBytes, CleanupProgress, FakeStorage, StorageItem, StorageService},
     },
@@ -21,12 +21,22 @@ fn owner() -> Owner {
     }
 }
 
+fn ledger(home: &Path) -> Ledger {
+    Ledger::open(home).unwrap()
+}
+
+#[test]
+fn round5_production_storage_categories_are_localized() {
+    let expected = ["工作樹", "建置快取", "單元儲存區", "暫存檔", "引擎副本", "紀錄", "證據", "研究快取", "下載"];
+    assert_eq!(Class::ALL.map(|class| group_title(class.as_str(), GroupBy::Category, Lang::ZhTw)), expected);
+}
+
 /// A registered scratch directory that is old enough to be reclaimable.
 fn scratch(home: &Path, name: &str) -> PathBuf {
     let path = home.join(name);
     fs::create_dir_all(&path).unwrap();
     fs::write(path.join("data.bin"), vec![7u8; 100]).unwrap();
-    let ledger = Ledger::open(home).unwrap();
+    let ledger = ledger(home);
     ledger
         .register(&path, Class::Scratch, &owner(), json!({}))
         .unwrap();
@@ -102,7 +112,7 @@ fn fake_preview_preserves_exact_incomplete_and_overflow_bytes() {
 #[test]
 fn ledger_preview_preserves_exact_incomplete_and_overflow_bytes() {
     let home = tempfile::tempdir().unwrap();
-    let ledger = Ledger::open(home.path()).unwrap();
+    let ledger = ledger(home.path());
     let db = rusqlite::Connection::open(crate::storage::dir(home.path()).join("ledger.sqlite3")).unwrap();
     let mut missing = None;
     for (name, bytes) in PREVIEW_SIZES {
@@ -136,8 +146,7 @@ fn unknown_size_is_unknown_and_excluded_from_totals() {
     assert_eq!(group(&[item], GroupBy::Category)[0].1, 0);
 
     // Negative control: once measured, the size is real and counted.
-    Ledger::open(home.path())
-        .unwrap()
+    ledger(home.path())
         .measure(&path, 5)
         .unwrap();
     let item = storage.report().unwrap().items.remove(0);
@@ -207,7 +216,7 @@ fn in_use_data_is_never_deleted() {
     let plan = storage.preview(&ids).unwrap();
     assert_eq!(plan.items.len(), 2);
 
-    let ledger = Ledger::open(home.path()).unwrap();
+    let ledger = ledger(home.path());
     let lease = ledger.lease(&busy).unwrap();
     let job = storage.clean(&plan.id, plan.version, true).unwrap();
     let progress = wait(&storage, &job);
@@ -250,7 +259,7 @@ fn changing_an_existing_ledger_entry_makes_the_plan_stale() {
     let storage = LedgerStorage::new(home.path());
     let id = id_of(&storage, "first");
     let plan = storage.preview(&[id]).unwrap();
-    Ledger::open(home.path()).unwrap().touch(&path, 2).unwrap();
+    ledger(home.path()).touch(&path, 2).unwrap();
     assert_eq!(
         storage
             .clean(&plan.id, plan.version, true)

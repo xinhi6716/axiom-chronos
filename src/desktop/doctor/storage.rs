@@ -23,6 +23,14 @@ const T: Table = &[
     ("Cache", "快取"),
     ("Logs", "紀錄"),
     ("Sessions", "工作階段"),
+    ("Worktrees", "工作樹"),
+    ("Build cache", "建置快取"),
+    ("Unit stores", "單元儲存區"),
+    ("Scratch files", "暫存檔"),
+    ("Engine copies", "引擎副本"),
+    ("Evidence", "證據"),
+    ("Research cache", "研究快取"),
+    ("Downloads", "下載"),
     ("Review cleanup", "檢視清理項目"),
     ("Confirm cleanup", "確認清理"),
     ("Cancel", "取消"),
@@ -168,15 +176,26 @@ pub struct StoragePage {
 #[derive(Clone, PartialEq)]
 enum StorageRow { Group(String), Item(usize, StorageItem) }
 
-fn group_title(name: &str, by: GroupBy, lang: Lang) -> &str {
+pub(in crate::desktop) fn group_title(name: &str, by: GroupBy, lang: Lang) -> &str {
     if name.is_empty() {
         return translate(lang, T, "Unassigned");
     }
-    let label = match (by, name) {
-        (GroupBy::Category, "artifacts") => "Build artifacts",
-        (GroupBy::Category, "cache") => "Cache",
-        (GroupBy::Category, "logs") => "Logs",
-        (GroupBy::Category, "sessions") => "Sessions",
+    if by != GroupBy::Category {
+        return name;
+    }
+    let label = match name {
+        "worktree" => "Worktrees",
+        "build_cache" => "Build cache",
+        "unit_store" => "Unit stores",
+        "scratch" => "Scratch files",
+        "engine_copy" => "Engine copies",
+        "logs" => "Logs",
+        "evidence" => "Evidence",
+        "research_cache" => "Research cache",
+        "download" => "Downloads",
+        "artifacts" => "Build artifacts",
+        "cache" => "Cache",
+        "sessions" => "Sessions",
         _ => return name,
     };
     translate(lang, T, label)
@@ -189,12 +208,6 @@ fn review_storage_categories_are_localized_without_renaming_projects() {
     assert_eq!(group_title("artifacts", GroupBy::Project, Lang::ZhTw), "artifacts");
 }
 
-#[::core::prelude::v1::test]
-fn round5_production_storage_categories_are_localized() {
-    use crate::storage::Class;
-    let expected = ["工作樹", "建置快取", "單元儲存區", "暫存檔", "引擎副本", "紀錄", "證據", "研究快取", "下載"];
-    assert_eq!(Class::ALL.map(|class| group_title(class.as_str(), GroupBy::Category, Lang::ZhTw)), expected);
-}
 impl StoragePage {
     pub fn new(state: Entity<AppState>, cx: &mut Context<Self>) -> Self {
         let service = state.read(cx).ux.seams.storage.clone();

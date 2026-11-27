@@ -32,6 +32,11 @@ const T: Table = &[
     ("Building", "建置中"),
     ("Verifying", "驗收中"),
     ("Reviewing", "審查中"),
+    ("In progress", "進行中"),
+    ("Waiting", "等待中"),
+    ("Blocked", "受阻"),
+    ("Done", "已完成"),
+    ("Inconclusive", "未有定論"),
     ("Units", "單元"),
     ("Batch", "批次"),
     ("Affected", "影響項目"),
@@ -62,12 +67,18 @@ pub fn stage_text(s: &ReceiptStage, lang: Lang) -> String {
 }
 
 fn running_stage(stage: &str, lang: Lang) -> &str {
-    match stage {
-        "Building" => translate(lang, T, "Building"),
-        "Verifying" => translate(lang, T, "Verifying"),
-        "Reviewing" => translate(lang, T, "Reviewing"),
-        _ => stage,
-    }
+    let label = match stage {
+        "active" => "In progress",
+        "waiting" => "Waiting",
+        "blocked" => "Blocked",
+        "done" => "Done",
+        "inconclusive" => "Inconclusive",
+        "Building" => "Building",
+        "Verifying" => "Verifying",
+        "Reviewing" => "Reviewing",
+        _ => return stage,
+    };
+    translate(lang, T, label)
 }
 
 #[::core::prelude::v1::test]

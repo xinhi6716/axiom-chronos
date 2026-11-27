@@ -1,17 +1,6 @@
 use super::*;
 use crate::desktop::data::FaultPanel;
 
-fn form_gap(density: theme::Density) -> Pixels {
-    theme::space(density, Step::Sm)
-}
-
-#[::core::prelude::v1::test]
-fn review_composer_gap_leaves_room_for_the_research_explanation() {
-    let density = theme::Density::Comfortable;
-    assert!(form_gap(density) <= theme::space(density, Step::Sm),
-        "the default form must reserve vertical room for its research text");
-}
-
 impl Composer {
     pub(super) fn dialog_body(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         motion::settle_in(
@@ -33,7 +22,7 @@ impl Composer {
             .id("composer.form")
             .w_full()
             .p_1()
-            .gap(form_gap(theme::density(cx)))
+            .gap(theme::space(theme::density(cx), Step::Sm))
             .capture_action(cx.listener(|this, action: &Enter, window, cx| {
                 if action.secondary {
                     cx.stop_propagation();

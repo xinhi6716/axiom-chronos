@@ -81,8 +81,8 @@ pub(super) fn map_display(ix: &Index) -> Res<dto::MapDisplay> {
     };
     Ok(dto::MapDisplay {
         title: ix.located().manifest.title.clone(),
-        status: map_format::blocker_text(&map, Lang::En).unwrap_or_else(|| map_format::status_text(&map.status, Lang::En)),
-        status_zh: map_format::blocker_text(&map, Lang::ZhTw).unwrap_or_else(|| map_format::status_text(&map.status, Lang::ZhTw)),
+        status: blocker_text(&map, Lang::En).unwrap_or_else(|| map_format::status_text(&map.status, Lang::En)),
+        status_zh: blocker_text(&map, Lang::ZhTw).unwrap_or_else(|| map_format::status_text(&map.status, Lang::ZhTw)),
         engineering_en: map
             .engineering
             .as_ref()

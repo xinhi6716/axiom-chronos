@@ -47,7 +47,7 @@ const TABLE: Table = &[
     ("Back", "返回"),
     ("Write paper", "撰寫論文"),
     ("Start", "開始"),
-    ("Cancel", "取消"),
+    ("Cancel this run", "取消本次執行"),
     ("Acknowledge estimate", "確認估算"),
     ("Get estimate", "取得估算"),
     ("Get a new estimate", "重新取得估算"),
@@ -578,14 +578,4 @@ impl PaperPage {
             &snapshot,
         );
     }
-}
-fn sidebar_gap(density: crate::desktop::theme::Density) -> Pixels {
-    crate::desktop::theme::space(density, crate::desktop::theme::Step::Sm)
-}
-
-#[::core::prelude::v1::test]
-fn review_paper_sections_are_visually_separated() {
-    let d = crate::desktop::theme::Density::Comfortable;
-    assert!(sidebar_gap(d) >= crate::desktop::theme::space(d, crate::desktop::theme::Step::Sm),
-        "Paper's progress, changelog and preview must have visible group spacing");
 }

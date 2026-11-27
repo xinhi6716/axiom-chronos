@@ -102,9 +102,11 @@ pub(crate) fn load_cards(state: &mut AppState, cx: &mut Context<AppState>) {
     cx.spawn(async move |state, cx| {
         let cards = task.await;
         state.update(cx, |state, cx| {
-            state.ux.approvals.cards = Some(cards);
             state.ux.approvals.loading = false;
-            cx.notify();
+            if state.ux.approvals.cards.as_ref() != Some(&cards) {
+                state.ux.approvals.cards = Some(cards);
+                cx.notify();
+            }
         }).ok();
     }).detach();
 }

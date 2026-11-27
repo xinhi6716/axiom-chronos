@@ -764,4 +764,13 @@ pub(super) use session::{remember, session_queue, OpenWrites, SessionCommand, Se
 mod persistence_accept;
 
 use crate::desktop::i18n::Lang;
-use map_format::blocker_text;
+
+fn blocker_text(map: &ResearchMap, lang: Lang) -> Option<String> {
+    let (id, state) = stages::blocker(map)?;
+    if matches!(state, stages::StageState::NotStarted) {
+        return None;
+    }
+    let stage = map.stages.iter().find(|stage| stage.id == id)?;
+    let progress = stage.progress.as_ref().map(|p| (p.done, p.total));
+    Some(map_format::blocker_text(&stage.label, &state, progress, lang))
+}

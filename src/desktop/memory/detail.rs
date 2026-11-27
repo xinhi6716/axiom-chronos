@@ -1,16 +1,5 @@
 use super::*;
 
-fn body_min_height(density: theme::Density) -> Pixels {
-    theme::row_height(density)
-}
-
-#[::core::prelude::v1::test]
-fn review_memory_detail_preserves_reading_room() {
-    let density = theme::Density::Comfortable;
-    assert!(body_min_height(density) >= theme::row_height(density),
-        "the body viewport must leave room for more than one clipped line");
-}
-
 impl MemoryView {
     pub(super) fn detail(&self, cx: &mut Context<Self>) -> AnyElement {
         let t = cx.tokens();
@@ -113,9 +102,8 @@ impl MemoryView {
             } else {
                 v_flex()
                     .id(("memory-body", entry.id as u64))
-                    .test_support()
                     .flex_1()
-                    .min_h(body_min_height(d))
+                    .min_h(theme::row_height(d))
                     .overflow_y_scrollbar()
                     .child(
                         TextView::new(("memory-body-text", entry.id as u64), entry.body.clone(), &t),

@@ -36,6 +36,7 @@ pub(super) const TEXT: Table = &[
     ("{} — {}", "{}，接下來：{}"),
     (", ", "，"),
     ("{}.", "{}。"),
+    ("Waiting for the batch to finish; nothing needed from you now", "等待批次完成，目前無須操作"),
 ];
 
 pub(super) fn facts_sentence(f: &BoardFacts, lang: Lang) -> String {
@@ -78,6 +79,10 @@ pub(super) fn board_lines(run: &Run, entry: Option<&BoardEntry>, now_unix: i64, 
         facts: decision.map_or_else(|| facts_sentence(&facts, lang), str::to_owned),
         recent: None, next: None, note: None,
     };
+    if run.status == RunStatus::Waiting && decision.is_none() {
+        lines.recent = Some(translate(lang, TEXT, "Waiting for the batch to finish; nothing needed from you now").into());
+        return lines;
+    }
     let Some(entry) = entry else { return lines; };
     if matches!(entry.status, BoardStatus::Off) { return lines; }
     if let Some(text) = &entry.text {

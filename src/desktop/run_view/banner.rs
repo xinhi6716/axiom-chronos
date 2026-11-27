@@ -40,11 +40,15 @@ pub(super) fn banner_attention<'a>(
 }
 
 pub(super) fn run_decision(run: &Run, lang: Lang) -> Option<String> {
+    run_decision_with(run, lang, |title| title.to_string())
+}
+
+fn run_decision_with(run: &Run, lang: Lang, show: impl FnOnce(&SharedString) -> String) -> Option<String> {
     if run.status == RunStatus::Done { return None; }
     if let Some(need) = run.needs.iter().find(|need|
         need.kind == NeedKind::Blocked && !need.title.trim().is_empty()
     ) {
-        return Some(need.title.to_string());
+        return Some(show(&need.title));
     }
     if run.status == RunStatus::Interrupted {
         return Some(match lang {
@@ -96,7 +100,13 @@ impl BannerAttention<'_> {
         self.approvals > 0 || self.other_wishes > 0 || run_decision(self.run, Lang::En).is_some()
     }
 
+    #[cfg(test)]
     pub(super) fn text(&self, brief: &Brief, lang: Lang) -> String {
+        let decision = run_decision(self.run, lang);
+        self.text_with_decision(brief, lang, decision.as_deref())
+    }
+
+    fn text_with_decision(&self, brief: &Brief, lang: Lang, decision: Option<&str>) -> String {
         let progress = brief.text(lang);
         if !self.requires_action() && !self.checking_approvals {
             return progress;
@@ -120,8 +130,8 @@ impl BannerAttention<'_> {
             });
             parts.extend(self.requests.iter().map(|card| card.action_target(lang)));
         }
-        if let Some(need) = run_decision(self.run, lang).filter(|need| !progress.contains(need)) {
-            parts.push(clipped_title(&need));
+        if let Some(need) = decision.filter(|need| !need.is_empty() && !progress.contains(need)) {
+            parts.push(need.to_owned());
         }
         if self.other_wishes > 0 {
             let count = self.other_wishes;
@@ -161,9 +171,19 @@ fn brief_text(run: &Run, attention: &BannerAttention, cx: &App) -> (String, Stri
     };
     let tone = if attention.requires_action() { Tone::NeedsYou } else { brief.tone };
     let lang = *cx.global::<Lang>();
-    let text = attention.text(&brief, lang);
-    let full_text = attention.text(&full_brief, lang);
-    let tip = original.map_or_else(|| full_text.clone(), |original| format!("{full_text}\n{original}"));
+    let mut decision_original = None;
+    let full_decision = run_decision_with(run, lang, |title| {
+        let plain = work::plain(cx, title);
+        decision_original = plain.original;
+        plain.shown.to_string()
+    });
+    let decision = full_decision.as_deref().map(clipped_title);
+    let text = attention.text_with_decision(&brief, lang, decision.as_deref());
+    let mut tip = attention.text_with_decision(&full_brief, lang, full_decision.as_deref());
+    for original in original.iter().chain(decision_original.iter().filter(|title| Some(*title) != original.as_ref())) {
+        tip.push('\n');
+        tip.push_str(original);
+    }
     (text, tip, tone)
 }
 

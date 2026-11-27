@@ -6,6 +6,7 @@ enum Stage {
     Shortlist,
     Estimate,
     Progress,
+    Stopped,
     Changelog,
     Preview,
     Readiness,
@@ -28,11 +29,13 @@ impl Stage {
         };
         if status.running {
             Self::Progress
+        } else if status.last_error.is_some() {
+            Self::Stopped
         } else if !status.readiness.is_empty() {
             Self::Readiness
         } else if status.pdf.is_some() {
             Self::Preview
-        } else if status.last_error.is_some() || !status.passes.is_empty() {
+        } else if !status.passes.is_empty() {
             Self::Progress
         } else if !status.changelog.is_empty() {
             Self::Changelog
@@ -47,7 +50,7 @@ impl Stage {
 
     fn first_section(self) -> Option<&'static str> {
         match self {
-            Self::Shortlist | Self::Estimate => Some("paper.shortlist.list"),
+            Self::Shortlist | Self::Estimate | Self::Stopped => Some("paper.shortlist.list"),
             Self::Progress => Some("paper.progress.passes"),
             Self::Changelog => Some("paper.changelog.log"),
             Self::Preview => Some("paper.preview.document"),
@@ -84,6 +87,13 @@ impl Stage {
             }
             Self::Estimate => label(lang, "Review the estimate", "檢視估算"),
             Self::Progress => return progress::summary(status, lang),
+            Self::Stopped => {
+                let heading = label(lang, "Run stopped", "執行已停止");
+                return match status.and_then(|status| status.last_error.as_ref()) {
+                    Some((kind, _)) => format!("{heading} · {kind}"),
+                    None => heading.into(),
+                };
+            }
             Self::Changelog => label(lang, "Review manuscript changes", "檢視稿件變更"),
             Self::Preview => label(lang, "Manuscript preview", "稿件預覽"),
             Self::Readiness if status.is_some_and(|s| s.readiness.iter().all(|gate| gate.ok)) => {
@@ -157,10 +167,14 @@ fn round5_paper_failure_before_first_pass_offers_retry() {
 }
 
 impl Stage {
+    fn estimate_is_primary(self) -> bool {
+        matches!(self, Self::Estimate | Self::Stopped)
+    }
+
     fn actions(self, estimated: bool, can_start: bool, running: bool) -> StageActions {
         StageActions {
             estimate: !self.settings_collapsed() && !estimated,
-            start: self == Self::Estimate && can_start,
+            start: self.estimate_is_primary() && can_start,
             cancel: running,
         }
     }
@@ -417,7 +431,7 @@ impl Render for PaperPage {
             .h_full()
             .min_w_0()
             .min_h_0()
-            .when(full_spacing, |side| side.gap(sidebar_gap(density)))
+            .when(full_spacing, |side| side.gap(theme::space(density, theme::Step::Sm)))
             .overflow_y_scrollbar()
             .text_size(theme::font(
                 density,
@@ -451,8 +465,8 @@ impl Render for PaperPage {
             start_with_estimate(chosen, self.estimate.as_ref(), self.ack, busy),
             running,
         );
-        let estimate = self.render_estimate(lang, &t, stage == Stage::Estimate, &actions, cx);
-        let page = if stage == Stage::Estimate {
+        let estimate = self.render_estimate(lang, &t, stage.estimate_is_primary(), &actions, cx);
+        let page = if stage.estimate_is_primary() {
             page.child(estimate).child(content)
         } else {
             page.child(content).child(estimate)
