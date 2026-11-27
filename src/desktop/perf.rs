@@ -51,8 +51,15 @@ fn display_record(id: u32, displays: &[super::targets::place::DisplayInfo], plac
  serde_json::json!({ "t": "display", "display_id": id, "refresh_hz": refresh, "placement": placement }).to_string()
 }
 
-pub fn install(path: PathBuf, started: Instant, _cx: &mut App) { install_recorder(path, started); }
-fn install_recorder(path: PathBuf, started: Instant) {
+pub fn install(path: PathBuf, started: Instant, _cx: &mut App) {
+ let writer = disk_recorder(path, started);
+ #[cfg(not(test))]
+ { *recorder().lock().unwrap() = Some(writer); }
+ #[cfg(test)]
+ TEST_RECORDER.with(|recorder| *recorder.borrow_mut() = Some(writer));
+}
+
+fn disk_recorder(path: PathBuf, started: Instant) -> Recorder {
  let drop_path = path.with_extension("drops");
  write_drop_count(&drop_path, 0);
  let fixture = std::fs::read(path.with_extension("target"))
@@ -63,7 +70,7 @@ fn install_recorder(path: PathBuf, started: Instant) {
   let mut writer = BufWriter::new(file);
   while let Ok(line) = rx.recv() { if writeln!(writer, "{line}").is_err() { break; } let _ = writer.flush(); }
  });
- *recorder().lock().unwrap() = Some(Recorder { tx, started, last: None, first: false, first_at: None, content_ready: false, interactive: false, pending: Vec::new(), session: HashMap::new(), fixture, dropped: Cell::new(0), drop_path: Some(drop_path) });
+ Recorder { tx, started, last: None, first: false, first_at: None, content_ready: false, interactive: false, pending: Vec::new(), session: HashMap::new(), fixture, dropped: Cell::new(0), drop_path: Some(drop_path) }
 }
 pub fn interactive(_cx: &App) { mark_interactive(); }
 fn mark_interactive() {
@@ -519,7 +526,7 @@ pub(crate) mod tests {
   event_received(1); frame_end(Instant::now(), None, &[], true); mark_interactive();
   assert!(recorder().lock().unwrap().is_none());
   let dir = tempfile::tempdir().unwrap(); let path = dir.path().join("perf.jsonl");
-  install_recorder(path.clone(),Instant::now());
+  *recorder().lock().unwrap() = Some(disk_recorder(path.clone(), Instant::now()));
   let displays = [super::super::targets::place::DisplayInfo { id: 2, bounds: Bounds::default(), primary: false, refresh_hz: Some(60.) }];
   send(recorder().lock().unwrap().as_ref().unwrap(), display_record(2, &displays, "secondary"));
   event_received(42); frame_end(Instant::now(), None, &[], true); frame_end(Instant::now(), None, &[], true); mark_interactive(); mark_interactive();
