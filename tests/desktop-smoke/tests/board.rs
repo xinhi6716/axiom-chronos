@@ -101,5 +101,6 @@ fn settings_language_changes_demo_board_sentence(cx: &mut TestAppContext) {
     click(cx, window, "lang-zh");
     click(cx, window, "nav-run");
     let zh = board_texts(cx, window, "overview-board").join(" ");
-    assert_eq!((en.contains("Work progress has been updated"), zh.contains("工作進度已更新")), (true, true));
+    assert!(en.contains("Waiting for the batch to finish; nothing needed from you now"), "{en}");
+    assert!(zh.contains("等待批次完成，目前無須操作"), "{zh}");
 }

@@ -115,13 +115,13 @@ fn cards_follow_board_and_language(cx: &mut TestAppContext) {
             [
                 ("billing", "已卡住", "需要正式環境的憑證"),
                 ("sample-lab", "進行中", "核准或拒絕發布研究報告"),
-                ("rram-batch", "等待批次", "工作進度已更新"),
+                ("rram-batch", "等待批次", "等待批次完成，目前無須操作"),
             ]
         } else {
             [
                 ("billing", "Blocked", "A production credential is needed"),
                 ("sample-lab", "Running", "Approve or reject Publish Research report"),
-                ("rram-batch", "Waiting on batch", "Work progress has been updated"),
+                ("rram-batch", "Waiting on batch", "Waiting for the batch to finish; nothing needed from you now"),
             ]
         };
         let main = app.windows().into_iter().find(|window| *window != mini).unwrap();
@@ -141,7 +141,7 @@ fn cards_follow_board_and_language(cx: &mut TestAppContext) {
         }
         results.push(texts(app, mini, ("mini-card", expected.len()).into()).is_empty());
         results.push(texts(app, mini, "mini-row".into()).is_empty());
-        results.push(all.contains(if zh { "工作進度已更新" } else { "Work progress has been updated" }));
+        results.push(!all.contains(if zh { "繼續下一步" } else { "Continue with the next step" }));
     }
     assert_eq!(results, vec![true; 12], "every board run has exactly one localized Mini card");
 }
