@@ -554,7 +554,8 @@ ruling = "PB-51"
 id = "PO-75"
 disposition = "adapt"
 owner = "desk-gates"
-state = "planned"
+mechanism = "Run 500 seeded input events on each of 35 views, follow the same process from Mini to Main, then check the fresh frame, panic log and isolation. The registered Windows runner passed seeds 42 and 1795799708382161700 at 40f6972f (AM-219)."
+tests = ["tests/desktop-smoke/tests/ui_fuzz.rs::seeded_storm_keeps_app_alive"]
 
 [[entry]]
 id = "PO-76"
