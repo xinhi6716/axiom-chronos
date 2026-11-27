@@ -64,13 +64,16 @@ struct RootReferences<'a> {
 }
 
 impl RootReferences<'_> {
+    fn root_namespace(&self, parts: &[String]) -> bool {
+        parts == ["crate"] || (!parts.is_empty() && parts.len() == self.depth
+            && parts.iter().all(|part| part == "super"))
+    }
+
     fn check_path(&mut self, parts: &[String]) {
-        let member = match parts {
-            [root, member, ..] if root == "crate" => Some(member),
-            _ => {
-                let parents = parts.iter().take_while(|part| *part == "super").count();
-                (parents == self.depth).then(|| parts.get(parents)).flatten()
-            }
+        let member = if parts.first().is_some_and(|part| part == "crate") {
+            parts.get(1)
+        } else {
+            parts.get(self.depth).filter(|_| self.root_namespace(&parts[..self.depth]))
         };
         match member.map(String::as_str) {
             Some("*") if !self.blocked.is_empty() => self.found.insert("crate-root glob".into()),
@@ -86,11 +89,21 @@ impl RootReferences<'_> {
             match token {
                 TokenTree::Group(group) => self.check_tokens(group.stream()),
                 TokenTree::Ident(root) if root == "crate" => {
-                    if let [TokenTree::Punct(a), TokenTree::Punct(b), TokenTree::Ident(member), ..] =
+                    if let [TokenTree::Punct(a), TokenTree::Punct(b), member, ..] =
                         &tokens[index + 1..]
                     {
                         if a.as_char() == ':' && b.as_char() == ':' {
-                            self.check_path(&[root.to_string(), member.unraw().to_string()]);
+                            match member {
+                                TokenTree::Ident(name) => {
+                                    self.check_path(&[root.to_string(), name.unraw().to_string()]);
+                                }
+                                TokenTree::Group(group) if group.delimiter() == proc_macro2::Delimiter::Brace => {
+                                    if let Ok(tree) = syn::parse2(proc_macro2::TokenStream::from(member.clone())) {
+                                        self.check_use(&mut vec![root.to_string()], &tree);
+                                    }
+                                }
+                                _ => {}
+                            }
                         }
                     }
                 }
@@ -118,7 +131,13 @@ impl RootReferences<'_> {
                     syn::UseTree::Glob(_) => "*".into(),
                     _ => unreachable!(),
                 });
-                self.check_path(prefix);
+                if self.root_namespace(prefix) || (prefix.last().is_some_and(|name| name == "self")
+                    && self.root_namespace(&prefix[..prefix.len() - 1]))
+                {
+                    self.found.insert("crate-root namespace import".into());
+                } else {
+                    self.check_path(prefix);
+                }
                 prefix.pop();
             }
         }
@@ -134,6 +153,12 @@ impl<'ast> Visit<'ast> for RootReferences<'_> {
 
     fn visit_item_use(&mut self, item: &'ast syn::ItemUse) {
         self.check_use(&mut Vec::new(), &item.tree);
+    }
+
+    fn visit_item_extern_crate(&mut self, item: &'ast syn::ItemExternCrate) {
+        if item.ident == "self" {
+            self.found.insert("crate-root namespace import".into());
+        }
     }
 
     fn visit_item_mod(&mut self, module: &'ast syn::ItemMod) {
