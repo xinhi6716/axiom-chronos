@@ -32,8 +32,8 @@ pub(crate) fn open_control_dialog(state: &Entity<AppState>, window: &mut Window,
             .on_ok(|_, _, _| false)
             .child(div().id("control-dialog-body").test_support().child(
                 div().id("dialog.control.panel").test_support()
-                    .h(body_height(compact, theme::density(cx)))
-                    .child(FaultPanel::new("dialog.control.panel", control.clone())),
+                    .child(FaultPanel::new("dialog.control.panel",
+                        div().h(body_height(compact, theme::density(cx))).child(control.clone()))),
             ))
     });
 }

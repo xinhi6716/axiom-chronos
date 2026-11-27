@@ -514,11 +514,11 @@ fn placeholder(mark: Option<AnyElement>, text: &str, detail: Option<SharedString
         })
 }
 fn checklist_filter_size() -> gpui_kit::component::Size {
-    gpui_kit::component::Size::Small
+    gpui_kit::component::Size::XSmall
 }
 
 #[::core::prelude::v1::test]
 fn review_checklist_filters_use_compact_controls() {
-    assert_eq!(checklist_filter_size(), gpui_kit::component::Size::Small,
+    assert_eq!(checklist_filter_size(), gpui_kit::component::Size::XSmall,
         "all four filters must fit the 300 pixel checklist column");
 }

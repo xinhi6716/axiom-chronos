@@ -5,7 +5,7 @@ use crate::{
         data::{self, Cursor, Delta, Source},
         i18n::{self, Lang, Table},
         model::AppState,
-        theme::Tokened as _,
+        theme::{self, Tokened as _},
         ux::seams::{
             EstimateRow, PaperService, PaperView, PassModels, PreviewInput, PreviewView,
         },
@@ -585,18 +585,15 @@ impl Render for PaperPage {
         let lang = *cx.global::<Lang>();
         let t = cx.tokens();
         let state = self.state.clone();
+        let density = theme::density(cx);
+        let full_spacing = crate::desktop::layout::Breakpoint::of(f32::from(window.viewport_size().width))
+            != crate::desktop::layout::Breakpoint::Narrow;
         let mut page = v_flex()
             .id("paper-page")
             .test_support()
             .size_full()
-            .p(crate::desktop::theme::space(
-                crate::desktop::theme::density(cx),
-                crate::desktop::theme::Step::Md,
-            ))
-            .gap(crate::desktop::theme::space(
-                crate::desktop::theme::density(cx),
-                crate::desktop::theme::Step::Sm,
-            ))
+            .p(theme::space(density, theme::Step::Md))
+            .gap(theme::space(density, theme::Step::Sm))
             .text_color(t.text)
             .child(
                 div().id("action:paper.back").test_support().flex().items_start().child(
@@ -605,8 +602,8 @@ impl Render for PaperPage {
                         .test_text(tr(lang, "Back")),
                 ),
             )
-            .child(div().font_weight(FontWeight::SEMIBOLD)
-                .text_size(crate::desktop::theme::font(crate::desktop::theme::density(cx), crate::desktop::theme::TypeSize::Heading))
+            .child(div().when(full_spacing, |title| title.font_weight(FontWeight::SEMIBOLD)
+                .text_size(theme::font(density, theme::TypeSize::Heading)))
                 .child(tr(lang, "Write paper").test_text(tr(lang, "Write paper"))));
         if self.service.is_none() {
             return page
@@ -687,6 +684,7 @@ impl Render for PaperPage {
         let list = self.panel("paper.shortlist.list", list.into_any_element(), cx);
         let passes = gpui_kit::component::h_flex()
             .flex_wrap()
+            .when(full_spacing, |passes| passes.gap_x(theme::space(density, theme::Step::Xs)))
             .id("paper.progress.passes")
             .test_support()
             .children(progress::render(passes_status.as_deref(), lang, &t));
@@ -769,7 +767,7 @@ impl Render for PaperPage {
                     .h_full()
                     .min_w_0()
                     .min_h_0()
-                    .gap(sidebar_gap(crate::desktop::theme::density(cx)))
+                    .when(full_spacing, |side| side.gap(sidebar_gap(density)))
                     .overflow_y_scrollbar()
                     .text_size(crate::desktop::theme::font(
                         crate::desktop::theme::density(cx),

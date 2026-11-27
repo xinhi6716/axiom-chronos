@@ -5,7 +5,7 @@ const TABLE: Table = &[
     ("Next", "下一頁"),
 ];
 fn preview_layout<E: Styled>(element: E, width: u32, height: u32) -> E {
-    element.w_full().max_w(px(width as f32)).aspect_ratio(width as f32 / height.max(1) as f32)
+    element.flex_none().w_full().max_w(px(width as f32)).aspect_ratio(width as f32 / height.max(1) as f32)
 }
 
 #[::core::prelude::v1::test]
@@ -14,6 +14,7 @@ fn review_paper_preview_preserves_aspect_ratio_as_the_sidebar_shrinks() {
     let style = preview.style();
     assert_eq!(style.aspect_ratio, Some(0.75),
         "the Paper preview must shrink into the sidebar with its original aspect ratio");
+    assert_eq!(style.flex_shrink, Some(0.0), "the scrollable preview must reserve space for the whole page");
 }
 pub fn render(
     preview: Option<&PreviewView>,
@@ -22,27 +23,20 @@ pub fn render(
     cx: &mut Context<PaperPage>,
 ) -> Option<AnyElement> {
     let t = cx.tokens();
-    let mut content = v_flex();
-    let (page, pages) = match preview {
+    let (page, pages, document) = match preview {
         Some(PreviewView::Ready(p)) => {
-            content = content.child(
-                v_flex().id("paper-preview").test_support().child(
-                    preview_layout(
-                        img(Arc::new(Image::from_bytes(ImageFormat::Png, p.png.clone()))),
-                        p.width_px,
-                        p.height_px,
-                    ),
-                ),
-            );
-            (p.page, p.pages)
+            let preview = preview_layout(div(), p.width_px, p.height_px)
+                .id("paper-preview")
+                .test_support()
+                .child(img(Arc::new(Image::from_bytes(ImageFormat::Png, p.png.clone()))).size_full());
+            (p.page, p.pages, Some(preview.into_any_element()))
         }
         Some(PreviewView::Unavailable { reason, .. }) => {
-            content = content.child(marked("paper-preview-unavailable", reason.clone()));
-            (0, 0)
+            (0, 0, Some(marked("paper-preview-unavailable", reason.clone()).into_any_element()))
         }
-        None => (0, 0),
+        None => (0, 0, None),
     };
-    content = content.child(
+    let content = v_flex().gap(theme::space(theme::density(cx), theme::Step::Xs)).child(
         gpui_kit::component::h_flex()
             .child(
                 div()
@@ -105,5 +99,5 @@ pub fn render(
                     ),
             ),
     );
-    Some(content.into_any_element())
+    Some(content.children(document).into_any_element())
 }

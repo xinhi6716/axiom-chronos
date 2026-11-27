@@ -53,7 +53,7 @@ pub(super) fn prepare(
             Ok(())
         }
         Opening::Dialog("evolve") => Ok(()),
-        Opening::Dialog("composer") => {
+        Opening::Dialog("composer") if state.scene.as_deref() == Some("capture") => {
             state.ux.composer_prefill = state.run().map(|run| run.wish.to_string());
             prepare_basic(target, capture, state)
         }
@@ -88,6 +88,7 @@ mod review_tests {
     #[test]
     fn review_dialog_composer_opens_a_draft() {
         let mut state = crate::desktop::demo::state();
+        state.scene = Some("capture".into());
         prepare(&find("composer").unwrap(), CaptureState::Live, &mut state).unwrap();
         assert!(state.ux.composer_prefill.is_none());
         prepare(&find("dialog.composer").unwrap(), CaptureState::Live, &mut state).unwrap();
