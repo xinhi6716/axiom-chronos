@@ -601,12 +601,27 @@ fn demo_lines_and_notes_obey_bilingual_contract() {
 fn strip_only_lists_decisions_other_than_the_selected_wish() {
     let mut state = crate::desktop::demo::state_at(1_793_700_120);
     let runs = board_runs(&state);
+    // No plain rewrite is cached: the need title is shown as written.
+    let raw = |title: &gpui_kit::SharedString| title.to_string();
     for lang in [Lang::En, Lang::ZhTw] {
-        assert_eq!(strip_decisions(&state, &runs, lang), ["billing · A production credential is needed"]);
+        assert_eq!(strip_decisions(&state, &runs, lang, &raw), ["billing · A production credential is needed"]);
     }
     state.runs.iter_mut().for_each(|run| run.needs.clear());
-    assert_eq!(strip_decisions(&state, &runs, Lang::En), ["billing · Retry or waive causal"]);
+    assert_eq!(strip_decisions(&state, &runs, Lang::En, &raw), ["billing · Retry or waive causal"]);
     state.runs[2].status = RunStatus::Waiting;
-    assert!(strip_decisions(&state, &runs, Lang::En).is_empty());
+    assert!(strip_decisions(&state, &runs, Lang::En, &raw).is_empty());
     assert!(super::board_layout(super::DETAIL_OVERVIEW_MIN + 24.0, 1, 0, 8.0).is_none());
+}
+
+#[test]
+fn review_strip_and_more_names_show_the_need_in_plain_words() {
+    let state = crate::desktop::demo::state_at(1_793_700_120);
+    let runs = board_runs(&state);
+    let plain = |title: &gpui_kit::SharedString| if title.as_ref() == "A production credential is needed" { "需要正式環境的憑證".to_owned() } else { title.to_string() };
+    for lang in [Lang::En, Lang::ZhTw] {
+        assert_eq!(strip_decisions(&state, &runs, lang, &plain), ["billing · 需要正式環境的憑證"]);
+        let names = more_names(&state, &runs, 0, lang, &plain);
+        assert!(names.contains("billing · 需要正式環境的憑證") && !names.contains("A production credential is needed"), "{names}");
+        assert_eq!(names.lines().count(), runs.len(), "{names}");
+    }
 }

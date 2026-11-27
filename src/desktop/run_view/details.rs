@@ -13,7 +13,7 @@ impl RunView {
         let app = self.state.read(cx);
         let lang = *cx.global::<Lang>();
         let runs = board::board_runs(app, &settings::Store::current(cx).ux, lang);
-        let strip = board::strip_decisions(app, &runs, lang);
+        let strip = board::strip_decisions(app, &runs, lang, &board::shown(cx));
         let d = theme::density(cx);
         let padding = f32::from(theme::space(d, Step::Sm));
         let height = self.overview_height.get();

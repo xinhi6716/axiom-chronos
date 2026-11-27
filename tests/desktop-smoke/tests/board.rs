@@ -104,3 +104,44 @@ fn settings_language_changes_demo_board_sentence(cx: &mut TestAppContext) {
     assert!(en.contains("Waiting for the batch to finish; nothing needed from you now"), "{en}");
     assert!(zh.contains("等待批次完成，目前無須操作"), "{zh}");
 }
+
+/// In zh-TW with plain words on, the board cards and the strip show a need title in the same
+/// plain words as the banner and Mini (findings [20]/[26]).
+#[gpui_kit::test]
+fn board_cards_and_strip_use_the_plain_need(cx: &mut TestAppContext) {
+    use axiom::desktop::model::facade::work;
+    use std::{sync::Arc, time::Duration};
+    const ORIGINAL: &str = "A production credential is needed";
+    const PLAIN: &str = "需要一組正式環境的通行憑證";
+    struct Rewrite;
+    impl work::Runner for Rewrite {
+        fn run(&self, prompt: &str) -> Result<String, String> {
+            let lines: Vec<String> = serde_json::from_str(prompt).map_err(|e| e.to_string())?;
+            let shown: Vec<&str> = lines.iter().map(|line| if line == ORIGINAL { PLAIN } else { line.as_str() }).collect();
+            serde_json::to_string(&shown).map_err(|e| e.to_string())
+        }
+    }
+    let mut other = cx.new_app();
+    let mut seen = Vec::new();
+    let strip = format!("billing · {PLAIN}");
+    for (app, (width, height), id, expected) in [(cx, (1920., 1200.), "overview-board", PLAIN), (&mut other, (1100., 700.), "board-strip", strip.as_str())] {
+        let (window, _) = open(app, width, height);
+        app.update(|cx| {
+            i18n::set(i18n::Lang::ZhTw, cx);
+            work::install(cx, true, work::Source::Fake(Arc::new(Rewrite)));
+            work::plain(cx, &ORIGINAL.into());
+        });
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        while app.update(|cx| work::plain(cx, &ORIGINAL.into()).shown.as_ref() != PLAIN) {
+            assert!(std::time::Instant::now() < deadline, "plain rewrite never loaded");
+            std::thread::sleep(Duration::from_millis(10));
+            app.executor().advance_clock(Duration::from_millis(25));
+            app.run_until_parked();
+        }
+        frame(app, window);
+        let text = board_texts(app, window, id).join(" ");
+        seen.push((id, text.contains(expected), text.contains(ORIGINAL), text));
+    }
+    let wrong: Vec<_> = seen.iter().filter(|(_, plain, original, _)| !plain || *original).collect();
+    assert!(wrong.is_empty(), "the board must show the plain need, not the original: {wrong:?}");
+}

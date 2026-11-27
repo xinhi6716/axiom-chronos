@@ -68,11 +68,16 @@ fn run_decision_with(run: &Run, lang: Lang, show: impl FnOnce(&SharedString) -> 
 }
 
 pub(super) fn wish_decision(state: &AppState, run: &Run, lang: Lang) -> Option<String> {
+    wish_decision_with(state, run, lang, &|title| title.to_string())
+}
+
+/// [`wish_decision`] with `show` applied to a need title, as the banner applies plain words to it.
+pub(super) fn wish_decision_with(state: &AppState, run: &Run, lang: Lang, show: &dyn Fn(&SharedString) -> String) -> Option<String> {
     let book = &state.ux.approvals;
     let mut decisions: Vec<_> = book.cards.as_deref().unwrap_or_default().iter()
         .filter(|card| card.session == run.session.as_ref() && book.is_pending(card))
         .map(|card| approval_decision(card, lang)).collect();
-    decisions.extend(run_decision(run, lang));
+    decisions.extend(run_decision_with(run, lang, show));
     (!decisions.is_empty()).then(|| decisions.join(" · "))
 }
 

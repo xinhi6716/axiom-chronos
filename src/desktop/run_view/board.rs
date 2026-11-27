@@ -1,7 +1,7 @@
 //! A factual overview and the latest model-written summary for each open run.
 use super::super::i18n::{fill, tr, translate, Lang, Table};
 use super::super::model::{board_facts, board_runs_with_prefs, AppState, BoardEntry, BoardFacts, BoardStatus, Run, RunStatus};
-use super::banner::wish_decision;
+use super::banner::{wish_decision, wish_decision_with};
 use super::super::ornament;
 use crate::desktop::model::facade::{work as plain_text, settings};
 use super::{run_icon, Button, ButtonVariant};
@@ -129,12 +129,17 @@ pub(super) fn line_with_note(line: &str, note: Option<&str>) -> String {
     }
 }
 
+/// A need title in plain words, under the same cache key the banner uses.
+pub(super) fn shown(cx: &App) -> impl Fn(&SharedString) -> String + '_ {
+    move |title: &SharedString| plain_text::plain(cx, title).shown.to_string()
+}
+
 pub(crate) fn compact_line(state: &AppState, index: usize, cx: &App) -> String {
     let run = &state.runs[index];
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |time| i64::try_from(time.as_secs()).unwrap_or(i64::MAX));
     let lang = *cx.global::<Lang>();
-    if let Some(decision) = wish_decision(state, run, lang) {
-        return plain_text::plain(cx, &SharedString::from(decision)).shown.to_string();
+    if let Some(decision) = wish_decision_with(state, run, lang, &shown(cx)) {
+        return decision;
     }
     let lines = board_lines(run, state.board.get(&run.session), now, lang, None);
     let line = plain_text::plain(cx, &SharedString::from(board_line(&lines, lang))).shown;
@@ -209,13 +214,22 @@ fn tooltip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> A
     move |window, cx| crate::desktop::components::tooltip("board-tooltip", text.clone(), Some(theme::READ_WIDTH), window, cx)
 }
 
-pub(super) fn strip_decisions(state: &AppState, runs: &[usize], lang: Lang) -> Vec<String> {
+pub(super) fn strip_decisions(state: &AppState, runs: &[usize], lang: Lang, show: &dyn Fn(&SharedString) -> String) -> Vec<String> {
     runs.iter().filter_map(|&i| {
         let run = &state.runs[i];
         // The banner already gives the selected wish's decision.
         if state.run().is_some_and(|selected| selected.session == run.session) { return None; }
-        wish_decision(state, run, lang).map(|decision| format!("{} · {decision}", run.project))
+        wish_decision_with(state, run, lang, show).map(|decision| format!("{} · {decision}", run.project))
     }).collect()
+}
+
+/// The "+N more" tooltip: each hidden wish's project, with its decision when it has one.
+pub(super) fn more_names(state: &AppState, runs: &[usize], visible: usize, lang: Lang, show: &dyn Fn(&SharedString) -> String) -> String {
+    let projects: Vec<_> = runs.iter().map(|&i| {
+        let run = &state.runs[i];
+        wish_decision_with(state, run, lang, show).map_or_else(|| run.project.to_string(), |decision| format!("{} · {decision}", run.project))
+    }).collect();
+    hidden_names(&projects, visible)
 }
 
 pub(super) fn board_strip(decisions: &[String], cx: &App) -> AnyElement {
@@ -247,10 +261,11 @@ pub(super) fn board_with_hover_and_mark_read(state: &AppState, compact: bool, li
         return list.child(div().text_size(theme::font(d, TypeSize::Body)).text_color(t.muted).child(tr(cx, TEXT, "Nothing is running"))).into_any_element();
     }
     let visible = limit.unwrap_or(runs.len()).min(runs.len());
+    let show = shown(cx);
     for &index in &runs[..visible] {
         let run = &state.runs[index];
         let entry = state.board.get(&run.session);
-        let decision = wish_decision(state, run, lang);
+        let decision = wish_decision_with(state, run, lang, &show);
         let mut lines = board_lines(run, entry, now, lang, decision.as_deref());
         for text in [&mut lines.recent, &mut lines.next].into_iter().flatten() {
             *text = plain_text::plain(cx, &SharedString::from(text.as_str())).shown.to_string();
@@ -292,11 +307,7 @@ pub(super) fn board_with_hover_and_mark_read(state: &AppState, compact: bool, li
         list = list.child(card);
     }
     if visible < runs.len() {
-        let projects: Vec<_> = runs.iter().map(|&i| {
-            let run = &state.runs[i];
-            wish_decision(state, run, lang).map_or_else(|| run.project.to_string(), |decision| format!("{} · {decision}", run.project))
-        }).collect();
-        let names = hidden_names(&projects, visible);
+        let names = more_names(state, &runs, visible, lang, &show);
         list = list.child(div().id("board-more").h(px(MORE_ROW_HEIGHT)).flex_none()
             .text_size(theme::font(d, TypeSize::Body)).text_color(t.muted)
             .tooltip(tooltip(names)).child(more_text(runs.len() - visible, lang)));
