@@ -4,6 +4,8 @@ use proc_macro2::{TokenStream, TokenTree};
 use regex::Regex;
 use std::{collections::BTreeMap, ops::Range, sync::LazyLock};
 
+mod ignore_deferral;
+
 const FIXTURES: &str = "tests/fixtures/slop/**";
 const EXAMPLE: &str = "tests/fixtures/slop/examples.rs";
 
@@ -239,7 +241,7 @@ impl IgnoreRegistry {
                 || !row.contains_key("reason")
                 || !(row.contains_key("test") || row.contains_key("group"))
                 || row.get("owner").is_none_or(String::is_empty)
-                || !matches!(resolution, Some("remove" | "manual_runner"))
+                || !matches!(resolution, Some("remove" | "manual_runner" | "deferred_3_1"))
                 || (resolution == Some("manual_runner")
                     && row.get("runner").is_none_or(String::is_empty))
             {
@@ -247,6 +249,10 @@ impl IgnoreRegistry {
                     "slop_ignore_registry",
                     "incomplete entry in engine/arch/ignored.toml",
                 ));
+            }
+            if resolution == Some("deferred_3_1") {
+                ignore_deferral::readiness_note(row)
+                    .map_err(|detail| error("slop_ignore_registry", detail))?;
             }
         }
         Ok(registry)
