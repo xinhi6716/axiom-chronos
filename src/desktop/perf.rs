@@ -1,15 +1,13 @@
 use gpui_kit::*;
 use crate::{
- base::Res,
- council::Status,
+ base::{domain::{Status, PAPER_PROGRESS_OBSERVER}, Res},
  desktop::data::{Cursor, Delta, Source},
- paper::{PassId, PassRecord},
 };
 use std::{cell::Cell, collections::HashMap, path::Path};
 use std::{fs::OpenOptions, io::{BufWriter, Write}, path::PathBuf, sync::{mpsc::{sync_channel, SyncSender}, Mutex, OnceLock}, time::Instant};
 
 struct Recorder { tx: SyncSender<String>, started: Instant, last: Option<Instant>, first: bool, first_at: Option<Instant>, content_ready: bool, interactive: bool, pending: Vec<(Option<&'static str>, u64, Instant)>,
- paper: HashMap<PathBuf, (Vec<(PassId, Status)>, u64)>,
+ paper: HashMap<PathBuf, (Vec<(u8, Status)>, u64)>,
  session: HashMap<String, u64>,
  fixture: Option<serde_json::Value>,
  dropped: Cell<u64>,
@@ -44,7 +42,7 @@ fn display_record(id: u32, displays: &[super::targets::place::DisplayInfo], plac
 
 pub fn install(path: PathBuf, started: Instant, _cx: &mut App) { install_recorder(path, started); }
 fn install_recorder(path: PathBuf, started: Instant) {
- let _ = crate::paper::service::PROGRESS_OBSERVER.set(paper_progress);
+ let _ = PAPER_PROGRESS_OBSERVER.set(paper_progress);
  let drop_path = path.with_extension("drops");
  write_drop_count(&drop_path, 0);
  let fixture = std::fs::read(path.with_extension("target"))
@@ -127,9 +125,8 @@ pub(crate) fn session_frames(id: &str, frames: &[crate::desktop::ux::seams::Fram
  }
 }
 
-fn paper_progress(store: &Path, passes: &[PassRecord]) {
+fn paper_progress(store: &Path, states: Vec<(u8, Status)>) {
  if let Some(r) = recorder().lock().unwrap().as_mut() {
-  let states: Vec<_> = passes.iter().map(|pass| (pass.pass, pass.status)).collect();
   let entry = r.paper.entry(store.into()).or_insert_with(|| (states.clone(), 0));
   if entry.0 != states {
    entry.0 = states;
@@ -205,6 +202,28 @@ pub(crate) mod tests {
  }
  static RECORDER_TEST_LOCK: Mutex<()> = Mutex::new(());
 
+ pub(crate) fn transcript_fixture(id: &str) -> (tempfile::TempDir, PathBuf) {
+  let home = tempfile::tempdir().unwrap();
+  let session = home.path().join("modes/sessions").join(id);
+  std::fs::create_dir_all(&session).unwrap();
+  let record = serde_json::json!({
+   "id": id, "created": "2026-01-01T00:00:00.000Z", "project": null, "scope": []
+  });
+  std::fs::write(session.join("session.json"), record.to_string()).unwrap();
+  (home, session.join("transcript.jsonl"))
+ }
+
+ pub(crate) fn append_fixture_message(path: &Path, kind: &str) -> u64 {
+  let sequence = 1;
+  let message = serde_json::json!({
+   "seq": sequence, "ts": "2026-01-01T00:00:00.000Z",
+   "author": "person", "kind": kind, "text": "new transcript line"
+  });
+  let mut transcript = OpenOptions::new().create(true).append(true).open(path).unwrap();
+  writeln!(transcript, "{message}").unwrap();
+  sequence
+ }
+
  pub(crate) struct PerfLog {
   started: Instant,
   lines: Receiver<String>,
@@ -214,6 +233,9 @@ pub(crate) mod tests {
  impl PerfLog {
   pub(crate) fn new() -> Self {
    Self::with_capacity(1024)
+  }
+  pub(crate) fn observe_paper(&self) {
+   let _ = PAPER_PROGRESS_OBSERVER.set(paper_progress);
   }
   fn with_capacity(capacity: usize) -> Self {
    let exclusive = RECORDER_TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
@@ -296,32 +318,6 @@ pub(crate) mod tests {
  fn paper_progress_preserves_the_paper_service_dependency_direction() {
   let service = include_str!("../paper/service.rs");
   assert!(!service.contains("crate::desktop"), "paper may publish an observer event without depending on desktop");
- }
-
- #[test]
- fn paper_progress_attributes_one_pass_status_transition() {
-  use crate::{paper::{http::Offline, service::PaperSession}, seams::SystemClock};
-  use std::sync::Arc;
-  let log = PerfLog::new();
-  let _ = crate::paper::service::PROGRESS_OBSERVER.set(paper_progress);
-  let temp = tempfile::tempdir().unwrap();
-  let home = temp.path();
-  let path = home.join("research/paper/passes/1-astra/pass-record.json");
-  std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-  let session = PaperSession::open(home, home, home, Arc::new(Offline), Arc::new(SystemClock)).unwrap();
-  let mut pass = serde_json::json!({"pass":"astra_draft","member":"astra","model":null,
-   "provider":"fixture","status":"missing","evidence_hash":"fixture","input_hash":"fixture",
-   "output_hash":null,"usd":null,"tokens":0,"raw_path":"draft.md","change_log":[],
-   "validation":[],"at":"2026-01-01T00:00:00.000Z"});
-  std::fs::write(&path, pass.to_string()).unwrap();
-  assert_eq!(session.status().unwrap().passes.len(), 1);
-  assert!(log.records().is_empty(), "the initial state is a baseline");
-  pass["status"] = serde_json::json!("ok");
-  std::fs::write(&path, pass.to_string()).unwrap();
-  for _ in 0..2 {
-   assert_eq!(session.status().unwrap().passes[0].status, crate::council::Status::Ok);
-  }
-  assert_attributed(&log, "paper.progress", 1);
  }
 
  #[test]

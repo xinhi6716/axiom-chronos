@@ -244,25 +244,22 @@ mod tests {
 
     #[test]
     fn chat_attributes_exactly_one_transcript_append() {
-        use crate::desktop::{data::Cursor, perf::tests::{assert_attributed, PerfLog}, ux::real::wiring};
-        use crate::modes::chat::Chat;
-        use crate::modes::store::Transcript;
+        use crate::desktop::{
+            data::Cursor,
+            perf::tests::{append_fixture_message, assert_attributed, transcript_fixture, PerfLog},
+            ux::real::wiring,
+        };
         let log = PerfLog::new();
-        let temp = tempfile::tempdir().unwrap();
-        let home = temp.path();
-        let session = Chat::open(home, None, &[], Default::default()).unwrap().session.id;
-        let aliases = home.join("desktop/modes/aliases.json");
-        std::fs::create_dir_all(aliases.parent().unwrap()).unwrap();
-        std::fs::write(aliases, serde_json::json!({"chat:chat-fixture": session}).to_string()).unwrap();
+        let (fixture, transcript) = transcript_fixture("chat-fixture");
+        let home = fixture.path();
         let adapter = Adapter::new(wiring::production(home, home).modes, ModeRef::Chat("chat-fixture".into()));
         let mut source = transcript_source(adapter.source.clone());
         let (_, cursor) = source.poll(Cursor(0)).unwrap();
         assert!(log.records().is_empty(), "the initial state is a baseline");
-        let message = Transcript::open(home, &session).unwrap()
-            .append("person", "message", "new transcript line", None, serde_json::Value::Null).unwrap();
+        let sequence = append_fixture_message(&transcript, "message");
         let (_, cursor) = source.poll(cursor).unwrap();
         source.poll(cursor).unwrap();
-        assert_attributed(&log, "chat", message.seq);
+        assert_attributed(&log, "chat", sequence);
     }
 
     #[test]

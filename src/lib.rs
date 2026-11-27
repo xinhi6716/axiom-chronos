@@ -96,7 +96,9 @@ pub fn compose_routines() {
 }
 
 /// Assembles evidence providers at the crate boundary for the CLI composition root.
-fn install_cli_evidence_gates() -> fn(&str, &str) -> Vec<String> {
+fn install_cli_evidence_gates(
+    narrator: Option<fn(&str, &str) -> bool>,
+) -> fn(&str, &str) -> Vec<String> {
     prose::install_command_factory(|program| base::proc::cmd(program));
     crate::install_accept_gates!(
         crate::engine::policy,
@@ -106,6 +108,9 @@ fn install_cli_evidence_gates() -> fn(&str, &str) -> Vec<String> {
         crate::linux::run_validation
     )
     .expect("install the CLI evidence gates");
+    if let Some(check) = narrator {
+        playbook::install_narrator_prose_check(check);
+    }
     *orch::report::PROSE_CHECK.get().expect("install the CLI prose check")
 }
 

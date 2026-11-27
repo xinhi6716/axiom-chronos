@@ -357,25 +357,22 @@ mod tests {
 
     #[test]
     fn plaza_attributes_exactly_one_transcript_append() {
-        use crate::desktop::{data::Cursor, perf::tests::{assert_attributed, PerfLog}, ux::real::wiring};
-        use crate::modes::plaza;
-        use crate::modes::store::Transcript;
+        use crate::desktop::{
+            data::Cursor,
+            perf::tests::{append_fixture_message, assert_attributed, transcript_fixture, PerfLog},
+            ux::real::wiring,
+        };
         let log = PerfLog::new();
-        let temp = tempfile::tempdir().unwrap();
-        let home = temp.path();
-        let session = plaza::open(home, None, &[], Default::default()).unwrap().session.id;
-        let aliases = home.join("desktop/modes/aliases.json");
-        std::fs::create_dir_all(aliases.parent().unwrap()).unwrap();
-        std::fs::write(aliases, serde_json::json!({"plaza:plaza": session}).to_string()).unwrap();
+        let (fixture, transcript) = transcript_fixture("plaza");
+        let home = fixture.path();
         let adapter = Adapter::new(wiring::production(home, home).modes, ModeRef::Plaza("plaza".into()));
         let mut source = transcript_source(adapter.source.clone());
         let (_, cursor) = source.poll(Cursor(0)).unwrap();
         assert!(log.records().is_empty(), "the initial state is a baseline");
-        let message = Transcript::open(home, &session).unwrap()
-            .append("person", "text", "new transcript line", None, serde_json::Value::Null).unwrap();
+        let sequence = append_fixture_message(&transcript, "text");
         let (_, cursor) = source.poll(cursor).unwrap();
         source.poll(cursor).unwrap();
-        assert_attributed(&log, "plaza", message.seq);
+        assert_attributed(&log, "plaza", sequence);
     }
     #[test]
     fn mentions_use_only_seated_members_and_whole_names() {
