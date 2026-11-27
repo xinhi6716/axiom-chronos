@@ -324,6 +324,15 @@ fn fan_out_within_structure() {
 }
 
 #[test]
+fn paper_fan_out_fits_ruled_target() {
+    let targets = root_metrics()["fan_out"]["paper"].as_array().unwrap();
+    assert!(
+        targets.iter().all(|target| matches!(target.as_str(), Some("base" | "research_program" | "seams"))),
+        "paper fan-out: use only the ruled base, research_program and seams targets: {targets:?}"
+    );
+}
+
+#[test]
 #[ignore = "arch-close: domain edges from orch or bridge not yet empty: 1 rows; see report.md"]
 fn no_domain_edge_from_orch_or_bridge() {
     let domains = rows(root_metrics(), "domain_edges");
