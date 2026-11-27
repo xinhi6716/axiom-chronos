@@ -18,7 +18,7 @@ fn interaction_module_has_before_after_pairs() {
 }
 
 #[test]
-fn only_h7_can_use_the_am_219_monitor_record_and_failure_log() {
+fn only_h7_and_h8_can_use_their_ruled_before_records() {
     use serde_json::json;
     let visual_review = "- H7 [mini.png] capture: primary display -> fixed a16e7f04";
     let pair = json!({"finding":"H7",
@@ -30,9 +30,31 @@ fn only_h7_can_use_the_am_219_monitor_record_and_failure_log() {
     assert_eq!(check(visual_review, pair.clone()), Ok(()),
         "AM-2026-11-28-219 accepts H7's monitor record and failure log together");
 
-    let mut other_finding = pair.clone();
-    other_finding["finding"] = json!("H8");
-    assert!(check(&visual_review.replace("H7", "H8"), other_finding).is_err());
+    let h8 = json!({"finding":"H8",
+        "before":{"ruling":"AM-2026-11-28-220",
+            "failure_log":{"file":"files/pairs/H8.failure.log","sha256":"d".repeat(64)}},
+        "after":{"file":"files/pairs/H8.after.png","sha256":"e".repeat(64)}});
+    assert_eq!(check(&visual_review.replace("H7", "H8"), h8.clone()), Ok(()),
+        "AM-2026-11-28-220 accepts H8's beta.1 failure log");
+    for valid in [&pair, &h8] {
+        for id in ["H1", "H6", "H7", "H8", "H9", "H14", "M1", "L1"] {
+            if valid["finding"] == id { continue; }
+            let mut forged = valid.clone();
+            forged["finding"] = json!(id);
+            assert!(check(&visual_review.replace("H7", id), forged).is_err(), "{id}");
+        }
+    }
+    for (key, value) in [
+        ("ruling", json!("AM-2026-11-28-219")),
+        ("failure_log", json!({"file":"files/pairs/H7.failure.log","sha256":"d".repeat(64)})),
+        ("failure_log", json!({"file":"files/pairs/H8.failure.log","sha256":"e".repeat(64)})),
+        ("failure_log", serde_json::Value::Null),
+        ("monitor", pair["before"]["monitor"].clone()),
+    ] {
+        let mut forged = h8.clone();
+        forged["before"][key] = value;
+        assert!(check(&visual_review.replace("H7", "H8"), forged).is_err(), "{key}");
+    }
     for forged_before in [
         json!({"ruling":"AM-2026-11-28-218","monitor":pair["before"]["monitor"],"failure_log":pair["before"]["failure_log"]}),
         json!({"ruling":"AM-2026-11-28-219","monitor":pair["before"]["monitor"]}),

@@ -12112,6 +12112,20 @@
         "file": "files/pairs/M28.after.png",
         "sha256": "df99bdb954b29114187ead1214bc35d894c192939c17317dec21fad847f6270d"
       }
+    },
+    {
+      "finding": "H8",
+      "before": {
+        "ruling": "AM-2026-11-28-220",
+        "failure_log": {
+          "file": "files/pairs/H8.failure.log",
+          "sha256": "2310b2feff554df8350a591fb9d1ba80e0f05a6f4667da21e9e142fb588383ca"
+        }
+      },
+      "after": {
+        "file": "files/pairs/H8.after.png",
+        "sha256": "11c2b73ba8b64dd1cc946bfe180515dd9699325e841c44a7d4d961cedaeb8905"
+      }
     }
   ]
 }

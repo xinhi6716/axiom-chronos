@@ -102,24 +102,32 @@ pub fn pair_file(entry: &Value) -> Result<(&Path, &str), String> {
     Ok((path, digest))
 }
 
-pub fn before_records<'a>(id: &str, entry: &'a Value) -> Result<Option<[(&'a Path, &'a str); 2]>, String> {
+pub fn before_records<'a>(id: &str, entry: &'a Value) -> Result<Option<Vec<(&'a Path, &'a str)>>, String> {
     if ["ruling", "monitor", "failure_log"].iter().all(|key| entry.get(key).is_none()) {
         return Ok(None);
     }
-    if id != "H7" || entry["ruling"] != "AM-2026-11-28-219"
-        || !entry.as_object().is_some_and(|fields| fields.len() == 3)
-    {
-        return Err(format!("{id} has no ruling for record-based before evidence"));
+    let shape = (id, entry["ruling"].as_str(), entry.as_object().map(|fields| fields.len()));
+    match shape {
+        ("H7", Some("AM-2026-11-28-219"), Some(3)) => {
+            let monitor = artifact(&entry["monitor"])?;
+            let log = artifact(&entry["failure_log"])?;
+            if monitor.0.as_os_str() != "files/pairs/H7.monitor.txt"
+                || log.0.as_os_str() != "files/pairs/H7.failure.log"
+                || monitor.1 == log.1
+            {
+                return Err("H7 requires its distinct monitor record and failure log".into());
+            }
+            Ok(Some(vec![monitor, log]))
+        }
+        ("H8", Some("AM-2026-11-28-220"), Some(2)) => {
+            let log = artifact(&entry["failure_log"])?;
+            if log.0.as_os_str() != "files/pairs/H8.failure.log" {
+                return Err("H8 requires its beta.1 failure log".into());
+            }
+            Ok(Some(vec![log]))
+        }
+        _ => Err(format!("{id} has no ruling for record-based before evidence")),
     }
-    let monitor = artifact(&entry["monitor"])?;
-    let log = artifact(&entry["failure_log"])?;
-    if monitor.0.as_os_str() != "files/pairs/H7.monitor.txt"
-        || log.0.as_os_str() != "files/pairs/H7.failure.log"
-        || monitor.1 == log.1
-    {
-        return Err("H7 requires its distinct monitor record and failure log".into());
-    }
-    Ok(Some([monitor, log]))
 }
 
 pub fn validate_pair_manifest(review: &str, manifest: &Value) -> Result<(), String> {
