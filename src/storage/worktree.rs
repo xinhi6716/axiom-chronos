@@ -48,19 +48,7 @@ pub struct Worktree {
 }
 
 #[cfg(test)]
-pub(crate) mod git_calls {
-    use std::cell::Cell;
-
-    thread_local! { static CALLS: Cell<usize> = const { Cell::new(0) }; }
-
-    pub(crate) fn record() {
-        CALLS.set(CALLS.get() + 1);
-    }
-
-    pub(crate) fn take() -> usize {
-        CALLS.replace(0)
-    }
-}
+pub(crate) mod git_calls;
 
 fn io(e: impl std::fmt::Display) -> Failure {
     Failure::new("io", e.to_string())
@@ -129,25 +117,47 @@ fn resolve(cwd: &Path, output: &str) -> PathBuf {
         cwd.join(p)
     })
 }
-pub fn common_dir(path: &Path) -> Res<Option<PathBuf>> {
+struct CheckoutPaths {
+    common: PathBuf,
+    admin: PathBuf,
+    root: PathBuf,
+}
+
+fn checkout_paths(path: &Path) -> Res<Option<CheckoutPaths>> {
     if !path.is_dir() {
         return Ok(None);
     }
-    let (ok, inside, _) = git(path, ["rev-parse", "--is-inside-work-tree"])?;
-    if !ok || inside != "true" {
+    let (ok, out, error) = git(path, [
+        "rev-parse", "--is-inside-work-tree", "--path-format=absolute",
+        "--git-common-dir", "--absolute-git-dir", "--show-toplevel",
+    ])?;
+    let mut lines = out.lines();
+    if lines.next() != Some("true") {
         return Ok(None);
     }
-    Ok(Some(resolve(
-        path,
-        &required(path, ["rev-parse", "--git-common-dir"])?,
-    )))
+    if !ok {
+        return Err(Failure::new("git", if error.is_empty() { out } else { error }));
+    }
+    let paths = match (lines.next(), lines.next(), lines.next(), lines.next()) {
+        (Some(common), Some(admin), Some(root), None) => CheckoutPaths {
+            common: resolve(path, common.trim()),
+            admin: resolve(path, admin.trim()),
+            root: resolve(path, root.trim()),
+        },
+        // Git writes paths verbatim, including newlines on filesystems that allow them.
+        _ => CheckoutPaths {
+            common: resolve(path, &required(path, ["rev-parse", "--git-common-dir"])?),
+            admin: resolve(path, &required(path, ["rev-parse", "--absolute-git-dir"])?),
+            root: resolve(path, &required(path, ["rev-parse", "--show-toplevel"])?),
+        },
+    };
+    Ok(Some(paths))
+}
+pub fn common_dir(path: &Path) -> Res<Option<PathBuf>> {
+    Ok(checkout_paths(path)?.map(|paths| paths.common))
 }
 pub fn is_linked_worktree(path: &Path) -> Res<bool> {
-    let Some(common) = common_dir(path)? else {
-        return Ok(false);
-    };
-    let dir = resolve(path, &required(path, ["rev-parse", "--git-dir"])?);
-    Ok(!same(&dir, &common))
+    Ok(checkout_paths(path)?.is_some_and(|paths| !same(&paths.admin, &paths.common)))
 }
 
 fn admin_file(path: &Path, name: &str) -> Res<PathBuf> {
@@ -337,12 +347,6 @@ pub(crate) fn validation_checkout_parent(name: &OsStr) -> bool {
         })
 }
 
-fn root(path: &Path) -> Res<PathBuf> {
-    Ok(resolve(
-        path,
-        &required(path, ["rev-parse", "--show-toplevel"])?,
-    ))
-}
 fn branch_head(path: &Path) -> Res<(Option<String>, String)> {
     let (ok, branch, _) = git(path, ["symbolic-ref", "--quiet", "--short", "HEAD"])?;
     Ok((ok.then_some(branch), required(path, ["rev-parse", "HEAD"])?))
@@ -416,10 +420,13 @@ fn register_inner(
     record_head: bool,
     engine_created: bool,
 ) -> Res<Option<Entry>> {
-    if !is_linked_worktree(path)? || !same(path, &root(path)?) {
+    let Some(paths) = checkout_paths(path)? else {
+        return Ok(None);
+    };
+    if same(&paths.admin, &paths.common) || !same(path, &paths.root) {
         return Ok(None);
     }
-    let repo = common_dir(path)?.unwrap();
+    let repo = paths.common;
     let (branch, head) = branch_head(path)?;
     let ledger = Ledger::open(home)?;
     let existing = ledger.get(path)?;
@@ -484,14 +491,14 @@ pub fn shared_target(home: &Path, repo_path: &Path, owner: &Owner) -> Res<Option
     if !repo_path.join("Cargo.toml").is_file() {
         return Ok(None);
     }
-    let Some(common) = common_dir(repo_path)? else {
+    let Some(paths) = checkout_paths(repo_path)? else {
         return Ok(None);
     };
-    if !same(repo_path, &root(repo_path)?) {
+    if !same(repo_path, &paths.root) {
         return Ok(None);
     }
-    let main = main_dir(&common, repo_path)?;
-    let normalized = path_string(&common);
+    let main = main_dir(&paths.common, repo_path)?;
+    let normalized = path_string(&paths.common);
     let hash_input = if cfg!(windows) {
         normalized.to_lowercase()
     } else {
@@ -533,8 +540,7 @@ pub fn worker_env(home: &Path, repo_path: &Path, owner: &Owner) -> Res<Vec<(Stri
 }
 pub fn writer_target(home: &Path, repo_path: &Path, owner: &Owner) -> Res<Option<PathBuf>> {
     if !repo_path.join("Cargo.toml").is_file()
-        || common_dir(repo_path)?.is_none()
-        || !same(repo_path, &root(repo_path)?)
+        || checkout_paths(repo_path)?.is_none_or(|paths| !same(repo_path, &paths.root))
     {
         return Ok(None);
     }
