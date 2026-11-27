@@ -516,9 +516,15 @@ struct Managed {
 #[cfg(windows)]
 impl Managed {
     fn new(name: &str) -> Self {
-        let exe = release_support::release_exe("chronos").expect("release executable for the tree under test");
-        let session = std::env::temp_dir().join(name);
-        let _ = std::fs::remove_dir_all(&session);
+        let requested = std::env::var_os("DESK_DRIVE_EXE");
+        let exe = release_support::evidence_exe(
+            &release_support::repo(),
+            requested.as_deref().map(std::path::Path::new),
+            release_support::candidate_build,
+        ).expect("release executable for the tree under test");
+        let session = tempfile::Builder::new().prefix(name)
+            .tempdir().expect("isolated desk-drive session").keep();
+        eprintln!("desk-drive session evidence: {}", session.display());
         Self { session, exe }
     }
     fn run(&self, args: &[&str]) -> (i32, String, String) {

@@ -61,7 +61,11 @@ pub fn commit(repo: &Path) -> String {
 }
 
 pub fn release_exe(name: &str) -> Result<PathBuf, String> {
-    let path = repo()
+    existing_release_exe(&repo(), name)
+}
+
+pub fn existing_release_exe(repo: &Path, name: &str) -> Result<PathBuf, String> {
+    let path = repo
         .join("target")
         .join("release")
         .join(format!("{name}.exe"));
@@ -69,6 +73,49 @@ pub fn release_exe(name: &str) -> Result<PathBuf, String> {
         Ok(path)
     } else {
         Err(format!("release executable missing: {}", path.display()))
+    }
+}
+
+#[path = "../isolation_support/build_identity.rs"]
+mod build_identity;
+
+pub fn evidence_exe(
+    repo: &Path,
+    requested: Option<&Path>,
+    build: impl FnOnce(&Path) -> Result<PathBuf, String>,
+) -> Result<PathBuf, String> {
+    let built = build(repo)?;
+    if let Some(requested) = requested {
+        build_identity::verify_build(requested, &built, &|p| axiom::engine::binary_id(p))?;
+    }
+    Ok(built)
+}
+
+pub fn candidate_build(tree: &Path) -> Result<PathBuf, String> {
+    let tree = tree.canonicalize()
+        .map_err(|error| format!("candidate tree: {error}"))?;
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let output = axiom::base::proc::cmd(cargo)
+        .current_dir(&tree)
+        .args(["build", "--locked", "--offline", "--release", "--features", "app", "--bin", "chronos",
+            "--message-format=json-render-diagnostics", "--manifest-path"])
+        .arg(tree.join("Cargo.toml"))
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|error| format!("candidate build of chronos in {}: {error}", tree.display()))?;
+    let failed = |reason: &str| format!("candidate build of chronos in {}: {reason}\n{}",
+        tree.display(), String::from_utf8_lossy(&output.stderr).trim_end());
+    if !output.status.success() {
+        return Err(failed("cargo build failed"));
+    }
+    let built = String::from_utf8_lossy(&output.stdout).lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|message| message["reason"] == "compiler-artifact" && message["target"]["name"] == "chronos"
+            && message["target"]["kind"].as_array().is_some_and(|kinds| kinds.iter().any(|kind| kind == "bin")))
+        .find_map(|message| message["executable"].as_str().map(std::path::PathBuf::from));
+    match built {
+        Some(path) if path.is_file() => Ok(path),
+        _ => Err(failed("cargo reported no chronos executable")),
     }
 }
 

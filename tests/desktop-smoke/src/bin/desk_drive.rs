@@ -69,7 +69,15 @@ fn verify(args: &[String]) -> Result<String, String> {
     let wait = matches!(invocation.command, Command::HealthRelaunch { .. } | Command::NavigateOpen { .. });
     let runs_build = !matches!(invocation.command, Command::HealthCleanup | Command::LogsTail(_) | Command::PerfRecord
         | Command::InspectInfo | Command::InspectTargets | Command::Groups | Command::Help);
-    let built = if runs_build { Some(candidate_build()?) } else { None };
+    let built = if runs_build {
+        if std::env::var_os("DESK_DRIVE_EXE").is_some() {
+            return Err("verification runs the Chronos build of the candidate tree; unset DESK_DRIVE_EXE".into());
+        }
+        let tree = std::env::current_dir().map_err(|error| format!("candidate tree: {error}"))?;
+        Some(release_support::candidate_build(&tree)?)
+    } else {
+        None
+    };
     invocation.exe = built.clone();
     match &mut invocation.command {
         Command::InspectScreenshot(Some(path)) if path.as_path() == std::path::Path::new("@artifact") => {
@@ -101,37 +109,6 @@ fn verify(args: &[String]) -> Result<String, String> {
         })?);
     }
     Ok(output)
-}
-
-fn candidate_build() -> Result<std::path::PathBuf, String> {
-    if std::env::var_os("DESK_DRIVE_EXE").is_some() {
-        return Err("verification runs the Chronos build of the candidate tree; unset DESK_DRIVE_EXE".into());
-    }
-    let tree = std::env::current_dir().and_then(|dir| dir.canonicalize())
-        .map_err(|error| format!("candidate tree: {error}"))?;
-    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-    let output = axiom::base::proc::cmd(cargo)
-        .current_dir(&tree)
-        .args(["build", "--locked", "--release", "--features", "app", "--bin", "chronos",
-            "--message-format=json-render-diagnostics", "--manifest-path"])
-        .arg(tree.join("Cargo.toml"))
-        .stdin(std::process::Stdio::null())
-        .output()
-        .map_err(|error| format!("candidate build of chronos in {}: {error}", tree.display()))?;
-    let failed = |reason: &str| format!("candidate build of chronos in {}: {reason}\n{}",
-        tree.display(), String::from_utf8_lossy(&output.stderr).trim_end());
-    if !output.status.success() {
-        return Err(failed("cargo build failed"));
-    }
-    let built = String::from_utf8_lossy(&output.stdout).lines()
-        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
-        .filter(|message| message["reason"] == "compiler-artifact" && message["target"]["name"] == "chronos"
-            && message["target"]["kind"].as_array().is_some_and(|kinds| kinds.iter().any(|kind| kind == "bin")))
-        .find_map(|message| message["executable"].as_str().map(std::path::PathBuf::from));
-    match built {
-        Some(path) if path.is_file() => Ok(path),
-        _ => Err(failed("cargo reported no chronos executable")),
-    }
 }
 
 fn execute(invocation: Invocation) -> Result<String, String> {
@@ -243,7 +220,7 @@ mod driver {
         match explicit.map(Path::to_path_buf).or_else(|| std::env::var_os("DESK_DRIVE_EXE").map(PathBuf::from)) {
             Some(path) if path.is_file() => Ok(path),
             Some(path) => Err(format!("built executable missing: {}", path.display())),
-            None => release_support::release_exe("chronos"),
+            None => release_support::candidate_build(&release_support::repo()),
         }
     }
 
