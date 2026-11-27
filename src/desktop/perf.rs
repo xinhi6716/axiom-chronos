@@ -5,17 +5,34 @@ use crate::{
  desktop::data::{Cursor, Delta, Source},
  paper::{PassId, PassRecord},
 };
-use std::{collections::HashMap, path::Path};
+use std::{cell::Cell, collections::HashMap, path::Path};
 use std::{fs::OpenOptions, io::{BufWriter, Write}, path::PathBuf, sync::{mpsc::{sync_channel, SyncSender}, Mutex, OnceLock}, time::Instant};
 
 struct Recorder { tx: SyncSender<String>, started: Instant, last: Option<Instant>, first: bool, first_at: Option<Instant>, content_ready: bool, interactive: bool, pending: Vec<(Option<&'static str>, u64, Instant)>,
  paper: HashMap<PathBuf, (Vec<(PassId, Status)>, u64)>,
  session: HashMap<String, u64>,
  fixture: Option<serde_json::Value>,
+ dropped: Cell<u64>,
+ drop_path: Option<PathBuf>,
 }
 static RECORDER: OnceLock<Mutex<Option<Recorder>>> = OnceLock::new();
 fn recorder() -> &'static Mutex<Option<Recorder>> { RECORDER.get_or_init(|| Mutex::new(None)) }
-fn send(r: &Recorder, line: String) { let _ = r.tx.try_send(line); }
+fn send(r: &Recorder, line: String) -> bool {
+ if r.tx.try_send(line).is_ok() {
+  return true;
+ }
+ let total = r.dropped.get() + 1;
+ r.dropped.set(total);
+ // F3 stops the process before reading this sidecar. The writer may still
+ // have queued records at that point, so publish drops on the sending side.
+ if let Some(path) = &r.drop_path {
+  write_drop_count(path, total);
+ }
+ false
+}
+fn write_drop_count(path: &Path, total: u64) {
+ std::fs::write(path, format!("{total}\n")).expect("write perf drop count");
+}
 fn us(d: std::time::Duration) -> u128 { d.as_micros() }
 const SETTLE_MARGIN_MS: u64 = 200;
 fn ready_after_for(launch_seconds: f32) -> std::time::Duration { std::time::Duration::from_millis((launch_seconds * 1000.0).round() as u64 + SETTLE_MARGIN_MS) }
@@ -27,6 +44,8 @@ fn display_record(id: u32, displays: &[super::targets::place::DisplayInfo], plac
 
 pub fn install(path: PathBuf, started: Instant, _cx: &mut App) { install_recorder(path, started); }
 fn install_recorder(path: PathBuf, started: Instant) {
+ let drop_path = path.with_extension("drops");
+ write_drop_count(&drop_path, 0);
  let fixture = std::fs::read(path.with_extension("target"))
   .ok().and_then(|bytes| serde_json::from_slice(&bytes).ok());
  let (tx, rx) = sync_channel::<String>(1024);
@@ -35,7 +54,7 @@ fn install_recorder(path: PathBuf, started: Instant) {
   let mut writer = BufWriter::new(file);
   while let Ok(line) = rx.recv() { if writeln!(writer, "{line}").is_err() { break; } let _ = writer.flush(); }
  });
- *recorder().lock().unwrap() = Some(Recorder { tx, started, last: None, first: false, first_at: None, content_ready: false, interactive: false, pending: Vec::new(), paper: HashMap::new(), session: HashMap::new(), fixture });
+ *recorder().lock().unwrap() = Some(Recorder { tx, started, last: None, first: false, first_at: None, content_ready: false, interactive: false, pending: Vec::new(), paper: HashMap::new(), session: HashMap::new(), fixture, dropped: Cell::new(0), drop_path: Some(drop_path) });
 }
 pub fn interactive(_cx: &App) { mark_interactive(); }
 fn mark_interactive() {
@@ -54,8 +73,9 @@ fn source_field(source: Option<&str>) -> String {
 fn record_event(r: &mut Recorder, source: Option<&'static str>, seq: u64) {
  let now = Instant::now();
  let tag = source_field(source);
- send(r, format!("{{\"t\":\"event\",\"seq\":{seq},\"at_us\":{}{tag}}}", us(now.saturating_duration_since(r.started))));
- r.pending.push((source, seq, now));
+ if send(r, format!("{{\"t\":\"event\",\"seq\":{seq},\"at_us\":{}{tag}}}", us(now.saturating_duration_since(r.started)))) {
+  r.pending.push((source, seq, now));
+ }
 }
 
 pub(crate) fn fixture_target(source: &str) -> Option<String> {
@@ -145,7 +165,7 @@ fn frame_end(start: Instant, window: Option<(&Window, &App)>, motions: &[&'stati
    send(r, format!("{{\"t\":\"first_frame\",\"since_start_us\":{}}}", us(now.saturating_duration_since(r.started))));
   }
   if !r.content_ready && r.first_at.is_some_and(|first| now.saturating_duration_since(first) >= ready_after()) {
-   r.content_ready = r.tx.try_send(format!("{{\"t\":\"content_ready\",\"since_start_us\":{}}}", us(now.saturating_duration_since(r.started)))).is_ok();
+   r.content_ready = send(r, format!("{{\"t\":\"content_ready\",\"since_start_us\":{}}}", us(now.saturating_duration_since(r.started))));
   }
   for (source, seq, at) in std::mem::take(&mut r.pending) {
    let tag = source_field(source);
@@ -196,7 +216,7 @@ pub(crate) mod tests {
    let (tx, lines) = sync_channel(capacity);
    let previous = recorder().lock().unwrap().replace(Recorder {
     tx, started, last: None, first: false, first_at: None, content_ready: false, interactive: false, pending: Vec::new(),
-    paper: HashMap::new(), session: HashMap::new(), fixture: None,
+    paper: HashMap::new(), session: HashMap::new(), fixture: None, dropped: Cell::new(0), drop_path: None,
    });
    Self { started, lines, previous, _exclusive: exclusive }
   }
@@ -238,14 +258,18 @@ pub(crate) mod tests {
  #[test]
  fn full_channel_counts_a_dropped_record() {
   let log = PerfLog::with_capacity(1);
+  let dir = tempfile::tempdir().unwrap();
+  let path = dir.path().join("run.drops");
+  recorder().lock().unwrap().as_mut().unwrap().drop_path = Some(path.clone());
   event_received(1);
   event_received(2);
   let records = log.records();
   assert_eq!(records.len(), 1, "the bounded queue must refuse the second send");
   assert_eq!(drop_total(), 1, "a failed try_send must count as one dropped record");
+  assert_eq!(std::fs::read_to_string(path).unwrap(), "1\n");
  }
 
- fn drop_total() -> u64 { 0 }
+ fn drop_total() -> u64 { recorder().lock().unwrap().as_ref().unwrap().dropped.get() }
 
  #[test]
  fn paper_progress_attributes_one_pass_status_transition() {
