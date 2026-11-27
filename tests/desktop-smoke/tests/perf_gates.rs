@@ -7,14 +7,52 @@ mod rules {
     use serde_json::{json, Value};
     use tempfile::TempDir;
 
+    fn perf_dir(dir: &TempDir) -> std::path::PathBuf {
+        dir.path().join("tests/desktop-smoke/perf")
+    }
+
+    fn git(dir: &TempDir, args: &[&str]) -> String {
+        let out = axiom::base::proc::cmd("git").current_dir(dir.path()).args(args)
+            .stdin(std::process::Stdio::null()).output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8(out.stdout).unwrap().trim().into()
+    }
+
+    fn load_sample(at: u64, processes: Value) -> Value {
+        json!({"utc_ms":at,"system_cpu_pct":12,"app_cpu_pct":3,"plan_b":processes})
+    }
+
     fn fixture() -> (TempDir, Matrix, Value) {
         let matrix = Matrix::from_value(json!({
-            "budgets":{"frame_p95_ms":8.3,"frame_p99_ms":16.7,"frame_max_ms":33,"event_to_pixel_ms":250,
+            "budgets":{"large_rows":300,"frame_p95_ms":8.3,"frame_p99_ms":16.7,"frame_max_ms":33,"event_to_pixel_ms":250,
                 "idle_cpu_pct_one_core":0.5,"cold_start_p95_s":2,"idle_private_mib":512,"exe_mib":150,"large_extra_peak_mib":512},
             "capture":{},"layout":{},"gates":{},"global_gates":["idle_cpu","cold_start","memory","exe_size"],
             "views":[{"id":"test","group":"test","opening":"test","panels":[],"actions":[],"states":[],"animated":true,"live":true,"gates":["frame","event_to_pixel"]}]
         })).unwrap();
         let dir = tempfile::tempdir().unwrap();
+        let perf = perf_dir(&dir);
+        std::fs::create_dir_all(&perf).unwrap();
+        git(&dir, &["init", "-q"]);
+        git(&dir, &["config", "user.email", "fixture@example.invalid"]);
+        git(&dir, &["config", "user.name", "F3 fixture"]);
+        git(&dir, &["config", "core.autocrlf", "false"]);
+        git(&dir, &["commit", "-qm", "base", "--allow-empty"]);
+        let head = git(&dir, &["rev-parse", "HEAD"]);
+        let workload = json!({"rows":300,"seed":42,"sha256":"a".repeat(64),
+            "head":head,"drawn_at":"2026-01-01T00:00:00.000Z","source_id":"current"});
+        std::fs::write(perf.join("workload.json"), workload.to_string()).unwrap();
+        git(&dir, &["add", "tests/desktop-smoke/perf/workload.json"]);
+        git(&dir, &["commit", "-qm", "workload"]);
+        let commit = git(&dir, &["rev-parse", "HEAD"]);
+        let load = results::write_raw(&perf, "final", "fixture.load.jsonl",
+            &[load_sample(1000, json!([])), load_sample(2000, json!([]))]);
+        let frame = json!({"t":"frame","start_us":1,"cost_us":1000,"interval_us":1000});
+        let log = format!("{frame}\n{frame}\n");
+        let log_path = "raw/final/logs/test.jsonl";
+        std::fs::create_dir_all(perf.join("raw/final/logs")).unwrap();
+        std::fs::write(perf.join(log_path), &log).unwrap();
+        use sha2::{Digest, Sha256};
+        let log_ref = json!({"path":log_path,"sha256":format!("{:x}",Sha256::digest(log))});
         let mut measurements = Vec::new();
         for (gate, view, v) in [
             ("frame", "test", 1.0),
@@ -25,13 +63,15 @@ mod rules {
             ("exe_size", "*", 1.0),
             ("large_data", "*", 1.0),
         ] {
+            let raw_samples = if gate == "frame" { [frame.clone(), frame.clone()] }
+                else { [json!(v), json!(v)] };
             let raw = results::write_raw(
-                dir.path(),
+                &perf,
                 "final",
                 &format!("{gate}.jsonl"),
-                &[json!(v), json!(v)],
+                &raw_samples,
             );
-            measurements.push(results::measurement(
+            let mut m = results::measurement(
                 gate,
                 view,
                 "synthetic",
@@ -39,16 +79,124 @@ mod rules {
                 &[v, v],
                 Some(v),
                 &matrix.budgets,
-            ));
+            );
+            m["load"] = json!(load);
+            m["start_ms"] = json!(1000);
+            m["end_ms"] = json!(2000);
+            m["logs"] = json!([log_ref]);
+            measurements.push(m);
         }
-        let doc = json!({"source_id":"current","commit":"commit","phase":"final","machine":{"gpu":"test","refresh_hz":60,"dpi":100},"measurements":measurements,"workload":{"rows":300,"seed":1,"sha256":"test"}});
+        let doc = json!({"source_id":"current","commit":commit,"phase":"final","machine":{"gpu":"test","refresh_hz":60,"dpi":100},"measurements":measurements,"workload":workload});
         (dir, matrix, doc)
     }
 
     fn check(dir: &TempDir, matrix: &Matrix, doc: &Value) -> Vec<String> {
-        results::write_results(dir.path(), doc);
-        results::validate(dir.path(), "final", matrix, "current")
+        results::write_results(&perf_dir(dir), doc);
+        results::validate(&perf_dir(dir), "final", matrix, "current")
     }
+
+    #[test]
+    fn plan_covers_every_required_gate() {
+        let matrix = super::release_support::load_matrix();
+        let plan = super::perf_support::plan::view_plan(&matrix);
+        let missing: Vec<_> = results::required_gates(&matrix)
+            .into_iter()
+            .filter(|(_, view)| *view != "*")
+            .filter(|(g, v)| !plan.iter().any(|(gate, view, _)| (gate, view) == (g, v)))
+            .collect();
+        assert!(missing.is_empty(), "missing gate/view pairs ({}): {missing:?}", missing.len());
+    }
+
+    #[test]
+    fn missing_workload_fails() {
+        let (dir, matrix, mut doc) = fixture();
+        doc.as_object_mut().unwrap().remove("workload");
+        assert!(check(&dir, &matrix, &doc).iter().any(|p| p.contains("missing workload")),
+            "missing workload must be refused");
+    }
+
+    #[test]
+    fn wrong_workload_rows_fail() {
+        let (dir, matrix, mut doc) = fixture();
+        doc["workload"]["rows"] = json!(299);
+        assert!(check(&dir, &matrix, &doc).iter().any(|p| p.contains("workload rows")),
+            "wrong workload row count must be refused");
+    }
+
+    #[test]
+    fn burned_workload_seeds_fail() {
+        let (dir, matrix, mut doc) = fixture();
+        for seed in [0, 1, 7919] {
+            doc["workload"]["seed"] = json!(seed);
+            assert!(check(&dir, &matrix, &doc).iter().any(|p| p.contains("workload seed")),
+                "burned workload seed {seed} must be refused");
+        }
+    }
+
+    #[test]
+    fn different_workload_sha_fails() {
+        let (dir, matrix, mut doc) = fixture();
+        doc["workload"]["sha256"] = json!("f".repeat(64));
+        assert!(check(&dir, &matrix, &doc).iter().any(|p| p.contains("workload sha256")),
+            "workload sha256 must match the record");
+    }
+
+    #[test]
+    fn workload_must_be_tracked_at_measured_commit() {
+        let (dir, matrix, mut doc) = fixture();
+        doc["commit"] = doc["workload"]["head"].clone();
+        assert!(check(&dir, &matrix, &doc).iter().any(|p| p.contains("tracked byte for byte")),
+            "matching working-tree workload must exist at the measured commit");
+    }
+
+    #[test]
+    fn missing_load_file_fails() {
+        let (dir, matrix, mut doc) = fixture();
+        doc["measurements"][0]["load"] = json!("raw/final/missing.load.jsonl");
+        assert!(check(&dir, &matrix, &doc).iter().any(|p| p.contains("invalid load")),
+            "a missing load file must be refused");
+    }
+
+    #[test]
+    fn load_gap_over_two_seconds_fails() {
+        let (dir, matrix, mut doc) = fixture();
+        let m = &mut doc["measurements"][0];
+        m["start_ms"] = json!(1000);
+        m["end_ms"] = json!(3001);
+        m["load"] = json!(results::write_raw(&perf_dir(&dir), "final", "gap.load.jsonl",
+            &[load_sample(1000, json!([])), load_sample(3001, json!([]))]));
+        assert!(check(&dir, &matrix, &doc).iter().any(|p| p.contains("load gap")),
+            "a 2001 ms load gap must be refused");
+    }
+
+    #[test]
+    fn overlapping_plan_b_process_fails() {
+        let (dir, matrix, mut doc) = fixture();
+        doc["measurements"][0]["load"] = json!(results::write_raw(
+            &perf_dir(&dir), "final", "busy.load.jsonl",
+            &[load_sample(1000, json!([{"name":"cargo.exe","pid":41}])), load_sample(2000, json!([]))]));
+        assert!(check(&dir, &matrix, &doc).iter().any(|p| p.contains("Plan B process")),
+            "a Plan B process in the window must be refused");
+    }
+
+    #[test]
+    fn missing_app_log_fails() {
+        let (dir, matrix, mut doc) = fixture();
+        doc["measurements"][0]["logs"][0]["path"] = json!("raw/final/logs/missing.jsonl");
+        assert!(check(&dir, &matrix, &doc).iter().any(|p| p.contains("app log")),
+            "a missing app log must be refused");
+    }
+
+    #[test]
+    fn a_raw_sample_must_appear_in_its_app_log() {
+        let (dir, matrix, mut doc) = fixture();
+        let absent = json!({"t":"frame","start_us":100,"cost_us":1000,"interval_us":1000});
+        doc["measurements"][0]["samples"] = json!(results::write_raw(
+            &perf_dir(&dir), "final", "wrong.jsonl", &[absent.clone(), absent]));
+        assert!(check(&dir, &matrix, &doc).iter().any(|p| p.contains("sample missing from app log")),
+            "valid-looking raw frame samples need matching source records");
+    }
+
 
     #[test]
     fn clean_results_accepted() {
