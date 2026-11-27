@@ -6139,71 +6139,7 @@
     {
       "file": "src/desktop/research/adapter.rs",
       "from": "desktop",
-      "symbol": "research_workspace::stages::StageState",
-      "test_only": false,
-      "to": "research_workspace",
-      "uses": 1
-    },
-    {
-      "file": "src/desktop/research/adapter.rs",
-      "from": "desktop",
-      "symbol": "research_workspace::stages::StageState::Blocked",
-      "test_only": false,
-      "to": "research_workspace",
-      "uses": 1
-    },
-    {
-      "file": "src/desktop/research/adapter.rs",
-      "from": "desktop",
-      "symbol": "research_workspace::stages::StageState::Done",
-      "test_only": false,
-      "to": "research_workspace",
-      "uses": 1
-    },
-    {
-      "file": "src/desktop/research/adapter.rs",
-      "from": "desktop",
-      "symbol": "research_workspace::stages::StageState::Failed",
-      "test_only": false,
-      "to": "research_workspace",
-      "uses": 1
-    },
-    {
-      "file": "src/desktop/research/adapter.rs",
-      "from": "desktop",
       "symbol": "research_workspace::stages::StageState::NotStarted",
-      "test_only": false,
-      "to": "research_workspace",
-      "uses": 1
-    },
-    {
-      "file": "src/desktop/research/adapter.rs",
-      "from": "desktop",
-      "symbol": "research_workspace::stages::StageState::Paused",
-      "test_only": false,
-      "to": "research_workspace",
-      "uses": 1
-    },
-    {
-      "file": "src/desktop/research/adapter.rs",
-      "from": "desktop",
-      "symbol": "research_workspace::stages::StageState::RateLimited",
-      "test_only": false,
-      "to": "research_workspace",
-      "uses": 1
-    },
-    {
-      "file": "src/desktop/research/adapter.rs",
-      "from": "desktop",
-      "symbol": "research_workspace::stages::StageState::Running",
-      "test_only": false,
-      "to": "research_workspace",
-      "uses": 1
-    },
-    {
-      "file": "src/desktop/research/adapter.rs",
-      "from": "desktop",
-      "symbol": "research_workspace::stages::StageState::Stalled",
       "test_only": false,
       "to": "research_workspace",
       "uses": 1
@@ -9347,6 +9283,14 @@
     {
       "file": "src/desktop/ux/real/storage_accept.rs",
       "from": "desktop",
+      "symbol": "storage::Class::ALL",
+      "test_only": true,
+      "to": "storage",
+      "uses": 1
+    },
+    {
+      "file": "src/desktop/ux/real/storage_accept.rs",
+      "from": "desktop",
       "symbol": "storage::Class::Scratch",
       "test_only": true,
       "to": "storage",
@@ -9366,7 +9310,7 @@
       "symbol": "storage::Ledger::open",
       "test_only": true,
       "to": "storage",
-      "uses": 5
+      "uses": 1
     },
     {
       "file": "src/desktop/ux/real/storage_accept.rs",
