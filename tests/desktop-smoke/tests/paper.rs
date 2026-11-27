@@ -763,6 +763,78 @@ fn top_rank_not_preselected(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn finished_run_with_failing_readiness_can_start_again(cx: &mut TestAppContext) {
+    let _home = Home::new();
+    for lang in [Lang::En, Lang::ZhTw] {
+        let mut finished = status();
+        finished.shortlist = Some(shortlist(true));
+        finished.choice = Some(choice());
+        finished.passes = passes();
+        let mut finished: axiom::desktop::ux::seams::PaperView = finished.into();
+        finished.readiness.push(axiom::desktop::ux::seams::GateRow {
+            label: "Review".into(),
+            ok: false,
+            detail: Some("Review has open findings".into()),
+        });
+        let fake = Arc::new(FakePaper::new());
+        let (state, session) = state(&fake, true);
+        fake.set_shortlist(&session, shortlist(true));
+        fake.set_estimate(&session, estimate());
+        fake.set_status(&session, finished.clone());
+        let (window, _) = open(cx, lang, state, Screen::Run);
+        let lines = capture(cx, window);
+        let heading = label(lang, "Review the remaining readiness checks", "檢視尚待處理的就緒檢查");
+        assert!(shows(&lines, "paper-stage", heading), "{lang:?}: {lines:?}");
+        assert!(!shown(cx, window, "paper-start"), "{lang:?}: no estimate is acknowledged yet");
+        // Recording a new journal choice clears Review and Ready, as state::record does, and the
+        // estimate the page then requests is written to estimate.json, which status reads back.
+        let mut chosen = finished;
+        chosen.readiness.clear();
+        chosen.journal = chosen.shortlist.iter().find(|row| row.id == "second").cloned();
+        chosen.estimate = Some(estimate().into());
+        assert!(chosen.journal.is_some(), "second journal row");
+        fake.set_status(&session, chosen);
+        click(cx, window, ("paper-choose", 1_usize));
+        assert!(
+            fake.calls().iter().any(|call| matches!(call, PaperCall::ChooseJournal(_, id, _) if id == "second")),
+            "{lang:?}: the journal choice reaches the service"
+        );
+        // The status feed polls on Instant, not the test executor's virtual clock.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let lines = loop {
+            cx.executor().advance_clock(std::time::Duration::from_millis(50));
+            let lines = capture(cx, window);
+            if !shows(&lines, "paper-stage", heading) || std::time::Instant::now() >= deadline {
+                break lines;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        };
+        assert!(!shows(&lines, "paper-stage", heading), "{lang:?}: the recorded choice reaches the page: {lines:?}");
+        assert!(shown(cx, window, "paper-estimate"), "{lang:?}: the new estimate is shown after a finished run");
+        assert!(shown(cx, window, "paper-ack"), "{lang:?}: the new estimate can be acknowledged after a finished run");
+        click(cx, window, "paper-ack");
+        assert!(shown(cx, window, "paper-start"), "{lang:?}: Start appears after a finished run");
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            let button = w.try_find("paper-start").expect("start control");
+            let bounds = button.bounds().scale(w.scale_factor());
+            let fills = w.painted_quads().into_iter().filter(|q| {
+                q.bounds.contains(&bounds.center()) && q.bounds.size.width.0 <= bounds.size.width.0 + 4.0
+            }).map(|q| q.background.as_solid()).collect::<Vec<_>>();
+            let t = cx.global::<axiom::desktop::theme::Tokens>();
+            assert!(fills.contains(&Some(t.raised)), "{lang:?}: Start after a run is secondary: {fills:?}");
+            assert!(!fills.contains(&Some(t.gold)), "{lang:?}: Start after a run is not gold: {fills:?}");
+        })
+        .unwrap();
+        click(cx, window, "paper-start");
+        assert!(
+            fake.calls().iter().any(|call| matches!(call, PaperCall::Start(_, digest) if digest == "estimate-digest")),
+            "{lang:?}: Start sends the acknowledged estimate"
+        );
+    }
+}
+
+#[gpui_kit::test]
 fn stale_estimate_is_visible_and_blocks_start(cx: &mut TestAppContext) {
     let _home = Home::new();
     let mut scripted = status();

@@ -136,24 +136,37 @@ fn paper_stage_controls_actions_and_settings() {
     let preview = Stage::current(Some(&status), true);
     status.readiness.push(GateRow { label: "Review".into(), ok: true, detail: None });
     let readiness = Stage::current(Some(&status), true);
-    for (stage, estimated, can_start, running, expected) in [
-        (setup, false, false, false, (true, false, false, false)),
-        (estimate, true, false, false, (false, false, false, false)),
-        (estimate, true, true, false, (false, true, false, false)),
-        (running, true, false, true, (false, false, true, true)),
-        (running, true, false, false, (false, false, false, true)),
-        (readiness, true, false, false, (false, false, false, true)),
-        (preview, true, false, false, (false, false, false, true)),
-    ] {
+    // (estimate, start, cancel, summary, settings collapsed)
+    let rows = [
+        (setup, false, false, false, (true, false, false, true, false)),
+        (estimate, true, false, false, (false, false, false, true, false)),
+        (estimate, true, true, false, (false, true, false, true, false)),
+        (running, true, false, true, (false, false, true, false, true)),
+        (running, false, true, true, (false, false, true, false, true)),
+        (running, true, false, false, (false, false, false, true, true)),
+        (readiness, true, false, false, (false, false, false, true, true)),
+        (preview, true, false, false, (false, false, false, true, true)),
+        (readiness, false, false, false, (true, false, false, true, true)),
+        (readiness, true, true, false, (false, true, false, true, true)),
+        (preview, false, false, false, (true, false, false, true, true)),
+        (preview, true, true, false, (false, true, false, true, true)),
+    ];
+    let wrong: Vec<_> = rows.into_iter().filter_map(|(stage, estimated, can_start, running, expected)| {
         let actions = stage.actions(estimated, can_start, running);
-        assert_eq!((actions.estimate, actions.start, actions.cancel, stage.settings_collapsed()), expected, "{stage:?}");
-    }
+        let got = (actions.estimate, actions.start, actions.cancel, actions.summary, stage.settings_collapsed());
+        (got != expected).then(|| format!(
+            "{stage:?} estimated={estimated} can_start={can_start} running={running}: got {got:?}, want {expected:?}"
+        ))
+    }).collect();
+    assert!(wrong.is_empty(), "stage actions differ:\n{}", wrong.join("\n"));
 }
 
 pub(super) struct StageActions {
     pub(super) estimate: bool,
     pub(super) start: bool,
     pub(super) cancel: bool,
+    /// Whether the current estimate and its Acknowledge control are shown.
+    pub(super) summary: bool,
 }
 
 #[::core::prelude::v1::test]
@@ -171,11 +184,14 @@ impl Stage {
         matches!(self, Self::Estimate | Self::Stopped)
     }
 
+    /// While a run is active only Cancel is offered. Otherwise every stage, including the
+    /// ones after a finished run, can get an estimate, acknowledge it and start again.
     fn actions(self, estimated: bool, can_start: bool, running: bool) -> StageActions {
         StageActions {
-            estimate: !self.settings_collapsed() && !estimated,
-            start: self.estimate_is_primary() && can_start,
+            estimate: !running && !estimated,
+            start: !running && can_start,
             cancel: running,
+            summary: !running,
         }
     }
 }
@@ -471,7 +487,7 @@ impl Render for PaperPage {
         } else {
             page.child(content).child(estimate)
         };
-        page.when(actions.start, |page| page.child(self.render_start(lang, &t, cx)))
+        page.when(actions.start, |page| page.child(self.render_start(lang, &t, stage.estimate_is_primary(), cx)))
             .into_any_element()
     }
 }

@@ -466,7 +466,7 @@ impl PaperPage {
         })
     }
 
-    pub(super) fn render_start(&self, lang: Lang, t: &Tokens, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn render_start(&self, lang: Lang, t: &Tokens, primary_stage: bool, cx: &mut Context<Self>) -> impl IntoElement {
         gpui_kit::component::h_flex()
             .flex_wrap()
             .gap(theme::space(theme::density(cx), theme::Step::Sm))
@@ -474,7 +474,7 @@ impl PaperPage {
             .child(
                 div().id("action:paper.start").test_support().child(
                     Button::new("paper-start", super::tr(lang, "Start"), t)
-                        .variant(ButtonVariant::Primary)
+                        .variant(if primary_stage { ButtonVariant::Primary } else { ButtonVariant::Secondary })
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if let Some(e) = this.estimate.clone() {
                                 let busy = this.pending || this.status.as_ref().is_some_and(|s| s.running);
@@ -508,7 +508,7 @@ impl PaperPage {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let can_request = self.has_chosen_journal() && !self.pending;
-        let estimate = self.estimate.clone().filter(|_| primary_stage);
+        let estimate = self.estimate.clone().filter(|_| actions.summary);
         let estimate_panel = gpui_kit::component::h_flex()
             .flex_wrap()
             .id("paper.estimate.summary")
@@ -536,7 +536,7 @@ impl PaperPage {
                             .test_support()
                             .child(
                                 Button::new("paper-ack", super::tr(lang, "Acknowledge estimate"), t)
-                                    .variant(if !self.ack && !self.estimate_stale && !self.pending {
+                                    .variant(if primary_stage && !self.ack && !self.estimate_stale && !self.pending {
                                         ButtonVariant::Primary
                                     } else {
                                         ButtonVariant::Secondary

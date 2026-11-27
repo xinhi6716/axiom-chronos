@@ -377,7 +377,8 @@ fn inspect(
             for (id, visible) in [
                 ("paper-save-models", !collapsed),
                 ("paper-ack", matches!(target.id, "paper" | "paper.estimate")),
-                ("paper-estimate-request", !collapsed && !matches!(target.id, "paper" | "paper.estimate")),
+                // Only a running stage drops Get estimate; finished stages can start again (r27 [19]).
+                ("paper-estimate-request", !matches!(target.id, "paper" | "paper.estimate" | "paper.progress")),
                 ("paper-start", target.id == "paper"),
                 ("paper-review-venue-iclr", target.id == "paper"),
                 ("paper-cancel", target.id == "paper.progress"),
