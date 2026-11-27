@@ -180,7 +180,7 @@ fn run(
             .visible());
     })
     .unwrap();
-    wait_for(
+    let repro = wait_for(
         cx,
         window,
         "research-exports-repro",
@@ -190,6 +190,10 @@ fn run(
             "重現性"
         },
     );
+    if fixture == "rram" {
+        let scope = if lang == Lang::En { "overlapping groups: P0" } else { "重疊群組: P0" };
+        assert!(shows(&repro, "research-exports-repro", scope), "{repro:?}");
+    }
     click(cx, window, "research-exports-dest");
     type_text(cx, window, dest.to_str().unwrap());
     click(cx, window, "research-exports-csv");

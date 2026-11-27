@@ -1378,14 +1378,6 @@ fn switching_pdf_discards_in_flight_preview(cx: &mut TestAppContext) {
     };
     fake.set_preview(&session, page(11));
     let (window, _) = open(cx, Lang::En, state, Screen::Run);
-    cx.update_window(window, |_, w, cx| {
-        w.scroll(
-            "paper.progress.passes",
-            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(-240.))),
-            cx,
-        );
-    })
-    .unwrap();
     let deadline = Instant::now() + Duration::from_secs(8);
     while !delayed.started.load(Ordering::SeqCst) {
         cx.executor().advance_clock(Duration::from_millis(50));
