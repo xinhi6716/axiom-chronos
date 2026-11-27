@@ -209,7 +209,7 @@ fn fixture_actions_leave_source_tree_unchanged() {
     check();
     let exports = adapter.exports().unwrap();
     assert_eq!(exports.results.len(), 3);
-    assert!(exports.repro_en.starts_with("Repro:"));
+    assert!(exports.repro_en.starts_with("Reproducibility check"));
     assert!(exports.repro_zh.starts_with("重現性"));
     assert_eq!(
         exports.results[2].handoff.as_deref(),
