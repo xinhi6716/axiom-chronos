@@ -182,8 +182,8 @@ impl Render for PaperPage {
             .id("paper-page")
             .test_support()
             .size_full()
-            .p(theme::space(density, theme::Step::Md))
-            .gap(theme::space(density, theme::Step::Sm))
+            .p(theme::space(density, if full_spacing { theme::Step::Md } else { theme::Step::Sm }))
+            .gap(theme::space(density, if full_spacing { theme::Step::Sm } else { theme::Step::Xs }))
             .text_color(t.text)
             .child(
                 div()

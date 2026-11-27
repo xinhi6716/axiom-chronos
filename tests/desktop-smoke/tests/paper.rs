@@ -1188,7 +1188,11 @@ fn zh_tw_and_english(cx: &mut TestAppContext) {
     for lang in [Lang::En, Lang::ZhTw] {
         let mut s = status();
         s.shortlist = Some(shortlist(false));
+        s.choice = Some(choice());
+        s.estimate = Some(estimate());
         let (window, _, _) = setup(cx, lang, s);
+        assert!(!shown(cx, window, "paper-start"));
+        click(cx, window, "paper-ack");
         let lines = capture(cx, window);
         assert!(shown(cx, window, "paper-page"));
         assert!(shown(cx, window, "paper-form"));
