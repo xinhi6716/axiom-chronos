@@ -181,7 +181,7 @@ fn append(store: &Path, count: usize) {
             .expect("append live run event");
     }
 }
-fn wait_events(app: &mut App, count: usize, timeout: Duration) -> Vec<Value> {
+fn wait_events(app: &mut App, count: usize, timeout: Duration, target: &str) -> Vec<Value> {
     let deadline = Instant::now() + timeout;
     loop {
         let log = read(&app.log, false).unwrap();
@@ -196,9 +196,12 @@ fn wait_events(app: &mut App, count: usize, timeout: Duration) -> Vec<Value> {
             app.launched.child.try_wait().unwrap().is_none(),
             "app exited waiting for events"
         );
+        if Instant::now() >= deadline && log.events.is_empty() {
+            panic!("no event records for {target}");
+        }
         assert!(
             Instant::now() < deadline,
-            "missing event/pixel pairs: events={}, pixels={}; {}",
+            "missing event/pixel pairs for {target}: events={}, pixels={}; {}",
             log.events.len(),
             log.pixels.len(),
             pairs(&log).err().unwrap_or_default()
@@ -217,7 +220,7 @@ pub fn pilot() {
     let mut app = App::start(&exe, home.path(), "run", "pilot");
     app.interactive();
     append(&store, 5);
-    let p = wait_events(&mut app, 5, Duration::from_secs(20));
+    let p = wait_events(&mut app, 5, Duration::from_secs(20), "run");
     let log = read(&app.log, true).unwrap();
     assert!(!log.frames.is_empty(), "no frame records");
     assert!(p.len() >= 5);
@@ -243,6 +246,43 @@ fn seed_wishes(home: &Path) {
         "seed did not produce 2000 wishes"
     );
 }
+fn research_session(home: &Path, root: PathBuf) {
+    axiom::research_workspace::session::save(
+        &home.join("research"),
+        &axiom::research_workspace::session::SessionPrefs {
+            last: Some(axiom::research_workspace::session::ResearchRef { root, store: None }),
+            ..Default::default()
+        },
+    ).unwrap();
+}
+
+fn seed_view(home: &Path, target: &str) -> PathBuf {
+    if target == "wishes" {
+        seed_wishes(home);
+        let store = home.join("orchestrate/proj/w-0000000000000-abcdef");
+        fs::create_dir_all(&store).unwrap();
+        return store;
+    }
+    let store = seed_run(home);
+    write(&store.join("astra/council-events.jsonl"),
+        &format!("{}\n", json!({"type":"council","subtype":"turn_start","member":"astra","phase":"A","round":1})));
+    if matches!(target, "mini" | "focus.graph" | "focus.checklist") {
+        write(&store.join("modules.md"), MOTION_MAP);
+        write(&store.join("units.tsv"), MOTION_UNITS);
+    }
+    if target.starts_with("research.") {
+        let fixture = release_support::repo().join("tests/fixtures/research/rram");
+        if matches!(target, "research.map" | "research.sources") {
+            assert!(fixture.is_dir(), "missing research fixture: {}", fixture.display());
+            research_session(home, fixture.canonicalize().unwrap());
+        } else {
+            let work = workload::workload(home, 300, workload::REGRESSION_SEED);
+            research_session(home, work.root);
+        }
+    }
+    store
+}
+
 fn record(
     out: &mut Vec<Value>,
     dir: &Path,
@@ -295,18 +335,7 @@ fn frames(
     out: &mut Vec<Value>,
 ) -> (isolation::Shown, isolation::Place, String) {
     let home = release_support::isolated_home();
-    if scrolling {
-        seed_wishes(home.path());
-    } else {
-        let store = seed_run(home.path());
-        write(
-            &store.join("astra/council-events.jsonl"),
-            &format!(
-                "{}\n",
-                json!({"type":"council","subtype":"turn_start","member":"astra","phase":"A","round":1})
-            ),
-        );
-    }
+    seed_view(home.path(), target);
     let mut app = App::start(exe, home.path(), target, scenario);
     let (_, shown) = app.interactive();
     let device = display(&shown);
@@ -529,63 +558,34 @@ pub fn measure(phase: &str) {
     let budgets = &matrix.budgets;
     let dir = repo.join("tests/desktop-smoke/perf");
     let mut out = Vec::new();
-    let view_plan = plan::view_plan(&matrix);
-    let (_, target, scenario) = view_plan[0];
-    let (first, place, device) = frames(
-        &exe,
-        phase,
-        &dir,
-        budgets,
-        None,
-        target,
-        scenario,
-        false,
-        &mut out,
-    );
-    let (gpu, hz, dpi) = win::machine(first.hz, first.dpi);
-    let placement = match place {
-        isolation::Place::Secondary => "secondary",
-        isolation::Place::Offscreen => "offscreen",
-    };
-    let (_, target, scenario) = view_plan[1];
-    frames(
-        &exe,
-        phase,
-        &dir,
-        budgets,
-        Some((&device, hz)),
-        target,
-        scenario,
-        true,
-        &mut out,
-    );
-    let (gate, target, scenario) = view_plan[2];
-    let home = release_support::isolated_home();
-    let store = seed_run(home.path());
-    let mut app = App::start(&exe, home.path(), target, "events");
-    let (_, shown) = app.interactive();
-    same_display(&shown, &device);
-    append(&store, 200);
-    let raw = wait_events(&mut app, 200, Duration::from_secs(30));
-    assert_eq!(raw.len(), 200, "expected 200 paired events");
-    let vals: Vec<f64> = raw
-        .iter()
-        .map(|v| v["latency_us"].as_f64().unwrap() / 1000.0)
-        .collect();
-    let max = vals.iter().copied().fold(0.0, f64::max);
-    record(
-        &mut out,
-        &dir,
-        phase,
-        budgets,
-        gate,
-        target,
-        scenario,
-        raw,
-        vals,
-        Some(max),
-    );
-    drop(app);
+    let mut machine = None;
+    for (gate, target, scenario) in plan::view_plan(&matrix) {
+        if gate == "frame" {
+            let expected = machine.as_ref().map(|(_, hz, _, _, device): &(String, u32, u32, _, String)| (device.as_str(), *hz));
+            let (shown, place, device) = frames(&exe, phase, &dir, budgets, expected,
+                target, scenario, target != "run", &mut out);
+            machine.get_or_insert_with(|| {
+                let (gpu, hz, dpi) = win::machine(shown.hz, shown.dpi);
+                (gpu, hz, dpi, place, device)
+            });
+        } else {
+            let (_, _, _, _, device) = machine.as_ref().expect("frame measurement must establish display");
+            let home = release_support::isolated_home();
+            let store = seed_view(home.path(), target);
+            let name = format!("events.{scenario}");
+            let mut app = App::start(&exe, home.path(), target, &name);
+            let (_, shown) = app.interactive();
+            same_display(&shown, device);
+            append(&store, 200);
+            let raw = wait_events(&mut app, 200, Duration::from_secs(30), target);
+            assert_eq!(raw.len(), 200, "expected 200 paired events for {target}");
+            let vals: Vec<f64> = raw.iter().map(|v| v["latency_us"].as_f64().unwrap() / 1000.0).collect();
+            let max = vals.iter().copied().fold(0.0, f64::max);
+            record(&mut out, &dir, phase, budgets, gate, target, &name, raw, vals, Some(max));
+        }
+    }
+    let (gpu, hz, dpi, place, device) = machine.expect("matrix needs a frame measurement");
+    let placement = place.name();
     let idle_view = matrix
         .views
         .iter()
@@ -639,17 +639,7 @@ pub fn measure(phase: &str) {
     );
     let home = release_support::isolated_home();
     let work = workload::workload(home.path(), workload::HELDOUT_ROWS, workload::HELDOUT_SEED);
-    axiom::research_workspace::session::save(
-        &home.path().join("research"),
-        &axiom::research_workspace::session::SessionPrefs {
-            last: Some(axiom::research_workspace::session::ResearchRef {
-                root: work.root.clone(),
-                store: None,
-            }),
-            ..Default::default()
-        },
-    )
-    .unwrap();
+    research_session(home.path(), work.root.clone());
     let mut app = App::start(&exe, home.path(), "research", "large");
     let start = Instant::now();
     // PrivateUsage has no peak field; retain every observed sample.
