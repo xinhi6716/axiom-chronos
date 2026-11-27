@@ -4,8 +4,7 @@ use crate::{
         CrossRequest, Status,
     },
     engine::budgets::{self, Role},
-    base::{domain::{DomainHost, MemberCall, MemberReply, PaperMember, PaperMembers, ResearchMember}, models::ASTRA},
-    seams::paper::Providers,
+    base::{domain::{DomainHost, MemberCall, MemberReply, PaperMember, PaperMembers, PaperProviders, ResearchMember}, models::ASTRA},
 };
 use serde_json::Value;
 use std::{
@@ -103,7 +102,7 @@ fn map_raw_output(mut reply: council::CrossReply) -> council::CrossReply {
 
 pub struct ProductionMembers<'a> {
     astra: CrossMember<'a>,
-    providers: Providers,
+    providers: PaperProviders,
     reviewer: CrossMember<'a>,
 }
 

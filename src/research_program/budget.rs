@@ -11,14 +11,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
-pub struct RaiseReceipt {
-    pub run_id: String,
-    pub from_usd: f64,
-    pub to_usd: f64,
-    pub digest: String,
-    pub approved_at: String,
-}
+use crate::base::domain::RaiseReceipt;
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct BudgetState {
@@ -109,15 +102,16 @@ fn read_receipts<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<Usage
 }
 
 pub fn record_turn(store: &Path, provider: &str, receipt: &UsageReceipt, call: &str) -> Res<()> {
-    use crate::{base::events, engine::{budgets::Role, kinds}};
+    use crate::base::events;
+    let ports = &crate::RESEARCH_PORTS;
     let run_id = store.file_name().ok_or_else(|| Failure::new("invalid_argument", "store has no name"))?.to_string_lossy();
     Budget::open(&super::program_dir(store).join("budget.json"), &run_id, 0.0)?.charge_turn(provider, receipt)?;
     let mut data = receipt_value(receipt);
-    data["role"] = serde_json::json!(Role::CouncilMember.name());
+    data["role"] = serde_json::json!((ports.role)());
     data["call"] = serde_json::json!(call);
     data["member"] = serde_json::json!(provider);
-    let result = events::append_if(store, kinds::ROLE_SPEND, None, None, data, |events| {
-        if receipt.id.as_ref().is_some_and(|id| events.iter().any(|e| e.kind == kinds::ROLE_SPEND && e.data["id"] == *id)) {
+    let result = events::append_if(store, ports.spend_event, None, None, data, |events| {
+        if receipt.id.as_ref().is_some_and(|id| events.iter().any(|e| e.kind == ports.spend_event && e.data["id"] == *id)) {
             Err(Failure::new("already_recorded", "usage receipt already recorded"))
         } else { Ok(()) }
     });
@@ -329,16 +323,7 @@ impl Budget {
 
 /// Add the council's per-round Argon calls to a program model list.
 pub fn council_models(models: &mut Vec<String>, home: &Path) -> Res<()> {
-    let setting = crate::council::settings::parse_argon_every_round(
-        crate::council::budgets::env_value(crate::council::settings::ARGON_EVERY_ROUND_ENV),
-    )?.map_or_else(|| crate::council::settings::load(home).map(|s| s.argon_every_round), Ok)?;
-    if setting {
-        let rounds = crate::council::Budgets::from_env()?.rounds;
-        for _ in 0..rounds {
-            models.extend(["argon".to_owned(), "argon".to_owned(), "argon".to_owned()]);
-        }
-    }
-    Ok(())
+    (crate::RESEARCH_PORTS.council_models)(models, home)
 }
 
 pub fn estimate_line(estimate: &crate::research_program::history::Estimate, models: &[String]) -> String {

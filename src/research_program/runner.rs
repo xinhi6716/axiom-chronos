@@ -10,7 +10,6 @@ use super::{
 };
 use crate::{
     base::{self, domain::{CouncilSetup, CrossReply, CrossRequest, Status}, schema, Failure, Res},
-    council,
     orch,
     seams::sha256_hex,
 };
@@ -50,17 +49,8 @@ impl CouncilStage for CouncilRunner<'_> {
         _cap_usd: f64,
         stop: &AtomicBool,
     ) -> Res<Value> {
-        council::run_with_events(
-            self.setup,
-            &council::Request {
-                brief: brief.into(),
-                cwd: self.cwd.into(),
-                plan_path: plan_path.into(),
-                schema_path: schema_path.into(),
-            },
-            self.astra,
-            stop,
-            &|_| {},
+        (crate::RESEARCH_PORTS.debate)(
+            self.setup, self.astra, self.cwd, plan_path, schema_path, brief, stop,
         )
     }
 }
@@ -258,8 +248,8 @@ fn stage_prompt(stage: Stage, cfg: &ProgramConfig, dir: &Path, shape: &Value) ->
             read_json(&dir.join(Stage::PreMortem.artifact()))?
         ));
         prompt.push_str("Principle index:\n");
-        for id in crate::engine::pstack::principle_ids() {
-            let leaf = crate::engine::pstack::skill(&format!("principle-{id}"))?;
+        for id in (crate::RESEARCH_PORTS.principle_ids)() {
+            let leaf = (crate::RESEARCH_PORTS.skill)(&format!("principle-{id}"))?;
             let trigger = leaf.lines().find_map(|line| line.strip_prefix("description: "))
                 .ok_or_else(|| Failure::new("invalid_asset", format!("principle {id} has no trigger")))?;
             prompt.push_str(&format!("- {id}: {}\n", trigger.trim_matches('"')));
@@ -748,10 +738,10 @@ pub fn run(
         .try_fold(0_u64, |total, s| total.checked_add(s.unpriced_tokens?));
     let bounded = |s: &str, n: usize| s.chars().take(n).collect::<String>();
     let mut digest = json!({"complete":state.complete,"run_id":bounded(&run_id, 300),"stages":state.stages.iter().map(|e| json!({"stage":e.stage,"status":e.status})).collect::<Vec<_>>(),"estimate_line":bounded(&estimate_line, 1000),"budget":{"cap_usd":budget.cap_usd(),"priced_spent":budget.priced_spent(),"unpriced_tokens":unpriced},"plan_final":bounded(&cfg.store.join("astra/plan-final.md").to_string_lossy(), 2000),"note":"Research program complete"});
-    if digest.to_string().chars().count() > council::DIGEST_MAX_CHARS {
+    if digest.to_string().chars().count() > crate::RESEARCH_PORTS.max_digest_chars {
         digest["estimate_line"] = json!("estimate omitted; see history");
     }
-    if digest.to_string().chars().count() > council::DIGEST_MAX_CHARS {
+    if digest.to_string().chars().count() > crate::RESEARCH_PORTS.max_digest_chars {
         digest["plan_final"] = json!("astra/plan-final.md");
     }
     Ok(digest)

@@ -90,12 +90,26 @@ pub struct PaperMembers<'a> {
     pub reviewer: &'a dyn PaperMember,
 }
 
+pub(crate) struct PaperProviders {
+    pub fable: Box<dyn PaperMember>,
+    pub gemini: Box<dyn PaperMember>,
+}
+
 pub trait DomainHost: Sync {
     fn home(&self) -> Res<&Path>;
     fn store(&self) -> &Path;
     fn setup(&self) -> &CouncilSetup;
     fn stop(&self) -> &AtomicBool;
     fn cross(&self, cwd: &Path, request: &CrossRequest, readable: &[PathBuf]) -> CrossReply;
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct RaiseReceipt {
+    pub run_id: String,
+    pub from_usd: f64,
+    pub to_usd: f64,
+    pub digest: String,
+    pub approved_at: String,
 }
 
 pub trait DomainProgram: Send + Sync {

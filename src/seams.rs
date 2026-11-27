@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 pub mod domain;
 pub(crate) mod paper;
+pub(crate) mod research;
 pub mod contracts;
 pub mod model_call;
 pub mod arena_record;

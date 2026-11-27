@@ -74,7 +74,7 @@ const PAPER_PORTS: seams::paper::Ports = seams::paper::Ports {
         engine::budgets::record_receipt(store, paper_role(member), receipt, "paper")?;
         usage::pools::charge(home, model, total, usd, "paper").map(|_| ())
     },
-    providers: |setup, store| seams::paper::Providers {
+    providers: |setup, store| base::domain::PaperProviders {
         fable: Box::new(paper::paper_member::PaperFable::new(
             setup.fable.clone(),
             paper::paper_dir(store).join("fable-meter.json"),
@@ -90,6 +90,60 @@ fn paper_role(member: &str) -> engine::budgets::Role {
     } else {
         engine::budgets::Role::CouncilMember
     }
+}
+
+const RESEARCH_PORTS: seams::research::Ports = seams::research::Ports {
+    debate: |setup, astra, cwd, plan_path, schema_path, brief, stop| {
+        council::run_with_events(
+            setup,
+            &council::Request {
+                brief: brief.into(),
+                cwd: cwd.into(),
+                plan_path: plan_path.into(),
+                schema_path: schema_path.into(),
+            },
+            astra,
+            stop,
+            &|_| {},
+        )
+    },
+    max_digest_chars: council::DIGEST_MAX_CHARS,
+    member_pack: |store, session, prompt, paths, vendored_root| {
+        council::packet::build_member_pack(store, session, prompt, paths, vendored_root)
+            .map(|pack| pack.prompt)
+    },
+    council_models,
+    estimate: |home, models, budget| {
+        let estimate = research_program::history::estimate(home, research_program::PROGRAM_TYPE, models)?;
+        Ok(if budget { research_program::budget::estimate_line(&estimate, models) } else { estimate.line() })
+    },
+    raise: |store, cap, approval| {
+        let run_id = store
+            .file_name()
+            .ok_or_else(|| base::Failure::new("invalid_argument", "store has no directory name"))?
+            .to_string_lossy();
+        let path = research_program::program_dir(store).join("budget.json");
+        std::fs::metadata(&path).map_err(|e| base::Failure::new("io", format!("{}: {e}", path.display())))?;
+        research_program::budget::Budget::open(&path, &run_id, 0.0)?.raise(cap, approval)
+    },
+    principle_ids: engine::pstack::principle_ids,
+    skill: engine::pstack::skill,
+    check_budget: |store| engine::budgets::check(store, engine::budgets::Role::CouncilMember, "program"),
+    role: || engine::budgets::Role::CouncilMember.name(),
+    spend_event: engine::kinds::ROLE_SPEND,
+};
+
+fn council_models(models: &mut Vec<String>, home: &Path) -> Res<()> {
+    let setting = crate::council::settings::parse_argon_every_round(
+        base::env_value(crate::council::settings::ARGON_EVERY_ROUND_ENV),
+    )?.map_or_else(|| crate::council::settings::load(home).map(|s| s.argon_every_round), Ok)?;
+    if setting {
+        let rounds = crate::council::Budgets::from_env()?.rounds;
+        for _ in 0..rounds {
+            models.extend(["argon".to_owned(), "argon".to_owned(), "argon".to_owned()]);
+        }
+    }
+    Ok(())
 }
 
 fn install_council_transport() {
