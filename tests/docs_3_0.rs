@@ -1,14 +1,19 @@
 mod common;
 
 use regex::Regex;
-use std::{collections::BTreeSet, fs, path::Path, process::Command};
-use syn::{Expr, Item, Pat, Stmt};
+use std::{
+    collections::BTreeSet,
+    fs,
+    path::Path,
+    process::{Command, Stdio},
+};
 
 const PUBLIC_DOCS: &[&str] = &[
     "README.md",
     "README.zh-TW.md",
     "docs/README.md",
     "docs/releases/3.0.0.md",
+    "docs/release-readiness-3.0.0.md",
     "docs/github-about.json",
     "docs/app-design.md",
     "docs/bridge.md",
@@ -79,55 +84,51 @@ fn public_docs_use_portable_paths_and_current_council_settings() {
     }
 }
 
-fn cli_commands() -> BTreeSet<String> {
-    let cli = syn::parse_file(&read("src/cli/mod.rs")).expect("parse axiom CLI");
-    let main = cli
-        .items
-        .iter()
-        .find_map(|item| match item {
-            Item::Fn(function) if function.sig.ident == "main" => Some(function),
-            _ => None,
-        })
-        .expect("axiom CLI entry point");
-    let Some(Stmt::Expr(Expr::Match(dispatch), None)) = main.block.stmts.last() else {
-        panic!("axiom CLI entry point must end in its command dispatch");
-    };
-    dispatch
-        .arms
-        .iter()
-        .flat_map(|arm| match &arm.pat {
-            Pat::Or(pattern) => pattern.cases.iter().collect::<Vec<_>>(),
-            pattern => vec![pattern],
-        })
-        .filter_map(|pattern| match pattern {
-            Pat::Lit(literal) => match &literal.lit {
-                syn::Lit::Str(command) => Some(command.value()),
-                _ => None,
-            },
-            _ => None,
-        })
-        .collect()
-}
-
 #[test]
 fn readme_commands_exist_in_axiom_dispatch() {
-    let commands = cli_commands();
     let example = Regex::new(r"(?m)(?:^\s*|`+)axiom[ \t]+([\w-]+)").unwrap();
+    let mut commands = BTreeSet::new();
     for path in ["README.md", "README.zh-TW.md"] {
         let text = read(path);
-        let documented: Vec<_> = example
+        let documented: BTreeSet<_> = example
             .captures_iter(&text)
             .map(|m| m.get(1).unwrap().as_str())
             .collect();
         assert!(
-            documented.contains(&"wish") && documented.contains(&"doctor"),
+            documented.contains("wish") && documented.contains("doctor"),
             "{path}"
         );
-        for command in documented {
-            assert!(
-                commands.contains(command),
-                "{path}: unknown axiom command {command}"
-            );
+        commands.extend(documented.into_iter().map(str::to_owned));
+    }
+
+    let home = common::temp();
+    for command in commands {
+        // Only launch probes with a known, local-only execution path.
+        assert!(
+            matches!(command.as_str(), "wish" | "doctor"),
+            "no safe probe for README command: {command}"
+        );
+        let mut cli = Command::new(env!("CARGO_BIN_EXE_axiom"));
+        common::set_home(&mut cli, home.path());
+        let result = cli
+            .current_dir(home.path())
+            .stdin(Stdio::null())
+            .arg(&command)
+            .env("AXIOM_CLAUDE_CMD", serde_json::to_string(&common::fake("fake_claude")).unwrap())
+            .env("AXIOM_CODEX_CMD", serde_json::to_string(&common::fake_codex(&[&common::tested_codex_flag()])).unwrap())
+            .env("AXIOM_AGY_CMD", "[]")
+            .env("AXIOM_WSL_CMD", "[]")
+            .env("AXIOM_PWSH_CMD", serde_json::to_string(&[common::python()]).unwrap())
+            .output()
+            .unwrap_or_else(|error| panic!("axiom {command}: {error}"));
+        let stdout = String::from_utf8_lossy(&result.stdout);
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        if command == "wish" {
+            assert_eq!(result.status.code(), Some(2), "{stderr}");
+            assert!(stderr.contains("wish: say what you want"), "{stderr}");
+        } else {
+            assert!(result.status.success(), "{stdout}{stderr}");
+            assert!(stdout.contains("codex parallel") && stdout.contains("plugin"), "{stdout}");
         }
     }
 }

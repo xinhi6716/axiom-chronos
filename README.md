@@ -6,7 +6,7 @@
 
 ## What Chronos does
 
-Give Chronos a change to make in your repository. It plans with Astra, builds with Codex and checks the work before reporting what passed or what blocked it. Chronos is for developers who can describe the change they want and run their project's checks.
+Give Chronos a change to make in your Git repository. It turns the request into a plan, runs Codex workers and checks the resulting changes against your project's tests. Developers can follow the work and inspect the verification and review records before committing.
 
 <a id="the-work"></a>
 
@@ -16,36 +16,36 @@ Give Chronos a change to make in your repository. It plans with Astra, builds wi
   <source media="(prefers-color-scheme: dark) and (max-width: 600px)" srcset="assets/chronos-process-dark-mobile.svg" />
   <source media="(max-width: 600px)" srcset="assets/chronos-process-mobile.svg" />
   <source media="(prefers-color-scheme: dark)" srcset="assets/chronos-process-dark.svg" />
-  <img src="assets/chronos-process.svg" width="1200" alt="Astra plans, a critic reviews the plan, the architect splits larger changes, Codex builds, the reviewer checks each unit, and project checks and a report close the wish." />
+  <img src="assets/chronos-process.svg" width="1200" alt="Astra plans, the critic reviews the plan, the architect defines module contracts, Codex workers use Sol by default, reviewers check the units, and acceptance checks and a report close the wish." />
 </picture>
 
-The core rules on the plan review before work starts. For larger changes, the architect defines module contracts and checks. The scheduler releases modules when their dependencies pass. You can follow the result in the run report and review the diff before committing.
+After setup, Astra plans every wish. `chronos:critic` reviews the plan, and the core rules on it before any unit is built.
+
+For work spanning modules, the architect compares candidate maps from different model families and records a cross-family judgment. The map specifies contracts and acceptance checks. The scheduler releases modules when their dependencies pass and gives each writer a separate worktree.
+
+The engineer role routes Codex workers to Sol by default. An Astra route needs a recorded judgment or two failed Sol rounds with evidence. Workers write tests first. Chronos records the failed assertion, runs verification and self-check, and requires a journey proof for UI work.
+
+In routed wishes (the architect routes every map), unit reviews go to the Astra reviewer on Codex unless policy sets `reviewer` (`claude`, `astra-max` or `both`). Claude makes one verification pass for Astra's blocker and major findings. Codex verifies blocker and major findings from Claude. `chronos:critic` (Claude) reviews the plan, and a Haiku narrator writes the final report from the engine digest and the core's rulings.
 
 <a id="begin"></a>
 
 ## Install
 
-Install and sign in to Claude Code and the Codex CLI, and make sure they are on PATH. Download and extract the archive for your platform from [GitHub Releases](https://github.com/xinhi6716/axiom-chronos/releases).
-
-**Windows x64** includes the CLI and desktop app. Open PowerShell in the extracted folder.
+Install and sign in to Claude Code and the Codex CLI, then check that both are on PATH. Download axiom-chronos-3.0.0-windows-x64.zip from [GitHub Releases](https://github.com/xinhi6716/axiom-chronos/releases). It contains `axiom.exe` and `chronos.exe`. Extract the archive and open PowerShell in that folder.
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
 ```
 
-**Linux x64** includes the CLI. Open a terminal in the extracted folder.
+The installer adds the programs to your user PATH and installs or updates the Chronos plugin when `claude` is available. Open a new terminal and run `axiom doctor` to check your setup. See `INSTALL.txt` for installation options.
 
-```sh
-sh ./install.sh
-```
-
-The installers set up the Chronos plugin if `claude` is on PATH. If the shell cannot find the installed command, see `INSTALL.txt` in the archive for the installation directory and PATH instructions. Run `axiom doctor` to check your setup.
+For upgrades from 2.0.1 or 3.0.0-beta.1, choose **Quit** in the Windows system tray first. Run the installer over your existing installation. Restart Claude Code after a plugin update.
 
 ## Make your first wish
 
 Open a terminal in a Git repository where you can run the project's checks. Start with a small request and name the outcome you want.
 
-```sh
+```powershell
 axiom wish "Add a test for an empty input file in the CLI"
 ```
 
@@ -57,21 +57,23 @@ The wish can edit project files and send project context to your configured mode
 
 On Windows, open **Axiom Chronos** from the Start menu or run `chronos`. Press Ctrl+N to choose a project and start a wish.
 
-In Run, select a unit to see its brief, report, verification output and review. Usage shows recorded tokens and cost. Settings offers English and Traditional Chinese and light and dark themes.
+In Run, select a unit to see its brief, report, verification output and review. Mini shows the run in a compact window. The bottom strip shows quota windows from fresh plan snapshots and uses celestial vector glyphs for live per-model concurrency. Mini shows the parallel total when space is short.
 
-Closing the window leaves service-hosted wishes running. Use **Quit** in the Windows system tray before upgrading the app. See the [desktop guide](docs/app-design.md#closing-the-window).
+Usage shows recorded tokens and cost. Settings offers English and Traditional Chinese, light and dark themes, and model choices for core, council, engineer, reviewer and arena roles. The summary board defaults to Codex luna with a Haiku fallback. In Settings you can choose Haiku or turn summaries off.
+
+Closing the window leaves service-hosted wishes running. See the [desktop guide](docs/app-design.md#closing-the-window).
 
 ## Council and optional costs
 
-Advanced research is opt-in. By default, Astra, Fable and Argon take part in every council round in that order. This draft's build runs Argon through the `agy` CLI. If a member fails, the run records the degraded seat and the core handles unresolved disagreements.
+Enable advanced research to add a council before planning. Astra, Fable and Argon take part in each round by default. Argon uses the Gemini API with `GEMINI_API_KEY`. Personal Antigravity via `agy` requires explicit opt-in. Read the [Antigravity FAQ warning](https://antigravity.google/docs/faq) before enabling it. A failed seat is recorded as degraded.
 
-The council keeps a metering record for each member. It includes the model, cached and uncached input tokens, output tokens and USD cost. Unavailable pricing is recorded as `unknown`. The council has no caps on tokens or dollars.
+The council keeps a metering record for each member. It includes the model, cached and uncached input tokens, output tokens and USD cost. Missing usage or pricing is recorded as `unknown`. The council has no caps on tokens or dollars.
 
 Each member reads authorized evidence read-only and never reads another member's work directory. Astra reads authorized evidence read-only.
 
 The round setting `AXIOM_COUNCIL_ROUNDS` defaults to three per dialogue phase. To ask for two rounds at most for a wish, run:
 
-```sh
+```powershell
 axiom wish --advanced-research --council-rounds 2 "Add a test for an empty input file in the CLI"
 ```
 
@@ -79,12 +81,12 @@ Council calls consume model usage in addition to the wish. The [council guide](e
 
 ## Status
 
-| Area | 3.0 documentation draft |
+| Area | 3.0.0 |
 | --- | --- |
 | CLI | Wish and research workflows, status, storage and usage commands. |
-| Desktop | Windows package, with final release captures pending. |
+| Desktop | Windows x64. |
 | Planned (3.1) | See the [3.1 list in the release notes](docs/releases/3.0.0.md#planned-for-31). |
 
 The native code index uses `syn` for Rust and ships without a tree-sitter dependency. The shared Codex concurrency setting is `AXIOM_CODEX_MAX_PARALLEL`, with a default of 48 slots.
 
-[Documentation](docs/README.md) · [3.0 release draft](docs/releases/3.0.0.md) · [3.0.0-beta.1 notes](docs/releases/3.0.0-beta.1.md) · [MIT license](LICENSE)
+[Documentation](docs/README.md) · [3.0.0 release notes](docs/releases/3.0.0.md) · [Earlier release notes](docs/releases/3.0.0-beta.1.md) · [MIT license](LICENSE)

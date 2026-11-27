@@ -11,12 +11,12 @@ PRODUCT = 'chronos'
 COPY = {
     "en": {
         "title": "How a wish runs",
-        "desc": "Astra plans, the critic reviews the plan, the architect splits larger changes, Codex builds, the reviewer checks each unit, and project checks and a report close the wish.",
+        "desc": "Astra plans, the critic reviews the plan, the architect defines module contracts, Codex workers use Sol by default, reviewers check the units, and acceptance checks and a report close the wish.",
         "steps": [
             ("Astra", "Plan the change", "Read project context"),
             ("Critic", "Review the plan", "Core rules on findings"),
             ("Architect", "Split larger changes", "Define contracts and checks"),
-            ("Codex", "Build each unit", "Run its checks"),
+            ("Codex", "Build each unit", "Sol by default"),
             ("Unit review", "Check the changes", "Record findings"),
             ("Close", "Run project checks", "Report the outcome"),
         ],
@@ -25,12 +25,12 @@ COPY = {
     },
     "zh-TW": {
         "title": "一個願望怎麼跑",
-        "desc": "Astra 規劃，規劃審查員檢查方案，架構師拆分較大的變更，Codex 實作，審查員檢查單元，以專案檢查與報告結案。",
+        "desc": "Astra 規劃，critic 審查計畫，架構師定義模組契約，Codex 工作者預設使用 Sol，單元經審查與驗收後以報告結案。",
         "steps": [
             ("Astra", "規劃變更", "讀取專案脈絡"),
             ("規劃審查", "檢查方案", "核心裁決審查結果"),
             ("架構師", "拆分較大的變更", "訂定規格與檢查方式"),
-            ("Codex", "實作各單元", "執行單元檢查"),
+            ("Codex", "實作各單元", "預設使用 Sol"),
             ("單元審查", "檢查變更", "記錄審查發現"),
             ("結案", "執行專案檢查", "報告執行結果"),
         ],

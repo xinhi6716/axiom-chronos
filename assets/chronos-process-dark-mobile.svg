@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="360" height="992" viewBox="0 0 360 992" role="img" aria-labelledby="title desc" xml:lang="en">
 <title id="title">Axiom Chronos: How a wish runs</title>
-<desc id="desc">Astra plans, the critic reviews the plan, the architect splits larger changes, Codex builds, the reviewer checks each unit, and project checks and a report close the wish.</desc>
+<desc id="desc">Astra plans, the critic reviews the plan, the architect defines module contracts, Codex workers use Sol by default, reviewers check the units, and acceptance checks and a report close the wish.</desc>
 <rect width="360" height="992" fill="#101a22"/>
 <path d="M24 1H336M24 991H336" stroke="#586052"/>
 <text x="20" y="32" font-size="15" fill="#d7bd82" font-family="'Courier New', monospace" text-anchor="start">AXIOM / CHRONOS</text>
@@ -39,7 +39,7 @@
 <text x="47" y="559" font-size="16" fill="#d7bd82" font-family="'Courier New', monospace" text-anchor="middle">04</text>
 <text x="76" y="560" font-size="25" fill="#f4efe3" font-family="Georgia, 'Noto Serif CJK TC', 'Times New Roman', serif" text-anchor="start">Codex</text>
 <text x="36" y="594" font-size="20" fill="#c9c4b6" font-family="Arial, 'Noto Sans CJK TC', 'Microsoft JhengHei', sans-serif" text-anchor="start">Build each unit</text>
-<text x="36" y="621" font-size="20" fill="#c9c4b6" font-family="Arial, 'Noto Sans CJK TC', 'Microsoft JhengHei', sans-serif" text-anchor="start">Run its checks</text>
+<text x="36" y="621" font-size="20" fill="#c9c4b6" font-family="Arial, 'Noto Sans CJK TC', 'Microsoft JhengHei', sans-serif" text-anchor="start">Sol by default</text>
 </g>
 <path d="M47 638v12m-4-4 4 4 4-4" fill="none" stroke="#b89a58" stroke-width="1.5"/>
 <g data-step="5">

@@ -44,7 +44,7 @@ fn rust_release_contract() {
         for forbidden in ["pipx", "bun", "axiom_python", "--model", "`60`", "測試版"] {
             assert!(!lower.contains(forbidden), "{name} contains {forbidden}");
         }
-        for required in ["docs/releases/3.0.0.md", "interjection"] {
+        for required in ["3.0.0-beta.1", "docs/releases/3.0.0.md", "interjection"] {
             assert!(lower.contains(required), "{name} missing {required}");
         }
     }
