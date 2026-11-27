@@ -109,7 +109,7 @@ fn read_receipts<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<Usage
 }
 
 pub fn record_turn(store: &Path, provider: &str, receipt: &UsageReceipt, call: &str) -> Res<()> {
-    use crate::{engine::{budgets::Role, kinds}, orch::events};
+    use crate::{base::events, engine::{budgets::Role, kinds}};
     let run_id = store.file_name().ok_or_else(|| Failure::new("invalid_argument", "store has no name"))?.to_string_lossy();
     Budget::open(&super::program_dir(store).join("budget.json"), &run_id, 0.0)?.charge_turn(provider, receipt)?;
     let mut data = receipt_value(receipt);
@@ -386,6 +386,6 @@ mod tests {
         record_turn(&store, "astra", &receipt, "program").unwrap();
         let budget = Budget::open(&path, "run", 0.0).unwrap();
         assert_eq!(budget.summary("research", &[], true).per_provider["astra"].priced_tokens, Some(110));
-        assert_eq!(crate::orch::events::read_events(&store, 0).unwrap().len(), 1);
+        assert_eq!(crate::base::events::read_events(&store, 0).unwrap().len(), 1);
     }
 }
