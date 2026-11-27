@@ -21,6 +21,7 @@ pub fn compose() {
         crate::research_program::install_domain();
         crate::install_council_transport();
         crate::install_cli_evidence_gates();
+        crate::playbook::install_narrator_prose_check(narrator_prose_passes);
         crate::install_cli_laya_receipt_reader();
         crate::compose_graph();
         crate::compose_routines();
