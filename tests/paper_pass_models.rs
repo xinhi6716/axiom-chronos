@@ -1,4 +1,5 @@
 use axiom::{
+    base::models::ASTRA,
     council::{Status, FABLE_MODEL},
     paper::{
         budget,
@@ -462,7 +463,7 @@ fn astra_default_without_reported_model_records_default() {
     let records = process_run(&c, &a.astra, &f, &g).unwrap();
     assert_eq!(
         records[0].model.as_deref(),
-        Some(models::DEFAULT_ASTRA_MODEL)
+        Some(ASTRA)
     );
 }
 #[test]

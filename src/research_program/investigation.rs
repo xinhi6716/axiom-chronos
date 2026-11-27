@@ -1,5 +1,5 @@
 use crate::base::{schema, Failure, Res};
-use crate::council::Status;
+use crate::base::domain::Status;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{

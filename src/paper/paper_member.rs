@@ -1,10 +1,10 @@
 //! Paper-specific research members, isolated from council calls.
 use crate::council::{
     member::{ask_agy, ask_agy_stdin, ask_fable_model, Answer, Ask, Meter, Tools},
-    member_paths, Status, AGY_PROMPT_LIMIT, FABLE_MODEL,
+    member_paths, AGY_PROMPT_LIMIT,
 };
 use crate::{
-    base::{proc::ReadScope, Res},
+    base::{domain::Status, proc::ReadScope, Res, FABLE_MODEL},
     paper::members::PaperMember,
     research_program::investigation::{MemberCall, MemberReply, ResearchMember},
     usage::pools::HYDROGEN_XHIGH,

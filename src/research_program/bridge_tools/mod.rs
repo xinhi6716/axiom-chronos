@@ -5,8 +5,8 @@ use super::{
     runner::{self, CouncilRunner, Members, ProgramConfig},
 };
 use crate::{
-    base::{self, Failure, Res},
-    council::{self, CrossReply, CrossRequest, Status},
+    base::{self, domain::{CouncilSetup, CrossReply, CrossRequest, Status}, Failure, Res},
+    council,
     engine::budgets::{self, Role},
 };
 use serde_json::{json, Value};
@@ -17,7 +17,7 @@ type Cross<'a> = dyn Fn(&CrossRequest, &[PathBuf]) -> CrossReply + Sync + 'a;
 struct ProgramMember<'a> {
     name: &'static str,
     cross: &'a Cross<'a>,
-    setup: &'a council::Setup,
+    setup: &'a CouncilSetup,
     cwd: &'a Path,
     store: &'a Path,
     home: &'a Path,
@@ -172,7 +172,7 @@ impl ResearchMember for ProgramMember<'_> {
 }
 
 pub(crate) fn run_program(
-    setup: &council::Setup,
+    setup: &CouncilSetup,
     cfg: &ProgramConfig,
     cross: &Cross<'_>,
     stop: &AtomicBool,

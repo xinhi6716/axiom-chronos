@@ -74,7 +74,7 @@ impl PaperSession {
             transport,
             clock,
             timeout_s: 1800,
-            fable_cap_usd: crate::council::DEFAULT_FABLE_CAP_USD,
+            fable_cap_usd: crate::base::models::DEFAULT_FABLE_CAP_USD,
         })
     }
     pub fn status(&self) -> Res<PaperStatus> {

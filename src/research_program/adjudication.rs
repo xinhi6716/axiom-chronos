@@ -3,8 +3,7 @@ use super::{
     Stage,
 };
 use crate::{
-    base::{self, schema, Failure, Res},
-    council::Status,
+    base::{self, domain::Status, schema, Failure, Res},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};

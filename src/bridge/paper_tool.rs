@@ -7,10 +7,9 @@ use crate::{
     engine::budgets::{self, Role},
     paper::{
         members::{PaperMember, PaperMembers},
-        models::DEFAULT_ASTRA_MODEL,
         paper_dir,
     },
-    base::domain::{DomainHost, MemberCall, MemberReply, ResearchMember},
+    base::{domain::{DomainHost, MemberCall, MemberReply, ResearchMember}, models::ASTRA},
 };
 use serde_json::Value;
 use std::{
@@ -33,7 +32,7 @@ impl ResearchMember for CrossMember<'_> {
     }
 
     fn call(&self, call: &MemberCall, stop: &AtomicBool) -> MemberReply {
-        self.call_model(call, DEFAULT_ASTRA_MODEL, stop)
+        self.call_model(call, ASTRA, stop)
     }
 }
 

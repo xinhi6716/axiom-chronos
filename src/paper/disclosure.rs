@@ -58,7 +58,7 @@ pub fn generate_with_policies(
     let mut uses = Vec::new();
     for record in passes
         .iter()
-        .filter(|p| p.status == crate::council::Status::Ok && p.validation.is_empty())
+        .filter(|p| p.status == crate::base::domain::Status::Ok && p.validation.is_empty())
     {
         let model = record.model.clone().ok_or_else(|| {
             Failure::new(

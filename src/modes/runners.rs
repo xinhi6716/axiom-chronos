@@ -125,7 +125,7 @@ impl ModelProvider {
             Member::Opus => "opus",
             Member::Fable => council::FABLE_MODEL,
             Member::Argon => council::ARGON_MODEL,
-            Member::Astra => crate::paper::models::DEFAULT_ASTRA_MODEL,
+            Member::Astra => crate::base::models::ASTRA,
         };
         budgets::check_model(store, &self.context.meter_root, role, "modes", model)
             .map_err(map_error)?;

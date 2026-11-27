@@ -349,7 +349,7 @@ fn files(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
 fn status_is_read_only() {
     let c = Case::new();
     assert_eq!(c.session.timeout_s, 1800);
-    assert_eq!(c.session.fable_cap_usd, council::DEFAULT_FABLE_CAP_USD);
+    assert_eq!(c.session.fable_cap_usd, axiom::base::models::DEFAULT_FABLE_CAP_USD);
     let dir = paper_dir(&c.session.store);
     for part_written in [false, true] {
         if part_written {

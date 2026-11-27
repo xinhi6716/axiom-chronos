@@ -1,6 +1,5 @@
 use crate::{
-    base::{atomic_write, now_iso, schema, Failure, Res},
-    council::Status,
+    base::{atomic_write, domain::Status, models::ASTRA, now_iso, schema, Failure, Res},
     paper::{
         budget::{self, PaperBudget},
         evidence,
@@ -295,7 +294,7 @@ pub fn run_passes(
                 || (pass == PassId::AstraDraft
                     && match reply.model.as_deref() {
                         Some(actual) => actual != model,
-                        None => model != models::DEFAULT_ASTRA_MODEL,
+                        None => model != ASTRA,
                     })
             {
                 validation.push("wrong_model".into());
@@ -353,8 +352,8 @@ pub fn run_passes(
                 member: member_name.into(),
                 model: if pass == PassId::AstraDraft {
                     reply.model.clone().or_else(|| {
-                        (model == models::DEFAULT_ASTRA_MODEL)
-                            .then(|| models::DEFAULT_ASTRA_MODEL.to_owned())
+                        (model == ASTRA)
+                            .then(|| ASTRA.to_owned())
                     })
                 } else {
                     reply.model.clone()
