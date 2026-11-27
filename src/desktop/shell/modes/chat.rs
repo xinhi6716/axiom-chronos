@@ -1,6 +1,13 @@
-use super::adapter::{Adapter, Command, View};
+use super::adapter::{Adapter, Command, ModeSource, View};
 use super::*;
+use crate::desktop::data::Source;
 use crate::desktop::ux::seams::{ModeKind, ModeRef};
+
+fn transcript_source(source: ModeSource) -> impl Source<View> {
+    crate::desktop::perf::TranscriptSource::new(source, "chat", |view: &View| {
+        view.chat.messages.iter().map(|message| message.id).collect()
+    })
+}
 
 pub struct ChatPage {
     state: Entity<AppState>,
@@ -16,7 +23,8 @@ pub struct ChatPage {
 }
 impl ChatPage {
     pub fn new(state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self::with_record(state, unique("chat"), window, cx)
+        let thread = crate::desktop::perf::fixture_target("chat").unwrap_or_else(|| unique("chat"));
+        Self::with_record(state, thread, window, cx)
     }
     fn with_record(
         state: Entity<AppState>,
@@ -38,7 +46,7 @@ impl ChatPage {
         let adapter = Adapter::new(service(&state, cx), ModeRef::Chat(thread));
         let feed = Feed::spawn(
             "chat.page",
-            adapter.source.clone(),
+            transcript_source(adapter.source.clone()),
             crate::desktop::components::POLL_INTERVAL,
             cx,
         );
@@ -233,6 +241,29 @@ mod tests {
     use super::*;
     use crate::desktop::ux::seams::{FakeModes, ModeEngine};
     use std::prelude::v1::test;
+
+    #[test]
+    fn chat_attributes_exactly_one_transcript_append() {
+        use crate::desktop::{data::Cursor, perf::tests::{assert_attributed, PerfLog}, ux::real::wiring};
+        use crate::modes::chat::Chat;
+        use crate::modes::store::Transcript;
+        let log = PerfLog::new();
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
+        let session = Chat::open(home, None, &[], Default::default()).unwrap().session.id;
+        let aliases = home.join("desktop/modes/aliases.json");
+        std::fs::create_dir_all(aliases.parent().unwrap()).unwrap();
+        std::fs::write(aliases, serde_json::json!({"chat:chat-fixture": session}).to_string()).unwrap();
+        let adapter = Adapter::new(wiring::production(home, home).modes, ModeRef::Chat("chat-fixture".into()));
+        let mut source = transcript_source(adapter.source.clone());
+        let (_, cursor) = source.poll(Cursor(0)).unwrap();
+        assert!(log.records().is_empty(), "the initial state is a baseline");
+        let message = Transcript::open(home, &session).unwrap()
+            .append("person", "message", "new transcript line", None, serde_json::Value::Null).unwrap();
+        let (_, cursor) = source.poll(cursor).unwrap();
+        source.poll(cursor).unwrap();
+        assert_attributed(&log, "chat", message.seq);
+    }
 
     #[test]
     fn chat_handoff_preserves_both_sides_for_the_quick_request() {

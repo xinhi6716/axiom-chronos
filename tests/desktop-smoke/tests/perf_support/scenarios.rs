@@ -4,7 +4,10 @@ mod isolation;
 mod app;
 #[path = "fixtures.rs"]
 mod fixtures;
+#[path = "session_feed.rs"]
+mod session_feed;
 use app::{archive_dir, release_executable, App};
+use session_feed::SessionFeed;
 use crate::{
     perf_support::{plan, results, retention, setup, workload, workload_record},
     release_support, win,
@@ -55,7 +58,7 @@ pub fn parse(text: &str, require_interactive: bool) -> Result<Log, String> {
                 log.frames.push(v);
             }
             Some("event") => {
-                if v["seq"].as_u64().is_none() || v["at_us"].as_u64().is_none() {
+                if event_key(&v).is_none() || v["at_us"].as_u64().is_none() {
                     return Err("invalid event".into());
                 }
                 log.events.push(v);
@@ -67,7 +70,7 @@ pub fn parse(text: &str, require_interactive: bool) -> Result<Log, String> {
                 log.motions.push(v);
             }
             Some("pixel") => {
-                if v["seq"].as_u64().is_none() || v["latency_us"].as_u64().is_none() {
+                if event_key(&v).is_none() || v["latency_us"].as_u64().is_none() {
                     return Err("invalid pixel".into());
                 }
                 log.pixels.push(v);
@@ -80,25 +83,37 @@ pub fn parse(text: &str, require_interactive: bool) -> Result<Log, String> {
     }
     Ok(log)
 }
+fn event_key(v: &Value) -> Option<(Option<&str>, u64)> {
+    let source = match v.get("source") {
+        Some(value) => Some(plan::event_source(value.as_str()?)?),
+        None => None,
+    };
+    Some((source, v["seq"].as_u64()?))
+}
 pub fn pairs(log: &Log) -> Result<Vec<Value>, String> {
     let mut pixels = BTreeMap::new();
     for p in &log.pixels {
-        let seq = p["seq"].as_u64().unwrap();
-        if pixels.insert(seq, p).is_some() {
-            return Err(format!("duplicate pixel {seq}"));
+        let key = event_key(p).ok_or("invalid pixel")?;
+        if pixels.insert(key, p).is_some() {
+            return Err(format!("duplicate pixel {key:?}"));
         }
     }
     let mut seen = BTreeSet::new();
     let mut out = Vec::new();
     for e in &log.events {
-        let seq = e["seq"].as_u64().unwrap();
-        if !seen.insert(seq) {
-            return Err(format!("duplicate event {seq}"));
+        let key = event_key(e).ok_or("invalid event")?;
+        if !seen.insert(key) {
+            return Err(format!("duplicate event {key:?}"));
         }
         let p = pixels
-            .get(&seq)
-            .ok_or_else(|| format!("unpaired event {seq}"))?;
-        out.push(json!({"seq":seq,"at_us":e["at_us"],"latency_us":p["latency_us"]}));
+            .get(&key)
+            .ok_or_else(|| format!("unpaired event {key:?}"))?;
+        let (source, seq) = key;
+        let mut pair = json!({"seq":seq,"at_us":e["at_us"],"latency_us":p["latency_us"]});
+        if let Some(source) = source {
+            pair["source"] = json!(source);
+        }
+        out.push(pair);
     }
     Ok(out)
 }
@@ -150,9 +165,12 @@ fn append(store: &Path, count: usize) -> BTreeSet<u64> {
 }
 fn wait_events(app: &mut App, expected: &BTreeSet<u64>, timeout: Duration, target: &str) -> Vec<Value> {
     let deadline = Instant::now() + timeout;
+    let source = plan::event_source(target);
     loop {
         let mut log = read(&app.log, false).unwrap();
-        let wanted = |v: &Value| v["seq"].as_u64().is_some_and(|seq| expected.contains(&seq));
+        let wanted = |v: &Value| {
+            event_key(v).is_some_and(|(origin, seq)| origin == source && expected.contains(&seq))
+        };
         log.events.retain(wanted);
         log.pixels.retain(wanted);
         if log.events.len() == expected.len() {
@@ -237,6 +255,7 @@ pub(super) fn seed_view(home: &Path, target: &str) -> PathBuf {
     match target {
         "memory" => fixtures::memory(home, &store),
         "paper.progress" | "paper.changelog" => fixtures::paper(&store),
+        "chat" => fixtures::chat(home),
         "plaza" => fixtures::plaza(home),
         _ => {}
     }
@@ -309,11 +328,9 @@ fn frames(
 ) -> (isolation::Shown, isolation::Place, String) {
     let home = release_support::isolated_home();
     seed_view(home.path(), target);
+    let _session = (target == "session").then(|| SessionFeed::start(home.path()));
     let mut app = App::start(exe, home.path(), target, scenario);
     let (_, shown, _) = app.ready(false);
-    if !rehearsal {
-        assert_ne!(target, "chat", "chat: live target creates a fresh transcript without a seedable ID");
-    }
     let device = display(&shown);
     let hz = if let Some((expected, hz)) = expected_display {
         assert_eq!(
@@ -573,15 +590,31 @@ fn measure_in(phase: &str, dir: &Path, matrix: &release_support::Matrix, source:
             let (_, _, _, _, device) = machine.as_ref().expect("frame measurement must establish display");
             let home = release_support::isolated_home();
             let store = seed_view(home.path(), target);
+            let session = (target == "session").then(|| SessionFeed::start(home.path()));
             let name = format!("events.{scenario}");
             let mut app = App::start(&exe, home.path(), target, &name);
             let (_, shown, _) = app.ready(false);
             same_display(&shown, device);
             let start = retention::now_ms();
             let count = if rehearsal { 5 } else { 200 };
-            let expected = append(&store, count);
-            assert!(rehearsal || plan::per_view_store_events(target),
-                "no event records for {target}: the target's data source has no wish-feed pixel attribution");
+            let expected = match target {
+                "chat" | "plaza" => fixtures::append_transcript(home.path(), target, count),
+                "session" => session.as_ref().unwrap().append(count),
+                "paper.progress" => {
+                    let mut expected = BTreeSet::new();
+                    for seq in 1..=count as u64 {
+                        fixtures::paper_transition(&store, seq);
+                        expected.insert(seq);
+                        // The status reader sees snapshots. Acknowledge each
+                        // transition before publishing the next one.
+                        if seq < count as u64 {
+                            wait_events(&mut app, &expected, Duration::from_secs(30), target);
+                        }
+                    }
+                    expected
+                }
+                _ => append(&store, count),
+            };
             let raw = wait_events(&mut app, &expected, Duration::from_secs(30), target);
             let end = retention::now_ms();
             assert_eq!(raw.len(), count, "expected {count} paired events for {target}");
@@ -721,6 +754,6 @@ fn measure_in(phase: &str, dir: &Path, matrix: &release_support::Matrix, source:
     let binary_id = axiom::engine::binary_id(&exe).expect("release executable identity");
     results::write_results(
         &dir,
-        &json!({"source_id":source,"commit":release_support::commit(&repo),"machine":{"gpu":gpu,"refresh_hz":hz,"dpi":dpi,"display":device,"placement":placement},"phase":phase,"rehearsal":rehearsal,"measurements":out,"workload":workload,"exe":{"binary_id":binary_id,"size_bytes":size}}),
+        &json!({"source_id":source,"commit":release_support::commit(&repo),"machine":{"gpu":gpu,"refresh_hz":hz,"dpi":dpi,"display":device,"placement":placement},"phase":phase,"rehearsal":rehearsal,"dropped_records":0,"measurements":out,"workload":workload,"exe":{"binary_id":binary_id,"size_bytes":size}}),
     );
 }

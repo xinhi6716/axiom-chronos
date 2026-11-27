@@ -33,6 +33,9 @@ use std::{
     path::{Path, PathBuf},
     sync::{atomic::AtomicBool, Arc},
 };
+static PROGRESS_READ: std::sync::Mutex<()> = std::sync::Mutex::new(());
+pub(crate) static PROGRESS_OBSERVER: std::sync::OnceLock<fn(&Path, &[PassRecord])> =
+    std::sync::OnceLock::new();
 
 #[derive(Debug, Clone)]
 pub struct PaperStatus {
@@ -78,6 +81,8 @@ impl PaperSession {
         })
     }
     pub fn status(&self) -> Res<PaperStatus> {
+        let observer = PROGRESS_OBSERVER.get();
+        let _ordered_status = observer.map(|_| PROGRESS_READ.lock().unwrap());
         let dir = super::paper_dir(&self.store);
         let st = state::load(&self.store)?;
         let steps = st
@@ -116,8 +121,7 @@ impl PaperSession {
         } else {
             None
         };
-        let pdf_path = readiness::pdf_path(&self.store);
-        Ok(PaperStatus {
+        let result = PaperStatus {
             steps,
             evidence: evidence::load(&self.store)?.map(|e| e.hash),
             requirements: read_optional(&dir.join("requirements.json"))?,
@@ -126,14 +130,12 @@ impl PaperSession {
             estimate: read_optional(&dir.join("estimate.json"))?,
             passes,
             ready,
-            pdf: pdf_path.is_file().then_some(pdf_path),
-            running: status
-                .as_ref()
-                .and_then(|s| s.get("running"))
-                .and_then(Value::as_bool)
-                .unwrap_or(false),
+            pdf: Some(readiness::pdf_path(&self.store)).filter(|path| path.is_file()),
+            running: status.as_ref().and_then(|s| s["running"].as_bool()).unwrap_or(false),
             last_error,
-        })
+        };
+        if let Some(observe) = observer { observe(&self.store, &result.passes); }
+        Ok(result)
     }
     pub fn build_evidence(&self, inputs: &BundleInputs) -> Res<EvidenceBundle> {
         let bundle = evidence::build(inputs)?;

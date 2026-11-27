@@ -165,6 +165,11 @@ fn validate_impl(
     ) {
         problems.push("source_id is missing or stale".into());
     }
+    match doc["dropped_records"].as_u64() {
+        Some(0) => {}
+        Some(n) => problems.push(format!("void: run dropped {n} records; rerun F3")),
+        None => problems.push("missing or invalid run drop counter".into()),
+    }
     let record = matrix.budgets["large_rows"]
         .as_u64()
         .ok_or("missing large_rows budget".to_string())

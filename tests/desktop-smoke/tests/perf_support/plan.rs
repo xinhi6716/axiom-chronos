@@ -17,6 +17,6 @@ pub fn view_plan(matrix: &Matrix) -> Vec<Scenario<'_>> {
         .collect()
 }
 
-pub fn per_view_store_events(view: &str) -> bool {
-    !matches!(view, "session" | "paper.progress" | "chat" | "plaza")
+pub fn event_source(view: &str) -> Option<&str> {
+    matches!(view, "session" | "paper.progress" | "chat" | "plaza").then_some(view)
 }

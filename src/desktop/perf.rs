@@ -1,10 +1,38 @@
 use gpui_kit::*;
+use crate::{
+ base::Res,
+ council::Status,
+ desktop::data::{Cursor, Delta, Source},
+ paper::{PassId, PassRecord},
+};
+use std::{cell::Cell, collections::HashMap, path::Path};
 use std::{fs::OpenOptions, io::{BufWriter, Write}, path::PathBuf, sync::{mpsc::{sync_channel, SyncSender}, Mutex, OnceLock}, time::Instant};
 
-struct Recorder { tx: SyncSender<String>, started: Instant, last: Option<Instant>, first: bool, first_at: Option<Instant>, content_ready: bool, interactive: bool, pending: Vec<(u64, Instant)> }
+struct Recorder { tx: SyncSender<String>, started: Instant, last: Option<Instant>, first: bool, first_at: Option<Instant>, content_ready: bool, interactive: bool, pending: Vec<(Option<&'static str>, u64, Instant)>,
+ paper: HashMap<PathBuf, (Vec<(PassId, Status)>, u64)>,
+ session: HashMap<String, u64>,
+ fixture: Option<serde_json::Value>,
+ dropped: Cell<u64>,
+ drop_path: Option<PathBuf>,
+}
 static RECORDER: OnceLock<Mutex<Option<Recorder>>> = OnceLock::new();
 fn recorder() -> &'static Mutex<Option<Recorder>> { RECORDER.get_or_init(|| Mutex::new(None)) }
-fn send(r: &Recorder, line: String) { let _ = r.tx.try_send(line); }
+fn send(r: &Recorder, line: String) -> bool {
+ if r.tx.try_send(line).is_ok() {
+  return true;
+ }
+ let total = r.dropped.get() + 1;
+ r.dropped.set(total);
+ // F3 stops the process before reading this sidecar. The writer may still
+ // have queued records at that point, so publish drops on the sending side.
+ if let Some(path) = &r.drop_path {
+  write_drop_count(path, total);
+ }
+ false
+}
+fn write_drop_count(path: &Path, total: u64) {
+ std::fs::write(path, format!("{total}\n")).expect("write perf drop count");
+}
 fn us(d: std::time::Duration) -> u128 { d.as_micros() }
 const SETTLE_MARGIN_MS: u64 = 200;
 fn ready_after_for(launch_seconds: f32) -> std::time::Duration { std::time::Duration::from_millis((launch_seconds * 1000.0).round() as u64 + SETTLE_MARGIN_MS) }
@@ -16,20 +44,100 @@ fn display_record(id: u32, displays: &[super::targets::place::DisplayInfo], plac
 
 pub fn install(path: PathBuf, started: Instant, _cx: &mut App) { install_recorder(path, started); }
 fn install_recorder(path: PathBuf, started: Instant) {
+ let _ = crate::paper::service::PROGRESS_OBSERVER.set(paper_progress);
+ let drop_path = path.with_extension("drops");
+ write_drop_count(&drop_path, 0);
+ let fixture = std::fs::read(path.with_extension("target"))
+  .ok().and_then(|bytes| serde_json::from_slice(&bytes).ok());
  let (tx, rx) = sync_channel::<String>(1024);
  std::thread::spawn(move || {
   let Ok(file) = OpenOptions::new().create(true).append(true).open(path) else { return };
   let mut writer = BufWriter::new(file);
   while let Ok(line) = rx.recv() { if writeln!(writer, "{line}").is_err() { break; } let _ = writer.flush(); }
  });
- *recorder().lock().unwrap() = Some(Recorder { tx, started, last: None, first: false, first_at: None, content_ready: false, interactive: false, pending: Vec::new() });
+ *recorder().lock().unwrap() = Some(Recorder { tx, started, last: None, first: false, first_at: None, content_ready: false, interactive: false, pending: Vec::new(), paper: HashMap::new(), session: HashMap::new(), fixture, dropped: Cell::new(0), drop_path: Some(drop_path) });
 }
 pub fn interactive(_cx: &App) { mark_interactive(); }
 fn mark_interactive() {
  if let Some(r) = recorder().lock().unwrap().as_mut() { if !r.interactive { r.interactive = true; send(r, format!("{{\"t\":\"interactive\",\"since_start_us\":{}}}", us(r.started.elapsed()))); } }
 }
 pub fn event_received(seq: u64) {
- if let Some(r) = recorder().lock().unwrap().as_mut() { let now = Instant::now(); send(r, format!("{{\"t\":\"event\",\"seq\":{seq},\"at_us\":{}}}", us(now.saturating_duration_since(r.started)))); r.pending.push((seq, now)); }
+ if let Some(r) = recorder().lock().unwrap().as_mut() {
+  record_event(r, None, seq);
+ }
+}
+
+fn source_field(source: Option<&str>) -> String {
+ source.map_or_else(String::new, |source| format!(",\"source\":\"{source}\""))
+}
+
+fn record_event(r: &mut Recorder, source: Option<&'static str>, seq: u64) {
+ let now = Instant::now();
+ let tag = source_field(source);
+ if send(r, format!("{{\"t\":\"event\",\"seq\":{seq},\"at_us\":{}{tag}}}", us(now.saturating_duration_since(r.started)))) {
+  r.pending.push((source, seq, now));
+ }
+}
+
+pub(crate) fn fixture_target(source: &str) -> Option<String> {
+ let guard = recorder().lock().unwrap();
+ let fixture = guard.as_ref()?.fixture.as_ref()?;
+ (fixture["source"] == source).then(|| fixture["id"].as_str()).flatten().map(str::to_owned)
+}
+
+pub(crate) struct TranscriptSource<S, F> {
+ inner: S,
+ source: &'static str,
+ sequences: F,
+ newest: Option<u64>,
+}
+impl<S, F> TranscriptSource<S, F> {
+ pub(crate) fn new(inner: S, source: &'static str, sequences: F) -> Self {
+  Self { inner, source, sequences, newest: None }
+ }
+}
+impl<T: 'static, S: Source<T>, F: Fn(&T) -> Vec<u64> + Send + 'static> Source<T> for TranscriptSource<S, F> {
+ fn poll(&mut self, cursor: Cursor) -> Res<(Delta<T>, Cursor)> {
+  let next = self.inner.poll(cursor)?;
+  if let Delta::Replace(view) = &next.0 {
+   if let Some(r) = recorder().lock().unwrap().as_mut() {
+    let sequences = (self.sequences)(view);
+    let latest = sequences.last().copied().unwrap_or(0);
+    let previous = self.newest.replace(latest.max(self.newest.unwrap_or(0)));
+    if let Some(previous) = previous {
+     for seq in sequences.into_iter().filter(|&seq| seq > previous) {
+      record_event(r, Some(self.source), seq);
+     }
+    }
+   }
+  }
+  Ok(next)
+ }
+}
+
+pub(crate) fn session_frames(id: &str, frames: &[crate::desktop::ux::seams::Frame]) {
+ if let Some(r) = recorder().lock().unwrap().as_mut() {
+  let latest = frames.last().map_or(0, |f| f.seq);
+  let previous = r.session.entry(id.into()).or_insert(latest);
+  let after = *previous;
+  *previous = after.max(latest);
+  for frame in frames.iter().filter(|f| f.seq > after) {
+   record_event(r, Some("session"), frame.seq);
+  }
+ }
+}
+
+fn paper_progress(store: &Path, passes: &[PassRecord]) {
+ if let Some(r) = recorder().lock().unwrap().as_mut() {
+  let states: Vec<_> = passes.iter().map(|pass| (pass.pass, pass.status)).collect();
+  let entry = r.paper.entry(store.into()).or_insert_with(|| (states.clone(), 0));
+  if entry.0 != states {
+   entry.0 = states;
+   entry.1 += 1;
+   let seq = entry.1;
+   record_event(r, Some("paper.progress"), seq);
+  }
+ }
 }
 /// Marks the moment an animation that a frame-time scenario measures begins to play.
 pub fn motion_started(name: &str) {
@@ -58,9 +166,16 @@ fn frame_end(start: Instant, window: Option<(&Window, &App)>, motions: &[&'stati
    send(r, format!("{{\"t\":\"first_frame\",\"since_start_us\":{}}}", us(now.saturating_duration_since(r.started))));
   }
   if !r.content_ready && r.first_at.is_some_and(|first| now.saturating_duration_since(first) >= ready_after()) {
-   r.content_ready = r.tx.try_send(format!("{{\"t\":\"content_ready\",\"since_start_us\":{}}}", us(now.saturating_duration_since(r.started)))).is_ok();
+   r.content_ready = send(r, format!("{{\"t\":\"content_ready\",\"since_start_us\":{}}}", us(now.saturating_duration_since(r.started))));
   }
-  for (seq, at) in std::mem::take(&mut r.pending) { send(r, format!("{{\"t\":\"pixel\",\"seq\":{seq},\"latency_us\":{}}}", us(now.saturating_duration_since(at)))); }
+  for (source, seq, at) in std::mem::take(&mut r.pending) {
+   if source.is_some() && start < at {
+    r.pending.push((source, seq, at));
+    continue;
+   }
+   let tag = source_field(source);
+   send(r, format!("{{\"t\":\"pixel\",\"seq\":{seq},\"latency_us\":{}{tag}}}", us(now.saturating_duration_since(at))));
+  }
  }
 }
 pub struct Root { view: AnyView }
@@ -80,7 +195,7 @@ impl Render for Root {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
  use super::*;
  use std::prelude::v1::test;
  use std::{cell::Cell, sync::{mpsc::Receiver, MutexGuard}, time::Duration};
@@ -90,23 +205,27 @@ mod tests {
  }
  static RECORDER_TEST_LOCK: Mutex<()> = Mutex::new(());
 
- struct PerfLog {
+ pub(crate) struct PerfLog {
   started: Instant,
   lines: Receiver<String>,
   previous: Option<Recorder>,
   _exclusive: MutexGuard<'static, ()>,
  }
  impl PerfLog {
-  fn new() -> Self {
+  pub(crate) fn new() -> Self {
+   Self::with_capacity(1024)
+  }
+  fn with_capacity(capacity: usize) -> Self {
    let exclusive = RECORDER_TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
    let started = Instant::now();
-   let (tx, lines) = sync_channel(1024);
+   let (tx, lines) = sync_channel(capacity);
    let previous = recorder().lock().unwrap().replace(Recorder {
     tx, started, last: None, first: false, first_at: None, content_ready: false, interactive: false, pending: Vec::new(),
+    paper: HashMap::new(), session: HashMap::new(), fixture: None, dropped: Cell::new(0), drop_path: None,
    });
    Self { started, lines, previous, _exclusive: exclusive }
   }
-  fn draw_at(&self, since_start: Duration) {
+  pub(crate) fn draw_at(&self, since_start: Duration) {
    let now = self.started + since_start;
    FRAME_CLOCK.with(|clock| clock.set(Some(now)));
    frame_end(now, None, &[]);
@@ -115,7 +234,7 @@ mod tests {
   fn draw_with(&self, since_start: Duration, motions: &[&'static str]) {
    frame_end(self.started + since_start, None, motions);
   }
-  fn records(&self) -> Vec<serde_json::Value> {
+  pub(crate) fn records(&self) -> Vec<serde_json::Value> {
    self.lines.try_iter().map(|line| {
     assert_eq!(line.lines().count(), 1, "one JSON record per perf log line");
     serde_json::from_str(&line).expect("perf log must contain JSON")
@@ -127,6 +246,82 @@ mod tests {
    FRAME_CLOCK.with(|clock| clock.set(None));
    *recorder().lock().unwrap() = self.previous.take();
   }
+ }
+
+ pub(crate) fn assert_attributed(log: &PerfLog, source: &str, seq: u64) {
+  log.draw_at(Duration::from_secs(1));
+  let records = log.records();
+  for kind in ["event", "pixel"] {
+   let attributed: Vec<_> = records.iter().filter(|r| r["t"] == kind).collect();
+   assert_eq!(attributed.len(), 1, "{source}: expected one attributed {kind}: {records:?}");
+   assert_eq!(attributed[0]["source"], source);
+   assert_eq!(attributed[0]["seq"], seq);
+   let field = if kind == "event" { "at_us" } else { "latency_us" };
+   assert!(attributed[0][field].is_u64());
+  }
+ }
+
+ #[test]
+ fn full_channel_counts_a_dropped_record() {
+  let log = PerfLog::with_capacity(1);
+  let dir = tempfile::tempdir().unwrap();
+  let path = dir.path().join("run.drops");
+  recorder().lock().unwrap().as_mut().unwrap().drop_path = Some(path.clone());
+  event_received(1);
+  event_received(2);
+  let records = log.records();
+  assert_eq!(records.len(), 1, "the bounded queue must refuse the second send");
+  assert_eq!(drop_total(), 1, "a failed try_send must count as one dropped record");
+  assert_eq!(std::fs::read_to_string(path).unwrap(), "1\n");
+ }
+
+ fn drop_total() -> u64 { recorder().lock().unwrap().as_ref().unwrap().dropped.get() }
+
+ #[test]
+ fn attributed_event_waits_for_a_frame_that_started_after_receipt() {
+  let log = PerfLog::new();
+  {
+   let mut guard = recorder().lock().unwrap();
+   let r = guard.as_mut().unwrap();
+   record_event(r, Some("session"), 1);
+  }
+  frame_end(log.started - Duration::from_micros(1), None, &[]);
+  let early = log.records();
+  assert!(!early.iter().any(|r| r["t"] == "pixel"), "an already-started frame cannot acknowledge new feed data");
+  log.draw_at(Duration::from_secs(1));
+  assert_eq!(log.records().iter().filter(|r| r["t"] == "pixel" && r["source"] == "session").count(), 1);
+ }
+
+ #[test]
+ fn paper_progress_preserves_the_paper_service_dependency_direction() {
+  let service = include_str!("../paper/service.rs");
+  assert!(!service.contains("crate::desktop"), "paper may publish an observer event without depending on desktop");
+ }
+
+ #[test]
+ fn paper_progress_attributes_one_pass_status_transition() {
+  use crate::{paper::{http::Offline, service::PaperSession}, seams::SystemClock};
+  use std::sync::Arc;
+  let log = PerfLog::new();
+  let _ = crate::paper::service::PROGRESS_OBSERVER.set(paper_progress);
+  let temp = tempfile::tempdir().unwrap();
+  let home = temp.path();
+  let path = home.join("research/paper/passes/1-astra/pass-record.json");
+  std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+  let session = PaperSession::open(home, home, home, Arc::new(Offline), Arc::new(SystemClock)).unwrap();
+  let mut pass = serde_json::json!({"pass":"astra_draft","member":"astra","model":null,
+   "provider":"fixture","status":"missing","evidence_hash":"fixture","input_hash":"fixture",
+   "output_hash":null,"usd":null,"tokens":0,"raw_path":"draft.md","change_log":[],
+   "validation":[],"at":"2026-01-01T00:00:00.000Z"});
+  std::fs::write(&path, pass.to_string()).unwrap();
+  assert_eq!(session.status().unwrap().passes.len(), 1);
+  assert!(log.records().is_empty(), "the initial state is a baseline");
+  pass["status"] = serde_json::json!("ok");
+  std::fs::write(&path, pass.to_string()).unwrap();
+  for _ in 0..2 {
+   assert_eq!(session.status().unwrap().passes[0].status, crate::council::Status::Ok);
+  }
+  assert_attributed(&log, "paper.progress", 1);
  }
 
  #[test]

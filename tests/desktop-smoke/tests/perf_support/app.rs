@@ -1,5 +1,5 @@
-use super::{isolation, parse};
-use crate::{perf_support::setup, release_support};
+use super::{fixtures, isolation, parse, session_feed};
+use crate::{perf_support::{retention, setup}, release_support};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -45,6 +45,16 @@ impl App {
         fs::create_dir_all(&logs).expect("create app log archive");
         let log = home.join(format!("{name}.jsonl"));
         let log_arg = log.to_str().expect("perf log path is not UTF-8");
+        let fixture_id = match target {
+            "chat" => Some(fixtures::CHAT_THREAD),
+            "session" => Some(session_feed::SESSION_ID),
+            _ => None,
+        };
+        if let Some(id) = fixture_id {
+            let fixture = serde_json::json!({"source":target,"id":id});
+            fs::write(log.with_extension("target"), fixture.to_string())
+                .expect("write isolated target selection");
+        }
         assert!(
             isolation::try_monitors()
                 .expect("read monitor layout")
@@ -148,7 +158,18 @@ impl App {
         let watch = setup::check_watch(&self.name, || self.watch.finish());
         let archived = fs::copy(&self.log, &self.archive)
             .map_err(|e| format!("{}: archive app perf log: {e}", self.name));
-        verified.and(stopped).and(watch).and(archived.map(|_| ()))
+        let drops = (|| {
+            let path = self.archive.with_extension("drops");
+            fs::copy(self.log.with_extension("drops"), &path)
+                .map_err(|e| format!("{}: archive perf drop count: {e}", self.name))?;
+            let count = retention::drop_count(&fs::read(path).map_err(|e| e.to_string())?)
+                .ok_or_else(|| format!("{}: invalid perf drop count", self.name))?;
+            if count > 0 {
+                return Err(format!("void: {} dropped {count} perf records; rerun F3", self.name));
+            }
+            Ok(())
+        })();
+        drops.and(verified).and(stopped).and(watch).and(archived.map(|_| ()))
     }
 
     pub(super) fn finish(mut self) {

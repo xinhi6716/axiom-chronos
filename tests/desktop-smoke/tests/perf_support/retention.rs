@@ -22,6 +22,11 @@ pub fn hash(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
+pub fn drop_count(bytes: &[u8]) -> Option<u64> {
+    let count: u64 = std::str::from_utf8(bytes).ok()?.strip_suffix('\n')?.parse().ok()?;
+    (bytes == format!("{count}\n").as_bytes()).then_some(count)
+}
+
 pub fn copy_tree(src: &Path, dst: &Path) -> io::Result<()> {
     fs::create_dir_all(dst)?;
     for e in fs::read_dir(src)? {
@@ -132,6 +137,7 @@ pub fn log_violations(dir: &Path, gate: &str, m: &Value, raw: &[Value]) -> Vec<S
     let mut pixels = HashMap::new();
     let mut starts = Vec::new();
     let mut problems = Vec::new();
+    let source = super::plan::event_source(m["view"].as_str().unwrap_or_default()).map(Value::from);
     for reference in refs {
         let Some(bytes) = read_path(dir, &reference["path"], &["raw", "final", "logs"]) else {
             problems.push("missing app log".into());
@@ -139,6 +145,18 @@ pub fn log_violations(dir: &Path, gate: &str, m: &Value, raw: &[Value]) -> Vec<S
         };
         if reference["sha256"].as_str() != Some(hash(&bytes).as_str()) {
             problems.push("app log sha256 differs".into());
+        }
+        let count_path = Path::new(reference["path"].as_str().unwrap()).with_extension("drops");
+        let count_bytes = fs::read(dir.join(count_path)).ok();
+        match count_bytes.as_deref().and_then(drop_count) {
+            Some(0) => {}
+            Some(n) => problems.push(format!("void: app log dropped {n} records; rerun F3")),
+            None => problems.push("missing or invalid app drop counter".into()),
+        }
+        if count_bytes.as_deref().and_then(drop_count) != reference["dropped"].as_u64()
+            || count_bytes.as_deref().map(hash).as_deref() != reference["drops_sha256"].as_str()
+        {
+            problems.push("app drop counter differs from results".into());
         }
         let Some(records) = jsonl(&bytes) else {
             problems.push("invalid app log JSONL".into());
@@ -149,16 +167,20 @@ pub fn log_violations(dir: &Path, gate: &str, m: &Value, raw: &[Value]) -> Vec<S
                 Some("frame") if gate == "frame" => {
                     *frames.entry(v.to_string()).or_default() += 1;
                 }
-                Some("event") if gate == "event_to_pixel" => {
+                Some("event") if gate == "event_to_pixel" && v.get("source") == source.as_ref() => {
                     if let (Some(seq), Some(at)) = (v["seq"].as_u64(), v["at_us"].as_u64()) {
-                        events.insert(seq, at);
+                        if events.insert(seq, at).is_some() {
+                            problems.push(format!("duplicate event {seq} in app log"));
+                        }
                     }
                 }
-                Some("pixel") if gate == "event_to_pixel" => {
+                Some("pixel") if gate == "event_to_pixel" && v.get("source") == source.as_ref() => {
                     if let (Some(seq), Some(latency)) =
                         (v["seq"].as_u64(), v["latency_us"].as_u64())
                     {
-                        pixels.insert(seq, latency);
+                        if pixels.insert(seq, latency).is_some() {
+                            problems.push(format!("duplicate pixel {seq} in app log"));
+                        }
                     }
                 }
                 Some("interactive") if gate == "cold_start" => {
@@ -180,7 +202,7 @@ pub fn log_violations(dir: &Path, gate: &str, m: &Value, raw: &[Value]) -> Vec<S
             })
         }),
         "event_to_pixel" => raw.iter().all(|v| {
-            v["seq"].as_u64().is_some_and(|seq| {
+            v.get("source") == source.as_ref() && v["seq"].as_u64().is_some_and(|seq| {
                 events.remove(&seq) == v["at_us"].as_u64()
                     && v["at_us"].is_u64()
                     && pixels.remove(&seq) == v["latency_us"].as_u64()
@@ -258,7 +280,11 @@ pub fn attach(
         .map(|name| {
             let path = format!("raw/final/logs/{name}.jsonl");
             let bytes = fs::read(dir.join(&path)).unwrap_or_else(|e| panic!("{path}: {e}"));
-            json!({"path":path,"sha256":hash(&bytes)})
+            let drops_path = dir.join(&path).with_extension("drops");
+            let drops = fs::read(&drops_path).unwrap_or_else(|e| panic!("{}: {e}", drops_path.display()));
+            let count = drop_count(&drops).expect("valid archived perf drop count");
+            assert_eq!(count, 0, "void: app log dropped {count} records; rerun F3");
+            json!({"path":path,"sha256":hash(&bytes),"dropped":count,"drops_sha256":hash(&drops)})
         })
         .collect::<Vec<_>>());
     let mut progress = fs::OpenOptions::new()

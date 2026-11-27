@@ -120,6 +120,23 @@ mod harness {
         assert!(scenarios::pairs(&log).is_err());
     }
     #[test]
+    fn source_tags_keep_overlapping_sequences_separate() {
+        let text = concat!(
+            "{\"t\":\"event\",\"seq\":1,\"at_us\":10}\n",
+            "{\"t\":\"event\",\"source\":\"chat\",\"seq\":1,\"at_us\":20}\n",
+            "{\"t\":\"pixel\",\"seq\":1,\"latency_us\":4}\n",
+            "{\"t\":\"pixel\",\"source\":\"chat\",\"seq\":1,\"latency_us\":5}\n",
+        );
+        let log = scenarios::parse(text, false).unwrap();
+        let pairs = scenarios::pairs(&log).unwrap();
+        assert_eq!(pairs, vec![
+            json!({"seq":1,"at_us":10,"latency_us":4}),
+            json!({"source":"chat","seq":1,"at_us":20,"latency_us":5}),
+        ]);
+        let wrong_pixel = text.replace("\"chat\",\"seq\":1,\"latency_us\"", "\"plaza\",\"seq\":1,\"latency_us\"");
+        assert!(scenarios::pairs(&scenarios::parse(&wrong_pixel, false).unwrap()).is_err());
+    }
+    #[test]
     fn busy_process_cpu_percent_is_sane() {
         let h = unsafe { windows_sys::Win32::System::Threading::GetCurrentProcess() };
         let start = win::cpu_ticks(h);
