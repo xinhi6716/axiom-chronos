@@ -114,7 +114,6 @@ fn marked(id: impl Into<ElementId>, text: String) -> impl IntoElement {
 fn source_row(index: usize, text: String) -> Stateful<Div> {
     div()
         .id(SharedString::from(format!("research-sources-row-{index}")))
-        .test_support()
         .h(theme::row_height(Density::default()))
         .min_w_0()
         .truncate()
@@ -252,7 +251,7 @@ impl SourcesPanel {
                 range
                     .map(|i| {
                         let text = row_text(&list_display.rows[i], lang);
-                        source_row(list_display.offset + i, text)
+                        source_row(list_display.offset + i, text).test_support()
                     })
                     .collect::<Vec<_>>()
             },

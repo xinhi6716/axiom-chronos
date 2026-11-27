@@ -4,6 +4,17 @@ const TABLE: Table = &[
     ("Previous", "上一頁"),
     ("Next", "下一頁"),
 ];
+fn preview_layout<E: Styled>(element: E, width: u32, height: u32) -> E {
+    element.w_full().max_w(px(width as f32)).aspect_ratio(width as f32 / height.max(1) as f32)
+}
+
+#[::core::prelude::v1::test]
+fn review_paper_preview_preserves_aspect_ratio_as_the_sidebar_shrinks() {
+    let mut preview = preview_layout(div(), 720, 960);
+    let style = preview.style();
+    assert_eq!(style.aspect_ratio, Some(0.75),
+        "the Paper preview must shrink into the sidebar with its original aspect ratio");
+}
 pub fn render(
     preview: Option<&PreviewView>,
     has_pdf: bool,
@@ -16,9 +27,11 @@ pub fn render(
         Some(PreviewView::Ready(p)) => {
             content = content.child(
                 v_flex().id("paper-preview").test_support().child(
-                    img(Arc::new(Image::from_bytes(ImageFormat::Png, p.png.clone())))
-                        .w(px(p.width_px as f32))
-                        .h(px(p.height_px as f32)),
+                    preview_layout(
+                        img(Arc::new(Image::from_bytes(ImageFormat::Png, p.png.clone()))),
+                        p.width_px,
+                        p.height_px,
+                    ),
                 ),
             );
             (p.page, p.pages)

@@ -26,7 +26,7 @@ Windows release 執行檔經隔離工具擷取真實 PNG。設計判準採用 Vi
 - M14 [usage.live.zh-TW.light.1920x1200.png] 警告: 建議前綴顯示成原始 Markdown 星號，英文版也有相同情況 -> open
 - M15 [memory.live.en.dark.1100x700.png] 詳情: 窄尺寸切掉正文結尾，沒有省略提示，寬尺寸可讀全文 -> open
 - M16 [dialog.control.live.zh-TW.dark.1100x700.png] 控制對話框: 事件紀錄收合時，按鈕列下方保留約 280 像素的空白 -> open
-- M17 [run.live.zh-TW.dark.1100x700.png] 總覽: 空間不足且顯示看板時省略即時卡片 -> recorded: AM-2026-11-24-185，3.1 項目 live cards outrank the board for overview room
+- M17 [run.live.zh-TW.dark.1100x700.png] 總覽: 空間不足且顯示看板時省略即時卡片 -> recorded: AM-2026-11-24-185 依 3.1 項目 live cards outrank the board for overview room
 - M18 [dialog.interjection.live.zh-TW.dark.1100x700.png] 執行摘要: 介面語言為繁體中文時，階段名稱仍顯示 Building -> open
 - M19 [settings.live.en.light.1920x1200.png] 主要按鈕: 淺色主題的深金背景配深色字，設定選取項和 Paper 按鈕的文字難以區分 -> open
 - M20 [session.live.en.dark.1100x700.png] 即時工作階段: 顯示已連線及控制權狀態，畫面中央的記錄區全空且沒有空白說明 -> open
