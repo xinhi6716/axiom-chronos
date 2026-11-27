@@ -211,14 +211,6 @@
     {
       "file": "src/cli/compose.rs",
       "from": "cli",
-      "symbol": "engine::lanes::Lane::CommentSicko",
-      "test_only": false,
-      "to": "engine",
-      "uses": 1
-    },
-    {
-      "file": "src/cli/compose.rs",
-      "from": "cli",
       "symbol": "engine::lanes::review_candidate_comments",
       "test_only": false,
       "to": "engine",
@@ -529,14 +521,6 @@
       "uses": 1
     },
     {
-      "file": "src/cli/compose.rs",
-      "from": "cli",
-      "symbol": "laya::install_receipt_reader",
-      "test_only": false,
-      "to": "laya",
-      "uses": 1
-    },
-    {
       "file": "src/cli/mod.rs",
       "from": "cli",
       "symbol": "laya::home_from_env",
@@ -627,22 +611,6 @@
     {
       "file": "src/cli/compose.rs",
       "from": "cli",
-      "symbol": "orch::FIXES_KIND",
-      "test_only": false,
-      "to": "orch",
-      "uses": 1
-    },
-    {
-      "file": "src/cli/compose.rs",
-      "from": "cli",
-      "symbol": "orch::brief_gate::install_candidate_lint",
-      "test_only": false,
-      "to": "orch",
-      "uses": 1
-    },
-    {
-      "file": "src/cli/compose.rs",
-      "from": "cli",
       "symbol": "orch::brief_gate::install_comment_review",
       "test_only": false,
       "to": "orch",
@@ -707,39 +675,7 @@
     {
       "file": "src/cli/compose.rs",
       "from": "cli",
-      "symbol": "orch::parse_brief",
-      "test_only": false,
-      "to": "orch",
-      "uses": 1
-    },
-    {
-      "file": "src/cli/compose.rs",
-      "from": "cli",
-      "symbol": "orch::receipts::RoutingReceipt",
-      "test_only": false,
-      "to": "orch",
-      "uses": 1
-    },
-    {
-      "file": "src/cli/compose.rs",
-      "from": "cli",
-      "symbol": "orch::receipts::parse_timestamp",
-      "test_only": false,
-      "to": "orch",
-      "uses": 1
-    },
-    {
-      "file": "src/cli/compose.rs",
-      "from": "cli",
       "symbol": "orch::store::storage_context",
-      "test_only": false,
-      "to": "orch",
-      "uses": 1
-    },
-    {
-      "file": "src/cli/compose.rs",
-      "from": "cli",
-      "symbol": "orch::wish_stores",
       "test_only": false,
       "to": "orch",
       "uses": 1
@@ -878,46 +814,6 @@
       "symbol": "orch::watch::pr::run_cli",
       "test_only": false,
       "to": "orch",
-      "uses": 1
-    },
-    {
-      "file": "src/cli/compose.rs",
-      "from": "cli",
-      "symbol": "prose::Profile::Owner",
-      "test_only": false,
-      "to": "prose",
-      "uses": 1
-    },
-    {
-      "file": "src/cli/compose.rs",
-      "from": "cli",
-      "symbol": "prose::against_digest",
-      "test_only": false,
-      "to": "prose",
-      "uses": 1
-    },
-    {
-      "file": "src/cli/compose.rs",
-      "from": "cli",
-      "symbol": "prose::command",
-      "test_only": false,
-      "to": "prose",
-      "uses": 1
-    },
-    {
-      "file": "src/cli/compose.rs",
-      "from": "cli",
-      "symbol": "prose::install_command_factory",
-      "test_only": false,
-      "to": "prose",
-      "uses": 1
-    },
-    {
-      "file": "src/cli/compose.rs",
-      "from": "cli",
-      "symbol": "prose::lint",
-      "test_only": false,
-      "to": "prose",
       "uses": 1
     },
     {
@@ -1081,14 +977,6 @@
       "uses": 1
     },
     {
-      "file": "src/cli/compose.rs",
-      "from": "cli",
-      "symbol": "session::run::install_owner_lint",
-      "test_only": false,
-      "to": "session",
-      "uses": 1
-    },
-    {
       "file": "src/cli/launch.rs",
       "from": "cli",
       "symbol": "session::launch",
@@ -1247,38 +1135,6 @@
       "test_only": false,
       "to": "setup",
       "uses": 1
-    },
-    {
-      "file": "src/cli/compose.rs",
-      "from": "cli",
-      "symbol": "slop::ViolationKind::Comment",
-      "test_only": false,
-      "to": "slop",
-      "uses": 1
-    },
-    {
-      "file": "src/cli/compose.rs",
-      "from": "cli",
-      "symbol": "slop::command",
-      "test_only": false,
-      "to": "slop",
-      "uses": 1
-    },
-    {
-      "file": "src/cli/compose.rs",
-      "from": "cli",
-      "symbol": "slop::lint_candidate",
-      "test_only": false,
-      "to": "slop",
-      "uses": 1
-    },
-    {
-      "file": "src/cli/compose.rs",
-      "from": "cli",
-      "symbol": "storage::archive::read",
-      "test_only": false,
-      "to": "storage",
-      "uses": 2
     },
     {
       "file": "src/cli/launch.rs",
@@ -1654,62 +1510,6 @@
       "symbol": "storage::worktree::scan",
       "test_only": false,
       "to": "storage",
-      "uses": 1
-    },
-    {
-      "file": "src/cli/compose.rs",
-      "from": "cli",
-      "symbol": "usage::review_stats",
-      "test_only": false,
-      "to": "usage",
-      "uses": 1
-    },
-    {
-      "file": "src/cli/compose.rs",
-      "from": "cli",
-      "symbol": "usage::review_stats::FirstPassInput",
-      "test_only": false,
-      "to": "usage",
-      "uses": 1
-    },
-    {
-      "file": "src/cli/compose.rs",
-      "from": "cli",
-      "symbol": "usage::review_stats::FixInput",
-      "test_only": false,
-      "to": "usage",
-      "uses": 1
-    },
-    {
-      "file": "src/cli/compose.rs",
-      "from": "cli",
-      "symbol": "usage::review_stats::ReviewInput",
-      "test_only": false,
-      "to": "usage",
-      "uses": 1
-    },
-    {
-      "file": "src/cli/compose.rs",
-      "from": "cli",
-      "symbol": "usage::review_stats::StoreSource",
-      "test_only": false,
-      "to": "usage",
-      "uses": 1
-    },
-    {
-      "file": "src/cli/compose.rs",
-      "from": "cli",
-      "symbol": "usage::review_stats::install_store_source",
-      "test_only": false,
-      "to": "usage",
-      "uses": 1
-    },
-    {
-      "file": "src/cli/compose.rs",
-      "from": "cli",
-      "symbol": "usage::review_stats::self_check_fixes",
-      "test_only": false,
-      "to": "usage",
       "uses": 1
     },
     {
