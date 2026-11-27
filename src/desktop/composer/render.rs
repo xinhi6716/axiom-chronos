@@ -22,7 +22,7 @@ impl Composer {
             .id("composer.form")
             .w_full()
             .p_1()
-            .gap_4()
+            .gap(theme::space(theme::density(cx), Step::Sm))
             .capture_action(cx.listener(|this, action: &Enter, window, cx| {
                 if action.secondary {
                     cx.stop_propagation();
@@ -393,6 +393,8 @@ impl Composer {
         let view = cx.weak_entity();
         let state = tr(cx, T, if self.creative { "On" } else { "Off" });
         h_flex()
+            .id("composer-creative-row")
+            .test_support()
             .gap_2()
             .child(
                 Toggle::new("composer-creative", state, &t)
@@ -425,6 +427,7 @@ impl Composer {
         let shortfall = self.members.and_then(Members::shortfall).map(|text| tr(cx, T, text));
         div()
             .id("composer-research")
+            .test_support()
             .relative()
             .w_full()
             .rounded(theme::RADIUS)

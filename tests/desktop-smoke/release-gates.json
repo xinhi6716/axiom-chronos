@@ -626,8 +626,7 @@
       ],
       "actions": [
         "action:paper.back",
-        "action:paper.start",
-        "action:paper.cancel"
+        "action:paper.start"
       ],
       "states": [
         "live"
@@ -652,7 +651,8 @@
       ],
       "actions": [
         "action:paper.form.shortlist",
-        "action:paper.form.save-models"
+        "action:paper.form.save-models",
+        "action:paper.form.estimate"
       ],
       "states": [
         "live"
@@ -700,7 +700,6 @@
         "paper.estimate.summary"
       ],
       "actions": [
-        "action:paper.estimate.request",
         "action:paper.estimate.acknowledge"
       ],
       "states": [
@@ -724,7 +723,9 @@
       "panels": [
         "paper.progress.passes"
       ],
-      "actions": [],
+      "actions": [
+        "action:paper.progress.cancel"
+      ],
       "states": [
         "live"
       ],

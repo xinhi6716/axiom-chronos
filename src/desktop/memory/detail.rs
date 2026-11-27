@@ -18,8 +18,8 @@ impl MemoryView {
         let d = theme::density(cx);
         v_flex()
             .size_full()
-            .p(theme::space(d, Step::Xl))
-            .gap(theme::space(d, Step::Lg))
+            .p(theme::space(d, Step::Lg))
+            .gap(theme::space(d, Step::Sm))
             .child(
                 v_flex()
                     .flex_none()
@@ -103,7 +103,7 @@ impl MemoryView {
                 v_flex()
                     .id(("memory-body", entry.id as u64))
                     .flex_1()
-                    .min_h_0()
+                    .min_h(theme::row_height(d))
                     .overflow_y_scrollbar()
                     .child(
                         TextView::new(("memory-body-text", entry.id as u64), entry.body.clone(), &t),

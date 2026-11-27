@@ -21,6 +21,7 @@ use std::time::{Duration, SystemTime};
 
 mod events;
 mod approvals;
+pub(crate) use approvals::load_cards;
 mod actions;
 #[path = "detail/parts/demo.rs"]
 mod demo;
@@ -354,10 +355,10 @@ pub struct Detail {
     event_log_changed: bool,
     expanded_events: std::collections::HashSet<String>,
     approval_cards: Vec<super::ux::seams::ApprovalCard>,
+    _approval_poll: Option<Task<()>>,
     approval_reasons: HashMap<(String, u64), Entity<gpui_kit::component::input::InputState>>,
     action_panel: Option<Entity<actions::UnitActionsPanel>>,
     worker_sessions: Vec<super::ux::seams::WorkerSession>,
-    approval_seen_stale: std::collections::HashSet<String>,
     linked: RefCell<Option<Linked>>,
     tab: DocTab,
     anchor: Option<Anchor>,
@@ -377,13 +378,17 @@ pub struct Detail {
 impl Detail {
     pub fn new(state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.observe(&state, |this, _, cx| this.model_changed(cx)).detach();
-        if let Some(service) = state.read(cx).ux.seams.approvals.clone() {
-            let task = cx.background_spawn(async move { service.pending() });
-            cx.spawn(async move |this, cx| {
-                let cards = task.await;
-                this.update(cx, |this, cx| { this.approval_cards = cards; cx.notify(); }).ok();
-            }).detach();
-        }
+        state.update(cx, |state, cx| {
+            if state.ux.approvals.cards.is_none() { load_cards(state, cx); }
+        });
+        let approval_poll = state.read(cx).ux.seams.approvals.as_ref().map(|_| {
+            cx.spawn(async move |detail, cx| loop {
+                cx.background_executor().timer(super::components::POLL_INTERVAL).await;
+                if detail.update(cx, |detail, cx| detail.state.update(cx, load_cards)).is_err() {
+                    break;
+                }
+            })
+        });
         if let Some(service) = state.read(cx).ux.seams.sessions.clone() {
             let task = cx.background_spawn(async move { service.sessions() });
             cx.spawn(async move |this, cx| { let sessions = task.await; this.update(cx, |this, cx| { this.worker_sessions = sessions; cx.notify(); }).ok(); }).detach();
@@ -400,10 +405,10 @@ impl Detail {
             event_log_changed: true,
             expanded_events: std::collections::HashSet::new(),
             approval_cards: Vec::new(),
+            _approval_poll: approval_poll,
             approval_reasons: HashMap::new(),
             action_panel,
             worker_sessions: Vec::new(),
-            approval_seen_stale: std::collections::HashSet::new(),
             linked: RefCell::new(None),
             tab: DocTab::Brief,
             anchor: None,
@@ -451,15 +456,6 @@ impl Detail {
             .run()
             .map(|run| wanted_paths(run, pane_for(run, &app.selection)))
             .unwrap_or_default();
-        let stale: Vec<String> = app.ux.approvals.errors.iter().filter(|(key, error)| error.as_str() == "stale" && !self.approval_seen_stale.contains(*key)).map(|(key, _)| key.clone()).collect();
-        let approvals_service = app.ux.seams.approvals.clone();
-        if !stale.is_empty() {
-            self.approval_seen_stale.extend(stale);
-            if let Some(service) = approvals_service {
-                let task = cx.background_spawn(async move { service.pending() });
-                cx.spawn(async move |this, cx| { let cards = task.await; this.update(cx, |this, cx| { this.approval_cards = cards; cx.notify(); }).ok(); }).detach();
-            }
-        }
         self.docs.retain(|path, _| wanted.contains(path));
         if !self.hold_reads {
             for path in wanted {
@@ -641,7 +637,7 @@ fn source_path(source: &TextSource) -> Option<SharedString> {
 impl Render for Detail {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.approval_cards = approvals::merge_cards(
-            std::mem::take(&mut self.approval_cards),
+            self.state.read(cx).ux.approvals.cards.clone().unwrap_or_default(),
             approvals::decided_cards(&self.state, cx),
         );
         for card in &self.approval_cards {

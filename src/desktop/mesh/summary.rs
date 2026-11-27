@@ -112,7 +112,7 @@ pub(super) fn summary(run: &Run, t: &Tokens, cx: &App) -> impl IntoElement {
         .when_some(report_path, |this, path| {
             this.child(
                 Button::new("mesh-open-report", tr(cx, TABLE, "Open report"), t).variant(ButtonVariant::Ghost)
-                    .on_click(move |_, _, cx| cx.open_with_system(&path)),
+                    .on_click(move |_, _, cx| crate::desktop::targets::place::open_with_system(&path, cx)),
             )
         })
         .when(!open.is_empty(), |this| {

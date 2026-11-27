@@ -460,6 +460,9 @@ fn rram_blocker_is_visible_and_primary_returns_to_map(cx: &mut TestAppContext) {
             && shows(&lines, "research-blocker", "rate limited"),
         "{lines:?}"
     );
+    assert!(shows(&lines, "research-blocker", "Screening")
+        && shows(&lines, "research-blocker", "152/172"), "{lines:?}");
+    assert!(shows(&lines, "research-load", "research index"), "{lines:?}");
     assert!(
         shows(&lines, "research-primary", "Show what is blocking"),
         "{lines:?}"

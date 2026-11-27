@@ -1,6 +1,16 @@
 use super::*;
 use crate::desktop::layout::Breakpoint;
 
+fn group_label(label: &str, count: usize) -> String {
+    format!("{label} · {count}")
+}
+
+#[::core::prelude::v1::test]
+fn review_wish_group_count_has_a_distinct_separator() {
+    assert_eq!(group_label("Needs you", 2), "Needs you · 2",
+        "the group count must stay visually separate from the heading");
+}
+
 pub(super) struct WishRow {
     pub(super) owner: WeakEntity<WishesView>,
     pub(super) row: LedgerRow,
@@ -10,7 +20,7 @@ impl Render for WishRow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.owner.update(cx, |view, cx| match self.row {
             LedgerRow::Divider { status, count } => {
-                let label = format!("{} {count}", tr(cx, T, status.label()));
+                let label = group_label(tr(cx, T, status.label()), count);
                 h_flex().h(theme::row_height(theme::density(cx))).items_center()
                     .child(ornament::section_label(&cx.tokens(), &label)).into_any_element()
             }

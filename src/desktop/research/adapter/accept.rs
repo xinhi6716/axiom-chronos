@@ -2,6 +2,38 @@ use super::*;
 use crate::desktop::data::{Cursor, Delta, Source};
 
 #[test]
+fn round5_research_reports_progress_and_keeps_retry_time_together() {
+    use crate::desktop::ux::seams::research::ResearchPort;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("source");
+    copy_fixture(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/research/rram"), &root);
+    let progress = root.join("project/state/progress");
+    std::fs::remove_file(progress.join("driver.json")).unwrap();
+    std::fs::write(root.join("project/state/completed.jsonl"), "").unwrap();
+    for name in ["pilot_manifest.csv", "acceptance_manifest.csv", "split_manifest.csv", "validation_report.json"] {
+        std::fs::remove_file(root.join("project/research").join(name)).unwrap();
+    }
+    let statuses = [None, Some("2026-11-28T10:00:00Z")].map(|retry| {
+        let data = serde_json::json!({ "stage": "screen", "total": 172, "done": 152, "failed": 0, "pending": 20 });
+        if let Some(retry) = retry {
+            let driver = serde_json::json!({"stage": "screen", "state": "rate_limited", "retry_at": retry});
+            std::fs::write(progress.join("driver.json"), driver.to_string()).unwrap();
+        }
+        std::fs::write(progress.join("screen.json"), data.to_string()).unwrap();
+        let adapter = ResearchAdapter::new(ResearchSeams::default(), None);
+        adapter.open(root.join("project"), Some(root.join("store")));
+        adapter.flush();
+        let map = adapter.map().unwrap();
+        [map.status.as_str().to_owned(), map.status_zh.as_str().to_owned()]
+    });
+    assert_eq!(statuses, [
+        ["In progress", "進行中"],
+        ["Screening · rate limited (152/172) · retry at 2026-11-28T10:00:00Z",
+         "篩選 · 達到速率限制 (152/172) · 重試時間 2026-11-28T10:00:00Z"],
+    ]);
+}
+
+#[test]
 fn feed_source_patches_appends_and_reports_unchanged() {
     let shared = SharedRows::<String>::default();
     let mut source = shared.source();
@@ -209,7 +241,7 @@ fn fixture_actions_leave_source_tree_unchanged() {
     check();
     let exports = adapter.exports().unwrap();
     assert_eq!(exports.results.len(), 3);
-    assert!(exports.repro_en.starts_with("Repro:"));
+    assert!(exports.repro_en.starts_with("Reproducibility check"));
     assert!(exports.repro_zh.starts_with("重現性"));
     assert_eq!(
         exports.results[2].handoff.as_deref(),

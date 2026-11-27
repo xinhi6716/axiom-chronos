@@ -182,6 +182,41 @@ pub fn install(place: Place, cx: &mut App) { cx.set_global(Installed(choose(plac
 pub fn installed(cx: &App) -> Option<Chosen> { cx.try_global::<Installed>().map(|installed| installed.0.clone()) }
 pub fn bounds(size: Size<Pixels>, cx: &App) -> Option<Bounds<Pixels>> { installed(cx).map(|chosen| window_bounds(&chosen, size)) }
 pub fn focus(cx: &App) -> bool { installed(cx).is_none() }
+pub(crate) fn open_with_system(path: &std::path::Path, cx: &App) {
+ if focus(cx) { cx.open_with_system(path); }
+}
+
+#[cfg(windows)]
+pub(crate) struct ActivationGuard(windows_sys::Win32::UI::WindowsAndMessaging::HHOOK);
+
+#[cfg(windows)]
+unsafe extern "system" fn veto_activation(
+ code: i32, wp: windows_sys::Win32::Foundation::WPARAM, lp: windows_sys::Win32::Foundation::LPARAM,
+) -> windows_sys::Win32::Foundation::LRESULT {
+ use windows_sys::Win32::UI::WindowsAndMessaging::{CallNextHookEx, HCBT_ACTIVATE};
+ if code == HCBT_ACTIVATE as i32 { return 1; }
+ unsafe { CallNextHookEx(std::ptr::null_mut(), code, wp, lp) }
+}
+
+#[cfg(windows)]
+impl ActivationGuard {
+ pub(crate) fn install() -> std::io::Result<Self> {
+  use windows_sys::Win32::{
+   System::Threading::GetCurrentThreadId,
+   UI::WindowsAndMessaging::{SetWindowsHookExW, WH_CBT},
+  };
+  let hook = unsafe { SetWindowsHookExW(WH_CBT, Some(veto_activation), std::ptr::null_mut(), GetCurrentThreadId()) };
+  if hook.is_null() { return Err(std::io::Error::last_os_error()); }
+  Ok(Self(hook))
+ }
+}
+
+#[cfg(windows)]
+impl Drop for ActivationGuard {
+ fn drop(&mut self) {
+  unsafe { windows_sys::Win32::UI::WindowsAndMessaging::UnhookWindowsHookEx(self.0); }
+ }
+}
 
 // gpui does not re-export raw-window-handle, so identify the newly created
 // top-level HWND by comparing this process's windows around open_window.
@@ -202,13 +237,58 @@ pub(crate) fn process_windows() -> Result<Vec<isize>, String> {
 }
 
 #[cfg(windows)]
+fn protect_isolated_window(hwnd: windows_sys::Win32::Foundation::HWND) -> Result<(), String> {
+ use windows_sys::Win32::{
+  Foundation::{GetLastError, SetLastError, HWND, LPARAM, LRESULT, WPARAM},
+  UI::{
+   Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
+   WindowsAndMessaging::{
+    GetWindowLongPtrW, SetWindowLongPtrW, GWL_EXSTYLE, MA_NOACTIVATE, SWP_NOACTIVATE,
+    WINDOWPOS, WM_MOUSEACTIVATE, WM_NCDESTROY, WM_WINDOWPOSCHANGING, WS_EX_NOACTIVATE,
+   },
+  },
+ };
+ unsafe extern "system" fn isolate(
+  hwnd: HWND, message: u32, wp: WPARAM, lp: LPARAM, id: usize, _: usize,
+ ) -> LRESULT {
+  match message {
+   WM_MOUSEACTIVATE => return MA_NOACTIVATE as LRESULT,
+   WM_WINDOWPOSCHANGING => {
+    if let Some(position) = unsafe { (lp as *mut WINDOWPOS).as_mut() } {
+     position.flags |= SWP_NOACTIVATE;
+    }
+   }
+   WM_NCDESTROY => unsafe { RemoveWindowSubclass(hwnd, Some(isolate), id); },
+   _ => {}
+  }
+  unsafe { DefSubclassProc(hwnd, message, wp, lp) }
+ }
+ unsafe {
+  SetLastError(0);
+  let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+  if style == 0 && GetLastError() != 0 {
+   return Err(format!("cannot read isolated window style: {}", std::io::Error::last_os_error()));
+  }
+  SetLastError(0);
+  if SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style | WS_EX_NOACTIVATE as isize) == 0 && GetLastError() != 0 {
+   return Err(format!("cannot prevent isolated window activation: {}", std::io::Error::last_os_error()));
+  }
+  if SetWindowSubclass(hwnd, Some(isolate), 0, 0) == 0 {
+   return Err("cannot intercept isolated native window activation".into());
+  }
+ }
+ Ok(())
+}
+
+#[cfg(windows)]
 pub(crate) fn verify_and_show(chosen: &Chosen, selected_id: Option<DisplayId>, size: Size<Pixels>, displays: &[DisplayInfo], scale: f32, previous: &[isize], role: WindowRole) -> Result<(), String> {
- use windows_sys::Win32::{Foundation::HWND, Graphics::Gdi::{GetMonitorInfoW, MONITORINFO, MonitorFromWindow, MONITOR_DEFAULTTONEAREST}, UI::WindowsAndMessaging::{GetWindowRect, SetPropW, SetWindowPos, ShowWindow, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_SHOWNOACTIVATE}};
+ use windows_sys::Win32::{Foundation::HWND, Graphics::Gdi::{GetMonitorInfoW, MONITORINFO, MonitorFromWindow, MONITOR_DEFAULTTONEAREST}, UI::WindowsAndMessaging::{GetWindowRect, SetPropW, SetWindowPos, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW}};
  let new: Vec<_> = process_windows()?.into_iter().filter(|hwnd| !previous.contains(hwnd)).collect();
  let hwnd = match new.as_slice() {
   [hwnd] => *hwnd as HWND,
   _ => return Err(format!("cannot identify {} window (found {} new process windows)", role.key(), new.len())),
  };
+ protect_isolated_window(hwnd)?;
  // Hidden gpui windows retain their requested placement internally and are
  // initially created with CW_USEDEFAULT. Apply it before verification.
  let mut expected_monitor = None;
@@ -248,7 +328,10 @@ pub(crate) fn verify_and_show(chosen: &Chosen, selected_id: Option<DisplayId>, s
  if unsafe { SetPropW(hwnd, WINDOW_ROLE_PROPERTY, role as usize as _) } == 0 {
   return Err(format!("cannot mark isolated window role: {}", std::io::Error::last_os_error()));
  }
- unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE); }
+ let flags = SWP_SHOWWINDOW | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER;
+ if unsafe { SetWindowPos(hwnd, std::ptr::null_mut(), 0, 0, 0, 0, flags) } == 0 {
+  return Err(format!("cannot show isolated window: {}", std::io::Error::last_os_error()));
+ }
  Ok(())
 }
 
@@ -256,6 +339,56 @@ pub(crate) fn verify_and_show(chosen: &Chosen, selected_id: Option<DisplayId>, s
 mod tests {
  use super::*;
  use std::prelude::v1::test;
+
+ #[test]
+ fn isolated_show_cannot_inherit_the_launchers_activation_state() {
+  let show = include_str!("place.rs").split("pub(crate) fn verify_and_show(").nth(1)
+   .unwrap().split("#[cfg(test)]").next().unwrap();
+  assert!(show.contains("SWP_SHOWWINDOW") && !show.contains("ShowWindow("),
+   "the first isolated show must retain SWP_NOACTIVATE even when the launcher supplies a show state");
+ }
+
+ #[cfg(windows)]
+ #[test]
+ fn isolated_native_mouse_activation_is_refused() {
+  use windows_sys::Win32::UI::WindowsAndMessaging::HCBT_ACTIVATE;
+  let _guard = ActivationGuard::install().expect("install the isolated thread's activation guard");
+  assert_eq!(unsafe { veto_activation(HCBT_ACTIVATE as i32, 0, 0) }, 1,
+   "native activation must be vetoed before dispatch reaches the window");
+  use windows_sys::Win32::{
+   Foundation::{HWND, LPARAM, LRESULT, WPARAM},
+   UI::{
+    Shell::{DefSubclassProc, SetWindowSubclass},
+    WindowsAndMessaging::{
+     CreateWindowExW, DestroyWindow, SendMessageW, HWND_MESSAGE, MA_ACTIVATE, MA_NOACTIVATE,
+     WM_MOUSEACTIVATE,
+    },
+   },
+  };
+  unsafe extern "system" fn activate(
+   hwnd: HWND, message: u32, wp: WPARAM, lp: LPARAM, _: usize, _: usize,
+  ) -> LRESULT {
+   if message == WM_MOUSEACTIVATE {
+    return MA_ACTIVATE as LRESULT;
+   }
+   unsafe { DefSubclassProc(hwnd, message, wp, lp) }
+  }
+  let hwnd = unsafe {
+   CreateWindowExW(0, windows_sys::w!("STATIC"), std::ptr::null(), 0, 0, 0, 0, 0,
+    HWND_MESSAGE, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null())
+  };
+  assert!(!hwnd.is_null(), "message-only test window");
+  struct Owner(HWND);
+  impl Drop for Owner {
+   fn drop(&mut self) { unsafe { DestroyWindow(self.0); } }
+  }
+  let _owner = Owner(hwnd);
+  assert_ne!(unsafe { SetWindowSubclass(hwnd, Some(activate), 1, 0) }, 0);
+  let response = || unsafe { SendMessageW(hwnd, WM_MOUSEACTIVATE, 0, 0) };
+  assert_eq!(response(), MA_ACTIVATE as LRESULT, "fixtures must expose the toolkit activation request");
+  protect_isolated_window(hwnd).unwrap();
+  assert_eq!(response(), MA_NOACTIVATE as LRESULT, "isolated window must decline native activation");
+ }
 
  #[cfg(windows)]
  fn native_rect(left: i32, top: i32, right: i32, bottom: i32) -> RECT {

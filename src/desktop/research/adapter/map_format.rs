@@ -12,6 +12,7 @@ const T: Table = &[
     ("Not started", "尚未開始"),
     ("Running", "進行中"),
     ("Paused", "已暫停"),
+    ("Screening", "篩選"),
     ("Blocked", "受阻"),
     ("rate limited", "達到速率限制"),
     ("retry time unknown", "重試時間未知"),
@@ -67,37 +68,53 @@ pub(crate) struct MapLine {
     pub stale_text: Vec<String>,
     pub tone: Tone,
 }
-fn rate_text(retry: &Retry, lang: Lang) -> String {
+fn retry_detail(retry: &Retry, lang: Lang, time_separator: &str) -> String {
     match retry {
-        Retry::Unknown => format!(
-            "{}; {}",
-            tr(lang, "rate limited"),
-            tr(lang, "retry time unknown")
-        ),
-        Retry::At(t) => format!(
-            "{}; {}: {t}",
-            tr(lang, "rate limited"),
-            tr(lang, "retry at")
-        ),
+        Retry::Unknown => tr(lang, "retry time unknown").into(),
+        Retry::At(t) => format!("{}{time_separator} {t}", tr(lang, "retry at")),
     }
+}
+fn rate_text(retry: &Retry, lang: Lang) -> String {
+    format!("{}; {}", tr(lang, "rate limited"), retry_detail(retry, lang, ":"))
+}
+fn state_parts(state: &StageState, lang: Lang, time_separator: &str) -> (&'static str, Option<(&'static str, String)>) {
+    let reason = |reason: &str| Some((": ", reason.to_owned()));
+    let (label, detail) = match state {
+        StageState::NotStarted => ("Not started", None),
+        StageState::Running => ("Running", None),
+        StageState::Paused { reason: why } => ("Paused", reason(if why == "rate limited" { tr(lang, "rate limited") } else { why })),
+        StageState::Blocked { reason: why } => ("Blocked", reason(why)),
+        StageState::RateLimited { retry } => ("rate limited", Some(("; ", retry_detail(retry, lang, time_separator)))),
+        StageState::Stalled { since } => ("Stalled", reason(since)),
+        StageState::Done => ("Done", None),
+        StageState::Failed { reason: why } => ("Failed", reason(why)),
+    };
+    (tr(lang, label), detail)
 }
 fn state_text(state: &StageState, lang: Lang) -> String {
-    match state {
-        StageState::NotStarted => tr(lang, "Not started").into(),
-        StageState::Running => tr(lang, "Running").into(),
-        StageState::Paused { reason } => format!("{}: {reason}", tr(lang, "Paused")),
-        StageState::Blocked { reason } => format!("{}: {reason}", tr(lang, "Blocked")),
-        StageState::RateLimited { retry } => rate_text(retry, lang),
-        StageState::Stalled { since } => format!("{}: {since}", tr(lang, "Stalled")),
-        StageState::Done => tr(lang, "Done").into(),
-        StageState::Failed { reason } => format!("{}: {reason}", tr(lang, "Failed")),
+    let (status, detail) = state_parts(state, lang, ":");
+    match detail {
+        Some((separator, reason)) => format!("{status}{separator}{reason}"),
+        None => status.into(),
     }
 }
+pub(super) fn blocker_text(label: &str, state: &StageState, progress: Option<(u64, u64)>, lang: Lang) -> String {
+    let label = if label == "screen" { tr(lang, "Screening") } else { label };
+    let (status, detail) = state_parts(state, lang, "");
+    let progress = progress.map(|(done, total)| format!(" ({done}/{total})")).unwrap_or_default();
+    let mut text = format!("{label} · {status}{progress}");
+    if let Some((_, reason)) = detail {
+        text.push_str(" · ");
+        text.push_str(&reason);
+    }
+    text
+}
+
 pub(crate) fn status_text(status: &ResearchStatus, lang: Lang) -> String {
     match status {
         ResearchStatus::Passed => tr(lang, "Passed").into(),
         ResearchStatus::InProgress => tr(lang, "In progress").into(),
-        ResearchStatus::Paused { reason } => format!("{}: {reason}", tr(lang, "Paused")),
+        ResearchStatus::Paused { reason } => format!("{}: {}", tr(lang, "Paused"), if reason == "rate limited" { tr(lang, "rate limited") } else { reason }),
         ResearchStatus::Blocked { reason } => format!("{}: {reason}", tr(lang, "Blocked")),
         ResearchStatus::RateLimited { retry } => rate_text(retry, lang),
         ResearchStatus::Stalled => tr(lang, "Stalled").into(),

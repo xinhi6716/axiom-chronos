@@ -77,12 +77,16 @@ fn map_displays_truth_across_languages_themes_and_sizes(cx: &mut TestAppContext)
                     assert!(Instant::now() < deadline, "map feed timed out: {lines:?}");
                     std::thread::sleep(Duration::from_millis(2));
                 };
-                let (paused, rate, disclaimer) = match lang {
-                    Lang::En => ("Paused", "rate limited", "not a research result"),
-                    Lang::ZhTw => ("已暫停", "rate limited", "不是研究結果"),
+                let (scope, paused, rate, disclaimer) = match lang {
+                    Lang::En => ("Screening", "Paused", "rate limited", "not a research result"),
+                    Lang::ZhTw => ("篩選", "已暫停", "達到速率限制", "不是研究結果"),
                 };
                 let stage_id = format!("research-map-stage-{stage_index}");
-                assert!(shows(&lines, "research-map-status", paused), "{lines:?}");
+                assert!(
+                    [scope, paused, rate, &progress].into_iter()
+                        .all(|text| shows(&lines, "research-map-status", text)),
+                    "{lines:?}"
+                );
                 assert!(
                     shows(&lines, &stage_id, paused)
                         && shows(&lines, &stage_id, rate)

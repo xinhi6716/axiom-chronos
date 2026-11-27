@@ -27,6 +27,57 @@ pub fn launch_place(monitors: &[Monitor]) -> Result<Place, String> {
     }
     Ok(place(monitors))
 }
+
+pub fn launch_place_for(monitors: &[Monitor], size: (f32, f32)) -> Result<Place, String> {
+    let preferred = launch_place(monitors)?;
+    let fits = monitors.iter().filter(|m| !m.primary).all(|m| {
+        let (left, top, right, bottom) = m.rect;
+        let scale = f64::from(m.dpi) / 96.;
+        let width = f64::from(right) - f64::from(left);
+        let height = f64::from(bottom) - f64::from(top);
+        let inset = 40. * scale;
+        m.dpi != 0 && inset + f64::from(size.0) * scale <= width
+            && inset + f64::from(size.1) * scale <= height
+    });
+    Ok(if fits { preferred } else { Place::Offscreen })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn oversized_window_uses_offscreen_before_showing() {
+        let monitors = [
+            Monitor { rect: (0, 0, 2560, 1440), primary: true, hz: 170, dpi: 96, device: "main".into() },
+            Monitor { rect: (-1920, 0, 0, 1080), primary: false, hz: 60, dpi: 96, device: "left".into() },
+        ];
+        assert_eq!(launch_place_for(&monitors, (1100., 700.)), Ok(Place::Secondary));
+        assert_eq!(
+            launch_place_for(&monitors, (1920., 1200.)), Ok(Place::Offscreen),
+            "a 1920x1200 window cannot fit on the 1920x1080 second display"
+        );
+    }
+
+    #[test]
+    fn storm_follows_the_visible_window_after_mini_closes() {
+        use WindowRole::{Main, Mini};
+
+        let main = WinInfo { hwnd: 1, pid: 7, rect: (0, 0, 1280, 800), visible: true };
+        let mini = WinInfo { hwnd: 2, rect: (0, 0, 380, 520), ..main.clone() };
+        let duplicate = WinInfo { hwnd: 3, ..mini.clone() };
+        let role_of = |hwnd| match hwnd { 1 => Some(Main), 2 | 3 => Some(Mini), _ => None };
+        assert_eq!(select_storm_window(&[main.clone(), mini.clone()], 7, Mini, role_of), Ok((2, Mini)));
+        let hidden = WinInfo { visible: false, ..mini.clone() };
+        let switched = [main.clone(), hidden];
+        assert_eq!(select_storm_window(&switched, 7, Mini, role_of), Ok((1, Main)),
+            "the storm must follow the same instance's main window after Mini closes");
+        assert!(select_window(&switched, 7, Mini, role_of).is_err(), "capture must still require Mini");
+        assert!(select_storm_window(&[main.clone(), mini, duplicate], 7, Mini, role_of).is_err());
+        let foreign = WinInfo { pid: 8, ..main };
+        assert!(select_storm_window(&[foreign], 7, Mini, role_of).is_err());
+    }
+}
 pub fn place_args(p: Place) -> [&'static str; 2] {
     ["--place", p.name()]
 }
@@ -61,17 +112,39 @@ pub fn select_window(
     windows: &[WinInfo], pid: u32, wanted: WindowRole,
     role_of: impl Fn(usize) -> Option<WindowRole>,
 ) -> Result<usize, String> {
-    let name = match wanted { WindowRole::Main => "main", WindowRole::Mini => "Mini" };
+    matching_window(windows, pid, wanted, &role_of)?
+        .ok_or_else(|| format!("no visible {} window for pid {pid}", role_name(wanted)))
+}
+
+fn role_name(role: WindowRole) -> &'static str {
+    match role { WindowRole::Main => "main", WindowRole::Mini => "Mini" }
+}
+
+fn matching_window(
+    windows: &[WinInfo], pid: u32, wanted: WindowRole,
+    role_of: &impl Fn(usize) -> Option<WindowRole>,
+) -> Result<Option<usize>, String> {
     let mut matches = windows.iter().filter(|window| {
         let (left, top, right, bottom) = window.rect;
         window.pid == pid && window.visible && left < right && top < bottom
             && role_of(window.hwnd) == Some(wanted)
     });
     match (matches.next(), matches.next()) {
-        (Some(window), None) => Ok(window.hwnd),
-        (None, _) => Err(format!("no visible {name} window for pid {pid}")),
-        _ => Err(format!("multiple visible {name} windows for pid {pid}")),
+        (Some(window), None) => Ok(Some(window.hwnd)),
+        (None, _) => Ok(None),
+        _ => Err(format!("multiple visible {} windows for pid {pid}", role_name(wanted))),
     }
+}
+
+pub fn select_storm_window(
+    windows: &[WinInfo], pid: u32, wanted: WindowRole,
+    role_of: impl Fn(usize) -> Option<WindowRole>,
+) -> Result<(usize, WindowRole), String> {
+    if let Some(hwnd) = matching_window(windows, pid, wanted, &role_of)? {
+        return Ok((hwnd, wanted));
+    }
+    let other = match wanted { WindowRole::Main => WindowRole::Mini, WindowRole::Mini => WindowRole::Main };
+    select_window(windows, pid, other, role_of).map(|hwnd| (hwnd, other))
 }
 
 pub fn window_violations(

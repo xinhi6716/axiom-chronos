@@ -49,6 +49,32 @@ pub struct App {
     stderr: PathBuf,
     window_role: WindowRole,
 }
+
+fn seed_research(home: &Path) {
+    fn copy(src: &Path, dst: &Path) -> std::io::Result<()> {
+        fs::create_dir_all(dst)?;
+        for entry in fs::read_dir(src)? {
+            let entry = entry?;
+            let target = dst.join(entry.file_name());
+            if entry.file_type()?.is_dir() {
+                copy(&entry.path(), &target)?;
+            } else {
+                fs::copy(entry.path(), target)?;
+            }
+        }
+        Ok(())
+    }
+
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../fixtures/research/rram");
+    let demo = home.join("sample-research");
+    copy(&fixture, &demo).expect("copy isolated research fixture");
+    let preferences = home.join("research");
+    fs::create_dir_all(&preferences).expect("isolated research preferences folder");
+    fs::write(preferences.join("session.json"), serde_json::json!({
+        "last": { "root": demo.join("project"), "store": demo.join("store") }
+    }).to_string()).expect("isolated research session");
+}
+
 pub fn launch(
     exe: &Path,
     home: &Path,
@@ -64,7 +90,14 @@ pub fn launch(
     let err = fs::File::create(&stderr).expect("stderr capture");
     let size_arg = format!("{}x{}", size.0, size.1);
     let log_arg = log.to_str().expect("capture log path is not UTF-8");
-    let mut args = vec!["--demo", "--target", target, "--state", state];
+    if target.starts_with("research.") {
+        seed_research(home);
+    }
+    if target == "paper.preview" {
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../fixtures/paper/pdf/sample.pdf");
+        fs::copy(fixture, home.join("sample-paper.pdf")).expect("copy isolated paper fixture");
+    }
+    let mut args = vec!["--demo", "--scene", "capture", "--target", target, "--state", state];
     if lang == "en" {
         args.push("--english");
     }
@@ -84,6 +117,10 @@ pub fn launch(
     }
 }
 impl App {
+    pub fn placement(&self) -> &'static str {
+        self.child.lock().unwrap().place.name()
+    }
+
     /// Complete the whole run, including DPI queries and PNG persistence.
     /// Keep watching until the launched process has actually exited.
     pub fn finish(&self) -> Result<(), String> {

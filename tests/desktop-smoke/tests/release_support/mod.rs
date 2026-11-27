@@ -33,7 +33,7 @@ fn git(repo: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
 }
 
 pub fn source_id(repo: &Path) -> Result<String, String> {
-    const PATHS: [&str; 5] = ["src", "assets", "Cargo.lock", "Cargo.toml", "build.rs"];
+    const PATHS: [&str; 6] = ["src", "assets", "Cargo.lock", "Cargo.toml", "build.rs", "engine"];
     let mut status_args = vec!["status", "--porcelain", "--"];
     status_args.extend(PATHS);
     if !git(repo, &status_args)?.is_empty() {
@@ -48,6 +48,7 @@ pub fn source_id(repo: &Path) -> Result<String, String> {
             "HEAD:Cargo.lock",
             "HEAD:Cargo.toml",
             "HEAD:build.rs",
+            "HEAD:engine",
         ],
     )?;
     Ok(format!("{:x}", Sha256::digest(output)))
@@ -61,7 +62,11 @@ pub fn commit(repo: &Path) -> String {
 }
 
 pub fn release_exe(name: &str) -> Result<PathBuf, String> {
-    let path = repo()
+    existing_release_exe(&repo(), name)
+}
+
+pub fn existing_release_exe(repo: &Path, name: &str) -> Result<PathBuf, String> {
+    let path = repo
         .join("target")
         .join("release")
         .join(format!("{name}.exe"));
@@ -72,11 +77,62 @@ pub fn release_exe(name: &str) -> Result<PathBuf, String> {
     }
 }
 
+#[path = "../isolation_support/build_identity.rs"]
+mod build_identity;
+
+pub fn evidence_exe(
+    repo: &Path,
+    requested: Option<&Path>,
+    build: impl FnOnce(&Path) -> Result<PathBuf, String>,
+) -> Result<PathBuf, String> {
+    let built = build(repo)?;
+    if let Some(requested) = requested {
+        build_identity::verify_build(requested, &built, &|p| axiom::engine::binary_id(p))?;
+    }
+    Ok(built)
+}
+
+pub fn candidate_build(tree: &Path) -> Result<PathBuf, String> {
+    let tree = tree.canonicalize()
+        .map_err(|error| format!("candidate tree: {error}"))?;
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let output = axiom::base::proc::cmd(cargo)
+        .current_dir(&tree)
+        .args(["build", "--locked", "--offline", "--release", "--features", "app", "--bin", "chronos",
+            "--message-format=json-render-diagnostics", "--manifest-path"])
+        .arg(tree.join("Cargo.toml"))
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|error| format!("candidate build of chronos in {}: {error}", tree.display()))?;
+    let failed = |reason: &str| format!("candidate build of chronos in {}: {reason}\n{}",
+        tree.display(), String::from_utf8_lossy(&output.stderr).trim_end());
+    if !output.status.success() {
+        return Err(failed("cargo build failed"));
+    }
+    let built = String::from_utf8_lossy(&output.stdout).lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|message| message["reason"] == "compiler-artifact" && message["target"]["name"] == "chronos"
+            && message["target"]["kind"].as_array().is_some_and(|kinds| kinds.iter().any(|kind| kind == "bin")))
+        .find_map(|message| message["executable"].as_str().map(std::path::PathBuf::from));
+    match built {
+        Some(path) if path.is_file() => Ok(path),
+        _ => Err(failed("cargo reported no chronos executable")),
+    }
+}
+
 pub fn isolated_home() -> tempfile::TempDir {
     tempfile::Builder::new()
         .prefix("axiom-release-")
         .tempdir_in(std::env::temp_dir())
         .expect("create isolated home in system temporary directory")
+}
+
+#[cfg(windows)]
+pub fn lease_executable(path: &Path) -> Result<std::fs::File, String> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+    std::fs::OpenOptions::new().read(true).share_mode(FILE_SHARE_READ)
+        .open(path).map_err(|error| format!("cannot hold build fixed: {error}"))
 }
 
 #[derive(Clone, Debug)]

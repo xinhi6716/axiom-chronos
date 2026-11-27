@@ -1,0 +1,421 @@
+# Chronos 3.0 視覺審閱
+
+Windows release 執行檔經隔離工具擷取真實 PNG。設計判準採用 Vienna Secession 的色彩、字級、分組和間距。逐張檢查內容就緒、文字截斷與重疊、狀態和色彩可辨性，以及可識別本機的資料。
+
+## 發現
+
+- H1 [run.live.en.dark.1100x700.png] 側欄: New wish 原本截字，現可完整顯示 -> fixed dfba718e
+- H2 [wishes.live.en.dark.1100x700.png] 區段標題: 英文單字間距在先前修正後已改善，計數仍緊貼文字，例如 RUNNING1 與 DONE2 -> fixed 2c0dac29
+- H3 [run.live.en.dark.1100x700.png] 圖譜: Astra、Argon、裁決與研究說明移到避開節點的位置 -> fixed b1ba440d
+- H4 [research.live.en.light.1100x700.png] 研究首頁: 顯示一則工作區狀態與一個開啟資料夾表單，返回按鈕縮為連結，研究側欄會選取 -> fixed a757e436
+- H5 [settings.live.en.dark.1920x1200.png] 資料存放位置: 先前 da7d6c4d 將願望編輯器的真實路徑改成示範路徑，大尺寸的設定畫面仍顯示本機隔離暫存目錄 -> fixed 43b4b407
+- H6 [run.live.zh-TW.dark.1100x700.png] 擷取: 以 content_ready 等待取代 first_frame 後的固定延遲，實際顯示清單、圖譜與總覽 -> fixed 836d829f
+- H7 [mini.live.zh-TW.light.1920x1200.png] Mini 擷取: 遵守自動隔離定位，review-0 的監視器沒有回報隔離違規 -> fixed a16e7f04
+- H8 [paper.live.en.dark.1100x700.png] Paper 擷取: paper/live 已註冊且可擷取 -> fixed 30d195d1
+- M1 [wishes.live.zh-TW.dark.1100x700.png] 願望標題: 第二行可讀，過長標題受到兩行限制 -> fixed 6a0f34e7
+- M2 [run.live.en.dark.1100x700.png] 檢查清單: Failed 1 在 1100×700 獨自換到第二列 -> fixed 77b11101
+- M3 [usage.live.en.dark.1100x700.png] 模型名稱: 顯示完整短名 Sonnet -> fixed 96075f8d
+- M4 [run.live.en.dark.1920x1200.png] 配額列: 顯示已知視窗與並行數，未知 Hydrogen/Flash 和 Argon 用量省略 -> fixed 96075f8d
+- M5 [composer.live.en.dark.1920x1200.png] 進階研究: 說明 Argon 每輪審閱 -> fixed 721218f6
+- H11 [paper.progress.live.en.dark.1100x700.png] Paper 子目標: 初始取得的多個階段畫面相同，目標沒有帶出對應階段 -> fixed f649bf5d
+- H12 [research.map.live.en.light.1100x700.png] Research 子目標: Map 和首頁完全相同，五個子目標仍停留在未開啟研究的資料夾表單，沒有顯示各頁籤的研究內容 -> fixed 43b4b407
+- H13 [dialog.composer.live.en.dark.1100x700.png] Composer 目標: Dialog Composer 與 Composer 在同一個空白狀態開啟，差異來自背景動圖 -> fixed f649bf5d
+- M11 [paper.readiness.live.en.light.1920x1200.png] Paper 版面: 返回和 Choose 按鈕填滿各自橫列，右欄的進度、變更、預覽和期刊缺少間距與層級 -> fixed 77b11101
+- M12 [composer.live.en.dark.1100x700.png] 進階研究卡片: 表單的可見區域切斷第二行說明，且沒有持續可見的捲動提示 -> fixed 2c0dac29
+- M13 [run.live.en.dark.1920x1200.png] 看板卡片: 最後一行文字越過卡片下框 -> fixed ad477520
+- M14 [usage.live.zh-TW.light.1920x1200.png] 警告: 建議前綴顯示成原始 Markdown 星號，英文版也有相同情況 -> fixed 2c0dac29
+- M15 [memory.live.en.dark.1100x700.png] 詳情: 窄尺寸切掉正文結尾，沒有省略提示，寬尺寸可讀全文 -> fixed ad477520
+- M16 [dialog.control.live.zh-TW.dark.1100x700.png] 控制對話框: 事件紀錄收合時，按鈕列下方保留約 280 像素的空白 -> fixed 77b11101
+- M17 [run.live.zh-TW.dark.1100x700.png] 總覽: 空間不足且顯示看板時省略即時卡片 -> recorded: AM-2026-11-24-185 依 3.1 項目 live cards outrank the board for overview room
+- M18 [dialog.interjection.live.zh-TW.dark.1100x700.png] 執行摘要: 介面語言為繁體中文時，階段名稱仍顯示 Building -> fixed 2c0dac29
+- M19 [settings.live.en.light.1920x1200.png] 主要按鈕: 淺色主題的深金背景配深色字，設定選取項和 Paper 按鈕的文字難以區分 -> fixed 2c0dac29
+- M20 [session.live.en.dark.1100x700.png] 即時工作階段: 顯示已連線及控制權狀態，畫面中央的記錄區全空且沒有空白說明 -> fixed ad477520
+- M21 [research.exports.live.en.dark.1100x700.png] 匯出: 提示說此版本沒有記憶功能，但側欄提供記憶頁。文字需說明限制的是研究匯出目的地 -> fixed 2c0dac29
+- M22 [paper.live.zh-TW.dark.1100x700.png] 狀態與估算: ad477520 翻譯期刊狀態、審查、預覽及示範估算。第 5 輪改以實際估算金額產生英語及繁中標籤，並在缺少金額時顯示本地化提示 -> fixed 23860711
+- L1 [mini.live.en.dark.1100x700.png] 標題列: 釘選圖示對比度低 -> recorded: 圖示仍可辨識，控制項位置不變
+- L2 [memory.error.en.dark.1920x1200.png] 錯誤頁: 重試按鈕橫跨內容區，與短標籤比例不稱 -> recorded: 仍可辨識且可操作
+- L3 [wishes.empty.en.light.1920x1200.png] 空白狀態: 提示區內部置中，整組靠在頁面左上方，與用量空白狀態的置中方式不同 -> recorded: 說明與新增願望按鈕清晰可辨
+
+- M23 [storage/live/zh-TW/dark/1100x700] breakdown: category names and fixture items are English in zh-TW, item labels are centered away from their group totals, and there are no visible row boundaries -> fixed 2c0dac29
+- M24 [chat/live/zh-TW/dark/1100x700] conversation: the live case shows a blank history without an empty-state explanation, and Send and Promote stretch across the entire viewport away from the text entry -> fixed 2c0dac29
+- M25 [quick/live/zh-TW/dark/1100x700] task: the unlabelled empty editor shows no live task, and Start and Review lack a cue for which operation is available -> fixed 2c0dac29
+- M26 [plaza/live/zh-TW/dark/1100x700] discussion: the live discussion is an unexplained blank panel with identical zero costs and no participant turn -> fixed 2c0dac29
+- L4 [routine/live/zh-TW/dark/1920x1200] editor: short schedule fields and Back expand across the entire two-column-width canvas -> recorded: spacing polish for a later visual pass
+
+- M27 [research.sources.live.zh-TW.dark.1100x700.png] 來源表列: review-1 開啟實際專案後，太長的來源摘要會換行並與下一列重疊 -> fixed ad477520
+- M28 [research.dataset.live.en.dark.1920x1200.png] 資料集結果: review-1 的驗證文字和資料列超出可見寬度，列內操作間距不足 -> fixed ad477520
+- L5 [research.map.live.zh-TW.dark.1100x700.png] 篩選統計: 地圖的摘要圖沿用英文欄名，數值與順序清楚，來源頁同一統計已提供繁體中文欄名 -> recorded: 地圖摘要的文字一致性
+- L6 [plaza.live.zh-TW.dark.1920x1200.png] 成員選擇說明: 示範回合以英文顯示選擇原因，回合控制和成員照常顯示 -> recorded: 示範回合的文字一致性
+- H14 [palette.live.zh-TW.dark.1100x700.png] 命令選單: 固定擷取時鐘使開場動畫停在透明起點，畫面只能看到 Run -> fixed ad282037
+
+- H15 [run.live.zh-TW.light.1100x700.png] Astra H1（AM-2026-11-28-220）: 橫幅列出目前願望的待核准事項與其他待處理願望，提供查看待核准事項的入口 -> fixed 06afa8af
+- H16 [research.map.live.zh-TW.light.1100x700.png] Astra H2（AM-2026-11-28-220）: 指出篩選的暫停範圍、進度和原因，並標明可查閱的是研究索引 -> fixed 06afa8af
+- H17 [research.exports.live.en.dark.1920x1200.png] Astra H2（AM-2026-11-28-220）: 匯出操作前顯示重現性檢查結果、重疊群組及檢查細節入口 -> fixed 06afa8af
+- H18 [paper.estimate.live.zh-TW.light.1100x700.png] Astra H3（AM-2026-11-28-220）: 估算金額與確認動作出現在設定前 -> fixed 06afa8af
+- H19 [paper.progress.live.en.dark.1920x1200.png] Astra H3（AM-2026-11-28-220）: 已完成輪次及接下來的輪次與負責者居於主要工作區 -> fixed 06afa8af
+- H20 [paper.readiness.live.zh-TW.light.1100x700.png] Astra H3（AM-2026-11-28-220）: 就緒結果優先顯示，交代稿件 PDF 能否開啟 -> fixed 06afa8af
+- H21 [paper.preview.live.zh-TW.light.1100x700.png] Astra H3（AM-2026-11-28-220）: 有稿件時讓預覽與開啟 PDF 成為主要工作區及操作 -> fixed 06afa8af
+
+- H22 [run.live.en.dark.1920x1200.png] Astra H1（AM-2026-11-28-222）: 總覽寫明 billing 卡住的原因，右欄以願望名稱標示待核准的動作 -> fixed 7414c359
+- H23 [run.live.zh-TW.light.1100x700.png] Astra H1（AM-2026-11-28-222）: 窄版直接寫出待處理的願望及原因，背景批次等待不列入待辦 -> fixed 7414c359
+- H24 [mini.live.zh-TW.light.1100x700.png] Astra H1（AM-2026-11-28-222）: Mini 共用 Run 摘要，卡片列出個別待決事項 -> fixed 7414c359
+- H25 [paper.progress.live.en.dark.1920x1200.png] Astra H3（AM-2026-11-28-222）: 執行中只顯示取消，收合設定且隱藏空白的就緒標題 -> fixed 7414c359
+- H26 [paper.readiness.live.zh-TW.light.1100x700.png] Astra H3（AM-2026-11-28-222）: 就緒時優先顯示審查結果，設定可展開 -> fixed 7414c359
+- H27 [paper.preview.live.zh-TW.light.1100x700.png] Astra H3（AM-2026-11-28-222）: 預覽時保留 PDF 與翻頁控制，收合設定及無關的啟動操作 -> fixed 7414c359
+- H28 [paper.estimate.live.zh-TW.light.1100x700.png] Astra H3（AM-2026-11-28-222）: 估算存在時保留上一輪的估算確認順序，取得估算與取消不再佔位 -> fixed 7414c359
+- L8 [dialog.composer.live.zh-TW.dark.1100x700.png] 表單捲動區: 底端只露出下一個控制項的筆畫 -> recorded: 修正需依語言和表單展開狀態調整整列捲動，主要文案及操作可辨識
+- L7 [mini.live.zh-TW.light.1100x700.png] Astra 二次複核（AM-2026-11-28-224）: 批次等待且無待決事項時，卡片寫明目前無須操作 -> fixed 23860711
+- L11 [run.live.en.dark.1920x1200.png] Astra 二次複核（AM-2026-11-28-224）: Run 寬版使用與 Mini 相同的等待決策，顯示等待批次完成且無須操作 -> fixed 23860711
+- M29 [paper.progress.live.en.dark.1920x1200.png] Astra 二次複核（AM-2026-11-28-224）: 進行中以次要按鈕顯示「取消本次執行」及對應英文 -> fixed 23860711
+- L9 [research.map.live.zh-TW.dark.1100x700.png] 右欄篩選統計: 捲動區底端切到 Read 計數 -> recorded: 整列對齊需同時處理兩欄的不同列高，暫停摘要與前面的統計可讀
+- L10 [research.dataset.live.zh-TW.dark.1100x700.png] 結果捲動區: 底端切到第三列的操作文字 -> recorded: 對齊整列需讓資料列與虛擬清單共用量測高度，前兩列操作可讀
+
+## 覆蓋紀錄
+
+- case memory/live/zh-TW/dark/1100x700 79226eed8d8db74b46304f327a279103a3e1b3b6b0b90b2e092aa0c3cabf4388 ok
+- case memory/live/zh-TW/dark/1920x1200 91b330c0fa48c135d6a5b1735fa0346a4eb8dd4df6ef81f86f90beee69245df3 ok
+- case memory/live/zh-TW/light/1100x700 56328c7bbd35ed86adc54117614503ab9396d4d93a2a4c191196cd9d861b0ac2 ok
+- case memory/live/zh-TW/light/1920x1200 b315c3671616db7d7ce33c922d761f7097cce0555aeccc9b1fd1b7e231e5846f ok
+- case memory/live/en/dark/1100x700 8406c9f52dc94e589fbec9c9328236bc74d436ca564bde1ef4c3f6b2d277ad80 ok
+- case memory/live/en/dark/1920x1200 189e6b6d4bd57930e33a7c6ca890c80c64e823100b434e70e6e8c449dc5b82bd ok
+- case memory/live/en/light/1100x700 105648123270daf672a325eeb8abce88e85469810304fad88fa3d1b5e6838d00 ok
+- case memory/live/en/light/1920x1200 92aced5a850877fb485ec5e518a127d12d87b19437c6d06972b83b8d14328834 ok
+- case memory/empty/zh-TW/dark/1100x700 d451b01a670138be3408e0d7613327fb4ffc6a8dea50cabf01df0030c697024a ok
+- case memory/empty/zh-TW/dark/1920x1200 3c1fa536b3b711130bc3c64a2607c07d2dcb24a67ee29e45a15bc84605cf2666 ok
+- case memory/empty/zh-TW/light/1100x700 0ed32f4b8b59b661937a21e8c6a3ba7733b7f2a11b1e8fe7da14ffe43025bd6d ok
+- case memory/empty/zh-TW/light/1920x1200 cbde273a63c6690e8bcd9bf45dd863b138747b67b91418f0a32bbd54fe58fe86 ok
+- case memory/empty/en/dark/1100x700 fb828d7d061f3a5b67004c447d833c007f11dace857185df8fc8d168dcf6ab6b ok
+- case memory/empty/en/dark/1920x1200 ba210f9b62ee9a6a5b9b35b6fc06e0a8645d02066edba0cbf18f9ee6a5c0bb4a ok
+- case memory/empty/en/light/1100x700 fa073038f4415b41b996f742cda90e1440565d4f4f15e035394f4a0ec31166dd ok
+- case memory/empty/en/light/1920x1200 3a22d7cb635f0a58d586981ab81122785d2f0cfdf5f419f345dc04270eb50f7d ok
+- case memory/error/zh-TW/dark/1100x700 b119a4d2b26252ee474b78191c8009b2a03292b8a42531b942c4a20fb5542dca L2
+- case memory/error/zh-TW/dark/1920x1200 479f328648e0058c96ccc77414c6e70e8c62440988c6a53ad045cb8fd7bdcd2a L2
+- case memory/error/zh-TW/light/1100x700 4ecc6bd15d86edff2d7e833390deaf99b42f23ea0773953ae24469f7504169a3 L2
+- case memory/error/zh-TW/light/1920x1200 54f5af644200862f789498320d1483cb3d6a28dad4d948d64459116cdca12e37 L2
+- case memory/error/en/dark/1100x700 116c508fe798003a84f4fc132649e6a71ba7a685a8ae9f3f27639a03690f2d92 L2
+- case memory/error/en/dark/1920x1200 a55b5bbfdd93d7adcb780ccb04e53c4c587fd520ee41a59c5fe45e1b5a777a00 L2
+- case memory/error/en/light/1100x700 b9baaac5f17a76834379ba885492cd782184ad3d8e285e8ebb18b3b23ea4798b L2
+- case memory/error/en/light/1920x1200 4fad68858095ec6d89237ba5cecec38633bdff35cb2199b0a331017c2fa736d0 L2
+- case usage/live/zh-TW/dark/1100x700 3d38ba81a63d0d79940f7aefa5a8d56fcd8e9cd7acb822d2e4daafc2295e185c ok
+- case usage/live/zh-TW/dark/1920x1200 e389c3f9a2f46493e4365b8e6f4bc27258cc66437fea627900110663ed55653c ok
+- case usage/live/zh-TW/light/1100x700 f8124c8f98a4421a77a55e39658fc3e27a140c21fc08b5f0ba3fde43210e4651 ok
+- case usage/live/zh-TW/light/1920x1200 d81416761fc8e7230b8bf03ae106c804057984c17bdcf2da73c35f81c3eef281 ok
+- case usage/live/en/dark/1100x700 c78db2953c28ba80d662574a203ef9bd0290880346ab4a209aaf6d7319bc6670 ok
+- case usage/live/en/dark/1920x1200 e4d4b39dafbb6662d3d486f154ea26dd0ff9ec951d3a228465201dce16ac4e8f ok
+- case usage/live/en/light/1100x700 f5b622cce618a875682af163a28b5b8b687c4c47f3be44b4bcd1195a64385415 ok
+- case usage/live/en/light/1920x1200 7f2348ca68b53f722ef61066990b8a835964c004a7b6546eac5974c18326974b ok
+- case usage/empty/zh-TW/dark/1100x700 cfb768fe6864f71c525c9098ba07811635225e661fbaa4a61217d11a18f5786a ok
+- case usage/empty/zh-TW/dark/1920x1200 7e7617b0ac81aa72b9a78dbe7e20ea796f9e9850a774dde0af767c765f1fcd8e ok
+- case usage/empty/zh-TW/light/1100x700 1a13b9d4fbd5014a372bc3d316c83154875af961b00927d5110a9419e659a5f4 ok
+- case usage/empty/zh-TW/light/1920x1200 ee7eb24a50cfb895b9b257a0e1575f4cd9cc76a9e97635e424768ea4020c93ac ok
+- case usage/empty/en/dark/1100x700 a505ea51af5dc7882f2e52ca0ede3bc32a4fe876ff63b265ef63f7921446057f ok
+- case usage/empty/en/dark/1920x1200 1840d74c80a7047aa6da34ada604bbf1db435bcb8450b87526af3a56571a2ffb ok
+- case usage/empty/en/light/1100x700 e446ddce44a9c083e0bf4f679ea36812ac80c93c548b2dfd4109de9fc8333284 ok
+- case usage/empty/en/light/1920x1200 65efeead607d412da162c7f5200eaa9862d6129f6863d33b4e9fc17fff02b224 ok
+- case usage/error/zh-TW/dark/1100x700 a90c6b7de2dc5ba4c6e7b35d337830c9e3551eedfbdbd5cef31d1f6564b764de L2
+- case usage/error/zh-TW/dark/1920x1200 4c731a846c504ad3214b2ff6528c94d10513cb967c580ae5c14f6e33785480de L2
+- case usage/error/zh-TW/light/1100x700 a67d045dbdb7ab76b284aa4cd2738104e6d9b363aeeddf81456700f1c98b23eb L2
+- case usage/error/zh-TW/light/1920x1200 4cf5ab77ad6a275191914791376918658d50f7be44aafe51ec41b4ce1c02978d L2
+- case usage/error/en/dark/1100x700 96d782c57e74d3b27f2255b4e198a5ce85298d54e0f49095dbdd1ca74111f529 L2
+- case usage/error/en/dark/1920x1200 2163d076be6cbd2a66b14044b09841d26c2e3141f6c3c6ee218d1141f4a5c769 L2
+- case usage/error/en/light/1100x700 c05490f0090fab43684a3f1cfb0be8b54540834bf2c3c4a4655db13abb734d92 L2
+- case usage/error/en/light/1920x1200 6d4a07b02bc933561841cbb37eb8f2a074056f5994465f73a187768b0625d386 L2
+- case wishes/live/zh-TW/dark/1100x700 b11ada0c9a38ae8cc277b8c3194ef83b3e966867439d14fa40f9732486d82182 ok
+- case wishes/live/zh-TW/dark/1920x1200 11f615bee669de643a073ff495abe708214decba42c5174672c8b59c3e330b3c ok
+- case wishes/live/zh-TW/light/1100x700 584b59cd32fe4c0c7cf317ab08bd703f683eac35f586ac7898099674ef181de9 ok
+- case wishes/live/zh-TW/light/1920x1200 98ffb229f629d9dce47501f5043077b13bbbf0c6b65cb114fd75bb568fe878e2 ok
+- case wishes/live/en/dark/1100x700 cbae0e8ca17464f0e9d031cebdf13bc790ad465e6fd9fc27ac129859ffeed2fd ok
+- case wishes/live/en/dark/1920x1200 c1e8fec09422b650ca11a8358bab9cd1d86605b0a8fc86215ae4c4f0d65c1aa5 ok
+- case wishes/live/en/light/1100x700 535f20222186d84a99906f350572db6a2884213232dc2e2c96ca59d9752e6132 ok
+- case wishes/live/en/light/1920x1200 195fe55062048102500e9d82aeeeeeec43520fe48f68da7a8c67c02769f85d77 ok
+- case wishes/empty/zh-TW/dark/1100x700 b182b86ced9ead84cbe91d75c6c8d9ad6d5f7a543c1f8d72382711e46b8cb2ab L3
+- case wishes/empty/zh-TW/dark/1920x1200 a69f2388f7c319a34cf9da3c3506ee754698e161854d78789169599822673272 L3
+- case wishes/empty/zh-TW/light/1100x700 ec51b2804a2ca5d642faa66144585fc712135e6cec4ba518d24e0820b9cde656 L3
+- case wishes/empty/zh-TW/light/1920x1200 087241efd0d5c92800f408d698e5ef15089eba8ccc7e52df62eb879239547da5 L3
+- case wishes/empty/en/dark/1100x700 6002ffd006f079b535f34ce919db81b356820e656f1e655ced2b44597777d90c L3
+- case wishes/empty/en/dark/1920x1200 88620969c77cf752b69128a826784a79eb92f323694bab30346fd4ec66f97b70 L3
+- case wishes/empty/en/light/1100x700 ebf1be2c01b671cb17938ed05d96b0521b543a7b08d2d65af13bb04539f073bb L3
+- case wishes/empty/en/light/1920x1200 df9fa4832b67f8219f05f39e7114c8b3591bdd12d931d8704666dec6d5663970 L3
+- case wishes/error/zh-TW/dark/1100x700 55596ff30857fee4b0ec7f6024885c10a990e7f4f1e2c7d9fc2f9580bba277ee L2
+- case wishes/error/zh-TW/dark/1920x1200 ed6121da4f6e19dc0a29fc7eab731821bae97b66ad83df1dd1da904bed0d2201 L2
+- case wishes/error/zh-TW/light/1100x700 611aa74733ea5fc506150a20067da735f84968401a53b289e313d6f3a540661e L2
+- case wishes/error/zh-TW/light/1920x1200 2d54babd6627a56e9d140c75da7c5bea3dd27280a7d973083daf7680f6b63c40 L2
+- case wishes/error/en/dark/1100x700 0611b9ab6186bb6223420272508efd9650d1ed5b6b75b735b347cce6fb6566e4 L2
+- case wishes/error/en/dark/1920x1200 df1c43b98de76f91021394138b6bc7aa1347a318f4ac41a0228069bf1820d4c0 L2
+- case wishes/error/en/light/1100x700 673d81145f0345896b2bddaa14aa172ba8a4bf1ea8504424f91f600311a5b081 L2
+- case wishes/error/en/light/1920x1200 90a4e55bda29129a7b7cf7ed9c02b988a02008c8957394b1c1adb1e12970c7b6 L2
+- case settings/live/zh-TW/dark/1100x700 5d5f496c272ea9a5fde5f5b56cf1d0f42ad3981e1ea6d62c6e87b4682d3c3a8b ok
+- case settings/live/zh-TW/dark/1920x1200 f93a75d4f5b0f77f95fb839ecf28d584816bb2a09df8713afc4852be34344e78 ok
+- case settings/live/zh-TW/light/1100x700 acc6e663c09fb95295c5a49cbee853ac53333a4daaedd9a58a67dd0cff0e88d7 ok
+- case settings/live/zh-TW/light/1920x1200 3505292552dddb59c73cc84ba40b90dd0aecf91873b990234f4481d5fca076dc ok
+- case settings/live/en/dark/1100x700 9e288b19db0aa309eea2010ea1325d5979a432eb469898c7aed8f29df6225c2d ok
+- case settings/live/en/dark/1920x1200 0f689c20e2f844b79bf9bf443ba22886a4f37298f630a7583553358a1965988b ok
+- case settings/live/en/light/1100x700 e95ea1c31293b33120005c6986803431258d65d892a4d67f8f320b3805beed15 ok
+- case settings/live/en/light/1920x1200 5bef232b9db7362cd5f27bc708c4997af050bb7c00ff9d8157b61c3716920691 ok
+- case session/live/zh-TW/dark/1100x700 69546c640d4f2148604d89e28f9b4bda016566a32bd355786f049956db5fc526 ok
+- case session/live/zh-TW/dark/1920x1200 579ec4ca610d39f895cf268c05e347c45419c9fdd000a5c799ca48b0a4aa0228 ok
+- case session/live/zh-TW/light/1100x700 2895da5c67eb9c0dc9f7b54238705bda281f4d7717358d92dbf6ef2eb5485319 ok
+- case session/live/zh-TW/light/1920x1200 123311d19b83ff44c6b7b36993ce92ae0d685705c9c417b4405b0d3f42366b02 ok
+- case session/live/en/dark/1100x700 f42a3eec91bd9ee1743923446f124e593bccbfff6fe166044b84051b2ea7eab3 ok
+- case session/live/en/dark/1920x1200 d0305f45abba3a4c1d28b6a469b131ec26de226c13eaaa536e4874724f937178 ok
+- case session/live/en/light/1100x700 74a4774fb1c45d19d4f5888e7b1d5f05c03fd56a401904221bcf71dfaeecb853 ok
+- case session/live/en/light/1920x1200 fe7c4d3ffefe92a8bd159afd7699b12a662d21afc7bcee6055c80d8eefbd7fae ok
+- case research/live/zh-TW/dark/1100x700 61fdd0a91fa6f9007dc2f3c9fabdeabb55bf63ab8a48ede767a4559e197df8b5 H12
+- case research/live/zh-TW/dark/1920x1200 5fa6ad3b556850806523b8d0db349cde0cbdf0ff0c1f3ed4e3593391eaaa0966 H12
+- case research/live/zh-TW/light/1100x700 0cafbf4d72bdcdc0ee6fb0fef2aaefe896604d909d27b56c20bd263c01b85869 H12
+- case research/live/zh-TW/light/1920x1200 2be9d5a179cc93ccad2fe6d27f658f59d03a21f0b3a73492b3e9f9634cfac413 H12
+- case research/live/en/dark/1100x700 7008c694341976231c7e07487b23505003ac186584cd3e9ec23bbe903ff1e3e4 H12
+- case research/live/en/dark/1920x1200 e7a1096141b05deeafca1026acc867002e6da319b9fa70c99e44345e96d02f59 H12
+- case research/live/en/light/1100x700 e6a215e92fc1c296fd38a3a4ad9201ed9a5a2b823cb98f184ca803c78b03ca34 H12
+- case research/live/en/light/1920x1200 7d543d5109eff17d8821f01b95bc7ca7640905bdbb5949990c0d3b1b204b0949 H12
+- case storage/live/zh-TW/dark/1100x700 fbbb9ec4bd478e798add70cb70c94340bd761da35062e63b3251aacf59ca2a7a ok
+- case storage/live/zh-TW/dark/1920x1200 3fd300519409b3e2b394d8f3c8b4bd4ff59f9d70fc02c6773d21fe7ab75392ea ok
+- case storage/live/zh-TW/light/1100x700 443fad05ed2d98268ea0c8b726992ef62c4f0b5e02fb92248a94292c3005cb43 ok
+- case storage/live/zh-TW/light/1920x1200 9eb25231153f9ffaa38df252fe681130e6b3466b41a93318e358b11d816155aa ok
+- case storage/live/en/dark/1100x700 dfbc0ae2ac2fe9dd2d34e914c92e39071bf1adf0281e7a965a379c346db737ac ok
+- case storage/live/en/dark/1920x1200 02b4968b26fb65bad12464a553405ea04995bdddb8f72bfa9c0b1a12221702c0 ok
+- case storage/live/en/light/1100x700 b40141579b93c61ca6acb1baf7491880a728c7d4e0ba6d86596283f62e16a9db ok
+- case storage/live/en/light/1920x1200 cfe10fbefbc725cc3fabeb0011b5468078ab42cf3f53a02f03c6cd650d7c9aad ok
+- case chat/live/zh-TW/dark/1100x700 3b2c2c4b274bab8be342205f8315109c329479f14c5680ce08e6988099d85448 ok
+- case chat/live/zh-TW/dark/1920x1200 5d2b460303e8f157a48eb9cb199613fe357bc62f1035530481b6a9d5dd26bae1 ok
+- case chat/live/zh-TW/light/1100x700 fb10ae744b00bab7c3bc174d6f674ff2a43e71c63928d8e43aafe4d9a427149e ok
+- case chat/live/zh-TW/light/1920x1200 a5b1ad276385040ec069fcc037e43a7882f1db46c32e233ab0ccee50d509eaaf ok
+- case chat/live/en/dark/1100x700 ec310952e3cbaa6e0c47c3f46acadf1f7b42881ca5880d7f38cc3b5060b9e0ef ok
+- case chat/live/en/dark/1920x1200 b025c60df6a3669e98ce85d4ff74627a3fa4db4a7780eadffbc406c495fa05a9 ok
+- case chat/live/en/light/1100x700 03e916f57f8bb0be792836e4454a860f024a4c4e686bdce1abeea19f878fc817 ok
+- case chat/live/en/light/1920x1200 83ae16ce8021a4257386fb3a99d7401d08ecea045ada8c22ed2a6fa6865ea21f ok
+- case quick/live/zh-TW/dark/1100x700 78a817fb473bbb076fa5f525f81a44f51d74d03a30d6bbb3b3d865d97e49bc0a ok
+- case quick/live/zh-TW/dark/1920x1200 c10e648969f149a60ab90f8d64d5463ec293b61911b4b9f83ea078914761f3a7 ok
+- case quick/live/zh-TW/light/1100x700 97d3c6249d01e0ae829adee68226344fc973dd9b92324ff90019c7fdad00d589 ok
+- case quick/live/zh-TW/light/1920x1200 7b4fcc55418e693b2448ff37fea7aee12c353972dc04a20a8ef3d5bf394af3e9 ok
+- case quick/live/en/dark/1100x700 c1a91cd6a094a5d55f37e832d2953c28a4e494c4ba5fb4797764c7336850bb2e ok
+- case quick/live/en/dark/1920x1200 694e1581bdca639a17d7978d76f7945c4bc6ee148e60a423cc908e1eb8053dfd ok
+- case quick/live/en/light/1100x700 2a969a496eac653989c04376ff155ed1ff81512b8884312badb3cf8f45a3ca83 ok
+- case quick/live/en/light/1920x1200 4d01c94973feca5436ede43a981a9edc004db9cd18354c19bd86b10401f7be22 ok
+- case plaza/live/zh-TW/dark/1100x700 c1cc14a80bc784ddc382c7bb8dac3c08ab34dd896b12778b8a1d745668072080 ok
+- case plaza/live/zh-TW/dark/1920x1200 2e5ec3d735fc5cd518b52e6495ddc5c907dfa13077684681314d75dfe9fd8566 L6
+- case plaza/live/zh-TW/light/1100x700 814be12b7347b6902c024454b4c5cd758947d656533aebe008c8b9b547eb0f79 L6
+- case plaza/live/zh-TW/light/1920x1200 d2988c861f9580434d4a84257d7b81acbdcdcf4a1a28c45eea5bb8c791ea3bf8 L6
+- case plaza/live/en/dark/1100x700 ee8ed5e266a19a9da059cd7125e402e4267450d1cfec06f994cbb49382389bd6 ok
+- case plaza/live/en/dark/1920x1200 58030a62c49e7580f68cd2503c03d7441e87b3a1a17a8cd7d0427ba1189f4aad ok
+- case plaza/live/en/light/1100x700 56656eb6bc73583e66528eca12f54d434a19054eec8a369952f93ec914a9e499 ok
+- case plaza/live/en/light/1920x1200 08a0212b40d5e676bec7c45f73035fe26d815b5be133d3b2178f1809ea52e4bf ok
+- case routine/live/zh-TW/dark/1100x700 c06158a8e351a41cc728360635a98415426fa7150dda88d585da4f3075b4ed61 ok
+- case routine/live/zh-TW/dark/1920x1200 c5138bbc67498938223ac8fbcd9e2862a14d7dad6b5d16d8d989f30fc1932254 L4
+- case routine/live/zh-TW/light/1100x700 4750b05f3c870eb835ab18bf65eb4ee2b2ca23d386cf3befc94d8777ad15a22d ok
+- case routine/live/zh-TW/light/1920x1200 e43b1dbec6f31b6edb6b1374bd0530ba76680745c87c33f70ecf7cb0bb2da62c L4
+- case routine/live/en/dark/1100x700 b28daf28f4de4a539fe6a8eb2c6f8b283efea7d0f6e0779702f92e4a6131298b ok
+- case routine/live/en/dark/1920x1200 03d9ff89715232377dea0f91b594357ae48c3300230f01586e72ae62b6fbd3fd L4
+- case routine/live/en/light/1100x700 2d8b456dc8d2094d2ac6a438e718c47a0004f3113b5037c5a967dab7a51bdc41 ok
+- case routine/live/en/light/1920x1200 ccf3b7f157468d52d7bf87f0738f7d81d1ca25993446bd544b3e2dba005f6937 L4
+
+### Round 5 逐張複核
+
+- case research.exports/live/zh-TW/dark/1100x700 a3a31c9bd68046ad7bd7d04ad372b2696e781c147dda86f728812596c2af457d H16,H17
+- case research.exports/live/zh-TW/dark/1920x1200 105e7c8c81ca837b3cf282336cbf8b9fe93efac2b27a3540e029de7afc264bfe H16,H17
+- case research.exports/live/zh-TW/light/1100x700 87de59b2cf7fbdf2063ee67c4d7b64b10bda14392a17382884ba7d18a9b177a5 H16,H17
+- case research.exports/live/zh-TW/light/1920x1200 997283c71d0c78825550f88bcc5b36d6d3cb1ad379ba114c9a010f8ca12452da H16,H17
+- case research.exports/live/en/dark/1100x700 995d87b6be22f5a14b86973417227b61b0d57f0c5c24f86e152f4ec92511cd56 H16,H17
+- case research.exports/live/en/dark/1920x1200 4ceca0774c36341c0daee275a5804164b4fb9231c48f034ef8819207ffe80f59 H16,H17
+- case research.exports/live/en/light/1100x700 27fe7496566416395fdf42177879d9f7a52207afe85d992a81d4afa5af3c675f H16,H17
+- case research.exports/live/en/light/1920x1200 4fb0e2bf9786b6c0c7b836fa96cbd6ea59450088bc27e783f2a1136ba136e780 H16,H17
+- case paper.form/live/zh-TW/dark/1100x700 c51d4d41c2f432ca440460d07bd207aad99656783e4bb25c16823ea196af67c5 ok
+- case paper.form/live/zh-TW/dark/1920x1200 871c629221d20ce8cf21a03cfa1a2e9e704efd996f4fc1fa535da6629c057758 ok
+- case paper.form/live/zh-TW/light/1100x700 a063d5deadd4724878d2a4c0daef4b7b67414d4aa5d011dd112ca47bd7e950ee ok
+- case paper.form/live/zh-TW/light/1920x1200 7c2cb2945eab376300d86b399bba6180947958295a091578ae3e590e524e1366 ok
+- case paper.form/live/en/dark/1100x700 df1479a5afc204a215466b06db4a5c2b33803a2e9d2e85d112cb3682d7432819 ok
+- case paper.form/live/en/dark/1920x1200 78b7b95461dbbbe44d63e6c3cb2c45979d4805f1e6bf8f05307bfe0e1c5c1fb6 ok
+- case paper.form/live/en/light/1100x700 01235839c6162c3bd9e329051c126b2b335ea13c0462b436f70dc1f259fc9357 ok
+- case paper.form/live/en/light/1920x1200 20b8cbeaccf6db19febec79a176faddc92b20618749ffb7427ee09fcf6b12139 ok
+- case paper.shortlist/live/zh-TW/dark/1100x700 667c30dcbb724a0150a61a182992ac4cb66ca7324424e777f90110c9283042f0 M22
+- case paper.shortlist/live/zh-TW/dark/1920x1200 59c3bd2fbb74aace6ae39b79adf746539435d2bacc19fc5ec5a38fc476257d88 M22
+- case paper.shortlist/live/zh-TW/light/1100x700 e59fcdd737b05deb510e7b1d52d0c88042648e10033c1f1d987d9af4fe8ba433 M22
+- case paper.shortlist/live/zh-TW/light/1920x1200 91967e6b1d777e2133b4266bb2a706e248d21ff040eb9062bfc210b18516c26f M22
+- case paper.shortlist/live/en/dark/1100x700 779942f4f56b69bf6d8444582d59d46da4e97ec93072cee5783cef437c1ceee9 ok
+- case paper.shortlist/live/en/dark/1920x1200 c66c44e3c4f265b8d284861643df021496be09110ae288bb8e1dd55fa82926c3 ok
+- case paper.shortlist/live/en/light/1100x700 56426aaf11e4de88c335af8b4983a10ddea5a9203ce0f623c18018411a0e7054 ok
+- case paper.shortlist/live/en/light/1920x1200 305c93224bc9e6c1e1972595ba10416a4da5feb7a48ffda64fabdfcfd3f850ab ok
+- case paper.changelog/live/zh-TW/dark/1100x700 ff7b54d73e591218623179bc384835467f3a68be5f9a7e446f4ef2ce3dda8aec ok
+- case paper.changelog/live/zh-TW/dark/1920x1200 8afe328f420d8809e63768d3461a4164ba7398eb3ca6f2cbd87edd459f618cc6 ok
+- case paper.changelog/live/zh-TW/light/1100x700 d9cc78f8c8407bc70fded569d5a1275026a0fa0e292c4290e7f948f2c1e0fbe8 ok
+- case paper.changelog/live/zh-TW/light/1920x1200 f2802217c24b3819c8630421ceb39cf8ed73ec5a522997d03f7c66d9720d6a15 ok
+- case paper.changelog/live/en/dark/1100x700 56cfa70b64ed655fff82ed7b087ee89002cbdb3789dd7dfde3824abb764eca16 ok
+- case paper.changelog/live/en/dark/1920x1200 45cc85b32e267598f8fc5ed9b3cc9b4a06a39927e6b40d041f9354d9e89cb0f8 ok
+- case paper.changelog/live/en/light/1100x700 ef0949b954dc6aece22502ce449b11e18e2447c03ecdb75bfecf46aadb368cc1 ok
+- case paper.changelog/live/en/light/1920x1200 ff2525d71e63ded91a29deaf73ba4a5d879c67bb7081811d50d749ffa50f4ac5 ok
+- case dialog.composer/live/zh-TW/dark/1100x700 2fa0c5ee0949a92e568cda8a43f651173604933b4512c9bac95acc6634a1282a H13,L8
+- case research.map/live/zh-TW/dark/1100x700 86dd3d3433ea741447ea4ba596adca67fd834ff92b6561f53e5d1c730efa837b L5,L9,H16
+- case research.map/live/zh-TW/dark/1920x1200 6565a1be0b1b07926decc549f9e42d9d5aa4def0bdf1069c31a040099abf67eb L5,H16
+- case research.map/live/zh-TW/light/1100x700 aea797861b114cb261e360d0a11361a84210caf9fda5ab4e6140d53137c6fe3e L5,L9,H16
+- case research.map/live/zh-TW/light/1920x1200 544ab33fc2ef782111218de773c94f88b29f433f02b98afc3e1a444313631bbc L5,H16
+- case research.map/live/en/dark/1100x700 0807b71b53fcf2960cf45b6f9c7e66a01fc89c644d7d9833ef7574a5ba1e1977 L9,H16
+- case research.map/live/en/dark/1920x1200 9340ab0e5ce7237e8f23858a6a3780e93b01e0e6e84aba51d2901af57528799d H16
+- case research.map/live/en/light/1100x700 ea36dbb48368f4ba554c71f5ca7f9a1fb44e8db6cd7e03dc16f280772f38f703 L9,H16
+- case research.map/live/en/light/1920x1200 b3cfcfc4aa8bff52cf4926761ace3618ed86a874896eaefceb41271ba8a1d41a H16
+- case research.sources/live/zh-TW/dark/1100x700 4ef7e824f6ec2e733e5cb741980d4c771f278786cd4a008ea1870e9bf9d6c87b H16,M27
+- case research.sources/live/zh-TW/dark/1920x1200 fcf585314cbf628ba4c0b91a320367313292beb66791e52fcccb45708319f057 H16,M27
+- case research.sources/live/zh-TW/light/1100x700 1e470c5e3a64cf7b0476f8ef287ae217e1b5041d84586e05a9ffe2cc04c79e5c H16,M27
+- case research.sources/live/zh-TW/light/1920x1200 ac61a613baa60580c60c90dadc9b7b2241b4fb630c66ab66466396dccc0964ff H16,M27
+- case research.sources/live/en/dark/1100x700 f288e8a7d9644df30b525648a79ed826ddb09036e17b0b4314403d6873602c2f H16,M27
+- case research.sources/live/en/dark/1920x1200 10ab8db9cd4d83896d2a2d06d696b23a132a1e419532e0c9905f021d58cf7fd6 H16,M27
+- case research.sources/live/en/light/1100x700 68ea7b4168987448aeeb4e76cc1cfd85c8344c1364d47f0500a3c7910d71f661 H16,M27
+- case research.sources/live/en/light/1920x1200 22798d12a6dec25b2be9e842b523beb1f5a3b9eff2a4acc9e6325fc2cfac3627 H16,M27
+- case research.evidence/live/zh-TW/dark/1100x700 5ce58fcdef5909553f8200f4885d8c6c517ed71efd9f896db7430242fccf2178 H16
+- case research.evidence/live/zh-TW/dark/1920x1200 29f99518710997b29bd142e8facbbd58d2071d5caf4cf062d56a5bde905868fe H16
+- case research.evidence/live/zh-TW/light/1100x700 91c70cc4a5ee8ef9de81a5d7689aca2fa071ef6121399e35c7ede6b21ccaa532 H16
+- case research.evidence/live/zh-TW/light/1920x1200 ec57860f73f5769316dc78be9af288289a856e25cdeb631e615e2096b4b294ab H16
+- case research.evidence/live/en/dark/1100x700 28a081aa618e536313ff62bb576455fc093bbc74e443f3ac55f25efd3a7162ae H16
+- case research.evidence/live/en/dark/1920x1200 a1d1bc3d3e63cdd9c1dc4e1599e0109feec198c79d11baf8ea41544b18f437d6 H16
+- case research.evidence/live/en/light/1100x700 555bf0b5ceee458501607e2516cd365711ba9b3f2da2aeac72dd405f53fbbbdf H16
+- case research.evidence/live/en/light/1920x1200 20121e8f2d33e46f5c893dddd286529e085f9b1a62c68621ecf23511bd4b5e55 H16
+- case research.dataset/live/zh-TW/dark/1100x700 9ffc6891101bbe89fc7d3d8d574847e357cd3a3d7a05436bb8a8672755fca83e H16,M28,L10
+- case research.dataset/live/zh-TW/dark/1920x1200 afd9333b7cd85f12ce8cc74b83bd3183c468a508e7809c8423e5d3e48872bc05 H16,M28,L10
+- case research.dataset/live/zh-TW/light/1100x700 d21f10527ea4516af3f56438294f58134615f0cb408568cfb273239ae718a160 H16,M28,L10
+- case research.dataset/live/zh-TW/light/1920x1200 55f4138a9fe40b215e3a265bb061f44fabc81136cf368852ffb299f57347da6f H16,M28,L10
+- case research.dataset/live/en/dark/1100x700 56c40f80e4b5685657679380ca5e37f43c9b2546048ee8b53870ff2d217d8fdc H16,M28,L10
+- case research.dataset/live/en/dark/1920x1200 b7ba278309d44035246ab9002f7388cd4d2933f0dcfec3c8abcea9e24bc9c5c2 H16,M28,L10
+- case research.dataset/live/en/light/1100x700 670ba5ac45a47c9d330a151f7ff9141ee37f06c6b2846b8e6c3e55005de6911b H16,M28,L10
+- case research.dataset/live/en/light/1920x1200 414db3e27d43c3fdfed50fbe16f611cd3a2a2bc5dc0f88005701e4d51b91376f H16,M28,L10
+- case paper.progress/live/zh-TW/dark/1100x700 bbd7a3e8dc6690f78f12ec4f2e205fade7ccb3b68a80abf594f33ad9815a5e2b H19,H25,M29
+- case paper.progress/live/zh-TW/dark/1920x1200 5e1d13733aa33e2249b42bd31c497cb0d432b0b8ddc17241cf31b0512d6129a3 H19,H25,M29
+- case paper.progress/live/zh-TW/light/1100x700 962654f697d12702bd999ab3a69914d7dc2a7bea3d9ccec4a8ae404df32278dd H19,H25,M29
+- case paper.progress/live/zh-TW/light/1920x1200 6b1608a51ba61793f9f6bee8cd9ee78637a40aa8eb3c02cc1ae47f0d06903dab H19,H25,M29
+- case paper.progress/live/en/dark/1100x700 206fef0c75ff24ab7b62281c29a58e9592b694a1ab81cf29546fe37a8d188bd6 H19,H25,M29
+- case paper.progress/live/en/dark/1920x1200 2da0039a54726530837603d9e6961c8cc68cca7a2356aa38c49c425d7ae9d5b1 H19,H25,M29
+- case paper.progress/live/en/light/1100x700 978ec59bbb335abd8bbd373a8385c24c974336f08b83490c8ef27918a7d8e491 H19,H25,M29
+- case paper.progress/live/en/light/1920x1200 a8830fd190f49d3f52993ac7bf889918c0647ae63393784b70579d1f39992a28 H19,H25,M29
+- case mini/live/zh-TW/dark/1100x700 0269ca32ee9323ddfbca5a7eefd37ef8bb661a7796567b6fc011247e58bae706 L1,H24,L7
+- case mini/live/zh-TW/dark/1920x1200 0269ca32ee9323ddfbca5a7eefd37ef8bb661a7796567b6fc011247e58bae706 L1,H24,L7
+- case mini/live/zh-TW/light/1100x700 13b161301227acf1a11b7db26ccedfa2b428885a094c54e5600dea8280b68daf L1,H24,L7
+- case mini/live/zh-TW/light/1920x1200 13b161301227acf1a11b7db26ccedfa2b428885a094c54e5600dea8280b68daf L1,H24,L7
+- case mini/live/en/dark/1100x700 3d00ba54013070ddec2d59104e64f1dbadc29af3a2f61ecd3bc54b7129761f74 L1,H24,L7
+- case mini/live/en/dark/1920x1200 3d00ba54013070ddec2d59104e64f1dbadc29af3a2f61ecd3bc54b7129761f74 L1,H24,L7
+- case mini/live/en/light/1100x700 d2d8eb8b9fb9b1eb0e82d21d5d6336683acba5c9ffc0006ef727d1e265e670b2 L1,H24,L7
+- case mini/live/en/light/1920x1200 d2d8eb8b9fb9b1eb0e82d21d5d6336683acba5c9ffc0006ef727d1e265e670b2 L1,H24,L7
+- case run/live/zh-TW/dark/1100x700 0c074b0b1ee719a53957666225a801ae1362b0b65fcc613f967f2ed79cb272d9 H15,H23
+- case run/live/zh-TW/dark/1920x1200 aa5621b6fabf2d96e5876249979dd14e74ebe69bddc709318a95bae4cedf4468 M17,H15,H22,L11
+- case run/live/zh-TW/light/1100x700 17f636a6afe67352751ca71c4f44854aa76111cdc097ebed6f6f2e96ecb5f7ab H15,H23
+- case run/live/zh-TW/light/1920x1200 761dee1bafcc8bc5d8b14f88d58c27dedd7fefe3e2bed65be7760be5e4d348fa M17,H15,H22,L11
+- case run/live/en/dark/1100x700 669df3b409fb16056085ac250167617d332cb4af57c650f5b8a3ec710ea7b914 H15,H23
+- case run/live/en/dark/1920x1200 a4282944c53721c9760bdccbb55a1fee3fd8d83b1e75dfaa28055ecc88596456 M17,H15,H22,L11
+- case run/live/en/light/1100x700 a3cd304ce7bbf5dbb27b4a76df759c585aefe1558dffa6846ad2dfb349b02387 H15,H23
+- case run/live/en/light/1920x1200 20ed5e4216800188cfde3b0dc6c15d67fc407a7197bbe548d33da2f3f974818e M17,H15,H22,L11
+- case run/empty/zh-TW/dark/1100x700 a1795139275ae5aceca6c2f0858ff4df19d143321df57cf8f585c59ddf392393 ok
+- case run/empty/zh-TW/dark/1920x1200 24313ace91bbfb03430fb57d6e45c42f337648405fcf232f7acc902c43f060c9 ok
+- case run/empty/zh-TW/light/1100x700 f575eace155ba834c20508c0c0db46a72ad496b11bc724b5c704af887adf4fcb ok
+- case run/empty/zh-TW/light/1920x1200 3fd5e4679a96844088e12d01e03311dea2765da53f875fa295d765e2cf106a72 ok
+- case run/empty/en/dark/1100x700 3dd1e5414c8ca7319f024d489a32404cdc0cf1e0b46072fc2a49b01364252b64 ok
+- case run/empty/en/dark/1920x1200 bfc1f9c90bf5b8ee4512682d89bef4fb42f1f6e460d1093152e5bbba09e81d66 ok
+- case run/empty/en/light/1100x700 23a00e28c0647f1cf3df8072766563eb9039e40f8fe544bbd3489d7f3b9b35c8 ok
+- case run/empty/en/light/1920x1200 072c9fceb7027c6db59f710785bc9df780a17b1a8a828145da4f5ce5212d309a ok
+- case run/error/zh-TW/dark/1100x700 6a228abe3f586a821b6635de724f6b7ebf12c0e02217b74e3a7e7af5d2cbcbe6 L2
+- case run/error/zh-TW/dark/1920x1200 6bc395348aa99305a2b2fdec4e54b39ebe143c8e918de61e87e593e237f26e53 L2
+- case run/error/zh-TW/light/1100x700 0c3fc470346fb18664118a3146c900714f6a3d69113f3115719a4b121f378890 L2
+- case run/error/zh-TW/light/1920x1200 b1a0d172ee91461e6c4fb5cce0e74adc4c63f1927ce9e0bc6824ac47e48f0f61 L2
+- case run/error/en/dark/1100x700 9da8f675dd637aafe1df936e6c64e2908e5b40c845c5141f2cc22bd8ccef082d L2
+- case run/error/en/dark/1920x1200 f741dde9a6063b8e66f3efa53b2e1d60093fd4d34e4d40e05daa2282eec564a6 L2
+- case run/error/en/light/1100x700 42e0dda9cf46c689215e00c597f09bc672c3a8a94aca712bccbcb3ffc12106b0 L2
+- case run/error/en/light/1920x1200 8920f83fccf1e069da7823e40f087ab153bfacb635b76de3c964ff755227a8ff L2
+- case palette/live/zh-TW/dark/1100x700 d91b8b10a3c47502f31427d54bcd26797f1431dd383a460346cb2c7657a02d18 H15
+- case palette/live/zh-TW/dark/1920x1200 26c2e5dce8270821d8549e494bc2c99be6b279b6d29ac284b2732c5c346fab04 H15,H22,L11
+- case palette/live/zh-TW/light/1100x700 f3fcd89a62363277b4c3addcaf1e0d64fd97d3c4d4065c0446912894914ee3dd H15
+- case palette/live/zh-TW/light/1920x1200 85b10f1b7d063bc1a5fe8b2b6d01e95b181c6fe5b90f76f3e5c418cd0b3be936 H15,H22,L11
+- case palette/live/en/dark/1100x700 51d8d73141068e47429047ec1bf86a73a67cc9173e4ef99bbe756ee7cc2bedb0 H15
+- case palette/live/en/dark/1920x1200 f13d1a8e569b03aa4fc7f8e2b5226c35589626e8346cf2bce4f5ba0380b8fb8c H15,H22,L11
+- case palette/live/en/light/1100x700 337f3c2f12badb9ee2eeb71f850749bd3c0638e86673ab25edaa6080272ed96a H15
+- case palette/live/en/light/1920x1200 e0a2290a4791aea35bcfc94399da131cfa6733c1bef35245a648ddf8b3afff54 H15,H22,L11
+- case composer/live/zh-TW/dark/1100x700 6eca2046ff240b2e0dc11e5171972ae47533021f12c8db30ed7025b2571e6fbc L8
+- case composer/live/zh-TW/dark/1920x1200 e95266ca3256ac94bc3261050df022657820ed1d1d50b356b7b659958bd0ebf7 H15,H22,L11
+- case composer/live/zh-TW/light/1100x700 8b679860a09b6a4d8439fe71c3b489f1fe8207e23c3ea561d39d214d1f1bf085 L8
+- case composer/live/zh-TW/light/1920x1200 e92745d0d28449e2dcf96c429b6fee9ecb793f50e2e820724cc3eb254135075f H15,H22,L11
+- case composer/live/en/dark/1100x700 7e6c8dca2b6d0dba0b6dcbd12ece29c6467758638f955d370eb0e869b0fabd4e L8
+- case composer/live/en/dark/1920x1200 07006447c34dcd2f838b15ebe048170f3f275e94ca2161231bccaadef5361853 H15,H22,L11
+- case composer/live/en/light/1100x700 80c41209c0193752bf2d7c6841c26e0becab6c81adcd15431272460dd057b3a9 L8
+- case composer/live/en/light/1920x1200 c8a3b728a3a6bc985bebdb19c6310f57a8ae5b734e4e0a2a1530ef5e76dce856 H15,H22,L11
+- case dialog.close/live/zh-TW/dark/1100x700 5be9339b22222be6e6a20993730be455c03c6f0149a6f2488162724f2fe5ad4b H15,H23
+- case dialog.close/live/zh-TW/dark/1920x1200 3a603375e6d9ecc3d3071afcbe5a68ad375561a9bb5297695cdeba60b9f50789 H15,H22,L11
+- case dialog.close/live/zh-TW/light/1100x700 ff750c15bb6b9a748f13a5968390e27d42a559ce187528ef965ad36652280a66 H15,H23
+- case dialog.close/live/zh-TW/light/1920x1200 b688b76200fd5eb958122cd48534b99215a1474863141bc07be9323fb3b659e9 H15,H22,L11
+- case dialog.close/live/en/dark/1100x700 a5857e3afdb18a66950f7f598b029dc8a7fe5105e1939723ab8ace4e37d805fe H15,H23
+- case dialog.close/live/en/dark/1920x1200 b530c0ca9692009c34d8f11a3a558cafa624526cbc2e11d0ba8070f7ce0ae48a H15,H22,L11
+- case dialog.close/live/en/light/1100x700 be4759b468b5b3d8a0eed28bcd6b36c1f3c79aa2a14f0b0c6122dafb283ab7d3 H15,H23
+- case dialog.close/live/en/light/1920x1200 ce90254ce7c53ef26bd4912af1d7235142bc83b2241857365ade8cf8230e6fb0 H15,H22,L11
+- case dialog.control/live/zh-TW/dark/1100x700 55a304fc6e226101161c3a7afd4ef4642e0d396c7f5821ccb78e02e6434cd199 H15,H23
+- case dialog.control/live/zh-TW/dark/1920x1200 0d668f67cbd92dd1a968f64d2e8465bca1093f63f80f119071264e7c6753a0e6 H15,H22,L11
+- case dialog.control/live/zh-TW/light/1100x700 9a2d751c9ba55c0ff993dde99f6644f89d262b015189ee3d97c4937e74203abb H15,H23
+- case dialog.control/live/zh-TW/light/1920x1200 ca85713f14c219b0a7c05e0919e5a4207ea66ff4db2fc829ead4bd94582165b6 H15,H22,L11
+- case dialog.control/live/en/dark/1100x700 2fefabe96b0a9afde4156f225ca84134f81b780f0e5447c8452bd6dfe857686a H15,H23
+- case dialog.control/live/en/dark/1920x1200 dae125a8bc00771df6617bd44c30febf8e8255cb6930f3b26e4977e1b582241e H15,H22,L11
+- case dialog.control/live/en/light/1100x700 0b9db679fdb6edc21eb23586a95763ae5d6684f32c2372ce04f9bf609c24d1aa H15,H23
+- case dialog.control/live/en/light/1920x1200 d8a83f532d692a3ad977df6f0f853f551364aa0c451ae0a9993a4d9ce9f1eb15 H15,H22,L11
+- case dialog.interjection/live/zh-TW/dark/1100x700 44e4c0e00fbd9c67afbb1537031bb2c4955b7d02a8e42ff8a9281e6fd062c91d H15
+- case dialog.interjection/live/zh-TW/dark/1920x1200 5cce483a27cc1946c9368d724438ea152208ad34b92b2ec23dfea983a5b6ed75 H15,H22,L11
+- case dialog.interjection/live/zh-TW/light/1100x700 de993176987877f811bfa335a3d6423f78d1bd00e2568507682690b25410d4bf H15
+- case dialog.interjection/live/zh-TW/light/1920x1200 b04998acf7bafead8bdae02c191efbdbc5fb4cf581689cdb00b6c9781b6623b9 H15,H22,L11
+- case dialog.interjection/live/en/dark/1100x700 e41b6c7bcb7b5eb79f918949db736297be4429a606f56ef46babafef5514a98f H15
+- case dialog.interjection/live/en/dark/1920x1200 5c6e0454b70409c81f0da5c54617634d2069a089d6925ac6f3e69890b142f9f1 H15,H22,L11
+- case dialog.interjection/live/en/light/1100x700 56bac4b8b457039ec0fd1f7b926f677e95763d68747979ed194672f306d83c4b H15
+- case dialog.interjection/live/en/light/1920x1200 a6ea44b33a34c0ab39b0977dc6c8223acb25d604505d2d24c0d47167639017a5 H15,H22,L11
+- case dialog.composer/live/zh-TW/dark/1920x1200 486d6258c094e0a3fd829c5389d5aa3e4611210068b309606619fb36d83c6339 H13,H15,H22,L11
+- case dialog.composer/live/zh-TW/light/1100x700 625f2c645549fa50de2cdba2ed90352d77ff1656c30193286e7e3b69d48a1b12 H13,L8
+- case dialog.composer/live/zh-TW/light/1920x1200 8526e1fe7618f3d26fcd452f57514e54e544177c589414ed9a0081118faca882 H13,H15,H22,L11
+- case dialog.composer/live/en/dark/1100x700 5fedbdc0a42f0d8a764e488d5c99569e203e75705176795e2271ba4c79299bd2 H13,L8
+- case dialog.composer/live/en/dark/1920x1200 3e57d1c0d840ab5fadf2d33227e5454880dc75b1bf8104bf81e9d8558b63d7cc H13,H15,H22,L11
+- case dialog.composer/live/en/light/1100x700 f5af6df7178bd5954881b96042aaa4dd1bb13bef6597c55caa94764ac017d614 H13,L8
+- case dialog.composer/live/en/light/1920x1200 013754acb57ce24dcd27917126338cc8ecb0dd8be2ca32d2ac81d9195a9f62b6 H13,H15,H22,L11
+- case dialog.evolve/live/zh-TW/dark/1100x700 2cc111e4addffd3ea5dda27695aa0445c75494fa030cc14fc3b7e42fbe26f1ca H15,H23
+- case dialog.evolve/live/zh-TW/dark/1920x1200 8cec1f37e2e52ae3c642b00d8936a1737c3e3d055c7f5390d305c31bf184e5fb H15,H22,L11
+- case dialog.evolve/live/zh-TW/light/1100x700 a6dac205174f1e97c50bdfba6f32322760f8b146f3423df8352385aad01c4e2e H15,H23
+- case dialog.evolve/live/zh-TW/light/1920x1200 12fba9c8b4d4debdeaa630e082a4e1cefcf97dd28c05a5a978ba6d77985cbc35 H15,H22,L11
+- case dialog.evolve/live/en/dark/1100x700 665d09213623b3d1f3c1cd6f737c6bde4d50bb3fa0e1e440e307017beb74c468 H15,H23
+- case dialog.evolve/live/en/dark/1920x1200 dadd88d98486a95a0a7b658a59877b0a647469db6036e8a5da7cae0797b860cd H15,H22,L11
+- case dialog.evolve/live/en/light/1100x700 8481ca1ff3cfb79a36f95ddd22122d61e12f0cb40803470977ba0ab993398150 H15,H23
+- case dialog.evolve/live/en/light/1920x1200 375ed2bf8f467dcdf3ee0cdf46db0a55693c22f6b4658cc878bf600cc69c1492 H15,H22,L11
+- case focus.checklist/live/zh-TW/dark/1100x700 9ea14a97d869dfc24702d3b9fd2f8222724eb5485ba1be58e4da114facdf5347 H15
+- case focus.checklist/live/zh-TW/dark/1920x1200 17e996691fe79dbfa5d245c0e943dc7fda0b88b4783c0d66917b3d9ba8d69089 H15
+- case focus.checklist/live/zh-TW/light/1100x700 6633e813ab17ad755d8b3fa3032d9c7a35fa416f9d2cb32307a2daabc03668fa H15
+- case focus.checklist/live/zh-TW/light/1920x1200 ffd912af0e136c3187b0bfe1492f20cbfcd10e9ef10e5ae777b349c64b09bf20 H15
+- case focus.checklist/live/en/dark/1100x700 f4938c1eefad3047e34ac34ce6aedcaf7ed0b87059ec6e667da2cc0313f61724 H15
+- case focus.checklist/live/en/dark/1920x1200 6cd0785a24d7cd91318bcfe033be228adbc279acb70db35f62a4ae42314215b9 H15
+- case focus.checklist/live/en/light/1100x700 ca19282b422357d671ac21f5899183488e3899b8de95619c2957418d36795870 H15
+- case focus.checklist/live/en/light/1920x1200 9b611686e012f27b9c64947811ba053077eb58ea32a6b41c414cd6e92ef35ec7 H15
+- case focus.graph/live/zh-TW/dark/1100x700 9cc0ebb4a70d35a791b3c69efda50aa91ecf8d7595d048adb2c585673ef20e85 H15
+- case focus.graph/live/zh-TW/dark/1920x1200 612055d657f1a445bca2aa6ba23cf28ebd8f5571e90b6186e8ff8348e1085818 H15
+- case focus.graph/live/zh-TW/light/1100x700 3275a003208421b4fd9c8284f5ec865cb4513167dc427c5edd00cca3620c08e4 H15
+- case focus.graph/live/zh-TW/light/1920x1200 ddbf9d3d34c31aaecea0dbb9e723ae2ae8b927d3d3372951c4cd5eddc338a6a1 H15
+- case focus.graph/live/en/dark/1100x700 c9d419ce722a74039de5aa8ccf648caf6e9c22fe75c2cdf90af4f8ba0a03d092 H15
+- case focus.graph/live/en/dark/1920x1200 0ef804c18ac04f6bc26a748841f8845b184459fac4bb6159c6794a3dd100c101 H15
+- case focus.graph/live/en/light/1100x700 d072303418fbd223925ff0483098c164fe2313fd5853207bb3bcbd288b04d2b0 H15
+- case focus.graph/live/en/light/1920x1200 476b7c61cb33222a540282c6469c53c180df1f5a29411c7b6dd671a20df7ee24 H15
+- case paper/live/zh-TW/dark/1100x700 2ee6866d9611c496c11031456fc1f1939639a029a7d89899610e86409bad706d M22,H18,H28
+- case paper/live/zh-TW/dark/1920x1200 6ac2846821fe381532dc3c91126920e4867c88ffefb18ff5011997a8d4a739ce M22,H18,H28
+- case paper/live/zh-TW/light/1100x700 d191882038d4b8ec3000107d064a3c0572dffa14ab068fe13cdd5167c93b6e00 M22,H18,H28
+- case paper/live/zh-TW/light/1920x1200 46ed1c98e11cea00875c60b504df4fc41c96a8e0e8c9bd088be64f8c8353832d M22,H18,H28
+- case paper/live/en/dark/1100x700 3ece69ac9b91d615e66f7e5e16070c7727dcfb6db962a43a25494cd17359d071 M22,H18,H28
+- case paper/live/en/dark/1920x1200 d819e30216f27ce613beda4f80d74a1028b9321890e5a6d9bb8fc597bef71966 M22,H18,H28
+- case paper/live/en/light/1100x700 9f2f634a8eac22a035a1abdc463d18e5e0be36f84581260df5ba8189a37d4bd2 M22,H18,H28
+- case paper/live/en/light/1920x1200 3e9f103260552aef67b80f294d5b8c80c2045dae236e5435469b24320b288262 M22,H18,H28
+- case paper.estimate/live/zh-TW/dark/1100x700 1e301d08abc7bb28e3bacb10c20032e7e7790405815e3a60d425c70005f4a154 M22,H18,H28
+- case paper.estimate/live/zh-TW/dark/1920x1200 02afd18f767dc62c46f23607e082e76ad54705606b3e80f5db5b420d3e34d022 M22,H18,H28
+- case paper.estimate/live/zh-TW/light/1100x700 b7788e028d1a73a0c7d764283460dc87d063157bb5e07635b389fa5ddf3693fc M22,H18,H28
+- case paper.estimate/live/zh-TW/light/1920x1200 688c02926f57b4f45a23ef50a504c8ef1b3e8db1b2795904a3c9d26054f5ca57 M22,H18,H28
+- case paper.estimate/live/en/dark/1100x700 45cd5dd8498a183bbb1e28f16058bd751f67e9a0792b5e88316b6411067528b9 M22,H18,H28
+- case paper.estimate/live/en/dark/1920x1200 6247609326f58a541de0766a5c375935bef6d1827f5f4d242ebd7531d666ed11 M22,H18,H28
+- case paper.estimate/live/en/light/1100x700 d01bcb024dc6237d0b06a13877c291e3c980264c1403f6d49365d9035a281d51 M22,H18,H28
+- case paper.estimate/live/en/light/1920x1200 44cf0e711097f441f802fd9ffcaafdc1443269a72c245e1ac2b1dd8e997ffe84 M22,H18,H28
+- case paper.preview/live/zh-TW/dark/1100x700 7d6cd0a0fe5d9c012e0088950ff94e43d64ad5f5d8e8f945cbebacf998a922de H21,H27
+- case paper.preview/live/zh-TW/dark/1920x1200 898108a0fe97a04c079f5ea4b428b9e256311d5d481cc689f07198de3b4b16c6 H21,H27
+- case paper.preview/live/zh-TW/light/1100x700 6bcd295faaa38e45498cc5dc3675dca39d5ceb7436b9d4431f06e27ffd146bcd H21,H27
+- case paper.preview/live/zh-TW/light/1920x1200 68009f3d4de540a8b5359397b2e831879ef450cf7c218212652baf714e8b60b0 H21,H27
+- case paper.preview/live/en/dark/1100x700 11b889b33bae76d0f4a56063d21e5294880f6acdd2459b65b52c8060e174f76e H21,H27
+- case paper.preview/live/en/dark/1920x1200 61e9c4c1f04cf3ff1cf5660b258d46801e18a10d380a429a9d19529c5b3594f7 H21,H27
+- case paper.preview/live/en/light/1100x700 882d79c189719d740b11ab116ea251c3b958b14975f529737458a2b4ce2ae4bf H21,H27
+- case paper.preview/live/en/light/1920x1200 804c83be367cc7f6df77856ebe498249c4c5f1f683dc59cb763fce6313470d99 H21,H27
+- case paper.readiness/live/zh-TW/dark/1100x700 ac6c1d137572d537947e79d1f2c6e9f109bd0cc18080ceab9cea10fdf9f3e297 H20,H26
+- case paper.readiness/live/zh-TW/dark/1920x1200 32f7285eb13cc30f07b5f1de0cf3ae42aa421d4d93d1e8646a7ee6cc50515f2e H20,H26
+- case paper.readiness/live/zh-TW/light/1100x700 d08c47546af2245850931c4762dc6dbf3af21f6388f5934c05049394059964cd H20,H26
+- case paper.readiness/live/zh-TW/light/1920x1200 491f592b4cd800f05ead02ba83bdef84379e363299ebb011bf6ccd330b3ca5ca H20,H26
+- case paper.readiness/live/en/dark/1100x700 65b80871f7861862af56a3b6398068ae2495c0b2f3f17fde867acf25e657b0d1 H20,H26
+- case paper.readiness/live/en/dark/1920x1200 99542a5a4174285ed48b78ed0ae0d1053c0bd53169465c5302a2ed8ef20848e1 H20,H26
+- case paper.readiness/live/en/light/1100x700 195eb1e597bcc82b3c00582eb2d7b57f4424467da7110bbf4d08bb5192f17743 H20,H26
+- case paper.readiness/live/en/light/1920x1200 1b730ad85f473ec62f333148af1434bc6fad9d136ede21ed563f7afe7e2b95a0 H20,H26

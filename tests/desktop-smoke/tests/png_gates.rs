@@ -148,12 +148,67 @@ mod rules {
         b.width = 10;
         assert_eq!(a.diff(&b), 1.0);
     }
+
+    #[test]
+    fn parity_mode_requires_zero_diff() {
+        let mut f = fixture();
+        let mut changed = image(false);
+        changed.rgba[0] += 1;
+        f.manifest["current"][0] = entry(f.dir.path(), "after", "run", &changed);
+        f.manifest["approvals"] =
+            json!([{"view":"run","reason":"accepted change","source_id":"new","commit":"abc"}]);
+        assert!(f.check().is_ok(), "the fixture is within the normal threshold");
+        let error = png_support::validate_parity(f.dir.path(), &f.manifest, &f.cases, "new")
+            .expect_err("parity must refuse a nonzero diff even with an approval");
+        assert!(error.contains("run/live/en/dark/20x20"), "{error}");
+        let identical = fixture();
+        assert!(png_support::validate_parity(
+            identical.dir.path(), &identical.manifest, &identical.cases, "new"
+        ).is_ok());
+    }
+
+    #[test]
+    fn review_coverage_requires_matching_hash_and_closed_findings() {
+        let f = fixture();
+        let sha = f.manifest["baseline"][0]["sha256"].as_str().unwrap();
+        let case = "run/live/en/dark/20x20";
+        let coverage = format!("- case {case} {sha} H1");
+        let check = |text: &str| {
+            png_support::review::validate_coverage(text, &f.manifest, |commit| commit == "123abcd")
+        };
+        assert!(check("").expect_err("an unreviewed baseline must fail").contains(case));
+        let fixed = "- H1 [run.png] sidebar: clipped label -> fixed 123abcd";
+        assert!(check(&format!("{fixed}\n{coverage}")).is_ok());
+        let bad_sha = "1".repeat(64);
+        assert!(check(&format!("{fixed}\n- case {case} {bad_sha} H1")).is_err());
+        assert!(check(&format!("{coverage}\n- H1 [run.png] sidebar: clipped label")).is_err());
+        assert!(check(&format!("{coverage}\n- H1 [run.png] sidebar: clipped label -> fixed 765abcd")).is_err());
+        assert!(check(&format!("{coverage}\n- H1 [run.png] sidebar: clipped label -> recorded: follow-up")).is_err());
+        assert!(check(&format!("{coverage}\n- H1 [run.png] sidebar: clipped label -> recorded: AM-2026-11-24-185 review")).is_ok());
+    }
+
+    #[test]
+    fn capture_noise_compares_matching_images_from_one_build() {
+        let a = fixture();
+        let b = fixture();
+        let mut changed = image(false);
+        changed.rgba[0] += 9;
+        let mut earlier = a.manifest["current"].as_array().unwrap().clone();
+        earlier[0]["binary_id"] = json!("fixture-build");
+        let mut later = [entry(b.dir.path(), "after", "run", &changed)];
+        later[0]["binary_id"] = json!("fixture-build");
+        let reference = (a.dir.path(), earlier.as_slice());
+        let diff = png_support::compare_same_build(reference, (b.dir.path(), &later), "after").unwrap();
+        assert_eq!(diff, [("run/live/en/dark/20x20".into(), 1.0 / 400.0)], "the same-build noise must measure the changed pixel");
+        later[0]["binary_id"] = json!("different-build");
+        assert!(png_support::compare_same_build(reference, (b.dir.path(), &later), "after").is_err());
+    }
 }
 #[cfg(windows)]
 mod evidence {
     use super::*;
     #[test]
-    #[ignore = "3.0.0-beta.1: the final PNG captures (captures-final) have not run; the official 3.0.0 re-enables this test"]
+    #[ignore = "checks real PNG evidence retained by the Windows capture runners"]
     fn complete_current_matrix() {
         let repo = release_support::repo();
         let source = release_support::source_id(&repo).expect("clean application source required");
@@ -161,12 +216,51 @@ mod evidence {
         let manifest =
             serde_json::from_slice(&std::fs::read(root.join("manifest.json")).expect("manifest"))
                 .expect("manifest JSON");
-        png_support::validate(
-            &root,
-            &manifest,
-            &png_support::matrix_cases(&release_support::load_matrix(), false),
-            &source,
-        )
-        .expect("PNG evidence");
+        let review = std::fs::read_to_string(root.join("../visual-review-3.0.md"))
+            .expect("visual review");
+        png_support::review::validate_coverage(&review, &manifest, |commit| {
+            axiom::base::proc::cmd("git").current_dir(&repo)
+                .args(["cat-file", "-e", &format!("{commit}^{{commit}}")])
+                .output().is_ok_and(|out| out.status.success())
+        }).expect("complete reviewed baseline");
+        png_support::review::validate_pair_manifest(&review, &manifest)
+            .expect("before/after pairs for fixed findings");
+        let root = root.canonicalize().expect("PNG directory");
+        let verified_bytes = |path: &std::path::Path, digest: &str| {
+            let file = root.join(path).canonicalize().unwrap_or_else(|error| {
+                panic!("pair {}: {error}", path.display())
+            });
+            assert!(file.starts_with(&root), "pair must stay inside the PNG directory");
+            let bytes = std::fs::read(&file).unwrap();
+            assert_eq!(png_support::hash(&bytes), digest, "pair checksum for {}", path.display());
+            bytes
+        };
+        let pairs = manifest["pairs"].as_array().unwrap();
+        for pair in pairs {
+            let verify_png = |entry| {
+                let (path, digest) = png_support::review::pair_file(entry).unwrap();
+                png_support::Png::decode(&verified_bytes(path, digest)).expect("valid PNG pair");
+            };
+            let id = pair["finding"].as_str().unwrap();
+            if let Some(records) = png_support::review::before_records(id, &pair["before"]).unwrap() {
+                for (path, digest) in records {
+                    let text = String::from_utf8(verified_bytes(path, digest)).expect("UTF-8 pair record");
+                    assert!(!text.trim().is_empty(), "empty pair record for {}", path.display());
+                }
+            } else {
+                verify_png(&pair["before"]);
+            }
+            verify_png(&pair["after"]);
+        }
+        eprintln!("Verified reviewed coverage and {} before/after pairs", pairs.len());
+        let cases = png_support::matrix_cases(&release_support::load_matrix(), false);
+        let result = if std::env::var("CAPTURE_PARITY").as_deref() == Ok("1") {
+            png_support::validate_parity(&root, &manifest, &cases, &source)
+        } else {
+            png_support::validate(&root, &manifest, &cases, &source)
+        };
+        if let Err(error) = result {
+            panic!("PNG evidence: {error}");
+        }
     }
 }

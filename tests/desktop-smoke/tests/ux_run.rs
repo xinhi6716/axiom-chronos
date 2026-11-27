@@ -945,13 +945,14 @@ fn checklist_end_and_down_past_the_last_visible_row_keep_the_cursor_row_whole(cx
 fn checklist_follow_target_hidden_by_the_whole_row_cut_offers_back_to_active_work(cx: &mut TestAppContext) {
     use gpui_kit::{px, size};
     let (target, rows_above) = (30, 11);
-    let (w, _) = ux_support::open(cx, Lang::En, long_checklist(target), Screen::Run);
+    let starting_height = px(860.);
+    let (w, _) = ux_support::open_sized(cx, Lang::En, long_checklist(target), Screen::Run, size(px(1440.), starting_height));
     let (top, bottom) = rows_area(cx, w);
     let row = checklist_paint(cx, w).units.first().map(|(_, b)| b.size.height).expect("the checklist paints unit rows");
     let band_bottom = row * (rows_above + 1) as f32;
     let grow = band_bottom - px(2.) - (bottom - top);
     assert!(grow >= px(0.), "the fixture must grow the window: rows area {:?}, row {row:?}", bottom - top);
-    let (w, _) = ux_support::open_sized(cx, Lang::En, long_checklist(target), Screen::Run, size(px(1440.), px(900.) + grow));
+    let (w, _) = ux_support::open_sized(cx, Lang::En, long_checklist(target), Screen::Run, size(px(1440.), starting_height + grow));
     focus_checklist(cx, w);
     let (top, bottom) = rows_area(cx, w);
     let frame = checklist_paint(cx, w).frame;

@@ -1,0 +1,17 @@
+[[entry]]
+id = "PL-058"
+module = "captures-final"
+today = "partial"
+state = "mechanism"
+adds_change = true
+code = ["tests/desktop-smoke/tests/png_support/review.rs::validate_pair_manifest", "tests/desktop-smoke/tests/png_gates.rs"]
+tests = [{ fn = "tests/desktop-smoke/tests/release_gates.rs::interaction_module_has_before_after_pairs", first = "beta1-red", platforms = ["windows"] }]
+
+[[entry]]
+id = "PL-127"
+module = "captures-final"
+today = "partial"
+state = "mechanism"
+adds_change = true
+code = ["tests/desktop-smoke/tests/png_support/mod.rs::validate_parity"]
+tests = [{ fn = "tests/desktop-smoke/tests/png_gates.rs::rules::parity_mode_requires_zero_diff", first = "beta1-red", platforms = ["windows"] }]

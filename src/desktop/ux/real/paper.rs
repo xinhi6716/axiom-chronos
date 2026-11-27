@@ -651,7 +651,7 @@ impl PaperService for SessionPaper {
 }
 
 #[cfg(windows)]
-fn render_pdf(pdf: PathBuf, page: u32, width: u32) -> Res<Preview> {
+pub(crate) fn render_pdf(pdf: PathBuf, page: u32, width: u32) -> Res<Preview> {
     use crate::desktop::ux::seams::PageImage;
     use windows::{
         Data::Pdf::{PdfDocument, PdfPageRenderOptions},

@@ -263,6 +263,10 @@ pub fn is_frozen(cx: &App) -> bool {
         .is_some_and(|clock| clock.frozen.is_some())
 }
 
+pub(super) fn capture_motion_reduced(reduced: bool, scene: Option<&str>, frozen: bool) -> bool {
+    reduced || (frozen && scene == Some("capture"))
+}
+
 /// Demo only: holds every animation at `at`.
 pub fn freeze(at: Instant, cx: &mut App) {
     cx.set_global(Clock { frozen: Some(at) });

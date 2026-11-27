@@ -224,13 +224,22 @@ struct State {
     failures: HashMap<String, Failure>,
     calls: Vec<PaperCall>,
 }
+type PreviewLoader = Box<dyn Fn(PreviewInput) -> Res<Preview> + Send + Sync>;
+
 #[derive(Default)]
 pub struct FakePaper {
     state: Mutex<State>,
+    preview_loader: Option<PreviewLoader>,
 }
 impl FakePaper {
     pub fn new() -> Self {
         Self::default()
+    }
+    pub(crate) fn with_preview_loader(
+        mut self, loader: impl Fn(PreviewInput) -> Res<Preview> + Send + Sync + 'static,
+    ) -> Self {
+        self.preview_loader = Some(Box::new(loader));
+        self
     }
     pub fn set_status(&self, session: &str, status: impl Into<PaperView>) {
         self.state
@@ -401,6 +410,9 @@ impl PaperService for FakePaper {
                 Ok(())
             },
         )?;
+        if let Some(load) = &self.preview_loader {
+            return load(input);
+        }
         result.ok_or_else(|| Failure::new("not_found", "no scripted preview"))
     }
     fn open_pdf(&self, session: &str) -> Res<()> {

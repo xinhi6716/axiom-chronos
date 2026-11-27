@@ -179,7 +179,7 @@ pub(super) fn markdown_view(id: impl Into<ElementId>, text: SharedString, projec
         .on_link_click(move |url, _, window, cx| {
             if url.starts_with(CITE_SCHEME) {
                 open_cite(url, project.as_deref(), window, cx);
-            } else if is_web_link(url) {
+            } else if is_web_link(url) && crate::desktop::targets::place::focus(cx) {
                 cx.open_url(url);
             }
         })

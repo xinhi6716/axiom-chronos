@@ -242,6 +242,7 @@ fn capture_normalizes_temp_paths_without_hiding_content_changes() {
 }
 
 fn save_capture(
+    dir: &Path,
     view: &str,
     lang: Lang,
     mode: ThemeMode,
@@ -249,8 +250,6 @@ fn save_capture(
     lines: &[(String, String)],
     temp_paths: &[&Path],
 ) {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("captures/research");
-    fs::create_dir_all(&dir).unwrap();
     let lang = if lang == Lang::En { "en" } else { "zh-TW" };
     let theme = if mode == ThemeMode::Dark {
         "dark"
@@ -274,6 +273,16 @@ fn save_capture(
 #[gpui_kit::test]
 fn capture_walk(cx: &mut TestAppContext) {
     let _guard = DESKTOP.lock().unwrap_or_else(|e| e.into_inner());
+    let captures = tempfile::tempdir().expect("temporary research captures");
+    let capture_dir = captures.path().canonicalize().unwrap();
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap();
+    assert!(
+        !capture_dir.starts_with(repo),
+        "research capture_walk must write outside CARGO_MANIFEST_DIR"
+    );
     let rram = fixture_copy("rram");
     let raw = fixture_copy("rawonly");
     let before = (tree_hash(&rram), tree_hash(&raw));
@@ -366,6 +375,7 @@ fn capture_walk(cx: &mut TestAppContext) {
                             format!("rawonly-{}", tab.key())
                         };
                         save_capture(
+                            &capture_dir,
                             &view_name,
                             lang,
                             mode,

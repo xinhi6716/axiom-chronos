@@ -110,6 +110,26 @@ fn marked(id: impl Into<ElementId>, text: String) -> impl IntoElement {
         .test_support()
         .child(text.clone().test_text(text))
 }
+
+fn source_row(index: usize, text: String) -> Stateful<Div> {
+    div()
+        .id(SharedString::from(format!("research-sources-row-{index}")))
+        .h(theme::row_height(Density::default()))
+        .min_w_0()
+        .truncate()
+        .tooltip({ let text = text.clone(); move |window, cx| {
+            crate::desktop::components::tooltip("research-source-row-tip", text.clone(), Some(theme::READ_WIDTH), window, cx)
+        }})
+        .child(text.clone().test_text(text))
+}
+
+#[::core::prelude::v1::test]
+fn review_source_rows_cannot_wrap_into_the_next_row() {
+    let mut row = source_row(0, "A long paper title and its reason for screening".into());
+    let style = row.text_style();
+    assert!(matches!(style.white_space, Some(WhiteSpace::Nowrap)) && style.text_overflow.is_some(),
+        "source text must ellipsize within its fixed-height row");
+}
 pub struct SourcesPanel {
     panic_pending: bool,
     wb: Entity<Workbench>,
@@ -231,14 +251,7 @@ impl SourcesPanel {
                 range
                     .map(|i| {
                         let text = row_text(&list_display.rows[i], lang);
-                        div()
-                            .id(SharedString::from(format!(
-                                "research-sources-row-{}",
-                                list_display.offset + i
-                            )))
-                            .test_support()
-                            .h(theme::row_height(Density::default()))
-                            .child(text.clone().test_text(text))
+                        source_row(list_display.offset + i, text).test_support()
                     })
                     .collect::<Vec<_>>()
             },

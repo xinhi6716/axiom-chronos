@@ -105,8 +105,13 @@ impl ResearchPage {
             );
         }
         let mut list = div().flex().flex_col();
+        let isolated = crate::desktop::targets::place::installed(cx).is_some();
         for (i, r) in recent.into_iter().enumerate() {
-            let title = r.root.display().to_string();
+            let title = if isolated {
+                r.root.file_name().unwrap_or_default().to_string_lossy().into_owned()
+            } else {
+                r.root.display().to_string()
+            };
             let handle = self.wb.clone();
             list = list.child(
                 div()
@@ -142,36 +147,35 @@ impl ResearchPage {
             )
             .child(title)
             .children(info)
-            .when(!no_research, |page| {
-                page.child(
-                    div()
-                        .when(ready_map.is_some(), |d| {
-                            d.text_color(colors.gold).child("●")
-                        })
-                        .child(marked("research-blocker", blocker)),
-                )
+            .when(!no_research && ready_map.is_none(), |page| {
+                page.child(marked("research-blocker", blocker.clone()))
             })
-            .when(primary != PrimaryAction::Open, |page| {
-                page.child(
-                    Button::new("research-primary", tr(lang, primary.label()), &colors).on_click(
-                        cx.listener(move |this, _, window, cx| match primary {
-                            PrimaryAction::Retry => this.wb.update(cx, |wb, cx| wb.refresh(cx)),
-                            PrimaryAction::Blocker => {
-                                this.wb.update(cx, |wb, cx| wb.set_tab(Tab::Map, cx))
-                            }
-                            PrimaryAction::Freeze => {
-                                this.wb.update(cx, |wb, cx| wb.set_tab(Tab::Exports, cx))
-                            }
-                            PrimaryAction::Open => {
-                                this.path.read(cx).focus_handle(cx).focus(window, cx)
-                            }
-                        }),
-                    ),
-                )
-            })
-            .when(!no_research, |page| {
-                page.child(marked("research-load", load.clone()))
-            })
+            .when(!no_research, |page| page.child(
+                div().flex().flex_wrap().items_center()
+                    .gap(theme::space(Density::default(), Step::Sm))
+                    .when(ready_map.is_some(), |row| {
+                        row.child(div().text_color(colors.gold).font_weight(FontWeight::MEDIUM)
+                            .child(marked("research-blocker", blocker)))
+                    })
+                    .when(primary != PrimaryAction::Open, |row| {
+                        row.child(
+                            Button::new("research-primary", tr(lang, primary.label()), &colors).on_click(
+                                cx.listener(move |this, _, window, cx| match primary {
+                                    PrimaryAction::Retry => this.wb.update(cx, |wb, cx| wb.refresh(cx)),
+                                    PrimaryAction::Blocker => {
+                                        this.wb.update(cx, |wb, cx| wb.set_tab(Tab::Map, cx))
+                                    }
+                                    PrimaryAction::Freeze => {
+                                        this.wb.update(cx, |wb, cx| wb.set_tab(Tab::Exports, cx))
+                                    }
+                                    PrimaryAction::Open => {
+                                        this.path.read(cx).focus_handle(cx).focus(window, cx)
+                                    }
+                                }),
+                            ),
+                        )
+                    }),
+            ).child(marked("research-load", load)))
             .children(notice.map(|text| marked("research-notice", text)))
             .child(rail)
             .children(if ready {

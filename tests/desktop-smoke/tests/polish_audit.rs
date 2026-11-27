@@ -33,10 +33,12 @@ fn capture_polish_audit_set() {
         std::env::var_os("DESK_POLISH_OUT").expect("DESK_POLISH_OUT names the output folder"),
     );
     std::fs::create_dir_all(&out).expect("output folder");
-    let exe = match std::env::var_os("DESK_POLISH_EXE") {
-        Some(path) => std::path::PathBuf::from(path),
-        None => release_support::release_exe("chronos").expect("release executable"),
-    };
+    let requested = std::env::var_os("DESK_POLISH_EXE");
+    let exe = release_support::evidence_exe(
+        &release_support::repo(),
+        requested.as_deref().map(std::path::Path::new),
+        release_support::candidate_build,
+    ).expect("release executable");
     let only = std::env::var("DESK_POLISH_ONLY").unwrap_or_default();
     let mut failures = Vec::new();
     for (view, state, lang, theme) in CASES {

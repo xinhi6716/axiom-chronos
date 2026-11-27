@@ -14,6 +14,7 @@ use std::path::PathBuf;
 
 const T: Table = &[
     ("Destination", "目的地"),
+    ("View checks on Map", "到地圖查看檢查"),
     ("Enter a destination", "請輸入目的地"),
     ("Export CSV", "匯出 CSV"),
     ("Export evidence bundle", "匯出證據包"),
@@ -24,12 +25,23 @@ const T: Table = &[
     ),
     ("Research home is not configured", "尚未設定研究主目錄"),
     (
-        "Vault and memory are not in this version",
-        "此版本不包含知識庫與記憶功能",
+        "Within Research exports, Vault and memory are not in this version.",
+        "在研究匯出中，此版本不包含知識庫與記憶功能。",
     ),
 ];
 fn tr(lang: Lang, key: &'static str) -> &'static str {
     translate(lang, T, key)
+}
+
+fn destination_notice(lang: Lang) -> &'static str {
+    tr(lang, "Within Research exports, Vault and memory are not in this version.")
+}
+
+#[::core::prelude::v1::test]
+fn review_research_export_capability_notice_names_its_scope() {
+    assert!(destination_notice(Lang::En).contains("Research exports"),
+        "the Vault and Memory limitation must be scoped to research exports");
+    assert!(destination_notice(Lang::ZhTw).contains("研究匯出"));
 }
 fn marked(id: impl Into<ElementId>, text: String) -> impl IntoElement {
     div()
@@ -97,7 +109,7 @@ impl ExportsPanel {
             .text_color(colors.text)
             .child(marked(
                 "research-exports-vault-status",
-                tr(lang, "Vault and memory are not in this version").into(),
+                destination_notice(lang).into(),
             ));
         if !matches!(wb.load, LoadState::Ready) {
             return panel.child(super::empty_state(lang));
@@ -160,7 +172,14 @@ impl ExportsPanel {
                 &display.repro_en
             };
             if !repro.is_empty() {
-                right = right.child(marked("research-exports-repro", repro.clone()));
+                let wb = self.wb.clone();
+                panel = panel.child(
+                    div().flex().flex_wrap().items_center().gap(gap)
+                        .child(div().font_weight(FontWeight::MEDIUM)
+                            .child(marked("research-exports-repro", repro.clone())))
+                        .child(Button::new("research-exports-checks", tr(lang, "View checks on Map"), &colors)
+                            .on_click(move |_, _, cx| wb.update(cx, |wb, cx| wb.set_tab(super::Tab::Map, cx)))),
+                );
             }
             for notice in &display.notices {
                 if notice.kind == "unavailable" {

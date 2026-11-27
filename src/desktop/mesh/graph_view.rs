@@ -109,7 +109,7 @@ impl Mesh {
                 _ => {}
             }
         }
-        let time = moving.then(|| self.clock.elapsed().as_secs_f32());
+        let time = moving.then(|| frames.now().saturating_duration_since(self.clock).as_secs_f32());
         let breath = time.map_or(0.0, ornament::breath);
         let reach = Rect { x: -OVERSCAN, y: -OVERSCAN, w: width + OVERSCAN * 2.0, h: view_h + OVERSCAN * 2.0 };
         let nodes: std::collections::HashSet<Node> = graph.modules.iter().map(|m| Node::Module(m.index))

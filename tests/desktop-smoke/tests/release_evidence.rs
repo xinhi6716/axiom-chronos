@@ -241,6 +241,44 @@ mod rules {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, contents).unwrap();
     }
+
+    #[test]
+    fn engine_edits_invalidate_capture_and_perf_source_id() {
+        use super::release_support::{fresh, source_id};
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path();
+        let git = |args: &[&str]| {
+            let result = axiom::base::proc::cmd("git")
+                .current_dir(repo)
+                .args(["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                    "-c", "commit.gpgsign=false", "-c", "core.hooksPath=disabled-hooks"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(result.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&result.stderr));
+        };
+        git(&["init", "-q"]);
+        for path in ["src/main.rs", "assets/fixture.txt", "Cargo.lock", "Cargo.toml", "build.rs", "engine/registry.txt"] {
+            write(repo, path, "initial\n");
+        }
+        git(&["add", "-f", "."]);
+        git(&["commit", "-qm", "initial"]);
+        let captured = source_id(repo).unwrap();
+
+        write(repo, "engine/registry.txt", "changed\n");
+        let dirty = source_id(repo);
+        git(&["add", "engine/registry.txt"]);
+        let staged = source_id(repo);
+        git(&["commit", "-qm", "change engine only"]);
+        let current = source_id(repo).unwrap();
+
+        assert_eq!(
+            (dirty.is_err(), staged.is_err(), fresh(&captured, &current)),
+            (true, true, false),
+            "an engine-only edit must refuse dirty and staged trees and invalidate earlier evidence after commit"
+        );
+    }
+
     fn setup() -> (TempDir, Evidence) {
         let dir = tempfile::tempdir().unwrap();
         let evidence = Evidence {

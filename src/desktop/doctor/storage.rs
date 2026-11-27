@@ -19,6 +19,18 @@ const T: Table = &[
     ("Project", "專案"),
     ("Wish", "願望"),
     ("Unassigned", "未指定"),
+    ("Build artifacts", "建置產物"),
+    ("Cache", "快取"),
+    ("Logs", "紀錄"),
+    ("Sessions", "工作階段"),
+    ("Worktrees", "工作樹"),
+    ("Build cache", "建置快取"),
+    ("Unit stores", "單元儲存區"),
+    ("Scratch files", "暫存檔"),
+    ("Engine copies", "引擎副本"),
+    ("Evidence", "證據"),
+    ("Research cache", "研究快取"),
+    ("Downloads", "下載"),
     ("Review cleanup", "檢視清理項目"),
     ("Confirm cleanup", "確認清理"),
     ("Cancel", "取消"),
@@ -163,6 +175,39 @@ pub struct StoragePage {
 }
 #[derive(Clone, PartialEq)]
 enum StorageRow { Group(String), Item(usize, StorageItem) }
+
+pub(in crate::desktop) fn group_title(name: &str, by: GroupBy, lang: Lang) -> &str {
+    if name.is_empty() {
+        return translate(lang, T, "Unassigned");
+    }
+    if by != GroupBy::Category {
+        return name;
+    }
+    let label = match name {
+        "worktree" => "Worktrees",
+        "build_cache" => "Build cache",
+        "unit_store" => "Unit stores",
+        "scratch" => "Scratch files",
+        "engine_copy" => "Engine copies",
+        "logs" => "Logs",
+        "evidence" => "Evidence",
+        "research_cache" => "Research cache",
+        "download" => "Downloads",
+        "artifacts" => "Build artifacts",
+        "cache" => "Cache",
+        "sessions" => "Sessions",
+        _ => return name,
+    };
+    translate(lang, T, label)
+}
+
+#[::core::prelude::v1::test]
+fn review_storage_categories_are_localized_without_renaming_projects() {
+    assert_eq!(group_title("artifacts", GroupBy::Category, Lang::ZhTw), "建置產物",
+        "Storage must localize category keys in its breakdown");
+    assert_eq!(group_title("artifacts", GroupBy::Project, Lang::ZhTw), "artifacts");
+}
+
 impl StoragePage {
     pub fn new(state: Entity<AppState>, cx: &mut Context<Self>) -> Self {
         let service = state.read(cx).ux.seams.storage.clone();
@@ -305,7 +350,7 @@ impl Render for StoragePage {
             );
             let mut rows = Vec::new();
             for (name, (total, reclaimable)) in group_sizes(&items, self.by) {
-                let display = if name.is_empty() { translate(lang, T, "Unassigned") } else { &name };
+                let display = group_title(&name, self.by, lang);
                 rows.push(StorageRow::Group(format!("{} — {}", display, fill(
                     translate(lang, T, "{} total, {} reclaimable"),
                     &[&total.text(lang), &reclaimable.text(lang)]))));
@@ -327,16 +372,21 @@ impl Render for StoragePage {
             }));
             body = body.child(div().grid().flex_1().min_h_0().min_w_0().w_full().overflow_hidden().child(
                 VirtualList::new("storage-list", self.list.clone(), &t, move |row| match &rows[row] {
-                    StorageRow::Group(text) => text_element("storage-row", text.clone()),
+                    StorageRow::Group(text) => div()
+                        .h_full().flex().items_center().px(theme::space(d, Step::Sm))
+                        .border_b_1().border_color(t.border).font_weight(FontWeight::SEMIBOLD)
+                        .child(text_element("storage-row", text.clone())).into_any_element(),
                     StorageRow::Item(index, item) => {
                         let label = format!("{} — {}", item.path, item_size_text(item, lang));
                         if !item.reclaimable { return text_element("storage-item-fixed", label); }
                         let id = item.id.clone();
                         let listener = listener.clone();
-                        Button::new(("storage-item", *index), label.clone(), &t)
-                            .selected(row_selected.contains(&id)).variant(ButtonVariant::Secondary)
-                            .on_click(move |_, window, cx| listener(&id, window, cx))
-                            .test_text(label).into_any_element()
+                        div().flex().items_start().pl(theme::space(d, Step::Md)).child(
+                            Button::new(("storage-item", *index), label.clone(), &t)
+                                .selected(row_selected.contains(&id)).variant(ButtonVariant::Secondary)
+                                .on_click(move |_, window, cx| listener(&id, window, cx))
+                                .test_text(label)
+                        ).into_any_element()
                     }
                 })
             ));

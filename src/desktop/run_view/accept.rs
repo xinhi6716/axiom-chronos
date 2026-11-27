@@ -64,7 +64,7 @@ fn board_input_contract_preserves_real_summary() {
         recent: "A real summary.".into(), next: Some("A real next step.".into()), written_unix: 1_000,
     }) };
     let actual: Vec<_> = [Lang::En, Lang::ZhTw].into_iter().map(|lang| {
-        let lines = board_lines(run, Some(&entry), 1_000, lang);
+        let lines = board_lines(run, Some(&entry), 1_000, lang, None);
         (lines.recent, lines.next)
     }).collect();
     assert_eq!(actual, vec![(Some("A real summary.".into()), Some("A real next step.".into())); 2]);
@@ -109,7 +109,7 @@ fn unknown_next_is_omitted_in_both_languages() {
     let run = &crate::desktop::demo::state().runs[0];
     let actual: Vec<_> = [Lang::En, Lang::ZhTw].into_iter().map(|lang| {
         let entry = BoardEntry { status: BoardStatus::Idle, text: Some(text(None)) };
-        let lines = board_lines(run, Some(&entry), 1_000, lang);
+        let lines = board_lines(run, Some(&entry), 1_000, lang, None);
         (lines.next.clone(), board_line(&lines, lang), card_parts(&lines, true, lang).next)
     }).collect();
     assert_eq!(actual, vec![(None, "recent".into(), Some("recent".into())); 2]);
@@ -142,7 +142,7 @@ fn state_note_is_appended_only_when_present() {
         (BoardStatus::Off, Some(text(Some("next"))), None),
     ] {
         let entry = BoardEntry { status, text: board_text };
-        let lines = board_lines(run, Some(&entry), 1_120, Lang::En);
+        let lines = board_lines(run, Some(&entry), 1_120, Lang::En, None);
         let line = board_line(&lines, Lang::En);
         assert_eq!(lines.note.as_deref(), expected);
         let expected_line = match (line.is_empty(), expected) {
@@ -164,18 +164,18 @@ fn writing_failed_and_off_keep_the_right_text_and_age() {
             (BoardStatus::Failed("oops".into()), if lang == Lang::En { "Could not update (oops)" } else { "無法更新（oops）" }, if lang == Lang::En { "Could not write the summary (oops)" } else { "無法撰寫摘要（oops）" }),
         ] {
             let mut entry = BoardEntry { status, text: Some(text(Some("next"))) };
-            let lines = board_lines(run, Some(&entry), 1_420, lang);
+            let lines = board_lines(run, Some(&entry), 1_420, lang, None);
             assert_eq!(lines.recent.as_deref(), Some("recent"));
             assert_eq!(lines.next.as_deref(), Some("next"));
             let note = lines.note.unwrap();
             assert!(note.contains(with_prefix) && note.contains(if lang == Lang::En { "7 min ago" } else { "7 分鐘前" }), "{note}");
             entry.text = None;
-            let lines = board_lines(run, Some(&entry), 1_420, lang);
+            let lines = board_lines(run, Some(&entry), 1_420, lang, None);
             assert_eq!((lines.recent, lines.next, lines.note.as_deref()), (None, None, Some(without)));
         }
         let off = BoardEntry { status: BoardStatus::Off, text: Some(text(Some("next"))) };
         for entry in [Some(&off), None] {
-            let lines = board_lines(run, entry, 1_420, lang);
+            let lines = board_lines(run, entry, 1_420, lang, None);
             assert_eq!(lines.facts, facts_sentence(&board_facts(run), lang));
             assert_eq!((lines.recent, lines.next, lines.note), (None, None, None));
         }
@@ -487,7 +487,7 @@ fn compact_board_fit_reserves_space_for_more_row() {
 
 #[test]
 fn hidden_project_names_are_listed_in_order() {
-    let projects = ["First", "Second", "Third", "Fourth"];
+    let projects = ["First", "Second", "Third", "Fourth"].map(str::to_owned);
     assert_eq!(hidden_names(&projects, 2), "Third\nFourth");
     assert_eq!(hidden_names(&projects, 0), "First\nSecond\nThird\nFourth");
     assert_eq!(hidden_names(&projects, projects.len()), "");
@@ -499,7 +499,7 @@ fn card_parts_place_recent_next_and_status_for_both_modes() {
     let run = &crate::desktop::demo::state().runs[0];
     for lang in [Lang::En, Lang::ZhTw] {
         let mut entry = BoardEntry { status: BoardStatus::Idle, text: Some(BoardText { recent: "R".into(), next: None, written_unix: 1_000 }) };
-        let lines = board_lines(run, Some(&entry), 1_000, lang);
+        let lines = board_lines(run, Some(&entry), 1_000, lang, None);
         let compact = card_parts(&lines, true, lang);
         assert_eq!(compact.facts, lines.facts);
         assert_eq!(compact.recent, None);
@@ -512,14 +512,14 @@ fn card_parts_place_recent_next_and_status_for_both_modes() {
         assert_eq!(full.next, lines.next);
         assert_eq!(full.tip, None);
         entry.text = Some(text(Some("next")));
-        let fresh = board_lines(run, Some(&entry), 1_000, lang);
+        let fresh = board_lines(run, Some(&entry), 1_000, lang, None);
         let line = board_line(&fresh, lang);
         assert!(line.contains(entry.text.as_ref().unwrap().recent.as_ref()));
         assert!(line.contains(entry.text.as_ref().unwrap().next.as_ref().unwrap().as_ref()));
         assert_eq!(card_parts(&fresh, true, lang).next.as_deref(), Some(line.as_str()));
         for status in [BoardStatus::Writing, BoardStatus::Failed("oops".into())] {
             entry.status = status;
-            let lines = board_lines(run, Some(&entry), 1_000, lang);
+            let lines = board_lines(run, Some(&entry), 1_000, lang, None);
             let compact = card_parts(&lines, true, lang);
             assert_eq!(compact.note, None);
             assert_eq!(compact.next.as_deref(), Some(line_with_note(&board_line(&lines, lang), lines.note.as_deref()).as_str()));
@@ -529,7 +529,7 @@ fn card_parts_place_recent_next_and_status_for_both_modes() {
             assert_eq!(full.next, lines.next);
             assert_eq!(full.tip, None);
             entry.text = None;
-            let lines = board_lines(run, Some(&entry), 1_000, lang);
+            let lines = board_lines(run, Some(&entry), 1_000, lang, None);
             let compact = card_parts(&lines, true, lang);
             assert_eq!(compact.note, None);
             assert_eq!(compact.next.as_deref(), lines.note.as_deref());
@@ -551,7 +551,7 @@ fn compact_board_shows_facts_once_for_each_status() {
     ];
     for lang in [Lang::En, Lang::ZhTw] {
         for entry in &entries {
-            let lines = board_lines(run, entry.as_ref(), 1_000, lang);
+            let lines = board_lines(run, entry.as_ref(), 1_000, lang, None);
             let line = line_with_note(&board_line(&lines, lang), lines.note.as_deref());
             let card = card_parts(&lines, true, lang);
             let visible = std::iter::once(card.facts.as_str()).chain(card.recent.as_deref()).chain(card.next.as_deref()).chain(card.note.as_deref()).collect::<Vec<_>>().join("\n");
@@ -576,19 +576,19 @@ fn demo_lines_and_notes_obey_bilingual_contract() {
         let next = if lang == Lang::En { "Continue with the next step." } else { "繼續下一步。" };
         for (r, n) in [("工作進度已更新。", "Continue with the next step."), ("Work progress has been updated.", "繼續下一步。")] {
             let mut entry = BoardEntry { status: BoardStatus::Idle, text: Some(BoardText { recent: r.into(), next: Some(n.into()), written_unix: 1_793_700_000 }) };
-            let lines = board_lines(run, Some(&entry), 1_793_700_120, lang);
+            let lines = board_lines(run, Some(&entry), 1_793_700_120, lang, None);
             let joined = if lang == Lang::En { "Work progress has been updated — Continue with the next step." } else { "工作進度已更新，接下來：繼續下一步。" };
             outcomes.push(lines.recent.as_deref() == Some(recent) && lines.next.as_deref() == Some(next) && board_line(&lines, lang) == joined);
             entry.text.as_mut().unwrap().next = None;
             for status in [BoardStatus::Idle, BoardStatus::Writing, BoardStatus::Failed("oops".into())] {
                 entry.status = status;
-                let lines = board_lines(run, Some(&entry), 1_793_700_120, lang);
+                let lines = board_lines(run, Some(&entry), 1_793_700_120, lang, None);
                 let line = line_with_note(&board_line(&lines, lang), lines.note.as_deref());
                 let compact = card_parts(&lines, true, lang);
                 outcomes.push(lines.next.is_none() && board_line(&lines, lang) == recent && !line.contains("接下來：下一步") && !compact.tip.unwrap().contains("接下來：下一步"));
             }
             entry.status = BoardStatus::Off;
-            let off = board_lines(run, Some(&entry), 1_793_700_120, lang);
+            let off = board_lines(run, Some(&entry), 1_793_700_120, lang, None);
             outcomes.push(board_line(&off, lang).is_empty() && off.note.is_none());
         }
     }
@@ -598,26 +598,15 @@ fn demo_lines_and_notes_obey_bilingual_contract() {
 }
 
 #[test]
-fn needs_counts_statuses_and_empty_layout() {
-    use super::super::model::needs_you;
-    let mut actual = Vec::new();
+fn strip_only_lists_decisions_other_than_the_selected_wish() {
+    let mut state = crate::desktop::demo::state_at(1_793_700_120);
+    let runs = board_runs(&state);
     for lang in [Lang::En, Lang::ZhTw] {
-        for projects in [&[][..], &["a"][..], &["a", "b"][..]] {
-            actual.push(needs_text(projects, lang));
-        }
-        let mut state = crate::desktop::demo::state_at(1_793_700_120);
-        let need = state.runs[2].needs[0].clone();
-        let mut run = state.runs[0].clone();
-        run.project = "a".into();
-        for status in [RunStatus::Active, RunStatus::Waiting, RunStatus::Interrupted, RunStatus::Done, RunStatus::Blocked] {
-            run.status = status;
-            run.needs = if status == RunStatus::Active { vec![need.clone()] } else { vec![] };
-            state.runs = vec![run.clone()];
-            let projects: Vec<_> = board_runs(&state).into_iter().map(|i| &state.runs[i]).filter(|run| needs_you(run)).map(|run| run.project.as_ref()).collect();
-            actual.push(needs_text(&projects, lang));
-        }
+        assert_eq!(strip_decisions(&state, &runs, lang), ["billing · A production credential is needed"]);
     }
-    actual.push(Some(super::board_layout(super::DETAIL_OVERVIEW_MIN + 24.0, 1, 0, 8.0).is_none().to_string()));
-    let values = [None, Some("1 wish needs you: a"), Some("2 wishes need you: a, b"), Some("1 wish needs you: a"), Some("1 wish needs you: a"), Some("1 wish needs you: a"), None, Some("1 wish needs you: a"), None, Some("1 個願望需要你：a"), Some("2 個願望需要你：a、b"), Some("1 個願望需要你：a"), Some("1 個願望需要你：a"), Some("1 個願望需要你：a"), None, Some("1 個願望需要你：a"), Some("true")];
-    assert_eq!(actual, values.into_iter().map(|v| v.map(str::to_owned)).collect::<Vec<_>>());
+    state.runs.iter_mut().for_each(|run| run.needs.clear());
+    assert_eq!(strip_decisions(&state, &runs, Lang::En), ["billing · Retry or waive causal"]);
+    state.runs[2].status = RunStatus::Waiting;
+    assert!(strip_decisions(&state, &runs, Lang::En).is_empty());
+    assert!(super::board_layout(super::DETAIL_OVERVIEW_MIN + 24.0, 1, 0, 8.0).is_none());
 }

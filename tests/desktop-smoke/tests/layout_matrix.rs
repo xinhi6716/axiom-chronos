@@ -154,16 +154,14 @@ fn open(
                 pdf: pdf.clone(),
             },
         );
-        fake.set_status(
-            &session,
-            axiom::paper::service::PaperStatus {
+        let mut status: axiom::desktop::ux::seams::PaperView = axiom::paper::service::PaperStatus {
                 steps: vec![],
                 evidence: None,
                 requirements: None,
-                shortlist: Some(shortlist),
+                shortlist: matches!(target.id, "paper" | "paper.shortlist" | "paper.estimate").then_some(shortlist),
                 choice: None,
-                estimate: Some(estimate),
-                passes: vec![PassRecord {
+                estimate: matches!(target.id, "paper" | "paper.estimate").then_some(estimate),
+                passes: matches!(target.id, "paper.progress" | "paper.changelog").then(|| PassRecord {
                     pass: PassId::AstraDraft,
                     member: "Astra".into(),
                     model: None,
@@ -182,13 +180,21 @@ fn open(
                     }],
                     validation: vec![],
                     at: "2025-03-04".into(),
-                }],
+                }).into_iter().collect(),
                 ready: None,
-                pdf: Some(pdf),
-                running: false,
+                pdf: matches!(target.id, "paper.preview" | "paper.readiness").then_some(pdf),
+                running: target.id == "paper.progress",
                 last_error: None,
-            },
-        );
+            }.into();
+        if target.id == "paper" {
+            status.journal = status.shortlist.first().cloned();
+        }
+        if target.id == "paper.readiness" {
+            status.readiness.push(axiom::desktop::ux::seams::GateRow {
+                label: "Review".into(), ok: true, detail: Some("Review complete".into()),
+            });
+        }
+        fake.set_status(&session, status);
         state.ux.seams.paper = Some(fake);
     }
     if matches!(target.opening, Opening::Dialog("interjection")) {
@@ -325,6 +331,10 @@ fn open(
         ref opening => return Err(format!("missing public opening hook for {opening:?}")),
     }
     frame(cx, window);
+    if target.id == "paper" {
+        click_if_present(cx, window, "paper-ack")?;
+        frame(cx, window);
+    }
     Ok(window)
 }
 
@@ -361,6 +371,32 @@ fn inspect(
                 window.scale_factor(),
                 viewport.scale
             ));
+        }
+        if target.group == "paper" {
+            let collapsed = matches!(target.id, "paper.progress" | "paper.changelog" | "paper.readiness" | "paper.preview");
+            for (id, visible) in [
+                ("paper-save-models", !collapsed),
+                ("paper-ack", matches!(target.id, "paper" | "paper.estimate")),
+                ("paper-estimate-request", !collapsed && !matches!(target.id, "paper" | "paper.estimate")),
+                ("paper-start", target.id == "paper"),
+                ("paper-review-venue-iclr", target.id == "paper"),
+                ("paper-cancel", target.id == "paper.progress"),
+                ("paper-readiness-label", target.id == "paper.readiness"),
+            ] {
+                if window.try_find(id).is_some() != visible {
+                    failures.push(format!("expected {id} visible: {visible}"));
+                }
+            }
+            if collapsed {
+                match window.try_find("paper-settings") {
+                    Some(header) => {
+                        if let Err(error) = check_action(header.bounds(), win, true) {
+                            failures.push(format!("settings expansion: {error}"));
+                        }
+                    }
+                    None => failures.push("missing collapsed settings header".into()),
+                }
+            }
         }
         for id in target.actions {
             let eid = ElementId::Name((*id).into());

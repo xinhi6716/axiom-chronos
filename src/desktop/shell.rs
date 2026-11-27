@@ -484,7 +484,7 @@ impl Render for Shell {
         let ticking = quota::repaint_after(&self.state.read(cx).quota).is_some();
         self.ticker.sync(ticking, cx);
         let state = self.state.read(cx);
-        let reduce = state.reduce_motion;
+        let reduce = motion::capture_motion_reduced(state.reduce_motion, state.scene.as_deref(), motion::is_frozen(cx));
         let view = if chrome.force_run {
             Screen::Run
         } else {

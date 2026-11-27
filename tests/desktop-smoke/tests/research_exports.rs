@@ -180,16 +180,20 @@ fn run(
             .visible());
     })
     .unwrap();
-    wait_for(
+    let repro = wait_for(
         cx,
         window,
         "research-exports-repro",
         if lang == Lang::En {
-            "Repro:"
+            "Reproducibility check"
         } else {
             "重現性"
         },
     );
+    if fixture == "rram" {
+        let scope = if lang == Lang::En { "overlapping groups: P0" } else { "重疊群組: P0" };
+        assert!(shows(&repro, "research-exports-repro", scope), "{repro:?}");
+    }
     click(cx, window, "research-exports-dest");
     type_text(cx, window, dest.to_str().unwrap());
     click(cx, window, "research-exports-csv");
@@ -530,7 +534,7 @@ fn split_drag_persists_and_restores(cx: &mut TestAppContext) {
         seams.clone(),
     );
     click(cx, window, "research-tab-exports");
-    wait_for(cx, window, "research-exports-repro", "Repro:");
+    wait_for(cx, window, "research-exports-repro", "Reproducibility check");
     let original = cx
         .update_window(window, |_, window, _| {
             window.find("research-exports-split-frame").bounds()
@@ -563,7 +567,7 @@ fn split_drag_persists_and_restores(cx: &mut TestAppContext) {
     let (again, _) = open_shell(cx, Lang::En, ThemeMode::Dark, (1920., 1200.), seams, true);
     wait_load(cx, again);
     click(cx, again, "research-tab-exports");
-    wait_for(cx, again, "research-exports-repro", "Repro:");
+    wait_for(cx, again, "research-exports-repro", "Reproducibility check");
     let restored = cx
         .update_window(again, |_, window, _| {
             window.find("research-exports-split-frame").bounds()

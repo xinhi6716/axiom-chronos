@@ -126,9 +126,9 @@ impl RunView {
         if measured.is_finite() && measured > 0. { measured } else { f32::from(window.viewport_size().width) }
     }
 
-    fn overview_status(&self, run: &Run, text: status::PanelText, height: Pixels, cx: &App) -> impl IntoElement {
+    fn overview_status(&self, run: &Run, attention: &BannerAttention, text: status::PanelText, height: Pixels, cx: &Context<Self>) -> impl IntoElement {
         h_flex().flex_none().w_full().h(height).overflow_hidden()
-            .child(div().flex_1().min_w_0().h_full().child(self.brief(run, cx)))
+            .child(div().flex_1().min_w_0().h_full().child(self.brief(run, attention, cx)))
             .map(|this| if text.unavailable.is_some() {
                 this.child(div().flex_none().max_w(relative(AUXILIARY_MAX_SHARE)).h_full().child(status::panel(text, cx)))
             } else {
@@ -183,13 +183,14 @@ impl Render for RunView {
             self.glows.set(&key, if state.selection == Selection::Unit(index) { 1.0 } else { 0.0 }, motion::now(cx), state.reduce_motion);
         }
         let status_text = self.status_feed.as_ref().map(|feed| status::panel_text(&feed.snapshot(), lang)).unwrap_or_else(|| status::unavailable(lang));
+        let attention = banner::attention_from_state(state, run);
         if let Some(target) = focus_target(settings::Store::current(cx).mode) {
             let focused = match target {
                 settings::FocusPanel::Graph => div().id("focus.graph.panel").test_support().size_full().child(FaultPanel::new("focus.graph.panel", self.graph_column(run, &mut driver, cx))).into_any_element(),
                 settings::FocusPanel::Checklist => div().id("focus.checklist.panel").test_support().size_full().child(FaultPanel::new("focus.checklist.panel", column(self.todo.clone()).bg(t.surface))).into_any_element(),
             };
             let result = v_flex().size_full()
-                .when(needs_you(run), |this| this.child(self.overview_status(run, status_text, heights.brief, cx)))
+                .when(attention.requires_action(), |this| this.child(self.overview_status(run, &attention, status_text, heights.brief, cx)))
                 .child(h_flex().w_full().flex_none().justify_end()
                     .px(theme::space(d, Step::Lg)).py(theme::space(d, Step::Sm))
                     .child(Button::new(match target { settings::FocusPanel::Graph => "action:focus.graph.exit", settings::FocusPanel::Checklist => "action:focus.checklist.exit" }, tr(cx, TEXT, "Exit focus"), &t).gold_leaf().leading_icon(IconName::ArrowLeft).tooltip(tr(cx, TEXT, "Back to the whole window (Ctrl+Shift+F)")).on_click(|_, _, cx| { settings::set_mode(settings::WindowMode::Full, cx); })))
@@ -270,7 +271,7 @@ impl Render for RunView {
         });
         let result = v_flex()
             .size_full()
-            .child(self.overview_status(run, status_text, heights.brief, cx))
+            .child(self.overview_status(run, &attention, status_text, heights.brief, cx))
             .when_some(match panel_state { PanelView::Error { message, keep_content: true } => Some(message), _ => None }, |this, message| this.child(self.retry_note(message, cx)))
             .when_some(self.first_day_card(cx), |this, card| {
                 this.child(div().flex_none().w_full().px(theme::space(theme::density(cx), Step::Xl)).pt(theme::space(theme::density(cx), Step::Md)).child(card))

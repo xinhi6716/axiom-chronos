@@ -4,32 +4,41 @@ const TABLE: Table = &[
     ("Previous", "上一頁"),
     ("Next", "下一頁"),
 ];
+fn preview_layout<E: Styled>(element: E, width: u32, height: u32) -> E {
+    element.flex_none().w_full().max_w(px(width as f32)).aspect_ratio(width as f32 / height.max(1) as f32)
+}
+
+#[::core::prelude::v1::test]
+fn review_paper_preview_preserves_aspect_ratio_as_the_sidebar_shrinks() {
+    let mut preview = preview_layout(div(), 720, 960);
+    let style = preview.style();
+    assert_eq!(style.aspect_ratio, Some(0.75),
+        "the Paper preview must shrink into the sidebar with its original aspect ratio");
+    assert_eq!(style.flex_shrink, Some(0.0), "the scrollable preview must reserve space for the whole page");
+}
 pub fn render(
     preview: Option<&PreviewView>,
     has_pdf: bool,
+    primary: bool,
     lang: Lang,
     cx: &mut Context<PaperPage>,
 ) -> Option<AnyElement> {
+    if !has_pdf { return None; }
     let t = cx.tokens();
-    let mut content = v_flex();
-    let (page, pages) = match preview {
+    let (page, pages, document) = match preview {
         Some(PreviewView::Ready(p)) => {
-            content = content.child(
-                v_flex().id("paper-preview").test_support().child(
-                    img(Arc::new(Image::from_bytes(ImageFormat::Png, p.png.clone())))
-                        .w(px(p.width_px as f32))
-                        .h(px(p.height_px as f32)),
-                ),
-            );
-            (p.page, p.pages)
+            let preview = preview_layout(div(), p.width_px, p.height_px)
+                .id("paper-preview")
+                .test_support()
+                .child(img(Arc::new(Image::from_bytes(ImageFormat::Png, p.png.clone()))).size_full());
+            (p.page, p.pages, Some(preview.into_any_element()))
         }
         Some(PreviewView::Unavailable { reason, .. }) => {
-            content = content.child(marked("paper-preview-unavailable", reason.clone()));
-            (0, 0)
+            (0, 0, Some(marked("paper-preview-unavailable", reason.clone()).into_any_element()))
         }
-        None => (0, 0),
+        None => (0, 0, None),
     };
-    content = content.child(
+    let content = v_flex().gap(theme::space(theme::density(cx), theme::Step::Xs)).child(
         gpui_kit::component::h_flex()
             .child(
                 div()
@@ -41,11 +50,7 @@ pub fn render(
                             i18n::translate(lang, TABLE, "Previous"),
                             &t,
                         )
-                        .variant(if page > 1 {
-                            ButtonVariant::Primary
-                        } else {
-                            ButtonVariant::Secondary
-                        })
+                        .disabled(page <= 1)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if page > 1 {
                                 this.load_preview(page - 1, cx);
@@ -53,15 +58,11 @@ pub fn render(
                         })),
                     ),
             )
-            .child(format!("{page} / {pages}").test_text(format!("{page} / {pages}")))
+            .when(pages > 0, |row| row.child(format!("{page} / {pages}").test_text(format!("{page} / {pages}"))))
             .child(
                 div().id("action:paper.preview.next").test_support().child(
                     Button::new("paper-next-page", i18n::translate(lang, TABLE, "Next"), &t)
-                        .variant(if page > 0 && page < pages {
-                            ButtonVariant::Primary
-                        } else {
-                            ButtonVariant::Secondary
-                        })
+                        .disabled(page == 0 || page >= pages)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if page > 0 && page < pages {
                                 this.load_preview(page + 1, cx);
@@ -79,7 +80,7 @@ pub fn render(
                             i18n::translate(lang, TABLE, "Open PDF"),
                             &t,
                         )
-                        .variant(if has_pdf {
+                        .variant(if primary {
                             ButtonVariant::Primary
                         } else {
                             ButtonVariant::Secondary
@@ -92,5 +93,5 @@ pub fn render(
                     ),
             ),
     );
-    Some(content.into_any_element())
+    Some(content.children(document).into_any_element())
 }

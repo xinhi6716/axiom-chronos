@@ -7,7 +7,15 @@ mod drive;
 
 #[cfg(windows)]
 #[path = "isolation_support/mod.rs"]
-mod isolation;
+mod isolation_support;
+#[cfg(windows)]
+use isolation_support as isolation;
+#[cfg(windows)]
+#[path = "isolation_support/session_watch.rs"]
+mod session_watch;
+#[cfg(windows)]
+#[path = "isolation_support/supervisor.rs"]
+mod supervisor;
 #[cfg(windows)]
 #[path = "release_support/mod.rs"]
 mod release_support;
@@ -374,22 +382,76 @@ fn close_dialog_storm(seed: u64, session: &drive::Session) -> Vec<Input> {
 }
 
 #[cfg(windows)]
+fn post_storm_event(
+    dir: &std::path::Path, session: &drive::Session, event: Input,
+) -> Result<axiom::desktop::targets::place::WindowRole, String> {
+    supervisor::check(dir, session)?;
+    if !isolation::instance_alive(session.pid, session.start) {
+        return Err(format!("application pid {} exited", session.pid));
+    }
+    let (window, role) = isolation::storm_window(session.pid, session.window_role)?;
+    match event {
+        Input::Click { x, y } => isolation::input::post_click(window, (x, y)),
+        Input::Wheel(delta) => isolation::input::post_wheel(window, delta),
+        Input::Key(key) => isolation::input::post_key(
+            window, keys::key_code(key).ok_or_else(|| format!("unknown storm key {key}"))?,
+        ),
+    }?;
+    supervisor::check(dir, session)?;
+    Ok(role)
+}
+
+#[cfg(windows)]
+fn follow_storm_window(dir: &std::path::Path, session: &mut drive::Session) -> Result<(), String> {
+    supervisor::check(dir, session)?;
+    let (_, role) = isolation::storm_window(session.pid, session.window_role)?;
+    if role != session.window_role {
+        session.window_role = role;
+        session.save(dir)?;
+    }
+    Ok(())
+}
+
+fn check_panic_log(log: &str, seed: u64, view: &str) -> Result<(), String> {
+    let panics: Vec<&str> = log.lines().filter(|line| line.contains("panicked at")).collect();
+    if panics.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("ui_fuzz seed {seed} ({view}): the storm logged a panic: {panics:?}\nreplay: {SEED_VAR}={seed}"))
+    }
+}
+
+#[test]
+fn panic_log_refuses_storm_and_names_replay_seed() {
+    let log = "ui_fuzz: post-storm frame ready\nthread 'main' panicked at src/test.rs:1:2:\nfixture panic\n";
+    let error = check_panic_log(log, 42, "run").expect_err("a panic must fail the storm");
+    assert!(error.contains("seed 42 (run)") && error.contains("AXIOM_UI_FUZZ_SEED=42"), "{error}");
+    assert!(check_panic_log("ui_fuzz: post-storm frame ready\n", 42, "run").is_ok());
+}
+
+#[cfg(windows)]
 #[test]
 #[ignore = "launches isolated real Chronos instances and posts a seeded input storm to every view"]
 fn seeded_storm_keeps_app_alive() {
+    use std::time::Instant;
     for name in ["AXIOM_CLAUDE_CMD", "AXIOM_AGY_CMD", "AXIOM_CODEX_CMD"] {
         assert!(std::env::var_os(name).is_some(), "{name} must point at a fake member; a storm may press send");
     }
     let seed = run_seed();
     eprintln!("ui_fuzz seed {seed}; replay with {SEED_VAR}={seed}");
-    let exe = match std::env::var_os("DESK_DRIVE_EXE") {
-        Some(path) => path.into(),
-        None => release_support::release_exe("chronos").expect("release executable for the tree under test"),
-    };
+    let requested = std::env::var_os("DESK_DRIVE_EXE");
+    let exe = release_support::evidence_exe(
+        &release_support::repo(),
+        requested.as_deref().map(std::path::Path::new),
+        release_support::candidate_build,
+    ).expect("release executable for the tree under test");
+    let _build_lease = release_support::lease_executable(&exe).expect("fixed release build");
     for view in views() {
         let session = tempfile::Builder::new().prefix(&format!("ui-fuzz-{view}-"))
             .tempdir().expect("create isolated storm session").keep();
         let app = Managed { session, exe: exe.clone(), seed };
+        eprintln!("ui_fuzz seed {seed} ({view}) session {}", app.session.display());
+        let started = Instant::now();
         let mut launch = vec!["health", "relaunch", "--", "--target", view, "--ui-fuzz-probe"];
         if view == CLOSE_DIALOG {
             launch.push("--english");
@@ -399,29 +461,94 @@ fn seeded_storm_keeps_app_alive() {
             "ui_fuzz seed {seed} ({view}): the instance must never be placed on the primary display: {launched}");
         app.ok(view, &["perf", "wait-ready", "--timeout", "30"]);
         let (width, height) = client_size(&app.ok(view, &["inspect", "screenshot"]));
-        let session = drive::Session::load(&app.session).expect("session before the storm");
+        let mut session = drive::Session::load(&app.session).expect("session before the storm");
+        isolation::verify_instance(session.pid, &exe).unwrap_or_else(|error| {
+            panic!("ui_fuzz seed {seed} ({view}): {error}\nreplay: {SEED_VAR}={seed}")
+        });
         let events = if view == CLOSE_DIALOG {
             close_dialog_storm(seed, &session)
         } else {
             view_storm(seed, view, width, height)
         };
+        let posting = Instant::now();
+        let mut last_role = session.window_role;
         for (index, input) in events.into_iter().enumerate() {
-            let context = format!("{view} event {index} {input:?}");
-            match input {
-                Input::Click { x, y } => app.ok(&context, &["act", "click", &x.to_string(), &y.to_string()]),
-                Input::Wheel(delta) => app.ok(&context, &["act", "wheel", &delta.to_string()]),
-                Input::Key(name) => app.ok(&context, &["act", "key", name]),
-            };
+            let role = post_storm_event(&app.session, &session, input).unwrap_or_else(|error| {
+                panic!("ui_fuzz seed {seed} ({view} event {index} {input:?}): {error}\nreplay: {SEED_VAR}={seed}")
+            });
+            if role != last_role {
+                eprintln!("ui_fuzz seed {seed} ({view} event {index}): follow {} window", role.key());
+                last_role = role;
+            }
         }
+        let post_time = posting.elapsed();
         app.ok(view, &["health", "doctor"]);
+        follow_storm_window(&app.session, &mut session)
+            .unwrap_or_else(|error| panic!("ui_fuzz seed {seed} ({view} before readiness): {error}"));
         wait_after_storm(&session.stderr_log, std::time::Duration::from_secs(30), || {
             app.ok(view, &["act", "key", "F12"]);
         }).unwrap_or_else(|error| panic!("ui_fuzz seed {seed} ({view}): {error}\nreplay: {SEED_VAR}={seed}"));
+        follow_storm_window(&app.session, &mut session)
+            .unwrap_or_else(|error| panic!("ui_fuzz seed {seed} ({view} before screenshot): {error}"));
         app.ok(view, &["inspect", "screenshot"]);
         let log = std::fs::read_to_string(&session.stderr_log)
             .unwrap_or_else(|error| panic!("ui_fuzz seed {seed} ({view}): read {}: {error}", session.stderr_log.display()));
-        let panics: Vec<&str> = log.lines().filter(|line| line.contains("panicked at")).collect();
-        assert!(panics.is_empty(), "ui_fuzz seed {seed} ({view}): the storm logged a panic: {panics:?}\nreplay: {SEED_VAR}={seed}");
+        check_panic_log(&log, seed, view).unwrap_or_else(|error| panic!("{error}"));
         app.ok(view, &["health", "cleanup"]);
+        eprintln!("ui_fuzz seed {seed} ({view}): {EVENTS_PER_VIEW} events posted in {:.3} s, total {:.3} s",
+            post_time.as_secs_f64(), started.elapsed().as_secs_f64());
+    }
+}
+
+#[gpui_kit::test]
+fn isolated_composer_cannot_open_a_native_picker(cx: &mut gpui_kit::TestAppContext) {
+    use axiom::desktop::{demo, i18n, targets, theme, Shell, Store};
+    use gpui_kit::{px, size, AppContext as _, Bounds, WindowBounds, WindowOptions};
+    use gpui_kit::test::TestWindowExt as _;
+
+    for isolated in [false, true] {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::apply(theme::ThemeMode::Dark, None, cx);
+            i18n::set(i18n::Lang::En, cx);
+            cx.set_global(Store::open(true).expect("open ephemeral desktop settings"));
+            cx.set_reduce_motion(true);
+            if isolated {
+                targets::place::install(targets::place::Place::Offscreen, cx);
+            }
+        });
+        let target = targets::find("dialog.composer").unwrap();
+        let mut state = demo::state();
+        targets::prepare(&target, targets::CaptureState::Live, &mut state).unwrap();
+        let state = cx.new(|_| state);
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds {
+                origin: Default::default(),
+                size: size(px(1424.), px(892.)),
+            })),
+            ..Default::default()
+        };
+        let (window, shell) = cx.update(|cx| {
+            gpui_kit::open_window(options, cx, |window, cx| {
+                cx.new(|cx| Shell::new(state, false, window, cx))
+            })
+        }).unwrap();
+        cx.update_window(window, |_, window, cx| {
+            shell.update(cx, |shell, cx| {
+                shell.open_target(&target, targets::CaptureState::Live, window, cx).unwrap();
+            });
+        }).unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.refresh();
+            window.render_frame(cx);
+            window.click("composer-choose", cx);
+        }).unwrap();
+        cx.run_until_parked();
+        assert_eq!(cx.did_prompt_for_paths(), !isolated, "isolated composer must not request native UI");
+        if !isolated {
+            cx.simulate_path_prompt_response(|_| None);
+        }
+        cx.update_window(window, |_, window, _| window.remove_window()).unwrap();
     }
 }

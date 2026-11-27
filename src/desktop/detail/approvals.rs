@@ -94,6 +94,23 @@ impl Book {
         }
     }
 }
+pub(crate) fn load_cards(state: &mut AppState, cx: &mut Context<AppState>) {
+    let Some(service) = state.ux.seams.approvals.clone() else { return };
+    if state.ux.approvals.loading { return; }
+    state.ux.approvals.loading = true;
+    let task = cx.background_spawn(async move { service.pending() });
+    cx.spawn(async move |state, cx| {
+        let cards = task.await;
+        state.update(cx, |state, cx| {
+            state.ux.approvals.loading = false;
+            if state.ux.approvals.cards.as_ref() != Some(&cards) {
+                state.ux.approvals.cards = Some(cards);
+                cx.notify();
+            }
+        }).ok();
+    }).detach();
+}
+
 use super::super::{
     i18n::{self, Lang, Table},
     theme::{self, Step},
@@ -202,7 +219,9 @@ pub fn submit(
                 if let Some((_, cards)) = cx.global_mut::<CardSnapshots>().0.get_mut(&state_id) {
                     remove_failed_snapshot(cards, &card_id, &result);
                 }
+                let stale = result.as_ref().is_err_and(|error| error.kind == "stale");
                 state.ux.approvals.finish(&key, result);
+                if stale { load_cards(state, cx); }
                 cx.notify();
             })
             .ok();
@@ -226,7 +245,10 @@ pub fn approval_card(
 ) -> AnyElement {
     let lang = *cx.global::<Lang>();
     let tr = |key| i18n::translate(lang, TABLE, key);
-    let book = &state.read(cx).ux.approvals;
+    let app = state.read(cx);
+    let book = &app.ux.approvals;
+    let wish = app.runs.iter().find(|run| run.session.as_ref() == card.session)
+        .map_or(card.session.as_str(), |run| run.project.as_ref());
     let key = book.keys.get(&(card.action_id.clone(), card.version));
     let locked =
         key.is_some_and(|key| book.in_flight.contains(key) || book.receipts.contains_key(key));
@@ -268,9 +290,7 @@ pub fn approval_card(
         .id("approval-card")
         .test_support()
         .gap(theme::space(d, Step::Sm))
-        .child(h_flex().flex_wrap().gap_x(theme::space(d, Step::Lg))
-            .child(marked("approval-action", format!("{}: {}", tr("Action"), card.action)))
-            .child(marked("approval-target", format!("{}: {}", tr("Target"), card.target))))
+        .child(marked("approval-action", format!("{wish} · {}", card.action_target(lang))))
         .child(h_flex().flex_wrap().gap_x(theme::space(d, Step::Lg))
             .child(marked("approval-scope", format!("{}: {}", tr("Scope"), card.scope)))
             .child(marked("approval-cost", format!("{}: {}", tr("Cost"), cost))))

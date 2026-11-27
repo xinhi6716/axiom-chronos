@@ -29,6 +29,14 @@ const T: Table = &[
     ("Send failed: {value}", "送出失敗：{value}"),
     ("Amendment history", "修正紀錄"),
     ("Stage", "階段"),
+    ("Building", "建置中"),
+    ("Verifying", "驗收中"),
+    ("Reviewing", "審查中"),
+    ("In progress", "進行中"),
+    ("Waiting", "等待中"),
+    ("Blocked", "受阻"),
+    ("Done", "已完成"),
+    ("Inconclusive", "未有定論"),
     ("Units", "單元"),
     ("Batch", "批次"),
     ("Affected", "影響項目"),
@@ -56,6 +64,35 @@ pub fn stage_text(s: &ReceiptStage, lang: Lang) -> String {
     };
     let text = translate(lang, T, key);
     value.map_or_else(|| text.to_owned(), |v| text.replace("{value}", v))
+}
+
+fn running_stage(stage: &str, lang: Lang) -> &str {
+    let label = match stage {
+        "active" => "In progress",
+        "waiting" => "Waiting",
+        "blocked" => "Blocked",
+        "done" => "Done",
+        "inconclusive" => "Inconclusive",
+        "Building" => "Building",
+        "Verifying" => "Verifying",
+        "Reviewing" => "Reviewing",
+        _ => return stage,
+    };
+    translate(lang, T, label)
+}
+
+#[::core::prelude::v1::test]
+fn review_interjection_work_stage_is_localized() {
+    assert_eq!(running_stage("Building", Lang::ZhTw), "建置中",
+        "the running-work summary must translate a known phase");
+    assert_eq!(running_stage("Building", Lang::En), "Building");
+}
+
+#[::core::prelude::v1::test]
+fn round5_production_goal_statuses_are_localized() {
+    for (status, label) in [("active", "進行中"), ("waiting", "等待中"), ("blocked", "受阻"), ("done", "已完成"), ("inconclusive", "未有定論")] {
+        assert_eq!(running_stage(status, Lang::ZhTw), label, "{status}");
+    }
 }
 pub fn new_client_id(session: &str, now_ms: i64, n: u64) -> String {
     format!("{session}:{now_ms}:{n}")
@@ -484,7 +521,7 @@ impl Render for InterjectionPanel {
             let work = seam.running_work(&self.session);
             let mut parts = Vec::new();
             if let Some(stage) = work.stage {
-                parts.push(format!("{}: {stage}", tr(cx, T, "Stage")));
+                parts.push(format!("{}: {}", tr(cx, T, "Stage"), running_stage(&stage, lang)));
             }
             if !work.units.is_empty() {
                 parts.push(format!("{}: {}", tr(cx, T, "Units"), work.units.join(", ")));

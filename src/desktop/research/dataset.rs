@@ -46,6 +46,17 @@ fn marked(id: impl Into<ElementId>, text: String) -> impl IntoElement {
         .test_support()
         .child(text.clone().test_text(text))
 }
+
+fn show_notice(kind: &str, validation_present: bool) -> bool {
+    kind != "validation" || !validation_present
+}
+
+#[::core::prelude::v1::test]
+fn review_dataset_uses_the_compact_validation_summary_once() {
+    assert!(!show_notice("validation", true), "typed validation summary must replace the unbounded debug notice");
+    assert!(show_notice("validation", false));
+    assert!(show_notice("missing", true));
+}
 pub(crate) fn filter_value(v: &TabView, column: &str) -> String {
     v.filters
         .iter()
@@ -206,7 +217,7 @@ impl DatasetPanel {
                 ),
             );
         }
-        let mut results = div().flex().flex_col().gap(gap);
+        let mut results = div().flex().flex_col().min_w_0().gap(gap);
         if let PanelState::Failed { reason }
         | PanelState::Corrupt { reason }
         | PanelState::Offline { reason } = &snapshot.state
@@ -214,7 +225,7 @@ impl DatasetPanel {
             results = results.child(marked("research-dataset-error", reason.clone()));
         }
         if let Some(display) = snapshot.value {
-            for notice in &display.notices {
+            for notice in display.notices.iter().filter(|notice| show_notice(&notice.kind, !display.validation_en.is_empty())) {
                 results = results.child(marked(
                     "research-dataset-error",
                     format!("{}: {}", notice.kind, notice.message),
@@ -372,8 +383,13 @@ impl DatasetPanel {
                                 .test_support()
                                 .flex()
                                 .flex_col()
+                                .min_w_0()
                                 .h(theme::row_height(Density::default()) * 2.)
-                                .child(text.clone().test_text(text))
+                                .child(div().id(("dataset-row-label", n)).min_w_0().truncate()
+                                    .tooltip({ let text = text.clone(); move |window, cx| {
+                                        crate::desktop::components::tooltip("research-dataset-row-tip", text.clone(), Some(theme::READ_WIDTH), window, cx)
+                                    }})
+                                    .child(text.clone().test_text(text)))
                                 .child(links)
                                 .into_any_element()
                         })

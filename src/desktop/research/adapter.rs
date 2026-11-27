@@ -722,6 +722,15 @@ pub(crate) fn register_workbench(wb: &gpui_kit::Entity<super::Workbench>, cx: &m
     }
 }
 
+pub(crate) fn capture_content_ready(cx: &gpui_kit::App) -> bool {
+    cx.try_global::<ResearchTarget>()
+        .and_then(|target| target.active.as_ref()?.upgrade())
+        .is_some_and(|wb| {
+            let wb = wb.read(cx);
+            matches!(wb.load, super::LoadState::Ready) && !wb.map_pending
+        })
+}
+
 pub(crate) fn open_target(tab: Option<dto::Tab>, already_open: bool, cx: &mut gpui_kit::App) {
     if cx.try_global::<ResearchTarget>().is_none() {
         cx.set_global(ResearchTarget::default());
@@ -755,24 +764,13 @@ pub(super) use session::{remember, session_queue, OpenWrites, SessionCommand, Se
 mod persistence_accept;
 
 use crate::desktop::i18n::Lang;
-use crate::research_workspace::stages::StageState;
 
-pub(super) fn blocker_text(map: &ResearchMap, lang: Lang) -> Option<String> {
+fn blocker_text(map: &ResearchMap, lang: Lang) -> Option<String> {
     let (id, state) = stages::blocker(map)?;
-    let label = map
-        .stages
-        .iter()
-        .find(|s| s.id == id)
-        .map(|s| s.label.as_str())
-        .unwrap_or(&id);
-    let detail = match state {
-        StageState::NotStarted => super::tr(lang, "Not started").to_string(),
-        StageState::Paused { reason } => format!("{}: {}", super::tr(lang, "Paused"), reason),
-        StageState::Blocked { reason } => format!("{}: {}", super::tr(lang, "Blocked"), reason),
-        StageState::Failed { reason } => format!("{}: {}", super::tr(lang, "Failed"), reason),
-        StageState::RateLimited { .. } => super::tr(lang, "Rate limited").to_string(),
-        StageState::Stalled { since } => format!("{}: {}", super::tr(lang, "Stalled"), since),
-        StageState::Running | StageState::Done => return None,
-    };
-    Some(format!("{label}: {detail}"))
+    if matches!(state, stages::StageState::NotStarted) {
+        return None;
+    }
+    let stage = map.stages.iter().find(|stage| stage.id == id)?;
+    let progress = stage.progress.as_ref().map(|p| (p.done, p.total));
+    Some(map_format::blocker_text(&stage.label, &state, progress, lang))
 }

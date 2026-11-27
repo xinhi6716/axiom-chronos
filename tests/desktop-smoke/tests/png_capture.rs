@@ -502,35 +502,150 @@ fn capture_window_watch_covers_post_capture_work() {
     assert!(phase.find("entries.push(").unwrap() < phase.find("app.finish()").expect("propagate final isolation errors"));
 }
 
+#[test]
+fn capture_uses_cargo_executable_from_candidate() {
+    let repo = tempfile::tempdir().unwrap();
+    let stale = repo.path().join("target/release/chronos.exe");
+    std::fs::create_dir_all(stale.parent().unwrap()).unwrap();
+    std::fs::write(&stale, b"stale build").unwrap();
+    let built = repo.path().join("candidate-chronos.exe");
+    std::fs::write(&built, b"candidate build").unwrap();
+    let chosen = release_support::evidence_exe(repo.path(), None, |tree| {
+        assert_eq!(tree, repo.path());
+        Ok(built.clone())
+    }).unwrap();
+    assert_eq!(chosen, built, "PNG evidence must use the candidate Cargo artifact");
+    let error = release_support::evidence_exe(repo.path(), Some(&stale), |_| Ok(built.clone()))
+        .unwrap_err();
+    assert!(error.contains("stale_build"));
+    for exe in [&stale, &built] {
+        assert!(error.contains(&axiom::engine::binary_id(exe).unwrap()), "{error}");
+    }
+}
+
+struct CaptureOutput {
+    root: std::path::PathBuf,
+    manifest: Option<serde_json::Value>,
+}
+
+fn capture_output(
+    repo: &std::path::Path, selective: bool, out: Option<&std::path::Path>,
+) -> Result<CaptureOutput, String> {
+    use std::{fs, io, path::Component};
+    let Some(out) = out else {
+        if selective {
+            return Err("pilot or filtered capture requires CAPTURE_OUT".into());
+        }
+        let root = repo.join("tests/desktop-smoke/captures/png");
+        let manifest = match fs::read(root.join("manifest.json")) {
+            Ok(bytes) => Some(serde_json::from_slice(&bytes).map_err(|e| e.to_string())?),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e.to_string()),
+        };
+        return Ok(CaptureOutput { root, manifest });
+    };
+    if !out.is_absolute() || out.components().any(|part| part == Component::ParentDir) {
+        return Err("CAPTURE_OUT must be an absolute path outside the worktree".into());
+    }
+    let tree = repo.canonicalize().map_err(|e| e.to_string())?;
+    for ancestor in out.ancestors() {
+        match ancestor.canonicalize() {
+            Ok(path) if path.starts_with(&tree) => return Err("CAPTURE_OUT is inside the worktree".into()),
+            Ok(_) => break,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    fs::create_dir_all(out).map_err(|e| e.to_string())?;
+    let root = out.canonicalize().map_err(|e| e.to_string())?;
+    if root.starts_with(tree) {
+        return Err("CAPTURE_OUT is inside the worktree".into());
+    }
+    Ok(CaptureOutput { root, manifest: None })
+}
+
+#[test]
+fn pilot_output_is_named_and_survives_capture() {
+    let base = tempfile::tempdir().unwrap();
+    let repo = base.path().join("repo");
+    let out = base.path().join("pilot");
+    std::fs::create_dir(&repo).unwrap();
+    assert!(capture_output(&repo, true, None).is_err());
+    let inside = repo.join("inside");
+    assert!(capture_output(&repo, true, Some(&inside)).is_err());
+    assert!(!inside.exists());
+    let paths = capture_output(&repo, true, Some(&out)).unwrap();
+    std::fs::write(paths.root.join("frame.png"), b"fixture").unwrap();
+    drop(paths);
+    assert!(out.join("frame.png").is_file(), "the requested pilot folder must retain its files");
+    assert!(!repo.join("tests/desktop-smoke/captures/png").exists(), "pilot must leave release evidence untouched");
+}
+
+#[test]
+fn first_full_capture_does_not_need_manifest() {
+    let repo = tempfile::tempdir().unwrap();
+    assert!(
+        capture_output(repo.path(), false, None).is_ok(),
+        "the first full capture must work before manifest creation"
+    );
+}
+
+fn capture_cases(
+    matrix: &release_support::Matrix, pilot: bool, views: Option<&str>,
+) -> Result<Vec<(String, String, String, String, String)>, String> {
+    let mut cases = png_support::matrix_cases(matrix, pilot);
+    if let Some(views) = views {
+        let selected: std::collections::HashSet<_> = views.split(',').collect();
+        for view in &selected {
+            if !cases.iter().any(|case| case.0 == *view) {
+                return Err(format!("unknown capture view: {view}"));
+            }
+        }
+        cases.retain(|case| selected.contains(case.0.as_str()));
+    }
+    Ok(cases)
+}
+
+#[test]
+fn filtered_capture_keeps_all_cases_of_selected_views() {
+    let matrix = release_support::load_matrix();
+    let cases = capture_cases(&matrix, false, Some("run,mini")).unwrap();
+    let expected: Vec<_> = png_support::matrix_cases(&matrix, false).into_iter()
+        .filter(|case| matches!(case.0.as_str(), "run" | "mini")).collect();
+    assert_eq!(cases.len(), expected.len(), "filtered capture must select only the requested views");
+    assert_eq!(cases, expected);
+    assert!(capture_cases(&matrix, false, Some("run,typo")).is_err());
+}
+
 #[cfg(windows)]
 fn capture_phase(phase: &str) {
-    use serde_json::{json, Value};
+    use serde_json::json;
     use std::fs;
     let repo = release_support::repo();
     let source = release_support::source_id(&repo).expect("clean application source required");
     let commit = release_support::commit(&repo);
-    let exe = release_support::release_exe("chronos").expect("release executable");
     let matrix = release_support::load_matrix();
     let pilot = std::env::var("CAPTURE_PILOT").as_deref() == Ok("1");
-    let temporary = if pilot {
-        Some(tempfile::tempdir().expect("pilot folder"))
-    } else {
-        None
-    };
-    let root = temporary
-        .as_ref()
-        .map(|d| d.path().to_path_buf())
-        .unwrap_or_else(|| repo.join("tests/desktop-smoke/captures/png"));
-    let manifest_path = root.join("manifest.json");
-    let mut manifest: Value = if pilot {
-        json!({})
-    } else {
-        serde_json::from_slice(&fs::read(&manifest_path).expect("manifest")).expect("manifest JSON")
-    };
+    let views = std::env::var_os("CAPTURE_VIEWS");
+    let out = std::env::var_os("CAPTURE_OUT");
+    let compare = std::env::var_os("CAPTURE_COMPARE_OUT").map(std::path::PathBuf::from);
+    assert!(compare.is_none() || out.is_some(), "noise measurement requires a separate CAPTURE_OUT");
+    let cases = capture_cases(&matrix, pilot, views.as_ref().map(|s| s.to_str().expect("UTF-8 views")))
+        .expect("capture cases");
+    let output = capture_output(&repo, pilot || views.is_some(), out.as_deref().map(std::path::Path::new))
+        .expect("capture output");
+    let root = &output.root;
+    let requested = std::env::var_os("DESK_DRIVE_EXE");
+    let exe = release_support::evidence_exe(&repo, requested.as_deref().map(std::path::Path::new), release_support::candidate_build)
+        .expect("release executable");
+    let _build_lease = release_support::lease_executable(&exe).expect("fixed release build");
+    let binary = axiom::engine::binary_id(&exe).expect("candidate binary id");
+    assert_eq!(release_support::source_id(&repo).unwrap(), source, "source changed during release build");
     let folder = root.join("files").join(phase);
     fs::create_dir_all(&folder).expect("capture folder");
     let mut entries = Vec::new();
-    for (view, state, lang, theme, size) in png_support::matrix_cases(&matrix, pilot) {
+    for (view, state, lang, theme, size) in cases {
+        let started = std::time::Instant::now();
         let home = release_support::isolated_home();
         let app = png_support::launch(
             &exe,
@@ -548,22 +663,36 @@ fn capture_phase(phase: &str) {
         let bytes = image.encode().expect("encode PNG");
         let name = format!("{view}.{state}.{lang}.{theme}.{size}.png");
         let file = format!("files/{phase}/{name}");
+        let placement = app.placement();
         fs::write(root.join(&file), &bytes).expect("write PNG");
-        entries.push(json!({"view":view,"state":state,"lang":lang,"theme":theme,"size":size,"dpi":dpi,"source_id":source,"commit":commit,"scenario":format!("{view}/{state}/{lang}/{theme}/{size}"),"file":file,"sha256":png_support::hash(&bytes),"width":image.width,"height":image.height}));
+        entries.push(json!({"view":view,"state":state,"lang":lang,"theme":theme,"size":size,"dpi":dpi,"source_id":source,"binary_id":binary,"commit":commit,"placement":placement,"scenario":format!("{view}/{state}/{lang}/{theme}/{size}"),"file":file,"sha256":png_support::hash(&bytes),"width":image.width,"height":image.height}));
         app.finish().unwrap_or_else(|e| panic!("{view}/{state}/{lang}/{theme}/{size}: {e}"));
+        eprintln!("{view}/{state}/{lang}/{theme}/{size}: {placement} at {dpi} DPI, {:.3} s", started.elapsed().as_secs_f64());
     }
-    if !pilot {
+    assert_eq!(release_support::source_id(&repo).unwrap(), source, "source changed during capture");
+    if let Some(previous) = compare {
+        let previous = previous.canonicalize().expect("reference capture folder");
+        assert_ne!(&previous, root, "noise measurement needs two independent captures");
+        let index = previous.join(format!("files/capture-{phase}.json"));
+        let earlier: Vec<serde_json::Value> = serde_json::from_slice(&fs::read(index).expect("reference capture index"))
+            .expect("reference capture entries");
+        let diffs = png_support::compare_same_build((&previous, &earlier), (root, &entries), phase)
+            .expect("same-build noise");
+        let report = serde_json::to_vec_pretty(&diffs).expect("serialize noise measurements");
+        axiom::base::atomic_write(&root.join("noise.json"), &report).expect("write noise measurements");
+    }
+    let (index, content) = if let Some(mut manifest) = output.manifest {
         manifest[if phase == "before" {
             "baseline"
         } else {
             "current"
         }] = json!(entries);
-        fs::write(
-            manifest_path,
-            serde_json::to_string_pretty(&manifest).unwrap() + "\n",
-        )
-        .expect("write manifest");
-    }
+        (root.join("manifest.json"), manifest)
+    } else {
+        (root.join(format!("files/capture-{phase}.json")), json!(entries))
+    };
+    let content = serde_json::to_string_pretty(&content).unwrap() + "\n";
+    axiom::base::atomic_write(&index, content.as_bytes()).expect("write capture index");
 }
 #[cfg(windows)]
 #[test]

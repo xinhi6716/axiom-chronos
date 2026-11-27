@@ -318,7 +318,7 @@ impl Todo {
                 h_flex().w_full().flex_wrap().gap(theme::space(d, Step::Xs)).children(Filter::ALL.into_iter().map(|option| {
                     let count = option.count(tally);
                     let selected = filter == option;
-                    Button::new(("todo-filter", option as usize), format!("{} {}", tr(cx, T, option.label()), count), &t).variant(ButtonVariant::Ghost).selected(selected).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.set_filter(option, cx)))
+                    Button::new(("todo-filter", option as usize), format!("{} {}", tr(cx, T, option.label()), count), &t).compact().variant(ButtonVariant::Ghost).selected(selected).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.set_filter(option, cx)))
                 })),
             )
     }

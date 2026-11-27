@@ -305,7 +305,7 @@ fn menu_runner(state: Entity<AppState>) -> Rc<dyn Fn(MenuAction, MenuTarget, &mu
         match effect {
             Some(logic::RowEffect::Open(index)) => state.update(cx, |state, cx| state.open_run(index, cx)),
             Some(logic::RowEffect::Resume(index)) => state.update(cx, |state, cx| { state.open_run(index, cx); state.resume_current(None, cx); }),
-            Some(logic::RowEffect::Folder(path)) if path.is_dir() => cx.open_with_system(&path),
+            Some(logic::RowEffect::Folder(path)) if path.is_dir() => crate::desktop::targets::place::open_with_system(&path, cx),
             Some(logic::RowEffect::Copy(session)) => { cx.write_to_clipboard(ClipboardItem::new_string(session)); notify(window, cx, Notification::new("wish-session-copied", tr(cx, T, "Session id copied"), NotificationKind::Success, &cx.tokens())); },
             _ => {}
         }

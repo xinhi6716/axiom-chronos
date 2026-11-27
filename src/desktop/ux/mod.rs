@@ -97,13 +97,13 @@ impl Seams {
                     topic: w("Review the reader pipeline").into(),
                 },
             );
-            let _ = interjections.send(&Draft {
+            let _ = interjections.send_at(&Draft {
                 session: run.session.to_string(),
                 client_id: "demo-amendment".into(),
                 text: w("Keep source PDFs local during analysis.").into(),
                 pause_first: false,
                 replan: true,
-            });
+            }, 1_730_613_600_000);
             if let Some(unit) = run.units.iter().find(|u| u.state == UnitState::Running) {
                 sessions.push(WorkerSession {
                     id: "worker-terminal".into(),
@@ -157,7 +157,7 @@ impl Seams {
             category: category.into(),
             project: runs.first().map(|r| r.project.to_string()),
             wish: runs.first().map(|r| r.session.to_string()),
-            path: path.into(),
+            path: w(path).into(),
             bytes: 1024,
             measured: true,
             reclaimable: true,
@@ -212,6 +212,15 @@ impl Seams {
             paper: None, // p8:
         }
     }
+}
+
+#[::core::prelude::v1::test]
+fn review_scripted_interjection_has_a_stable_timestamp() {
+    let run = super::demo::sample_run();
+    let seams = Seams::for_runs(std::slice::from_ref(&run), super::i18n::Lang::En);
+    let history = seams.interjections.as_ref().unwrap().history(run.session.as_ref());
+    assert_eq!(history.first().and_then(|row| row.at_ms), Some(1_730_613_600_000),
+        "demo history must use the scripted timestamp");
 }
 #[derive(Default)]
 pub struct UxState {

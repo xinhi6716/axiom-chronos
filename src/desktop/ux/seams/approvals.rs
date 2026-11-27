@@ -13,6 +13,19 @@ pub struct ApprovalCard {
     pub scope: String,
     pub cost_usd: Option<f64>,
 }
+impl ApprovalCard {
+    pub(crate) fn action_target(&self, lang: crate::desktop::i18n::Lang) -> String {
+        let sep = if lang == crate::desktop::i18n::Lang::ZhTw
+            && !self.action.ends_with(|c: char| c.is_ascii_alphanumeric())
+            && !self.target.starts_with(|c: char| c.is_ascii_alphanumeric())
+        {
+            ""
+        } else {
+            " "
+        };
+        format!("{}{sep}{}", self.action, self.target).trim().to_owned()
+    }
+}
 #[derive(Clone, Debug, PartialEq)]
 pub enum Verdict {
     Approve,
@@ -43,11 +56,19 @@ pub trait ApprovalService: Send + Sync + 'static {
 }
 #[derive(Default)]
 pub struct Book {
+    pub(crate) cards: Option<Vec<ApprovalCard>>,
+    pub(crate) loading: bool,
     pub keys: HashMap<(String, u64), String>,
     pub in_flight: HashSet<String>,
     pub receipts: HashMap<String, ApprovalReceipt>,
     pub errors: HashMap<String, String>,
     pub next: u64,
+}
+impl Book {
+    pub(crate) fn is_pending(&self, card: &ApprovalCard) -> bool {
+        !self.keys.get(&(card.action_id.clone(), card.version))
+            .is_some_and(|key| self.in_flight.contains(key) || self.receipts.contains_key(key))
+    }
 }
 #[derive(Default)]
 struct State {
@@ -61,6 +82,10 @@ pub struct FakeApprovals {
     state: Mutex<State>,
 }
 impl FakeApprovals {
+    pub fn add(&self, card: ApprovalCard) {
+        self.state.lock().unwrap().cards.push(card);
+    }
+
     pub fn new(cards: Vec<ApprovalCard>) -> Self {
         Self {
             state: Mutex::new(State {

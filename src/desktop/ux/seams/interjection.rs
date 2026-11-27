@@ -179,14 +179,11 @@ impl FakeInterjections {
     pub fn set_work(&self, session: &str, work: RunningWork) {
         self.state.lock().unwrap().work.insert(session.into(), work);
     }
-}
-impl Interjections for FakeInterjections {
-    fn send(&self, d: &Draft) -> Res<Receipt> {
+    pub(crate) fn send_at(&self, d: &Draft, at: i64) -> Res<Receipt> {
         let mut s = self.state.lock().unwrap();
         if let Some(r) = s.receipts.get(&d.client_id) {
             return Ok(r.clone());
         }
-        let at = wall_ms();
         let r = Receipt {
             client_id: d.client_id.clone(),
             session: d.session.clone(),
@@ -208,6 +205,11 @@ impl Interjections for FakeInterjections {
         s.sent.push(d.clone());
         self.save(&s)?;
         Ok(r)
+    }
+}
+impl Interjections for FakeInterjections {
+    fn send(&self, d: &Draft) -> Res<Receipt> {
+        self.send_at(d, wall_ms())
     }
     fn receipt(&self, id: &str) -> Option<Receipt> {
         self.state.lock().unwrap().receipts.get(id).cloned()

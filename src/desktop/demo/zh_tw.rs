@@ -7,6 +7,10 @@ use gpui_kit::SharedString;
 
 /// The demo's own sentences and their zh-TW text.
 const WORDS: &[(&str, &str)] = &[
+    ("Build artifacts", "建置產物"),
+    ("Page image cache", "頁面影像快取"),
+    ("Worker logs", "工作代理紀錄"),
+    ("Session transcripts", "工作階段逐字紀錄"),
     ("14 min", "14 分鐘"),
     ("10 findings ruled", "已裁定 10 項發現"),
     ("13 modules", "13 個模組"),

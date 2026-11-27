@@ -166,9 +166,10 @@ runner = "captures-final, Windows, quiet machine (cargo test --locked --offline 
 [[ignore]]
 file = "tests/desktop-smoke/tests/png_gates.rs"
 test = "evidence::complete_current_matrix"
-reason = "final PNG captures (captures-final) have not run yet; captures-final re-enables this test"
+reason = "checks real PNG evidence retained by the Windows capture runners"
 owner = "captures-final"
-resolution = "remove"
+resolution = "manual_runner"
+runner = "captures-final, Windows (cargo test --locked --offline --manifest-path tests/desktop-smoke/Cargo.toml --test png_gates -- --ignored --exact evidence::complete_current_matrix); evidence: reviewed manifest and retained PNGs"
 
 [[ignore]]
 file = "tests/desktop-smoke/tests/release_evidence.rs"

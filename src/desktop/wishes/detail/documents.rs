@@ -596,7 +596,7 @@ pub(super) fn open_cite(url: &str, project: Option<&Path>, window: &mut Window, 
                 .await;
             let _ = cx.update(|window, cx| match opened {
                 Ok((_, true)) => {}
-                Ok((target, false)) => cx.open_with_system(&target),
+                Ok((target, false)) => crate::desktop::targets::place::open_with_system(&target, cx),
                 Err(refusal) => {
                     let message = match refusal {
                         Refusal::Outside => outside,

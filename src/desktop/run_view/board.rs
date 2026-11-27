@@ -1,6 +1,7 @@
 //! A factual overview and the latest model-written summary for each open run.
 use super::super::i18n::{fill, tr, translate, Lang, Table};
-use super::super::model::{board_facts, board_runs_with_prefs, needs_you, AppState, BoardEntry, BoardFacts, BoardStatus, Run};
+use super::super::model::{board_facts, board_runs_with_prefs, AppState, BoardEntry, BoardFacts, BoardStatus, Run, RunStatus};
+use super::banner::wish_decision;
 use super::super::ornament;
 use crate::desktop::model::facade::{work as plain_text, settings};
 use super::{run_icon, Button, ButtonVariant};
@@ -17,6 +18,7 @@ pub(super) const TEXT: Table = &[
     ("{} running", "{} 個進行中"),
     ("{} failed", "{} 個失敗"),
     ("needs you", "需要你處理"),
+    ("Blocked", "已卡住"),
     ("just now", "剛剛"),
     ("{} min ago", "{} 分鐘前"),
     ("{} h ago", "{} 小時前"),
@@ -34,10 +36,12 @@ pub(super) const TEXT: Table = &[
     ("{} — {}", "{}，接下來：{}"),
     (", ", "，"),
     ("{}.", "{}。"),
+    ("Waiting for the batch to finish; nothing needed from you now", "等待批次完成，目前無須操作"),
 ];
 
 pub(super) fn facts_sentence(f: &BoardFacts, lang: Lang) -> String {
-    let mut parts = vec![translate(lang, TEXT, f.status.label()).to_owned()];
+    let status = if f.status == RunStatus::Blocked && !f.needs_you { "Blocked" } else { f.status.label() };
+    let mut parts = vec![translate(lang, TEXT, status).to_owned()];
     parts.push(if f.total == 0 {
         translate(lang, TEXT, "no plan yet").to_owned()
     } else {
@@ -69,8 +73,16 @@ pub(super) struct BoardLines {
     pub(super) note: Option<String>,
 }
 
-pub(super) fn board_lines(run: &Run, entry: Option<&BoardEntry>, now_unix: i64, lang: Lang) -> BoardLines {
-    let mut lines = BoardLines { facts: facts_sentence(&board_facts(run), lang), recent: None, next: None, note: None };
+pub(super) fn board_lines(run: &Run, entry: Option<&BoardEntry>, now_unix: i64, lang: Lang, decision: Option<&str>) -> BoardLines {
+    let facts = BoardFacts { needs_you: false, ..board_facts(run) };
+    let mut lines = BoardLines {
+        facts: decision.map_or_else(|| facts_sentence(&facts, lang), str::to_owned),
+        recent: None, next: None, note: None,
+    };
+    if run.status == RunStatus::Waiting && decision.is_none() {
+        lines.recent = Some(translate(lang, TEXT, "Waiting for the batch to finish; nothing needed from you now").into());
+        return lines;
+    }
     let Some(entry) = entry else { return lines; };
     if matches!(entry.status, BoardStatus::Off) { return lines; }
     if let Some(text) = &entry.text {
@@ -117,21 +129,14 @@ pub(super) fn line_with_note(line: &str, note: Option<&str>) -> String {
     }
 }
 
-pub(super) fn needs_text(projects: &[&str], lang: Lang) -> Option<String> {
-    let count = projects.len();
-    if count == 0 { return None; }
-    Some(match lang {
-        Lang::En if count == 1 => format!("1 wish needs you: {}", projects.join(", ")),
-        Lang::En => format!("{count} wishes need you: {}", projects.join(", ")),
-        Lang::ZhTw => format!("{count} 個願望需要你：{}", projects.join("、")),
-    })
-}
-
 pub(crate) fn compact_line(state: &AppState, index: usize, cx: &App) -> String {
     let run = &state.runs[index];
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |time| i64::try_from(time.as_secs()).unwrap_or(i64::MAX));
     let lang = *cx.global::<Lang>();
-    let lines = board_lines(run, state.board.get(&run.session), now, lang);
+    if let Some(decision) = wish_decision(state, run, lang) {
+        return plain_text::plain(cx, &SharedString::from(decision)).shown.to_string();
+    }
+    let lines = board_lines(run, state.board.get(&run.session), now, lang, None);
     let line = plain_text::plain(cx, &SharedString::from(board_line(&lines, lang))).shown;
     let note = lines.note.map(|note| plain_text::plain(cx, &SharedString::from(note)).shown);
     line_with_note(&line, note.as_deref())
@@ -150,6 +155,16 @@ pub(super) fn card_parts(lines: &BoardLines, compact: bool, lang: Lang) -> CardP
 pub(super) const COMPACT_CARD_ESTIMATE: f32 = 64.0;
 pub(super) const MORE_ROW_HEIGHT: f32 = 20.0;
 pub(super) const STRIP_ROW_HEIGHT: f32 = 24.0;
+
+fn facts_belong_in_header(compact: bool, unread: bool) -> bool {
+    compact && unread
+}
+
+#[::core::prelude::v1::test]
+fn review_compact_board_card_reserves_a_line_for_the_summary() {
+    assert!(facts_belong_in_header(true, true), "the unread control and two body lines exceed the compact card");
+    assert!(!facts_belong_in_header(false, true));
+}
 
 pub(super) fn cards_that_fit(card_heights: &[f32], budget: f32) -> usize {
     if card_heights.is_empty() { return 0; }
@@ -175,7 +190,7 @@ pub(super) fn more_text(hidden: usize, lang: Lang) -> String {
     fill(translate(lang, TEXT, "+{} more"), &[&hidden.to_string()])
 }
 
-pub(super) fn hidden_names(projects: &[&str], visible: usize) -> String {
+pub(super) fn hidden_names(projects: &[String], visible: usize) -> String {
     projects.get(visible..).unwrap_or_default().join("\n")
 }
 
@@ -194,14 +209,20 @@ fn tooltip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> A
     move |window, cx| crate::desktop::components::tooltip("board-tooltip", text.clone(), Some(theme::READ_WIDTH), window, cx)
 }
 
-pub(super) fn board_strip(state: &AppState, cx: &App) -> AnyElement {
+pub(super) fn strip_decisions(state: &AppState, runs: &[usize], lang: Lang) -> Vec<String> {
+    runs.iter().filter_map(|&i| {
+        let run = &state.runs[i];
+        // The banner already gives the selected wish's decision.
+        if state.run().is_some_and(|selected| selected.session == run.session) { return None; }
+        wish_decision(state, run, lang).map(|decision| format!("{} · {decision}", run.project))
+    }).collect()
+}
+
+pub(super) fn board_strip(decisions: &[String], cx: &App) -> AnyElement {
     let t = cx.tokens();
     let d = theme::density(cx);
-    let lang = *cx.global::<Lang>();
-    let runs = board_runs_with_prefs(state, &settings::Store::current(cx).ux);
-    let projects: Vec<&str> = runs.iter().map(|&i| &state.runs[i]).filter(|run| needs_you(run)).map(|run| run.project.as_ref()).collect();
-    let Some(text) = needs_text(&projects, lang) else { return div().into_any_element(); };
-    let tip = SharedString::from(text.clone());
+    let text = decisions.join("  /  ");
+    let tip = SharedString::from(decisions.join("\n"));
     div().id("board-strip").h(px(STRIP_ROW_HEIGHT)).flex().flex_none().w_full().min_w_0().items_center().px(theme::space(d, Step::Xs))
         .tooltip(tooltip(tip)).child(div().flex_1().min_w_0().truncate().text_size(theme::font(d, TypeSize::Body)).text_color(t.text).child(text.clone().test_text(text))).test_support().into_any_element()
 }
@@ -219,7 +240,7 @@ pub(super) fn board_with_hover_and_mark_read(state: &AppState, compact: bool, li
     let d = theme::density(cx);
     let lang = *cx.global::<Lang>();
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |time| i64::try_from(time.as_secs()).unwrap_or(i64::MAX));
-    let runs = board_runs_with_prefs(state, &settings::Store::current(cx).ux);
+    let runs = board_runs(state, &settings::Store::current(cx).ux, lang);
     let mut list = v_flex().gap(theme::space(d, Step::Sm)).w_full()
         .when(!compact, |this| this.max_w(theme::READ_WIDTH));
     if runs.is_empty() {
@@ -229,7 +250,8 @@ pub(super) fn board_with_hover_and_mark_read(state: &AppState, compact: bool, li
     for &index in &runs[..visible] {
         let run = &state.runs[index];
         let entry = state.board.get(&run.session);
-        let mut lines = board_lines(run, entry, now, lang);
+        let decision = wish_decision(state, run, lang);
+        let mut lines = board_lines(run, entry, now, lang, decision.as_deref());
         for text in [&mut lines.recent, &mut lines.next].into_iter().flatten() {
             *text = plain_text::plain(cx, &SharedString::from(text.as_str())).shown.to_string();
         }
@@ -248,6 +270,7 @@ pub(super) fn board_with_hover_and_mark_read(state: &AppState, compact: bool, li
         let mark_run = run.clone();
         let on_mark_read = mark_read.clone();
         let unread = plain_text::is_unread(run, &settings::Store::current(cx).ux);
+        let facts_in_header = decision.is_none() && facts_belong_in_header(compact, unread);
         let card = ornament::raised_card(&t, lift(&run.session), 0.0)
             .id(("board-row", index))
             .when_some(tip, |this, tip| this.tooltip(tooltip(tip)))
@@ -257,22 +280,37 @@ pub(super) fn board_with_hover_and_mark_read(state: &AppState, compact: bool, li
             .child(v_flex().gap(if compact { theme::space(d, Step::Xs) / 2.0 } else { theme::space(d, Step::Xs) }).min_w_0()
                 .child(h_flex().gap(theme::space(d, Step::Sm)).items_center()
                     .child(div().flex_1().min_w_0().text_size(theme::font(d, TypeSize::Label)).text_color(t.text)
-                        .when(compact, |this| this.truncate().line_height(theme::space(d, Step::Lg))).child(run.project.clone()))
+                        .when(compact, |this| this.truncate().line_height(theme::space(d, Step::Lg)))
+                        .child(if facts_in_header { format!("{} · {}", run.project, facts).into() } else { run.project.clone() }))
                     .when(unread, |this| this.child(Button::new("run-mark-read", plain_text::action_label(plain_text::ReadAction::MarkRead, lang), &t).on_click(move |_, _, cx| { cx.stop_propagation(); on_mark_read(mark_run.clone(), cx); })))
                     .child(div().id(("board-status", index)).tooltip(tooltip(card_tooltip(entry, lang)))
                         .child(run_icon(icon, Step::Lg, color, &t))))
-                .child(sentence(facts, false))
+                .when(!facts_in_header, |this| this.child(sentence(facts, false)))
                 .when_some(recent, |this, text| this.child(sentence(text, false)))
-                .when_some(next, |this, text| this.child(sentence(text, false)))
+                .when_some(next.filter(|_| !compact || decision.is_none()), |this, text| this.child(sentence(text, false)))
                 .when_some(note, |this, text| this.child(sentence(text, true))));
         list = list.child(card);
     }
     if visible < runs.len() {
-        let projects: Vec<&str> = runs.iter().map(|&i| state.runs[i].project.as_ref()).collect();
-        let names = SharedString::from(hidden_names(&projects, visible));
+        let projects: Vec<_> = runs.iter().map(|&i| {
+            let run = &state.runs[i];
+            wish_decision(state, run, lang).map_or_else(|| run.project.to_string(), |decision| format!("{} · {decision}", run.project))
+        }).collect();
+        let names = hidden_names(&projects, visible);
         list = list.child(div().id("board-more").h(px(MORE_ROW_HEIGHT)).flex_none()
             .text_size(theme::font(d, TypeSize::Body)).text_color(t.muted)
             .tooltip(tooltip(names)).child(more_text(runs.len() - visible, lang)));
     }
     list.into_any_element()
+}
+
+pub(in crate::desktop) fn board_runs(state: &AppState, prefs: &crate::desktop::ux::prefs::UxPrefs, lang: Lang) -> Vec<usize> {
+    let mut runs = board_runs_with_prefs(state, prefs);
+    for (i, run) in state.runs.iter().enumerate() {
+        if run.status != RunStatus::Done && !runs.contains(&i) && wish_decision(state, run, lang).is_some() {
+            runs.push(i);
+        }
+    }
+    runs.sort_by_key(|&i| wish_decision(state, &state.runs[i], lang).is_none());
+    runs
 }

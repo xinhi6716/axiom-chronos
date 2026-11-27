@@ -64,9 +64,17 @@ fn strip_lists_attention_in_both_languages(cx: &mut TestAppContext) {
             cases.push(board_texts(cx, window, "board-strip"));
         }
     }
-    let one_en = vec!["1 wish needs you: rram-batch".to_string()];
-    let one_zh = vec!["1 個願望需要你：rram-batch".to_string()];
-    assert_eq!((en, zh, cases), (vec!["2 wishes need you: rram-batch, billing".to_string()], vec!["2 個願望需要你：rram-batch、billing".to_string()], vec![one_en.clone(), one_zh.clone(), one_en.clone(), one_zh.clone(), one_en.clone(), one_zh.clone(), vec![], vec![], one_en, one_zh]));
+    let reason = vec!["billing · A production credential is needed".to_string()];
+    let check = vec!["rram-batch · A production credential is needed".to_string()];
+    assert_eq!((en, zh, cases), (reason.clone(), reason, vec![
+        check.clone(), check,
+        vec![], vec![],
+        vec!["rram-batch · Resume the interrupted wish".into()],
+        vec!["rram-batch · 繼續中斷的願望".into()],
+        vec![], vec![],
+        vec!["rram-batch · Retry or waive causal".into()],
+        vec!["rram-batch · 重試或豁免 causal".into()],
+    ]));
 }
 
 #[gpui_kit::test]
@@ -81,11 +89,18 @@ fn strip_does_not_reserve_a_row_when_no_run_needs_attention(cx: &mut TestAppCont
 
 #[gpui_kit::test]
 fn settings_language_changes_demo_board_sentence(cx: &mut TestAppContext) {
-    let (window, _) = open(cx, 1440., 900.);
+    let (window, state) = open(cx, 1440., 900.);
+    state.update(cx, |state, cx| {
+        state.runs.retain(|run| run.project == "rram-batch");
+        state.current = Some(0);
+        cx.notify();
+    });
+    frame(cx, window);
     let en = board_texts(cx, window, "overview-board").join(" ");
     click(cx, window, "nav-doctor");
     click(cx, window, "lang-zh");
     click(cx, window, "nav-run");
     let zh = board_texts(cx, window, "overview-board").join(" ");
-    assert_eq!((en.contains("Work progress has been updated"), zh.contains("工作進度已更新")), (true, true));
+    assert!(en.contains("Waiting for the batch to finish; nothing needed from you now"), "{en}");
+    assert!(zh.contains("等待批次完成，目前無須操作"), "{zh}");
 }

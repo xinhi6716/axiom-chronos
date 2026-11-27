@@ -5,6 +5,10 @@ mod activity;
 mod notices;
 mod cards;
 mod columns;
+pub(super) mod banner;
+use banner::BannerAttention;
+#[cfg(test)]
+use banner::banner_attention;
 mod stages;
 use stages::{stage_name, stage_rail};
 mod details;
@@ -15,7 +19,7 @@ use crate::desktop::components::{Button, ButtonVariant, Tag, Progress};
 use crate::desktop::{data, layout};
 use super::i18n::{fill, tr, translate, Lang, Table};
 use super::model::{
-    board_runs_with_prefs, needs_you, panel_state, AppState, Check, CheckStatus, NeedKind, Phase, Run,
+    panel_state, AppState, Check, CheckStatus, NeedKind, Phase, Run,
     RunStatus, Screen, Selection, TextSource, UnitState, Usage, FeedKind,
 };
 use super::model::facade::{settings, usage, work};
@@ -33,7 +37,6 @@ const BOARD_CARD_SHARE: f32 = 0.30;
 const LINE_HEIGHT_RATIO: f32 = 1.6;
 const AUXILIARY_MAX_SHARE: f32 = 0.5;
 const FIRST_DAY_BORDER_OPACITY: f32 = 0.3;
-const BRIEF_WASH_OPACITY: f32 = 0.08;
 const DETAIL_OVERVIEW_MIN: f32 = 315.0;
 const FULL_TEST: &str = "Full test";
 const UNKNOWN: &str = "—";
@@ -738,49 +741,7 @@ impl RunView {
         )
     }
 
-    /// The top line: what is happening, whether anything is needed, and what follows.
-    fn brief(&self, run: &Run, cx: &App) -> impl IntoElement {
-        let t = cx.tokens();
-        let mut brief = brief_of(run);
-        let mut full_brief = brief.clone();
-        let original = if run.status == RunStatus::Blocked && !brief.args.is_empty() {
-            run.needs.iter().find(|n| n.kind != NeedKind::Interjection).and_then(|need| {
-                let plain = work::plain(cx, &need.title);
-                full_brief.args[0] = plain.shown.to_string();
-                let (arg, original) = blocked_brief_title(plain);
-                brief.args[0] = arg;
-                original
-            })
-        } else {
-            None
-        };
-        let (icon, color) = match brief.tone {
-            Tone::Working => (IconName::LoaderCircle, t.run),
-            Tone::Waiting => (IconName::Pause, t.review),
-            Tone::NeedsYou => (IconName::CircleAlert, t.fail),
-            Tone::Finished => (IconName::CircleCheck, t.ok),
-            Tone::Unsettled => (IconName::TriangleAlert, t.review),
-        };
-        let text = brief.text(*cx.global::<Lang>());
-        let full_text = full_brief.text(*cx.global::<Lang>());
-        let tip = original.map_or_else(|| full_text.clone(), |original| format!("{full_text}\n{original}"));
-        h_flex()
-            .id("run-brief")
-            .flex_none()
-            .w_full()
-            .items_center()
-            .gap(theme::space(theme::density(cx), Step::Sm))
-            .px(theme::space(theme::density(cx), Step::Xl))
-            .py(theme::space(theme::density(cx), Step::Sm))
-            .bg(color.opacity(BRIEF_WASH_OPACITY))
-            .border_b_1()
-            .border_color(t.border)
-            .child(run_icon(icon, Step::Lg, color, &t))
-            .child(
-                div().id("run-brief-text").min_w_0().max_w(theme::READ_WIDTH).truncate().text_size(theme::font(theme::density(cx), TypeSize::Body)).font_weight(FontWeight::MEDIUM).text_color(t.text)
-                    .tooltip(tooltip(tip)).child(text.clone().test_text(text)),
-            )
-    }
+
 }
 
 #[cfg(test)]

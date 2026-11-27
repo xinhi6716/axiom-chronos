@@ -160,6 +160,20 @@ pub(crate) fn board_line(state: &AppState, index: usize, cx: &App) -> String {
  run_view::board::compact_line(state, index, cx)
 }
 
+pub(crate) fn board_runs(state: &AppState, prefs: &crate::desktop::ux::prefs::UxPrefs, lang: crate::desktop::i18n::Lang) -> Vec<usize> {
+ run_view::board::board_runs(state, prefs, lang)
+}
+
+pub(crate) fn summary_line(state: &AppState, cx: &App) -> Option<String> {
+ run_view::banner::summary_line(state, cx)
+}
+
+pub(crate) fn load_approvals(state: &Entity<AppState>, cx: &mut App) {
+ state.update(cx, |state, cx| {
+  if state.ux.approvals.cards.is_none() { crate::desktop::detail::load_cards(state, cx); }
+ });
+}
+
 pub(crate) fn quota_strip(state: &Entity<AppState>, window: &Window, cx: &App) -> AnyElement {
  quota::compact_strip_with(state, 0.0, window, cx)
 }

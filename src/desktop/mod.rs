@@ -250,6 +250,18 @@ pub fn run(options: Options) -> i32 {
     if options.target.is_some() { store.settings.mode = settings::WindowMode::Full; }
     if let Some(density) = options.density { store.settings.density = density; }
     let prefs = store.settings.clone();
+    #[cfg(windows)]
+    let _activation_guard = if options.offscreen || options.place.is_some() {
+        match targets::place::ActivationGuard::install() {
+            Ok(guard) => Some(guard),
+            Err(error) => {
+                eprintln!("cannot protect isolated window activation: {error}");
+                return 1;
+            }
+        }
+    } else {
+        None
+    };
     gpui_kit::application().with_assets(ornament::Assets).run(move |cx| {
         if options.offscreen { targets::place::install(targets::place::Place::Offscreen, cx); }
         else if let Some(place) = options.place { targets::place::install(place, cx); }
@@ -288,6 +300,12 @@ pub fn run(options: Options) -> i32 {
         }
         initial.view = options.view.unwrap_or(prefs.last_screen);
         let capture = options.target.as_deref().and_then(targets::find);
+        let stable_capture = options.demo && options.scene.as_deref() == Some("capture") && capture.is_some();
+        let witness: Option<fn(&App) -> bool> = match capture.as_ref().filter(|_| stable_capture).map(|t| &t.opening) {
+            Some(targets::Opening::ResearchTab(_)) => Some(research::adapter::capture_content_ready),
+            Some(targets::Opening::PaperStep("preview")) => Some(paper::capture_content_ready),
+            _ => None,
+        };
         let state = cx.new(|_| initial);
         if let Some(home) = home {
             live::connect(state.clone(), home, cx);
@@ -332,7 +350,9 @@ pub fn run(options: Options) -> i32 {
         // The launch starts with the window; a scene that holds it freezes the motion clock there.
         let start = std::time::Instant::now();
         let scene = options.scene.as_deref();
-        if let Some(ms) = launch::held_ms(scene) {
+        if stable_capture {
+            motion::freeze(start, cx);
+        } else if let Some(ms) = launch::held_ms(scene) {
             motion::freeze(start + Duration::from_millis(ms), cx);
         }
         let opening = if launch::plays(skips_intro(&options), scene, cx.reduce_motion()) {
@@ -378,7 +398,7 @@ pub fn run(options: Options) -> i32 {
                 let (handle, _) = gpui_kit::open_window(window, cx, |window, cx| {
                     let view = cx.new(|cx| shell::Shell::new(state.clone(), may_flash, window, cx).with_launch(opening));
                     shell = Some(view.clone());
-                    cx.new(|_| perf::Root::new(view.into()))
+                    cx.new(|_| perf::Root::new(view.into()).with_witness(witness))
                 }).expect("could not open the main window");
                 #[cfg(windows)]
                 if let Some(chosen) = placement {
