@@ -425,3 +425,56 @@ fn seeded_storm_keeps_app_alive() {
         app.ok(view, &["health", "cleanup"]);
     }
 }
+
+#[gpui_kit::test]
+fn isolated_composer_cannot_open_a_native_picker(cx: &mut gpui_kit::TestAppContext) {
+    use axiom::desktop::{demo, i18n, targets, theme, Shell, Store};
+    use gpui_kit::{px, size, AppContext as _, Bounds, WindowBounds, WindowOptions};
+    use gpui_kit::test::TestWindowExt as _;
+
+    for isolated in [false, true] {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::apply(theme::ThemeMode::Dark, None, cx);
+            i18n::set(i18n::Lang::En, cx);
+            cx.set_global(Store::open(true).expect("open ephemeral desktop settings"));
+            cx.set_reduce_motion(true);
+            if isolated {
+                targets::place::install(targets::place::Place::Offscreen, cx);
+            }
+        });
+        let target = targets::find("dialog.composer").unwrap();
+        let mut state = demo::state();
+        targets::prepare(&target, targets::CaptureState::Live, &mut state).unwrap();
+        let state = cx.new(|_| state);
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds {
+                origin: Default::default(),
+                size: size(px(1424.), px(892.)),
+            })),
+            ..Default::default()
+        };
+        let (window, shell) = cx.update(|cx| {
+            gpui_kit::open_window(options, cx, |window, cx| {
+                cx.new(|cx| Shell::new(state, false, window, cx))
+            })
+        }).unwrap();
+        cx.update_window(window, |_, window, cx| {
+            shell.update(cx, |shell, cx| {
+                shell.open_target(&target, targets::CaptureState::Live, window, cx).unwrap();
+            });
+        }).unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.refresh();
+            window.render_frame(cx);
+            window.click("composer-choose", cx);
+        }).unwrap();
+        cx.run_until_parked();
+        assert_eq!(cx.did_prompt_for_paths(), !isolated, "isolated composer must not request native UI");
+        if !isolated {
+            cx.simulate_path_prompt_response(|_| None);
+        }
+        cx.update_window(window, |_, window, _| window.remove_window()).unwrap();
+    }
+}

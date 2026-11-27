@@ -131,6 +131,9 @@ impl EvolvePanel {
     }
 
     fn pick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !super::targets::place::focus(cx) {
+            return;
+        }
         let generation = self.generation;
         let picked = cx.prompt_for_paths(PathPromptOptions {
             files: false, directories: true, multiple: false,

@@ -617,7 +617,7 @@ impl Control {
     fn open_folder(&self, cx: &mut App) {
         let cwd = self.state.read(cx).run().and_then(|r| r.cwd.clone());
         if let Some(cwd) = cwd {
-            cx.open_with_system(&cwd);
+            crate::desktop::targets::place::open_with_system(&cwd, cx);
         }
     }
 
@@ -691,7 +691,7 @@ impl Control {
                         this.child(
                             Button::new("report-open", tr(cx, T, "Open in editor"), &t)
                                 .leading_icon(IconName::ExternalLink)
-                                .on_click(move |_, _, cx| cx.open_with_system(&path)),
+                                .on_click(move |_, _, cx| crate::desktop::targets::place::open_with_system(&path, cx)),
                         )
                     })
                     .child(

@@ -142,7 +142,7 @@ impl RunView {
             let exists = cx.background_spawn(async move { probe.exists() }).await;
             let _ = cx.update(|window, cx| {
                 if exists {
-                    cx.open_with_system(&path);
+                    crate::desktop::targets::place::open_with_system(&path, cx);
                 } else {
                     let t = cx.tokens();
                     crate::desktop::components::notify(window, cx, crate::desktop::components::Notification::new("run-missing-path", message, crate::desktop::components::NotificationKind::Warning, &t));

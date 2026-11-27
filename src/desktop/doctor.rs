@@ -310,7 +310,7 @@ impl DoctorView {
                 Ok::<_, String>(path)
             }).await;
             let _ = cx.update(|window, cx| match made {
-                Ok(path) => cx.open_with_system(&path),
+                Ok(path) => crate::desktop::targets::place::open_with_system(&path, cx),
                 Err(error) => {
                     let message = fill(tr(cx, T, "Could not open the folder: {}"), &[&error]);
                     let t = cx.tokens();

@@ -558,7 +558,7 @@ impl Detail {
                     .tooltip(open_tip)
                     .disabled(path.is_none())
                     .when_some(path, |this, path| {
-                        this.on_click(move |_, _, cx| cx.open_with_system(&path))
+                        this.on_click(move |_, _, cx| crate::desktop::targets::place::open_with_system(&path, cx))
                     }),
             )
     }
@@ -628,7 +628,7 @@ impl Detail {
 
 
                         .tooltip(tr(cx, TABLE, "Open the full file"))
-                        .on_click(move |_, _, cx| cx.open_with_system(&path)),
+                        .on_click(move |_, _, cx| crate::desktop::targets::place::open_with_system(&path, cx)),
                 )
             })
     }

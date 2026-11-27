@@ -485,6 +485,9 @@ impl Composer {
     }
 
     fn pick_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !super::targets::place::focus(cx) {
+            return;
+        }
         let picked = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
