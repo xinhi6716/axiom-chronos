@@ -110,7 +110,7 @@ pub fn render(
                     row.child(
                         div()
                             .id("action:paper.shortlist.choose")
-                            .test_support()
+                            .test_support().flex().items_start()
                             .child(button),
                     )
                 } else {

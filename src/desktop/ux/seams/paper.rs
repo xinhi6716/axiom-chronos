@@ -227,10 +227,15 @@ struct State {
 #[derive(Default)]
 pub struct FakePaper {
     state: Mutex<State>,
+    capture_pdf: Option<PathBuf>,
 }
 impl FakePaper {
     pub fn new() -> Self {
         Self::default()
+    }
+    pub(crate) fn with_capture_pdf(mut self, pdf: Option<PathBuf>) -> Self {
+        self.capture_pdf = pdf;
+        self
     }
     pub fn set_status(&self, session: &str, status: impl Into<PaperView>) {
         self.state
@@ -401,6 +406,10 @@ impl PaperService for FakePaper {
                 Ok(())
             },
         )?;
+        #[cfg(windows)]
+        if let Some(pdf) = &self.capture_pdf {
+            return crate::desktop::ux::real::paper::render_pdf(pdf.clone(), input.page, input.width_px);
+        }
         result.ok_or_else(|| Failure::new("not_found", "no scripted preview"))
     }
     fn open_pdf(&self, session: &str) -> Res<()> {

@@ -2,7 +2,7 @@ use super::Workbench;
 use crate::desktop::{
     components::TextField,
     i18n::{translate, Lang, Table},
-    theme::Tokened as _,
+    theme::{self, Tokened as _},
     ux::seams::research::{ActionRequest, Correction, CorrectionStatus, Reverify, SpotVerdict},
 };
 use gpui_kit::{
@@ -251,7 +251,7 @@ pub fn spot_check_buttons(
 ) -> AnyElement {
     let i = actions.update(cx, |a, _| a.row(target, node));
     let lang = *cx.global::<Lang>();
-    let mut row = div().flex();
+    let mut row = div().flex().gap(theme::space(theme::Density::default(), theme::Step::Sm));
     for (kind, label) in [("confirm", "Confirm"), ("dispute", "Dispute")] {
         let a = actions.clone();
         let target = target.to_owned();

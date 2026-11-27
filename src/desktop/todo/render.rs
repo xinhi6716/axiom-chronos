@@ -318,7 +318,7 @@ impl Todo {
                 h_flex().w_full().flex_wrap().gap(theme::space(d, Step::Xs)).children(Filter::ALL.into_iter().map(|option| {
                     let count = option.count(tally);
                     let selected = filter == option;
-                    Button::new(("todo-filter", option as usize), format!("{} {}", tr(cx, T, option.label()), count), &t).variant(ButtonVariant::Ghost).selected(selected).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.set_filter(option, cx)))
+                    Button::new(("todo-filter", option as usize), format!("{} {}", tr(cx, T, option.label()), count), &t).with_size(checklist_filter_size()).variant(ButtonVariant::Ghost).selected(selected).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.set_filter(option, cx)))
                 })),
             )
     }
@@ -512,4 +512,13 @@ fn placeholder(mark: Option<AnyElement>, text: &str, detail: Option<SharedString
         .when_some(detail, |this, detail| {
             this.child(div().text_size(theme::font(d, TypeSize::Caption)).text_color(t.muted).text_center().child(detail))
         })
+}
+fn checklist_filter_size() -> gpui_kit::component::Size {
+    gpui_kit::component::Size::Small
+}
+
+#[::core::prelude::v1::test]
+fn review_checklist_filters_use_compact_controls() {
+    assert_eq!(checklist_filter_size(), gpui_kit::component::Size::Small,
+        "all four filters must fit the 300 pixel checklist column");
 }

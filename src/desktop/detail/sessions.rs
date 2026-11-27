@@ -35,6 +35,21 @@ pub(super) const HANDBACK_ID: &str = "action:session.handback";
 pub(super) const RECONNECT_ID: &str = "action:session.reconnect";
 pub(super) const MAX_FRAMES: usize = 2000;
 
+fn terminal_text(stream: String, lang: Lang) -> String {
+    if stream.is_empty() {
+        i18n::translate(lang, TABLE, "No terminal output yet.").into()
+    } else {
+        stream
+    }
+}
+
+#[::core::prelude::v1::test]
+fn review_live_session_explains_an_empty_transcript() {
+    assert_eq!(terminal_text(String::new(), Lang::En), "No terminal output yet.",
+        "a live session with no frames should explain its empty transcript");
+    assert_eq!(terminal_text("Ready\n".into(), Lang::En), "Ready\n");
+}
+
 #[derive(Clone)]
 pub(super) struct SessionSnapshot {
     pub(super) connection: Connection,
@@ -130,6 +145,7 @@ fn feed_error(state: &PanelState) -> Option<String> {
 
 const TABLE: Table = &[
     ("Back", "返回"),
+    ("No terminal output yet.", "終端機尚無輸出。"),
     ("Connecting", "連線中"),
     ("Live", "即時"),
     ("Connection lost", "連線中斷"),
@@ -510,7 +526,7 @@ impl Render for SessionPage {
                         div()
                             .size_full()
                             .overflow_y_scrollbar()
-                            .child(marked("session-stream", stream)),
+                            .child(marked("session-stream", terminal_text(stream, lang))),
                     )
                     .into_any_element()
             });

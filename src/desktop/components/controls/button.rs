@@ -3,7 +3,7 @@ use crate::desktop::components::tokens::{button_colors, radius, ButtonVariant, R
 use crate::desktop::motion::{self, Beat, Driver, FlightPose, Pace, Settling, Spring, SpringValue};
 use gpui_kit::base::TestTextExt as _;
 use gpui_kit::component::button::{Button as KitButton, ButtonCustomVariant, ButtonVariants as _};
-use gpui_kit::component::FocusableExt as _;
+use gpui_kit::component::{FocusableExt as _, Sizable as _, Size};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::component::{Disableable as _, Selectable as _};
 use gpui_kit::{
@@ -113,6 +113,7 @@ pub struct Button {
     loading: bool,
     gold_leaf: bool,
     pub(super) min_size: Option<gpui_kit::Pixels>,
+    size: Size,
     pub(super) variant: ButtonVariant,
     pub(super) tokens: Tokens,
     focus: Option<FocusHandle>,
@@ -178,6 +179,7 @@ impl Button {
             selected: false,
             loading: false,
             gold_leaf: false,
+            size: Size::Medium,
             min_size: None,
             variant: ButtonVariant::Secondary,
             tokens: *tokens,
@@ -225,6 +227,11 @@ impl Button {
     }
     pub fn gold_leaf(mut self) -> Self {
         self.gold_leaf = true;
+        self
+    }
+
+    pub(crate) fn with_size(mut self, size: Size) -> Self {
+        self.size = size;
         self
     }
     pub(super) fn rounded(mut self, rounded: Radius) -> Self {
@@ -306,6 +313,7 @@ impl RenderOnce for Button {
         let tab_stop = self.tab_stop();
         let id = self.id;
         let mut button = KitButton::new(id.clone())
+            .with_size(self.size)
             .accessibility_label(
                 self.accessibility_label
                     .unwrap_or_else(|| self.label.clone()),

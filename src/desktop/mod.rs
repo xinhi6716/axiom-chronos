@@ -289,9 +289,11 @@ pub fn run(options: Options) -> i32 {
         initial.view = options.view.unwrap_or(prefs.last_screen);
         let capture = options.target.as_deref().and_then(targets::find);
         let stable_capture = options.demo && options.scene.as_deref() == Some("capture") && capture.is_some();
-        let wait_for_research = stable_capture && capture.as_ref().is_some_and(|target| {
-            matches!(target.opening, targets::Opening::ResearchTab(_))
-        });
+        let witness: Option<fn(&App) -> bool> = match capture.as_ref().filter(|_| stable_capture).map(|t| &t.opening) {
+            Some(targets::Opening::ResearchTab(_)) => Some(research::adapter::capture_content_ready),
+            Some(targets::Opening::PaperStep("preview")) => Some(paper::capture_content_ready),
+            _ => None,
+        };
         let state = cx.new(|_| initial);
         if let Some(home) = home {
             live::connect(state.clone(), home, cx);
@@ -384,7 +386,7 @@ pub fn run(options: Options) -> i32 {
                 let (handle, _) = gpui_kit::open_window(window, cx, |window, cx| {
                     let view = cx.new(|cx| shell::Shell::new(state.clone(), may_flash, window, cx).with_launch(opening));
                     shell = Some(view.clone());
-                    cx.new(|_| perf::Root::new(view.into()).wait_for_research(wait_for_research))
+                    cx.new(|_| perf::Root::new(view.into()).with_witness(witness))
                 }).expect("could not open the main window");
                 #[cfg(windows)]
                 if let Some(chosen) = placement {

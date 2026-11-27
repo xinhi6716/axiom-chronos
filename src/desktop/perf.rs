@@ -63,24 +63,24 @@ fn frame_end(start: Instant, window: Option<(&Window, &App)>, motions: &[&'stati
   for (seq, at) in std::mem::take(&mut r.pending) { send(r, format!("{{\"t\":\"pixel\",\"seq\":{seq},\"latency_us\":{}}}", us(now.saturating_duration_since(at)))); }
  }
 }
-pub struct Root { view: AnyView, wait_for_research: bool }
+pub struct Root { view: AnyView, witness: Option<fn(&App) -> bool> }
 impl Root {
- pub fn new(view: AnyView) -> Self { Self { view, wait_for_research: false } }
- pub fn wait_for_research(mut self, enabled: bool) -> Self {
-  self.wait_for_research = enabled;
+ pub fn new(view: AnyView) -> Self { Self { view, witness: None } }
+ pub fn with_witness(mut self, witness: Option<fn(&App) -> bool>) -> Self {
+  self.witness = witness;
   self
  }
 }
 impl Render for Root {
  fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
   let start = Instant::now();
-  let wait_for_research = self.wait_for_research;
+  let witness = self.witness;
   div().relative().size_full()
    .capture_key_down(|_, _, cx| interactive(cx))
    .capture_any_mouse_down(|_, _, cx| interactive(cx))
    .child(self.view.clone()).child(canvas(|_,_,_| (), move |_,_,window,cx| {
     let drawn = cx.default_global::<super::motion::Drawn>().take();
-    let ready = !wait_for_research || super::research::adapter::capture_content_ready(cx);
+    let ready = witness.is_none_or(|check| check(cx));
     frame_end(start, Some((window, cx)), &drawn, ready);
     if recorder().lock().unwrap().as_ref().is_some_and(|r| !r.content_ready) { window.request_animation_frame(); }
    }).absolute().size_full())

@@ -31,10 +31,25 @@ const TABLE: Table = &[
     ("Pass 4 · Fable model", "第 4 輪 · Fable 模型"),
     ("Save models", "儲存模型"),
     ("Review venue", "審查評分規準"),
+    ("Estimated {}", "預估 {}"),
     ("None", "無"),
 ];
 fn tr(l: Lang, k: &'static str) -> &'static str {
     i18n::translate(l, TABLE, k)
+}
+fn estimate_label(estimate: &EstimateRow, lang: Lang) -> String {
+    estimate.line.strip_prefix("Estimated ").map_or_else(
+        || estimate.line.clone(),
+        |amount| tr(lang, "Estimated {}").replace("{}", amount),
+    )
+}
+
+#[::core::prelude::v1::test]
+fn review_paper_estimate_label_localizes_the_amount_prefix() {
+    let estimate = EstimateRow { digest: "sample".into(), usd: Some(1.25), tokens: None,
+        stale: false, line: "Estimated $1.25".into() };
+    assert_eq!(estimate_label(&estimate, Lang::ZhTw), "預估 $1.25",
+        "the Paper estimate prefix must be in the interface language");
 }
 pub struct Form {
     inputs: Vec<Entity<InputState>>,
@@ -457,7 +472,7 @@ impl PaperPage {
                 crate::desktop::theme::Step::Sm,
             ))
             .when_some(estimate, |p, e| {
-                p.child(marked("paper-estimate", e.line))
+                p.child(marked("paper-estimate", estimate_label(&e, lang)))
                     .when(self.estimate_stale, |p| {
                         p.child(marked(
                             "paper-estimate-stale",

@@ -36,6 +36,12 @@ mod shortlist;
 const STATUS_POLL_SECONDS: u64 = 2;
 const PREVIEW_POLL_SECONDS: u64 = 60;
 
+struct PreviewReady;
+impl gpui_kit::Global for PreviewReady {}
+pub(super) fn capture_content_ready(cx: &App) -> bool {
+    cx.try_global::<PreviewReady>().is_some()
+}
+
 const TABLE: Table = &[
     ("Back", "返回"),
     ("Write paper", "撰寫論文"),
@@ -573,6 +579,9 @@ impl Render for PaperPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.update_status(window, cx);
         self.update_preview();
+        if matches!(self.preview, Some(PreviewView::Ready(_))) && !capture_content_ready(cx) {
+            cx.set_global(PreviewReady);
+        }
         let lang = *cx.global::<Lang>();
         let t = cx.tokens();
         let state = self.state.clone();
@@ -590,13 +599,15 @@ impl Render for PaperPage {
             ))
             .text_color(t.text)
             .child(
-                div().id("action:paper.back").test_support().child(
+                div().id("action:paper.back").test_support().flex().items_start().child(
                     Button::new("paper-back", tr(lang, "Back"), &t)
                         .on_click(move |_, _, cx| state.update(cx, |s, cx| s.close_page(cx)))
                         .test_text(tr(lang, "Back")),
                 ),
             )
-            .child(tr(lang, "Write paper").test_text(tr(lang, "Write paper")));
+            .child(div().font_weight(FontWeight::SEMIBOLD)
+                .text_size(crate::desktop::theme::font(crate::desktop::theme::density(cx), crate::desktop::theme::TypeSize::Heading))
+                .child(tr(lang, "Write paper").test_text(tr(lang, "Write paper"))));
         if self.service.is_none() {
             return page
                 .child(tr(lang, "Service unavailable"))
@@ -708,7 +719,7 @@ impl Render for PaperPage {
                     "paper-readiness-condition",
                     format!(
                         "{} · {} · {}",
-                        gate.label,
+                        step_label(lang, &gate.label),
                         if gate.ok { "✓" } else { "✗" },
                         gate.detail.as_deref().unwrap_or("")
                     ),
@@ -758,6 +769,7 @@ impl Render for PaperPage {
                     .h_full()
                     .min_w_0()
                     .min_h_0()
+                    .gap(sidebar_gap(crate::desktop::theme::density(cx)))
                     .overflow_y_scrollbar()
                     .text_size(crate::desktop::theme::font(
                         crate::desktop::theme::density(cx),
@@ -774,4 +786,15 @@ impl Render for PaperPage {
         page = page.child(content).child(self.render_estimate(lang, &t, cx));
         page.into_any_element()
     }
+}
+
+fn sidebar_gap(density: crate::desktop::theme::Density) -> Pixels {
+    crate::desktop::theme::space(density, crate::desktop::theme::Step::Sm)
+}
+
+#[::core::prelude::v1::test]
+fn review_paper_sections_are_visually_separated() {
+    let d = crate::desktop::theme::Density::Comfortable;
+    assert!(sidebar_gap(d) >= crate::desktop::theme::space(d, crate::desktop::theme::Step::Sm),
+        "Paper's progress, changelog and preview must have visible group spacing");
 }

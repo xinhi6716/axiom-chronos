@@ -35,19 +35,26 @@ pub(super) fn prepare(
     };
     let session = state.runs.first().ok_or_else(|| super::unavailable(t, s))?.session.clone();
     if state.ux.seams.paper.is_none() {
-        state.ux.seams.paper = Some(fixture(session.as_ref(), t.id));
+        let capture_pdf = if t.id == "paper.preview" && state.scene.as_deref() == Some("capture") {
+            Some(crate::base::axiom_home().map_err(|_| unavailable(t, s))?.join("sample-paper.pdf"))
+        } else {
+            None
+        };
+        state.ux.seams.paper = Some(fixture(session.as_ref(), t.id, capture_pdf));
     }
     state.scene = Some(step.into());
     state.ux.page = Some(Page::Paper(session));
     Ok(())
 }
 
-fn fixture(session: &str, target: &str) -> std::sync::Arc<crate::desktop::ux::seams::FakePaper> {
+fn fixture(
+    session: &str, target: &str, capture_pdf: Option<std::path::PathBuf>,
+) -> std::sync::Arc<crate::desktop::ux::seams::FakePaper> {
     use crate::desktop::ux::seams::{
         ChangeRow, EstimateRow, FakePaper, GateRow, JournalRow, PaperView, PassRow,
         ShortlistView,
     };
-    let fake = std::sync::Arc::new(FakePaper::new());
+    let fake = std::sync::Arc::new(FakePaper::new().with_capture_pdf(capture_pdf.clone()));
     let journal = JournalRow {
         id: "sample-journal".into(), title: "Journal of Test Methods".into(),
         hash: "sample-shortlist".into(), bucket: "Needs check".into(),
@@ -73,16 +80,13 @@ fn fixture(session: &str, target: &str) -> std::sync::Arc<crate::desktop::ux::se
         }
         "paper.shortlist" => view.shortlist.push(journal),
         "paper.progress" => {
-            view.passes = (1..=4).map(|number| PassRow {
-                number,
-                status: if number <= 2 { "Ok" } else { "Pending" }.into(),
-            }).collect();
+            view.passes = (1..=2).map(|number| PassRow { number, status: "Ok".into() }).collect();
         }
         "paper.changelog" => view.changelog.push(ChangeRow {
             pass: 1, member: "Astra".into(), location: "abstract".into(), kind: "Edited".into(),
             reason: "Clarified the measurement method".into(), validation: false,
         }),
-        "paper.preview" => view.pdf = Some(std::path::PathBuf::from("sample-paper.pdf")),
+        "paper.preview" => view.pdf = capture_pdf.or_else(|| Some("sample-paper.pdf".into())),
         "paper.readiness" => view.readiness.push(GateRow {
             label: "Review".into(), ok: true, detail: Some("Review complete".into()),
         }),
@@ -190,6 +194,18 @@ mod tests {
             assert!(!content.contains(&shape), "{} must show its own paper stage content", target.id);
             content.push(shape);
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn review_paper_preview_fixture_renders_pdf() {
+        use crate::desktop::ux::seams::{PaperService, PreviewInput, PreviewView};
+        let pdf = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/paper/pdf/sample.pdf");
+        let service = fixture("sample", "paper.preview", Some(pdf));
+        let result = service.preview("sample", PreviewInput { page: 1, width_px: 360 });
+        assert!(matches!(result, Ok(PreviewView::Ready(page)) if !page.png.is_empty()),
+            "the live Paper preview must draw a raster from the sample PDF");
     }
 
     #[test]

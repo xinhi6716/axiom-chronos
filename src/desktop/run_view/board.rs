@@ -151,6 +151,16 @@ pub(super) const COMPACT_CARD_ESTIMATE: f32 = 64.0;
 pub(super) const MORE_ROW_HEIGHT: f32 = 20.0;
 pub(super) const STRIP_ROW_HEIGHT: f32 = 24.0;
 
+fn facts_belong_in_header(compact: bool, unread: bool) -> bool {
+    compact && unread
+}
+
+#[::core::prelude::v1::test]
+fn review_compact_board_card_reserves_a_line_for_the_summary() {
+    assert!(facts_belong_in_header(true, true), "the unread control and two body lines exceed the compact card");
+    assert!(!facts_belong_in_header(false, true));
+}
+
 pub(super) fn cards_that_fit(card_heights: &[f32], budget: f32) -> usize {
     if card_heights.is_empty() { return 0; }
     let budget = if budget.is_nan() { 0.0 } else { budget };
@@ -248,6 +258,7 @@ pub(super) fn board_with_hover_and_mark_read(state: &AppState, compact: bool, li
         let mark_run = run.clone();
         let on_mark_read = mark_read.clone();
         let unread = plain_text::is_unread(run, &settings::Store::current(cx).ux);
+        let facts_in_header = facts_belong_in_header(compact, unread);
         let card = ornament::raised_card(&t, lift(&run.session), 0.0)
             .id(("board-row", index))
             .when_some(tip, |this, tip| this.tooltip(tooltip(tip)))
@@ -257,11 +268,12 @@ pub(super) fn board_with_hover_and_mark_read(state: &AppState, compact: bool, li
             .child(v_flex().gap(if compact { theme::space(d, Step::Xs) / 2.0 } else { theme::space(d, Step::Xs) }).min_w_0()
                 .child(h_flex().gap(theme::space(d, Step::Sm)).items_center()
                     .child(div().flex_1().min_w_0().text_size(theme::font(d, TypeSize::Label)).text_color(t.text)
-                        .when(compact, |this| this.truncate().line_height(theme::space(d, Step::Lg))).child(run.project.clone()))
+                        .when(compact, |this| this.truncate().line_height(theme::space(d, Step::Lg)))
+                        .child(if facts_in_header { format!("{} · {}", run.project, facts).into() } else { run.project.clone() }))
                     .when(unread, |this| this.child(Button::new("run-mark-read", plain_text::action_label(plain_text::ReadAction::MarkRead, lang), &t).on_click(move |_, _, cx| { cx.stop_propagation(); on_mark_read(mark_run.clone(), cx); })))
                     .child(div().id(("board-status", index)).tooltip(tooltip(card_tooltip(entry, lang)))
                         .child(run_icon(icon, Step::Lg, color, &t))))
-                .child(sentence(facts, false))
+                .when(!facts_in_header, |this| this.child(sentence(facts, false)))
                 .when_some(recent, |this, text| this.child(sentence(text, false)))
                 .when_some(next, |this, text| this.child(sentence(text, false)))
                 .when_some(note, |this, text| this.child(sentence(text, true))));

@@ -93,6 +93,10 @@ pub fn launch(
     if target.starts_with("research.") {
         seed_research(home);
     }
+    if target == "paper.preview" {
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../fixtures/paper/pdf/sample.pdf");
+        fs::copy(fixture, home.join("sample-paper.pdf")).expect("copy isolated paper fixture");
+    }
     let mut args = vec!["--demo", "--scene", "capture", "--target", target, "--state", state];
     if lang == "en" {
         args.push("--english");
