@@ -197,7 +197,7 @@ impl Mesh {
             hover: None,
             select_glows: motion::Glows::new(Pace::Glow),
             hover_glows: motion::Glows::new(Pace::Glow),
-            clock: Instant::now(),
+            clock: motion::now(cx),
             seen_selection: Selection::None,
             seen_session: None,
             auto_fit: None,
