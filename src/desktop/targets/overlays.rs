@@ -53,6 +53,10 @@ pub(super) fn prepare(
             Ok(())
         }
         Opening::Dialog("evolve") => Ok(()),
+        Opening::Dialog("composer") => {
+            state.ux.composer_prefill = state.run().map(|run| run.wish.to_string());
+            prepare_basic(target, capture, state)
+        }
         _ => prepare_basic(target, capture, state),
     }
 }
@@ -74,4 +78,20 @@ pub(crate) fn open(
         _ => return Err(unavailable(target, capture)),
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod review_tests {
+    use super::*;
+    use std::prelude::v1::test;
+
+    #[test]
+    fn review_dialog_composer_opens_a_draft() {
+        let mut state = crate::desktop::demo::state();
+        prepare(&find("composer").unwrap(), CaptureState::Live, &mut state).unwrap();
+        assert!(state.ux.composer_prefill.is_none());
+        prepare(&find("dialog.composer").unwrap(), CaptureState::Live, &mut state).unwrap();
+        assert!(state.ux.composer_prefill.as_ref().is_some_and(|draft| !draft.is_empty()),
+            "the composer dialog must show a draft");
+    }
 }

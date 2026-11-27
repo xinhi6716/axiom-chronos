@@ -35,46 +35,60 @@ pub(super) fn prepare(
     };
     let session = state.runs.first().ok_or_else(|| super::unavailable(t, s))?.session.clone();
     if state.ux.seams.paper.is_none() {
-        state.ux.seams.paper = Some(fixture(session.as_ref(), step));
+        state.ux.seams.paper = Some(fixture(session.as_ref(), t.id));
     }
     state.scene = Some(step.into());
     state.ux.page = Some(Page::Paper(session));
     Ok(())
 }
 
-fn fixture(session: &str, step: &str) -> std::sync::Arc<crate::desktop::ux::seams::FakePaper> {
+fn fixture(session: &str, target: &str) -> std::sync::Arc<crate::desktop::ux::seams::FakePaper> {
     use crate::desktop::ux::seams::{
         ChangeRow, EstimateRow, FakePaper, GateRow, JournalRow, PaperView, PassRow,
-        PreviewView, ShortlistView,
+        ShortlistView,
     };
     let fake = std::sync::Arc::new(FakePaper::new());
     let journal = JournalRow {
-        id: "demo-journal".into(), title: "Example journal".into(),
-        hash: "demo-shortlist".into(), bucket: "NeedsCheck".into(),
+        id: "sample-journal".into(), title: "Journal of Test Methods".into(),
+        hash: "sample-shortlist".into(), bucket: "Needs check".into(),
         ..Default::default()
     };
     let estimate = EstimateRow {
-        digest: "demo-estimate".into(), usd: Some(1.25), tokens: None, stale: false,
+        digest: "sample-estimate".into(), usd: Some(1.25), tokens: None, stale: false,
         line: "Estimated $1.25".into(),
     };
-    let pdf = std::path::PathBuf::from("demo-paper.pdf");
     fake.set_shortlist(session, ShortlistView { rows: vec![journal.clone()] });
     fake.set_estimate(session, estimate.clone());
-    fake.set_preview(session, PreviewView::Unavailable {
-        reason: "Demo preview is not rendered".into(), pdf: pdf.clone(),
-    });
-    fake.set_status(session, PaperView {
-        phase: step.into(),
-        journal: Some(journal.clone()), shortlist: vec![journal], estimate: Some(estimate),
-        passes: (1..=4).map(|number| PassRow { number, status: "Ok".into() }).collect(),
-        changelog: vec![ChangeRow {
-            pass: 1, member: "Astra".into(), location: "abstract".into(), kind: "Edited".into(),
-            reason: "Demo revision".into(), validation: false,
-        }],
-        readiness: vec![GateRow { label: "Review".into(), ok: true, detail: Some("Demo review complete".into()) }],
-        pdf: Some(pdf),
+    let mut view = PaperView {
+        phase: target.strip_prefix("paper.").unwrap_or("form").into(),
         ..Default::default()
-    });
+    };
+    match target {
+        "paper" | "paper.estimate" => {
+            view.journal = Some(journal.clone());
+            view.estimate = Some(estimate);
+            if target == "paper" {
+                view.shortlist.push(journal);
+            }
+        }
+        "paper.shortlist" => view.shortlist.push(journal),
+        "paper.progress" => {
+            view.passes = (1..=4).map(|number| PassRow {
+                number,
+                status: if number <= 2 { "Ok" } else { "Pending" }.into(),
+            }).collect();
+        }
+        "paper.changelog" => view.changelog.push(ChangeRow {
+            pass: 1, member: "Astra".into(), location: "abstract".into(), kind: "Edited".into(),
+            reason: "Clarified the measurement method".into(), validation: false,
+        }),
+        "paper.preview" => view.pdf = Some(std::path::PathBuf::from("sample-paper.pdf")),
+        "paper.readiness" => view.readiness.push(GateRow {
+            label: "Review".into(), ok: true, detail: Some("Review complete".into()),
+        }),
+        _ => {}
+    }
+    fake.set_status(session, view);
     fake
 }
 
@@ -155,6 +169,27 @@ mod tests {
             }
         }
         assert!(failures.is_empty(), "plain demo state must support every paper target:\n{}", failures.join("\n"));
+    }
+
+    #[test]
+    fn review_paper_targets_show_distinct_stage_content() {
+        let mut content = Vec::new();
+        for target in targets() {
+            let mut state = crate::desktop::demo::state();
+            prepare(&target, CaptureState::Live, &mut state).unwrap();
+            let service = state.ux.seams.paper.as_ref().unwrap();
+            let status = service.status(state.runs[0].session.as_ref()).unwrap();
+            let shape = (
+                status.shortlist.len(),
+                status.estimate.is_some(),
+                status.passes.len(),
+                status.changelog.len(),
+                status.pdf.is_some(),
+                status.readiness.len(),
+            );
+            assert!(!content.contains(&shape), "{} must show its own paper stage content", target.id);
+            content.push(shape);
+        }
     }
 
     #[test]
