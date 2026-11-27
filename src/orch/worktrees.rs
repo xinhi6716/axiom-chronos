@@ -2,6 +2,7 @@ use super::{dag, store};
 use crate::base::{self, Failure, Res};
 use crate::storage::worktree::{checked_git_output as checked, git_worktree as worktree_cmd, run_git};
 use crate::storage::{ledger, preflight, worktree, EntryState, Lease, Ledger, Owner};
+use prepare::clean_checkout;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -431,37 +432,29 @@ fn writer_impl(
     let existing = storage.get(&path)?;
     let lease = storage.lease(&path)?;
     let fresh = !path.try_exists().map_err(io)?;
-    let new_branch = fresh && commit(repo, &branch_ref).is_err();
-    if fresh {
+    let new_branch = if fresh {
         disk(space, &path)?;
         fs::create_dir_all(path.parent().ok_or_else(|| io("writer has no parent"))?).map_err(io)?;
-        if !new_branch {
-            if !existing.is_some_and(|e| e.meta["engine_created"] == true) {
-                return Err(Failure::new(
-                    "ownership_conflict",
-                    "writer branch is not engine-owned",
-                ));
-            }
-            worktree_cmd(repo, &["worktree", "add", "--"], &path, &[&branch])?;
-        } else {
-            worktree_cmd(
-                repo,
-                &["worktree", "add", "--no-track", "-b", &branch, "--"],
-                &path,
-                &[&integration],
-            )?;
-        }
+        let owned_branch = existing
+            .as_ref()
+            .is_some_and(|e| e.meta["engine_created"] == true);
+        let created =
+            prepare::create_writer_checkout(repo, &path, &branch, &integration, owned_branch)?;
         worktree::mark_writer(&path, &branch_ref)?;
-    } else if !writer_checkout(&ctx, &storage, &path, &branch_ref)?
-        || (!worktree::marked_writer(&path, &branch_ref)?
-            && !restore_legacy_writer(store, &path, unit, &branch, &branch_ref,
-                existing.as_ref().and_then(|entry| entry.meta["writer_base"].as_str()))?)
-    {
-        return Err(Failure::new(
-            "ownership_conflict",
-            "writer path is not the engine's checkout",
-        ));
-    }
+        created
+    } else {
+        if !writer_checkout(&ctx, &storage, &path, &branch_ref)?
+            || (!worktree::marked_writer(&path, &branch_ref)?
+                && !restore_legacy_writer(store, &path, unit, &branch, &branch_ref,
+                    existing.as_ref().and_then(|entry| entry.meta["writer_base"].as_str()))?)
+        {
+            return Err(Failure::new(
+                "ownership_conflict",
+                "writer path is not the engine's checkout",
+            ));
+        }
+        false
+    };
 
     let (writer, target) = (|| -> Res<_> {
         let work = worktree::register_engine(&ctx.home, &path, &ctx.owner)?
@@ -784,7 +777,6 @@ mod push_target;
 mod queue;
 mod verified;
 pub use push_target::{check_git_write, check_session_git_write};
-use prepare::clean_checkout;
 pub(super) use verified::verified_writer;
 pub(crate) use queue::land_policy;
 pub(in crate::orch) use queue::supervise_land;
