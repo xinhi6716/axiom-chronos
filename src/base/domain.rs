@@ -90,11 +90,6 @@ pub struct PaperMembers<'a> {
     pub reviewer: &'a dyn PaperMember,
 }
 
-pub(crate) struct PaperProviders {
-    pub fable: Box<dyn PaperMember>,
-    pub gemini: Box<dyn PaperMember>,
-}
-
 pub trait DomainHost: Sync {
     fn home(&self) -> Res<&Path>;
     fn store(&self) -> &Path;

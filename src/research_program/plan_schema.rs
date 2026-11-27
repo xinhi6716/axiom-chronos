@@ -67,7 +67,8 @@ pub(super) fn synthesis_pack(
             paths.push(path);
         }
     }
-    (crate::RESEARCH_PORTS.member_pack)(store, session, prompt, &paths, Some(vendored_root))
+    crate::council::packet::build_member_pack(store, session, prompt, &paths, Some(vendored_root))
+        .map(|pack| pack.prompt)
 }
 
 fn packet_manifest(context: &PacketContext<'_>) -> Res<PacketManifest> {

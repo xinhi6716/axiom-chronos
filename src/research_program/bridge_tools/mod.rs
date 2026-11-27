@@ -6,6 +6,7 @@ use super::{
 use crate::{
     base::{self, domain::{CouncilSetup, CrossReply, CrossRequest, MemberCall, MemberReply, ResearchMember, Status}, Failure, Res},
     council,
+    engine::budgets::{self, Role},
 };
 use serde_json::{json, Value};
 use std::{path::{Path, PathBuf}, sync::atomic::AtomicBool};
@@ -47,7 +48,7 @@ impl ResearchMember for ProgramMember<'_> {
         call: &MemberCall,
         stop: &AtomicBool,
     ) -> MemberReply {
-        if let Err(e) = (crate::RESEARCH_PORTS.check_budget)(self.store) {
+        if let Err(e) = budgets::check(self.store, Role::CouncilMember, "program") {
             return MemberReply {
                 status: Status::Failed,
                 output: None,

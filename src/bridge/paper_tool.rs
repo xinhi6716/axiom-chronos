@@ -1,7 +1,8 @@
 use crate::{
+    base::{domain::{CrossReply, CrossRequest, DomainHost, MemberCall, MemberReply, PaperMember, PaperMembers, ResearchMember}, models::ASTRA},
     council::Status,
     engine::budgets::{self, Role},
-    base::{domain::{CrossReply, CrossRequest, DomainHost, MemberCall, MemberReply, PaperMember, PaperMembers, PaperProviders, ResearchMember}, models::ASTRA},
+    paper::{paper_dir, paper_member::{PaperFable, PaperGemini}},
 };
 use serde_json::Value;
 use std::{
@@ -99,7 +100,8 @@ fn map_raw_output(mut reply: CrossReply) -> CrossReply {
 
 pub struct ProductionMembers<'a> {
     astra: CrossMember<'a>,
-    providers: PaperProviders,
+    fable: PaperFable,
+    gemini: PaperGemini,
     reviewer: CrossMember<'a>,
 }
 
@@ -117,7 +119,12 @@ impl<'a> ProductionMembers<'a> {
         };
         Self {
             astra: member("astra", Role::CouncilMember),
-            providers: (crate::PAPER_PORTS.providers)(setup, store),
+            fable: PaperFable::new(
+                setup.fable.clone(),
+                paper_dir(store).join("fable-meter.json"),
+                f64::INFINITY,
+            ),
+            gemini: PaperGemini::new(setup.argon.clone()),
             reviewer: member("reviewer", Role::Reviewer),
         }
     }
@@ -125,8 +132,8 @@ impl<'a> ProductionMembers<'a> {
     pub fn members(&self) -> PaperMembers<'_> {
         PaperMembers {
             astra: &self.astra,
-            fable: self.providers.fable.as_ref(),
-            gemini: self.providers.gemini.as_ref(),
+            fable: &self.fable,
+            gemini: &self.gemini,
             reviewer: &self.reviewer,
         }
     }

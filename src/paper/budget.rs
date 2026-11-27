@@ -1,4 +1,5 @@
 use crate::base::{Failure, Res};
+use crate::engine::budgets::{self, Role};
 use crate::paper::{models::PassModels, paper_dir, SpendEstimate};
 use crate::research_program::{budget::Budget, history};
 use crate::seams::sha256_hex;
@@ -41,6 +42,14 @@ pub fn estimate(home: &Path, models: &[String], pass_models: &PassModels) -> Res
     })
 }
 
+fn role(member: &str) -> Role {
+    if member == "reviewer" {
+        Role::Reviewer
+    } else {
+        Role::CouncilMember
+    }
+}
+
 #[derive(Debug)]
 pub struct PaperBudget {
     budget: Budget,
@@ -60,7 +69,7 @@ impl PaperBudget {
         if self.latched {
             return Err(Failure::new("metering_failed", "budget recording failed"));
         }
-        (crate::PAPER_PORTS.check_model)(store, home, member, model)
+        budgets::check_model(store, home, role(member), "paper", model)
     }
 
     pub fn charge(
@@ -74,12 +83,12 @@ impl PaperBudget {
     ) -> Res<()> {
         let total = (tokens > 0).then_some(tokens);
         let result = self.budget.charge_total(member, usd, total).and_then(|()| {
-            let receipt = json!({
+            budgets::record_receipt(store, role(member), &json!({
                 "model":model, "usd":usd, "total_tokens":total,
                 "input_tokens":null, "cached_input_tokens":null, "uncached_input_tokens":null,
                 "output_tokens":null, "unpriced_tokens":if usd.is_none() { total } else { Some(0) },
-            });
-            (crate::PAPER_PORTS.charge)(store, home, member, model, total, usd, &receipt)
+            }), "paper")?;
+            crate::usage::pools::charge(home, model, total, usd, "paper").map(|_| ())
         });
         if result.is_err() {
             self.latched = true;

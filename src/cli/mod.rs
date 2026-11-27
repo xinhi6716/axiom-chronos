@@ -2,6 +2,33 @@ mod status;
 
 pub mod setup {
     pub use crate::setup::*;
+    use crate::base::{Failure, Res};
+    use std::path::Path;
+
+    pub(super) fn command(store: &Path, args: &[String]) -> Res<serde_json::Value> {
+        let invalid = |message| Failure::new("invalid_argument", message);
+        let ids = args.get(2..).unwrap_or_default();
+        let statuses = match args.get(1).map(String::as_str) {
+            Some("start" | "prove") => {
+                let i = args
+                    .iter()
+                    .position(|arg| arg == "--repo")
+                    .ok_or_else(|| invalid("missing --repo"))?;
+                let repo = args
+                    .get(i + 1)
+                    .filter(|arg| !arg.starts_with("--"))
+                    .ok_or_else(|| invalid("--repo requires a value"))?;
+                return start_or_prove(store, Path::new(repo), args[1] == "prove");
+            }
+            Some("status") => status(store)?,
+            Some("keep") if !ids.is_empty() => keep(store, ids)?,
+            Some("cancel") => {
+                cancel(store, (!ids.is_empty()).then_some(ids), "cancelled by core")?
+            }
+            _ => return Err(invalid("expected setup start, status, keep or cancel")),
+        };
+        Ok(serde_json::to_value(statuses).expect("setup statuses serialize"))
+    }
 }
 pub mod compose;
 pub(crate) mod doctor;
@@ -103,7 +130,7 @@ fn orch_upper(store: &Path, args: &[String]) -> Option<Res<Value>> {
             };
             return Ok(serde_json::to_value(policy).expect("policy serializes"));
         }
-        crate::cli_setup_command(store, args)
+        setup::command(store, args)
     })())
 }
 fn memory_command(args: &[String]) -> i32 {

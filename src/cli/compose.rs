@@ -14,9 +14,6 @@ pub fn compose() {
         crate::install_cli_owner_lint();
         orch::packet::install_core_builder(crate::session::decision::build_core_packet);
         crate::orch::ext::install_steer(crate::service::steer::command);
-        crate::orch::ext::install_lint(crate::cli_lint);
-        crate::orch::ext::install_candidate_reviewer(crate::review::candidate::review);
-        orch::brief_gate::install_comment_review(crate::engine::lanes::review_candidate_comments);
         crate::install_cli_candidate_lint();
         crate::orch::ext::install_setup(orch_upper);
         crate::install_cli_schedule_ports();
@@ -43,7 +40,7 @@ pub fn compose() {
 }
 
 pub fn narrator_prose_passes(text: &str, digest: &str) -> bool {
-    crate::cli_narrator_prose_passes(text, digest)
+    crate::install_cli_evidence_gates()(text, digest).is_empty()
 }
 
 pub(crate) fn orch_upper(store: &Path, args: &[String]) -> Option<Res<serde_json::Value>> {

@@ -63,89 +63,6 @@ pub fn compose_graph() {
     });
 }
 
-const PAPER_PORTS: seams::paper::Ports = seams::paper::Ports {
-    fable: council::paper_ports::fable,
-    gemini: council::paper_ports::gemini,
-    gemini_model: usage::pools::HYDROGEN_XHIGH,
-    check_model: |store, home, member, model| {
-        engine::budgets::check_model(store, home, paper_role(member), "paper", model)
-    },
-    charge: |store, home, member, model, total, usd, receipt| {
-        engine::budgets::record_receipt(store, paper_role(member), receipt, "paper")?;
-        usage::pools::charge(home, model, total, usd, "paper").map(|_| ())
-    },
-    providers: |setup, store| base::domain::PaperProviders {
-        fable: Box::new(paper::paper_member::PaperFable::new(
-            setup.fable.clone(),
-            paper::paper_dir(store).join("fable-meter.json"),
-            f64::INFINITY,
-        )),
-        gemini: Box::new(paper::paper_member::PaperGemini::new(setup.argon.clone())),
-    },
-};
-
-fn paper_role(member: &str) -> engine::budgets::Role {
-    if member == "reviewer" {
-        engine::budgets::Role::Reviewer
-    } else {
-        engine::budgets::Role::CouncilMember
-    }
-}
-
-const RESEARCH_PORTS: seams::research::Ports = seams::research::Ports {
-    debate: |setup, astra, cwd, plan_path, schema_path, brief, stop| {
-        council::run_with_events(
-            setup,
-            &council::Request {
-                brief: brief.into(),
-                cwd: cwd.into(),
-                plan_path: plan_path.into(),
-                schema_path: schema_path.into(),
-            },
-            astra,
-            stop,
-            &|_| {},
-        )
-    },
-    max_digest_chars: council::DIGEST_MAX_CHARS,
-    member_pack: |store, session, prompt, paths, vendored_root| {
-        council::packet::build_member_pack(store, session, prompt, paths, vendored_root)
-            .map(|pack| pack.prompt)
-    },
-    council_models,
-    estimate: |home, models, budget| {
-        let estimate = research_program::history::estimate(home, research_program::PROGRAM_TYPE, models)?;
-        Ok(if budget { research_program::budget::estimate_line(&estimate, models) } else { estimate.line() })
-    },
-    raise: |store, cap, approval| {
-        let run_id = store
-            .file_name()
-            .ok_or_else(|| base::Failure::new("invalid_argument", "store has no directory name"))?
-            .to_string_lossy();
-        let path = research_program::program_dir(store).join("budget.json");
-        std::fs::metadata(&path).map_err(|e| base::Failure::new("io", format!("{}: {e}", path.display())))?;
-        research_program::budget::Budget::open(&path, &run_id, 0.0)?.raise(cap, approval)
-    },
-    principle_ids: engine::pstack::principle_ids,
-    skill: engine::pstack::skill,
-    check_budget: |store| engine::budgets::check(store, engine::budgets::Role::CouncilMember, "program"),
-    role: || engine::budgets::Role::CouncilMember.name(),
-    spend_event: engine::kinds::ROLE_SPEND,
-};
-
-fn council_models(models: &mut Vec<String>, home: &Path) -> Res<()> {
-    let setting = crate::council::settings::parse_argon_every_round(
-        base::env_value(crate::council::settings::ARGON_EVERY_ROUND_ENV),
-    )?.map_or_else(|| crate::council::settings::load(home).map(|s| s.argon_every_round), Ok)?;
-    if setting {
-        let rounds = crate::council::Budgets::from_env()?.rounds;
-        for _ in 0..rounds {
-            models.extend(["argon".to_owned(), "argon".to_owned(), "argon".to_owned()]);
-        }
-    }
-    Ok(())
-}
-
 fn install_council_transport() {
     council::install_gemini_transport(paper::http::CurlTransport::gemini_json);
 }
@@ -179,7 +96,7 @@ pub fn compose_routines() {
 }
 
 /// Assembles evidence providers at the crate boundary for the CLI composition root.
-fn install_cli_evidence_gates() {
+fn install_cli_evidence_gates() -> fn(&str, &str) -> Vec<String> {
     prose::install_command_factory(|program| base::proc::cmd(program));
     crate::install_accept_gates!(
         crate::engine::policy,
@@ -189,6 +106,7 @@ fn install_cli_evidence_gates() {
         crate::linux::run_validation
     )
     .expect("install the CLI evidence gates");
+    *orch::report::PROSE_CHECK.get().expect("install the CLI prose check")
 }
 
 /// Installs the engine reader for arena records used by orchestration.
@@ -248,11 +166,18 @@ fn install_cli_review_store() -> Res<()> {
     review_stats::install_store_source(Box::new(OrchReviewStoreSource))
 }
 
-fn cli_narrator_prose_passes(text: &str, digest: &str) -> bool {
-    crate::prose::against_digest(text, digest).is_empty()
-}
-
 fn install_cli_candidate_lint() {
+    crate::orch::ext::install_lint(|args| {
+        if args.iter().any(|arg| arg == "--prose") {
+            Some(crate::prose::command(args))
+        } else if args.iter().any(|arg| arg == "--code") {
+            Some(crate::slop::command(args))
+        } else {
+            None
+        }
+    });
+    crate::orch::ext::install_candidate_reviewer(crate::review::candidate::review);
+    orch::brief_gate::install_comment_review(crate::engine::lanes::review_candidate_comments);
     orch::brief_gate::install_candidate_lint(|repo, base, head, layers, paths| {
         Ok(crate::slop::lint_candidate(repo, base, head, layers, paths)?
             .into_iter()
@@ -290,41 +215,6 @@ fn install_cli_owner_lint() {
 
 fn install_cli_laya_receipt_reader() {
     laya::install_receipt_reader(|path| storage::archive::read(path));
-}
-
-fn cli_setup_command(store: &Path, args: &[String]) -> Res<serde_json::Value> {
-    let invalid = |message| Failure::new("invalid_argument", message);
-    let ids = args.get(2..).unwrap_or_default();
-    let statuses = match args.get(1).map(String::as_str) {
-        Some("start" | "prove") => {
-            let i = args
-                .iter()
-                .position(|arg| arg == "--repo")
-                .ok_or_else(|| invalid("missing --repo"))?;
-            let repo = args
-                .get(i + 1)
-                .filter(|arg| !arg.starts_with("--"))
-                .ok_or_else(|| invalid("--repo requires a value"))?;
-            return setup::start_or_prove(store, Path::new(repo), args[1] == "prove");
-        }
-        Some("status") => setup::status(store)?,
-        Some("keep") if !ids.is_empty() => setup::keep(store, ids)?,
-        Some("cancel") => {
-            setup::cancel(store, (!ids.is_empty()).then_some(ids), "cancelled by core")?
-        }
-        _ => return Err(invalid("expected setup start, status, keep or cancel")),
-    };
-    Ok(serde_json::to_value(statuses).expect("setup statuses serialize"))
-}
-
-fn cli_lint(args: &[String]) -> Option<i32> {
-    if args.iter().any(|arg| arg == "--prose") {
-        Some(crate::prose::command(args))
-    } else if args.iter().any(|arg| arg == "--code") {
-        Some(crate::slop::command(args))
-    } else {
-        None
-    }
 }
 
 struct OrchReviewStoreSource;

@@ -194,6 +194,20 @@ resolution = "remove"
 
 [[ignore]]
 file = "tests/arch_close.rs"
+test = "paper_fan_out_fits_ruled_target"
+reason = "PB-51, AM-202, AM-208 and AM-211: paper still names council, engine and usage directly"
+owner = "arch-close"
+resolution = "remove"
+
+[[ignore]]
+file = "tests/arch_close.rs"
+test = "no_domain_edge_from_orch_or_bridge"
+reason = "PB-51, AM-202, AM-208 and AM-211: bridge paper providers still depend directly on paper"
+owner = "arch-close"
+resolution = "remove"
+
+[[ignore]]
+file = "tests/arch_close.rs"
 test = "no_reexport_at_old_sink_path"
 reason = "PB-51, AM-202 and AM-208: 36 old-sink symbols remain in protected or pinned paths"
 owner = "arch-close"

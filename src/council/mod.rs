@@ -13,7 +13,6 @@ mod dialogue;
 mod session;
 pub use session::{run, run_with_events};
 pub(crate) mod member;
-pub(crate) mod paper_ports;
 mod evidence;
 pub use evidence::evidence_dirs;
 pub(crate) use evidence::plain_path;

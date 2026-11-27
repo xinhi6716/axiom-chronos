@@ -95,8 +95,8 @@ pub(super) fn session_command(skill: &str, args: &[String]) -> i32 {
     }
     // p5b-cli begin
     if launch.advanced_research {
-        match base::data_home().and_then(|home| (crate::RESEARCH_PORTS.estimate)(&home, &research_budget::default_models()?, false)) {
-            Ok(line) => eprintln!("{line}"),
+        match base::data_home().and_then(|home| crate::research_program::history::estimate(&home, crate::research_program::PROGRAM_TYPE, &research_budget::default_models()?)) {
+            Ok(estimate) => eprintln!("{}", estimate.line()),
             Err(e) => eprintln!("estimate unavailable: {}", e.message),
         }
     }

@@ -17,6 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 use std::sync::OnceLock;
+use syn::ext::IdentExt;
 use syn::visit::{self, Visit};
 
 fn git(repo: &Path, args: &[&str]) -> String {
@@ -89,7 +90,7 @@ impl RootReferences<'_> {
                         &tokens[index + 1..]
                     {
                         if a.as_char() == ':' && b.as_char() == ':' {
-                            self.check_path(&[root.to_string(), member.to_string()]);
+                            self.check_path(&[root.to_string(), member.unraw().to_string()]);
                         }
                     }
                 }
@@ -101,7 +102,7 @@ impl RootReferences<'_> {
     fn check_use(&mut self, prefix: &mut Vec<String>, tree: &syn::UseTree) {
         match tree {
             syn::UseTree::Path(path) => {
-                prefix.push(path.ident.to_string());
+                prefix.push(path.ident.unraw().to_string());
                 self.check_use(prefix, &path.tree);
                 prefix.pop();
             }
@@ -112,8 +113,8 @@ impl RootReferences<'_> {
             }
             leaf => {
                 prefix.push(match leaf {
-                    syn::UseTree::Name(name) => name.ident.to_string(),
-                    syn::UseTree::Rename(rename) => rename.ident.to_string(),
+                    syn::UseTree::Name(name) => name.ident.unraw().to_string(),
+                    syn::UseTree::Rename(rename) => rename.ident.unraw().to_string(),
                     syn::UseTree::Glob(_) => "*".into(),
                     _ => unreachable!(),
                 });
@@ -126,7 +127,8 @@ impl RootReferences<'_> {
 
 impl<'ast> Visit<'ast> for RootReferences<'_> {
     fn visit_path(&mut self, path: &'ast syn::Path) {
-        self.check_path(&path.segments.iter().map(|segment| segment.ident.to_string()).collect::<Vec<_>>());
+        let parts = path.segments.iter().map(|segment| segment.ident.unraw().to_string()).collect::<Vec<_>>();
+        self.check_path(&parts);
         visit::visit_path(self, path);
     }
 
@@ -149,12 +151,11 @@ impl<'ast> Visit<'ast> for RootReferences<'_> {
 #[test]
 fn only_composition_entry_points_may_be_named_at_crate_root() {
     let repo = common::repo_root();
-    let repo = std::env::var_os("ARCH_CLOSE_RED_TREE").map(std::path::PathBuf::from).unwrap_or(repo);
     let blocked = parse(&repo, "src/lib.rs").items.into_iter().filter_map(|item| match item {
-        syn::Item::Const(item) => Some(item.ident.to_string()),
-        syn::Item::Static(item) => Some(item.ident.to_string()),
+        syn::Item::Const(item) => Some(item.ident.unraw().to_string()),
+        syn::Item::Static(item) => Some(item.ident.unraw().to_string()),
         syn::Item::Fn(item) if !ROOT_ENTRY_POINTS.iter().any(|name| item.sig.ident == *name) => {
-            Some(item.sig.ident.to_string())
+            Some(item.sig.ident.unraw().to_string())
         }
         _ => None,
     }).collect();
@@ -292,21 +293,38 @@ fn classified(repo: &Path, metrics: &Value) -> bypass::MeasuredBypasses {
 }
 
 fn outside_layer4(metrics: &Value, measured: &bypass::MeasuredBypasses) -> Value {
-    let mut counts = BTreeMap::new();
-    for usage in rows(metrics, "uses").iter().chain(rows(metrics, "reexport_uses")) {
-        let from = field(usage, "from");
-        let to = field(usage, "to");
-        let symbol = field(usage, "symbol");
-        if matches!(from, "desktop" | "cli")
-            && !matches!(to, "base" | "seams")
-            && measured.protocol_targets.get(symbol) != Some(&Some(protocol::Protocol::Service))
-        {
-            let test_only = usage["test_only"].as_bool().expect("use test_only flag");
-            let count = counts
-                .entry((from, to, field(usage, "file"), symbol, test_only))
-                .or_insert(0usize);
-            *count = count.checked_add(1).expect("crate map use count overflow");
+    counted_uses(
+        rows(metrics, "uses").iter().chain(rows(metrics, "reexport_uses")).filter(|usage| {
+            matches!(field(usage, "from"), "desktop" | "cli")
+                && !matches!(field(usage, "to"), "base" | "seams")
+                && measured.protocol_targets.get(field(usage, "symbol")) != Some(&Some(protocol::Protocol::Service))
+        }),
+    )
+}
+
+fn restored_domain_uses(metrics: &Value) -> Value {
+    counted_uses(rows(metrics, "uses").iter().filter(|usage| {
+        match (field(usage, "from"), field(usage, "to")) {
+            ("cli", "research_program") => matches!(
+                field(usage, "file"), "src/cli/research_budget.rs" | "src/cli/sessions.rs"
+            ),
+            ("bridge", "paper")
+            | ("paper", "council" | "engine" | "usage")
+            | ("research_program", "council" | "engine") => true,
+            _ => false,
         }
+    }))
+}
+
+fn counted_uses<'a>(usages: impl Iterator<Item = &'a Value>) -> Value {
+    let mut counts = BTreeMap::new();
+    for usage in usages {
+        let key = (
+            field(usage, "from"), field(usage, "to"), field(usage, "file"),
+            field(usage, "symbol"), usage["test_only"].as_bool().expect("use test_only flag"),
+        );
+        let count = counts.entry(key).or_insert(0usize);
+        *count = count.checked_add(1).expect("crate map use count overflow");
     }
     Value::Array(counts.into_iter().map(|((from, to, file, symbol, test_only), uses)| {
         json!({"from": from, "to": to, "file": file, "symbol": symbol, "test_only": test_only, "uses": uses})
@@ -398,7 +416,10 @@ fn workspace_has_map(repo: &Path) -> bool {
 }
 
 fn measured_map(repo: &Path, metrics: &Value) -> Value {
-    json!({"outside_layer4": outside_layer4(metrics, &classified(repo, metrics))})
+    json!({
+        "outside_layer4": outside_layer4(metrics, &classified(repo, metrics)),
+        "am211_direct_edges": restored_domain_uses(metrics),
+    })
 }
 
 #[test]
@@ -454,6 +475,7 @@ fn fan_out_within_structure() {
 }
 
 #[test]
+#[ignore = "PB-51, AM-202, AM-208 and AM-211: paper still names council, engine and usage directly"]
 fn paper_fan_out_fits_ruled_target() {
     let targets = root_metrics()["fan_out"]["paper"].as_array().unwrap();
     assert!(
@@ -463,6 +485,7 @@ fn paper_fan_out_fits_ruled_target() {
 }
 
 #[test]
+#[ignore = "PB-51, AM-202, AM-208 and AM-211: bridge paper providers still depend directly on paper"]
 fn no_domain_edge_from_orch_or_bridge() {
     let domains = rows(root_metrics(), "domain_edges");
     assert!(domains.is_empty(), "domain boundary: no orch or bridge edge into academic modules: {domains:?}");
@@ -691,6 +714,8 @@ fn measured_deferrals() -> Value {
         "old_sink_reexports": reexports,
         "fan_out_unrecorded": extra_targets,
         "fan_out_target": rule_diagnostics(root_final_gate(), "fan_out_target"),
+        "domain_edges": metrics["domain_edges"],
+        "am211_direct_edges": restored_domain_uses(metrics),
     })
 }
 

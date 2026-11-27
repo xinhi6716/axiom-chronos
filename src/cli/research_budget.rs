@@ -1,5 +1,10 @@
 use crate::{
-    base::{self, domain::RaiseReceipt, Res},
+    base::{self, domain::RaiseReceipt, Failure, Res},
+    research_program::{
+        self,
+        budget::Budget,
+        history, PROGRAM_TYPE,
+    },
     seams::{PersonApproval, TtyApproval},
 };
 use std::path::{Path, PathBuf};
@@ -16,12 +21,18 @@ fn base_models() -> Vec<String> {
 
 pub fn default_models_for(home: &Path) -> Res<Vec<String>> {
     let mut models = base_models();
-    (crate::RESEARCH_PORTS.council_models)(&mut models, home)?;
+    research_program::budget::council_models(&mut models, home)?;
     Ok(models)
 }
 
 pub fn raise(store: &Path, cap: f64, approval: &dyn PersonApproval) -> Res<Option<RaiseReceipt>> {
-    (crate::RESEARCH_PORTS.raise)(store, cap, approval)
+    let run_id = store
+        .file_name()
+        .ok_or_else(|| Failure::new("invalid_argument", "store has no directory name"))?
+        .to_string_lossy();
+    let path = research_program::program_dir(store).join("budget.json");
+    std::fs::metadata(&path).map_err(|e| Failure::new("io", format!("{}: {e}", path.display())))?;
+    Budget::open(&path, &run_id, 0.0)?.raise(cap, approval)
 }
 
 pub(super) fn command(args: &[String]) -> i32 {
@@ -44,10 +55,10 @@ pub(super) fn command(args: &[String]) -> i32 {
                 }
                 _ => return super::usage("research-budget estimate: expected [--models a,b,c]"),
             };
-            match base::data_home().and_then(|home| (crate::RESEARCH_PORTS.estimate)(&home, &models, true))
+            match base::data_home().and_then(|home| history::estimate(&home, PROGRAM_TYPE, &models))
             {
-                Ok(line) => {
-                    println!("{line}");
+                Ok(estimate) => {
+                    println!("{}", research_program::budget::estimate_line(&estimate, &models));
                     0
                 }
                 Err(e) => {
