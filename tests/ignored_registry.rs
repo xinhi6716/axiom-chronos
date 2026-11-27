@@ -787,6 +787,51 @@ fn malformed_rust_source_fails_closed() {
 }
 
 #[test]
+fn deferred_3_1_requires_approved_metadata() {
+    let entry = |owner: &str, ruling: &str, readiness: &str| {
+        format!(concat!(
+            "version = 1\n[[ignore]]\nfile = \"tests/a.rs\"\ntest = \"skipped\"\n",
+            "reason = \"waiting for 3.1\"\nowner = \"{}\"\nresolution = \"deferred_3_1\"\n{}{}",
+        ), owner, ruling, readiness)
+    };
+    let ruling = "ruling = \"AM-2026-11-27-210\"\n";
+    let note = "readiness = \"Complete the architecture work in 3.1.\"\n";
+    for (text, expected) in [
+        (entry("arch-3-1", "", note), "deferred_3_1 requires an approved PB-51 ruling"),
+        (entry("arch-close", ruling, note), "deferred_3_1 requires an approved 3.1 owner"),
+        (entry("arch-3-1", "ruling = \"AM-2026-11-27-209\"\n", note), "deferred_3_1 requires an approved PB-51 ruling"),
+        (entry("arch-3-1", ruling, "readiness = \"  \"\n"), "deferred_3_1 requires a non-empty readiness note"),
+    ] {
+        let errors = parse_registry(&text).expect_err("invalid deferral must be refused");
+        assert!(errors.iter().any(|e| e.contains(expected)), "expected {expected:?}, got {errors:?}");
+    }
+    for owner in ["arch-3-1", "evolve-loop"] {
+        let result = parse_registry(&entry(owner, ruling, note));
+        assert!(result.is_ok(), "approved deferral for {owner} must pass: {result:?}");
+    }
+}
+
+#[test]
+fn deferred_3_1_requires_its_readiness_row() {
+    let dir = base_fixture();
+    write_file(dir.path(), "tests/a.rs", "#[test]\n#[ignore = \"waiting for 3.1\"]\nfn skipped() {}\n");
+    write_file(dir.path(), REGISTRY_PATH, concat!(
+        "version = 1\n[[ignore]]\nfile = \"tests/a.rs\"\ntest = \"skipped\"\n",
+        "reason = \"waiting for 3.1\"\nowner = \"arch-3-1\"\nresolution = \"deferred_3_1\"\n",
+        "ruling = \"AM-2026-11-27-210\"\nreadiness = \"Complete the architecture work in 3.1.\"\n",
+    ));
+    let path = "docs/release-readiness-3.0.0.md";
+    let row = "| `tests/a.rs::skipped` | Complete the architecture work in 3.1. |\n";
+    write_file(dir.path(), path, &format!("## Skipped and ignored\n\n## Planned (3.1)\n{row}"));
+    let errors = reconcile(dir.path()).expect_err("a deferral needs a row under Skipped and ignored");
+    assert!(errors.iter().any(|e| e.contains("missing Skipped and ignored row for tests/a.rs::skipped")), "got {errors:?}");
+
+    write_file(dir.path(), path, &format!("## Skipped and ignored\n\n| Test | Readiness |\n| --- | --- |\n{row}"));
+    let result = reconcile(dir.path());
+    assert!(result.is_ok(), "a fully recorded deferral must reconcile: {result:?}");
+}
+
+#[test]
 fn in_flight_remove_entry_passes_while_ignore_remains() {
     let dir = base_fixture();
     write_file(dir.path(), "tests/in_flight.rs", "#[test]\n#[ignore = \"waiting on owner\"]\nfn pending_fix() {}\n");

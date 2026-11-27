@@ -430,6 +430,33 @@ fn s04_accepts_a_registered_ignore() {
 }
 
 #[test]
+fn s04_accepts_only_approved_3_1_deferrals() {
+    let repo = Repo::new();
+    let (base, _) = repo.diff("tests/example.rs", "", "#[test]\n#[ignore = \"pending\"]\nfn checked() {}\n");
+    let ruling = "ruling = \"AM-2026-11-27-210\"\n";
+    let note = "readiness = \"Complete the architecture work in 3.1.\"\n";
+    for (owner, ruling, note, expected) in [
+        ("arch-3-1", "", note, Some("deferred_3_1 requires an approved PB-51 ruling")),
+        ("arch-close", ruling, note, Some("deferred_3_1 requires an approved 3.1 owner")),
+        ("arch-3-1", ruling, "", Some("deferred_3_1 requires a non-empty readiness note")),
+        ("arch-3-1", ruling, note, None),
+    ] {
+        repo.write("engine/arch/ignored.toml", &format!(concat!(
+            "version = 1\n[[ignore]]\nfile = \"tests/example.rs\"\ntest = \"checked\"\n",
+            "reason = \"pending\"\nresolution = \"deferred_3_1\"\nowner = \"{}\"\n{}{}",
+        ), owner, ruling, note));
+        let result = lint_diff(repo.path(), &base, &repo.commit(), None);
+        match expected {
+            Some(message) => assert!(
+                matches!(&result, Err(error) if error.kind == "slop_ignore_registry" && format!("{error:?}").contains(message)),
+                "expected {message:?}, got {result:?}",
+            ),
+            None => assert!(matches!(&result, Ok(findings) if findings.is_empty()), "got {result:?}"),
+        }
+    }
+}
+
+#[test]
 fn s05_new_fixed_delay_flagged() {
     let repo = Repo::new();
     let after = concat!(
