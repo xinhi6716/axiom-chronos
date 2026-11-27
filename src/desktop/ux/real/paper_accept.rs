@@ -147,7 +147,7 @@ fn paper_progress_attributes_one_pass_status_transition() {
     let mut pass = serde_json::json!({
         "pass": "astra_draft", "member": "astra", "model": null,
         "provider": "fixture", "status": "missing", "evidence_hash": "fixture",
-        "input_hash": "fixture", "output_hash": null, "usd": null, "tokens": null,
+        "input_hash": "fixture", "output_hash": null, "usd": null, "tokens": 0,
         "raw_path": "draft.md", "change_log": [], "validation": [],
         "at": "2026-01-01T00:00:00.000Z"
     });
