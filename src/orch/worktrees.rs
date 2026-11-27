@@ -438,10 +438,7 @@ fn writer_impl(
         let owned_branch = existing
             .as_ref()
             .is_some_and(|e| e.meta["engine_created"] == true);
-        let created =
-            prepare::create_writer_checkout(repo, &path, &branch, &integration, owned_branch)?;
-        worktree::mark_writer(&path, &branch_ref)?;
-        created
+        prepare::create_writer_checkout(repo, &path, &branch, &integration, owned_branch)?
     } else {
         if !writer_checkout(&ctx, &storage, &path, &branch_ref)?
             || (!worktree::marked_writer(&path, &branch_ref)?
@@ -457,7 +454,8 @@ fn writer_impl(
     };
 
     let (writer, target) = (|| -> Res<_> {
-        let work = worktree::register_engine(&ctx.home, &path, &ctx.owner)?
+        let marker = fresh.then_some(branch_ref.as_str());
+        let work = worktree::register_writer(&ctx.home, &path, &ctx.owner, marker)?
             .ok_or_else(|| Failure::new("git", "writer is not a linked worktree"))?;
         let undelivered = new_branch || work.meta["writer_delivered"] == false;
         storage.set_meta(

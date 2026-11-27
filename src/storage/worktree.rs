@@ -14,7 +14,6 @@ use std::{
     process::{Output, Stdio},
     time::Duration,
 };
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum State {
@@ -46,10 +45,8 @@ pub struct Worktree {
     pub build_caches: Vec<PathBuf>,
     pub last_used_ms: i64,
 }
-
 #[cfg(test)]
 pub(crate) mod git_calls;
-
 fn io(e: impl std::fmt::Display) -> Failure {
     Failure::new("io", e.to_string())
 }
@@ -122,7 +119,6 @@ struct CheckoutPaths {
     admin: PathBuf,
     root: PathBuf,
 }
-
 fn checkout_paths(path: &Path) -> Res<Option<CheckoutPaths>> {
     if !path.is_dir() {
         return Ok(None);
@@ -159,7 +155,6 @@ pub fn common_dir(path: &Path) -> Res<Option<PathBuf>> {
 pub fn is_linked_worktree(path: &Path) -> Res<bool> {
     Ok(checkout_paths(path)?.is_some_and(|paths| !same(&paths.admin, &paths.common)))
 }
-
 fn admin_file(path: &Path, name: &str) -> Res<PathBuf> {
     let admin = required(path, ["rev-parse", "--absolute-git-dir"])?;
     Ok(resolve(path, &admin).join(name))
@@ -264,10 +259,13 @@ pub(crate) fn move_checkout(repo: &Path, from: &Path, to: &Path) -> Res<String> 
 }
 
 pub(crate) fn mark_writer(path: &Path, branch_ref: &str) -> Res<()> {
+    write_writer_marker(&admin_file(path, "axiom-writer")?, branch_ref)
+}
+fn write_writer_marker(path: &Path, branch_ref: &str) -> Res<()> {
     let mut marker = OpenOptions::new()
         .write(true)
         .create_new(true)
-        .open(admin_file(path, "axiom-writer")?)
+        .open(path)
         .map_err(io)?;
     marker.write_all(branch_ref.as_bytes()).map_err(io)?;
     marker.sync_data().map_err(io)
@@ -421,12 +419,16 @@ fn register_inner(
     owner: &Owner,
     record_head: bool,
     engine_created: bool,
+    writer_marker: Option<&str>,
 ) -> Res<Option<Entry>> {
     let Some(paths) = checkout_paths(path)? else {
         return Ok(None);
     };
     if same(&paths.admin, &paths.common) || !same(path, &paths.root) {
         return Ok(None);
+    }
+    if let Some(branch_ref) = writer_marker {
+        write_writer_marker(&paths.admin.join("axiom-writer"), branch_ref)?;
     }
     let repo = paths.common;
     let (branch, head) = branch_head(path)?;
@@ -477,10 +479,13 @@ fn register_caches(ledger: &Ledger, path: &Path, owner: &Owner, touch: bool) -> 
     Ok(())
 }
 pub fn register(home: &Path, path: &Path, owner: &Owner) -> Res<Option<Entry>> {
-    register_inner(home, path, owner, true, false)
+    register_inner(home, path, owner, true, false, None)
 }
 pub fn register_engine(home: &Path, path: &Path, owner: &Owner) -> Res<Option<Entry>> {
-    register_inner(home, path, owner, true, true)
+    register_writer(home, path, owner, None)
+}
+pub(crate) fn register_writer(home: &Path, path: &Path, owner: &Owner, marker: Option<&str>) -> Res<Option<Entry>> {
+    register_inner(home, path, owner, true, true, marker)
 }
 fn main_dir(common: &Path, repo: &Path) -> Res<PathBuf> {
     if common.file_name().is_some_and(|n| n == ".git") {
@@ -744,7 +749,7 @@ pub fn adopt(home: &Path, repo: &Path) -> Res<Vec<Worktree>> {
         if !same(&path, &main) && is_linked_worktree(&path)? {
             let ledger = Ledger::open(home)?;
             if ledger.get(&path)?.is_none() {
-                register_inner(home, &path, &owner, false, false)?;
+                register_inner(home, &path, &owner, false, false, None)?;
             }
             paths.push(path);
         }
