@@ -27,6 +27,38 @@ pub fn launch_place(monitors: &[Monitor]) -> Result<Place, String> {
     }
     Ok(place(monitors))
 }
+
+pub fn launch_place_for(monitors: &[Monitor], size: (f32, f32)) -> Result<Place, String> {
+    let preferred = launch_place(monitors)?;
+    let fits = monitors.iter().filter(|m| !m.primary).all(|m| {
+        let (left, top, right, bottom) = m.rect;
+        let scale = f64::from(m.dpi) / 96.;
+        let width = f64::from(right) - f64::from(left);
+        let height = f64::from(bottom) - f64::from(top);
+        let inset = 40. * scale;
+        m.dpi != 0 && inset + f64::from(size.0) * scale <= width
+            && inset + f64::from(size.1) * scale <= height
+    });
+    Ok(if fits { preferred } else { Place::Offscreen })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn oversized_window_uses_offscreen_before_showing() {
+        let monitors = [
+            Monitor { rect: (0, 0, 2560, 1440), primary: true, hz: 170, dpi: 96, device: "main".into() },
+            Monitor { rect: (-1920, 0, 0, 1080), primary: false, hz: 60, dpi: 96, device: "left".into() },
+        ];
+        assert_eq!(launch_place_for(&monitors, (1100., 700.)), Ok(Place::Secondary));
+        assert_eq!(
+            launch_place_for(&monitors, (1920., 1200.)), Ok(Place::Offscreen),
+            "a 1920x1200 window cannot fit on the 1920x1080 second display"
+        );
+    }
+}
 pub fn place_args(p: Place) -> [&'static str; 2] {
     ["--place", p.name()]
 }

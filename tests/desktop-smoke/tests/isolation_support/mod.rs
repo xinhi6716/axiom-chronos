@@ -206,10 +206,21 @@ pub struct Launched {
     since: u64,
     recorded_service: Mutex<Option<(u32, u64)>>,
 }
+fn requested_place(args: &[&str]) -> Result<Place, String> {
+    let options = axiom::desktop::parse_options(
+        &args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>(),
+    )?;
+    let monitors = try_monitors()?;
+    let dimensions = options.size
+        .map(|size| (f32::from(size.width), f32::from(size.height)))
+        .unwrap_or(axiom::desktop::layout::DEFAULT_WINDOW);
+    let placement = launch_place_for(&monitors, dimensions)?;
+    Ok(if options.offscreen { Place::Offscreen } else { placement })
+}
 pub fn launch(exe: &Path, home: &Path, args: &[&str], stderr: Stdio) -> Launched {
     let path = registry();
     let launch = (|| {
-        let chosen = launch_place(&try_monitors()?)?;
+        let chosen = requested_place(args)?;
         FIRST.call_once(|| sweep_stale(&path));
         spawn_isolated(exe, home, args, stderr, &path, chosen, |_, _| ())
             .map(|(launched, _, ())| launched)
@@ -285,7 +296,7 @@ pub fn launch_watched(
     stderr: Stdio,
     path: &Path,
 ) -> Result<(Launched, u64, WindowWatch), String> {
-    let chosen = launch_place(&try_monitors()?)?;
+    let chosen = requested_place(args)?;
     spawn_isolated(exe, home, args, stderr, path, chosen, WindowWatch::start)
 }
 pub fn stop_instance(pid: u32, start: u64, home: &Path) -> Result<(), String> {
