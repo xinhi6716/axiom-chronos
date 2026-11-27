@@ -48,6 +48,41 @@ fn open_target(
 }
 
 #[gpui_kit::test]
+fn capture_scene_never_paints_the_checklist_row_hover(cx: &mut TestAppContext) {
+    for scene in [None, Some("capture")] {
+        let mut state = demo::state();
+        state.view = Screen::Run;
+        state.scene = scene.map(str::to_owned);
+        let (window, _, _) = open_shell(cx, state, (1100., 700.), Lang::ZhTw);
+        window.update(cx, |_, w, cx| {
+            use gpui_kit::{test::{TestEventExt as _, TestQueryExt as _}, ElementId};
+            w.render_frame(cx);
+            let row = w.elements().into_iter()
+                .find(|element| element.visible() && matches!(element.path().last(),
+                    Some(ElementId::NamedInteger(name, _)) if name.as_ref() == "todo-unit"))
+                .expect("the Run checklist must paint a unit row").bounds();
+            let row_backgrounds = |w: &gpui_kit::Window| {
+                let scale = w.scale_factor();
+                w.painted_quads().into_iter().filter(|quad| {
+                    let close = |actual: f32, expected: gpui_kit::Pixels| {
+                        (actual - f32::from(expected) * scale).abs() <= 1.
+                    };
+                    close(quad.bounds.origin.x.0, row.origin.x)
+                        && close(quad.bounds.origin.y.0, row.origin.y)
+                        && close(quad.bounds.size.width.0, row.size.width)
+                        && close(quad.bounds.size.height.0, row.size.height)
+                }).map(|quad| quad.background.as_solid()).collect::<Vec<_>>()
+            };
+            let before = row_backgrounds(w);
+            w.pointer_move(row.center(), None, cx);
+            w.render_frame(cx);
+            assert_eq!(row_backgrounds(w) != before, scene.is_none(),
+                "{scene:?}: pointer motion paints a checklist hover background");
+        }).unwrap();
+    }
+}
+
+#[gpui_kit::test]
 fn round5_run_shows_an_approval_filed_after_opening(cx: &mut TestAppContext) {
     use axiom::desktop::{model::{RunStatus, UnitState}, ux::seams::{ApprovalCard, FakeApprovals}};
     use std::sync::Arc;

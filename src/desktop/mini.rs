@@ -269,6 +269,7 @@ impl Render for MiniView {
         } else { theme::density(cx) };
         let lang = *cx.global::<Lang>();
         let on = Store::current(cx).mini_on_top;
+        let capture = self.state.read(cx).scene.as_deref() == Some("capture");
         let (snap, summary) = {
             let app: &App = cx;
             let state = self.state.read(app);
@@ -355,6 +356,7 @@ impl Render for MiniView {
                     .on_key_down(move |event, _, cx| { if event.keystroke.key == "enter" { cx.stop_propagation(); super::targets::mini::back_to_full(&back_key_state, cx); } })
                     .child(tr(cx, T, "Back to full app")))))
             .child(strip)
+            .when(capture, |this| this.relative().child(super::targets::capture_pointer_shield()))
     }
 }
 

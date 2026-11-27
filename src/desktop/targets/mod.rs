@@ -1,6 +1,12 @@
 use super::{model::{AppState, Screen}, ux::Page};
 /// Holds animation time for a frame captured through the target harness.
 pub use super::motion::freeze as freeze_capture_time;
+
+/// Capture scenes render without a pointer target, including above deferred dialogs.
+pub(crate) fn capture_pointer_shield() -> impl gpui_kit::IntoElement {
+ use gpui_kit::{deferred, div, InteractiveElement as _, Styled as _};
+ deferred(div().absolute().top_0().left_0().size_full().occlude()).with_priority(usize::MAX)
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CaptureState { Live, Empty, Error, Action }
 impl Default for CaptureState { fn default() -> Self { Self::Live } }
