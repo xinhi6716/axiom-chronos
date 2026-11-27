@@ -287,7 +287,7 @@ impl Render for MiniView {
             let focus = self.card_focus.entry(card.session.clone()).or_insert_with(|| cx.focus_handle().tab_stop(true)).clone();
             let ring = focus.is_focused(window);
             let ink = t.outcome(card.status, card.verified_end);
-            let label = tr(cx, &[], card.status_label);
+            let label = tr(cx, T, card.status_label);
             let session = card.session.clone();
             let click_session = session.clone();
             let click_state = self.state.clone();
