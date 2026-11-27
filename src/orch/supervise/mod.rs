@@ -127,8 +127,11 @@ fn settle_until_free(
 }
 
 fn now_ms(store: &Path) -> Res<u64> {
-    u64::try_from(crate::base::clock::now_ms(Some(store))?)
-        .map_err(|_| Failure::new("invalid_clock", "negative supervisor clock"))
+    let now = u64::try_from(crate::base::clock::now_ms(Some(store))?)
+        .map_err(|_| Failure::new("invalid_clock", "negative supervisor clock"))?;
+    #[cfg(test)]
+    state::clock_tests::after_issue(store);
+    Ok(now)
 }
 
 fn orch_attempt_number(store: &Path, unit: &str) -> Res<usize> {

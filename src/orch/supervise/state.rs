@@ -1,4 +1,8 @@
 use super::{io, now_ms, process::Owner, LEASE_MS};
+
+#[cfg(test)]
+#[path = "state_clock_tests.rs"]
+pub(super) mod clock_tests;
 use crate::base::{self, Failure, Res};
 use crate::orch::{attempts::Usage, worktrees::Writer};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
