@@ -107,6 +107,7 @@ id = "PO-17"
 disposition = "adapt"
 owner = "arch-close"
 state = "planned"
+reason = "The computed external facade includes setup, which still needs to be reconciled with the council record."
 
 [[entry]]
 id = "PO-18"
@@ -748,6 +749,7 @@ id = "PO-114"
 disposition = "adapt"
 owner = "arch-close"
 state = "planned"
+reason = "The wrapper has been removed and the crate map is measured. The desk-gates no_legacy_cap_names evidence is absent."
 
 [[entry]]
 id = "PO-115"
@@ -799,19 +801,22 @@ tests = ["tests/proof_receipts.rs::ui_unit_without_capture_blocked_missing_check
 id = "PO-122"
 disposition = "adopt"
 owner = "arch-close"
-state = "planned"
+mechanism = "The ratchet rejects new pairs and expanding SCCs, and the closing tree has neither"
+tests = ["tests/arch_gates.rs::negative_control_new_pair", "tests/arch_gates.rs::negative_control_scc_join_three_node", "tests/arch_gates.rs::negative_control_scc_merge", "tests/arch_close.rs::no_bidirectional_pair", "tests/arch_close.rs::no_scc_above_one"]
 
 [[entry]]
 id = "PO-123"
 disposition = "adapt"
 owner = "arch-close"
 state = "planned"
+reason = "The absolute fan-out and domain assertions still have measured bypasses."
 
 [[entry]]
 id = "PO-124"
 disposition = "adopt"
 owner = "arch-close"
-state = "planned"
+mechanism = "The source budget gate rejects files over 800 lines"
+tests = ["tests/arch_close.rs::no_src_file_over_800_lines"]
 
 [[entry]]
 id = "PO-125"
@@ -830,12 +835,14 @@ id = "PO-127"
 disposition = "adapt"
 owner = "arch-close"
 state = "planned"
+reason = "The externally used setup module remains public pending its council ruling."
 
 [[entry]]
 id = "PO-128"
 disposition = "adapt"
 owner = "arch-close"
-state = "planned"
+mechanism = "The ruled order is checked on the single crate, with the compiler-enforced workspace split deferred to 3.1 and the out-of-layer desktop and CLI edges measured"
+tests = ["tests/arch_close.rs::every_edge_respects_ruled_layers", "tests/arch_close.rs::workspace_deferred_with_crate_map", "tests/arch_close.rs::workspace_map_lists_desktop_cli_edges_outside_layer4"]
 
 [[entry]]
 id = "PO-129"
