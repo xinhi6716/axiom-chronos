@@ -35,6 +35,16 @@ fn contrast(a: Hsla, b: Hsla) -> f32 {
     (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 
+#[::core::prelude::v1::test]
+fn review_solid_primary_button_text_has_contrast() {
+    use crate::desktop::components::tokens::{button_colors, ButtonVariant};
+    for t in both() {
+        let button = button_colors(ButtonVariant::Primary, &t);
+        assert!(contrast(button.foreground, button.background) >= 4.5,
+            "primary button label must meet 4.5:1 on its solid fill");
+    }
+}
+
 #[test]
 fn scales() {
     let steps = [Step::Xs, Step::Sm, Step::Md, Step::Lg, Step::Xl, Step::Xxl];

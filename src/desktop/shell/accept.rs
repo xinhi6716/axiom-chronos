@@ -5,6 +5,14 @@ use std::prelude::v1::test;
 use std::time::Duration;
 
 #[test]
+fn review_static_capture_lands_on_the_selected_screen() {
+    assert!(screen_motion_reduced(false, Some("capture"), true),
+        "a capture must finish the screen switch even with a frozen clock");
+    assert!(!screen_motion_reduced(false, Some("switch-at-50"), true));
+    assert!(!screen_motion_reduced(false, None, false));
+}
+
+#[test]
 fn shell_target_states_prepare_the_declared_view() {
     use crate::desktop::targets::{self, CaptureState, Opening};
 

@@ -42,6 +42,8 @@ Windows release 執行檔經隔離工具擷取真實 PNG。設計判準採用 Vi
 - M26 [plaza/live/zh-TW/dark/1100x700] discussion: the live discussion is an unexplained blank panel with identical zero costs and no participant turn -> open
 - L4 [routine/live/zh-TW/dark/1920x1200] editor: short schedule fields and Back expand across the entire two-column-width canvas -> recorded: spacing polish for a later visual pass
 
+- M27 [research.sources.live.zh-TW.dark.1100x700.png] 來源表列: review-1 開啟實際專案後，太長的來源摘要會換行並與下一列重疊 -> open
+- M28 [research.dataset.live.en.dark.1920x1200.png] 資料集結果: review-1 的驗證文字和資料列超出可見寬度，列內操作間距不足 -> open
 ## 覆蓋紀錄
 
 - case paper/live/en/dark/1100x700 bdd9bcb8f727aa3b0e1d7d1fb310836e56f264947dc764538b315d95ba4011ce H11,M11

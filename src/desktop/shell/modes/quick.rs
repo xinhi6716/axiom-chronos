@@ -21,9 +21,15 @@ impl QuickTaskPage {
             if *event == TextAreaEvent::Submit {
                 this.start(cx);
             }
+            cx.notify();
         })
         .detach();
-        let context = state.update(cx, |s, _| s.ux.composer_prefill.take());
+        let mut context = state.update(cx, |s, _| s.ux.composer_prefill.take());
+        if state.read(cx).scene.as_deref() == Some("capture") {
+            if let Some(draft) = context.take() {
+                input.update(cx, |input, cx| input.set_value(draft, window, cx));
+            }
+        }
         let adapter = Adapter::new(service(&state, cx), ModeRef::Quick(String::new()));
         let feed = Feed::spawn(
             "quick.page",
@@ -155,7 +161,8 @@ impl Render for QuickTaskPage {
                 .gap(theme::space(d, Step::Sm))
                 .child(
                     Button::new("action:quick.start", tr(lang, "Start"), &t)
-                        .disabled(self.pending)
+                        .variant(crate::desktop::components::ButtonVariant::Primary)
+                        .disabled(self.pending || self.adapter.quick_started() || self.input.read(cx).value(cx).trim().is_empty())
                         .on_click(cx.listener(|this, _, _, cx| this.start(cx))),
                 )
                 .child(

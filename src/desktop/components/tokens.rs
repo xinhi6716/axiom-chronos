@@ -187,10 +187,11 @@ pub fn disabled_button_colors(t: &Tokens) -> (Hsla, Hsla, Hsla) {
 }
 pub fn button_colors(variant: ButtonVariant, t: &Tokens) -> ButtonColors {
     use crate::desktop::motion::mix;
+    let light_primary = variant == ButtonVariant::Primary && t.canvas.l > t.text.l;
     let (background, foreground) = match variant {
         ButtonVariant::Primary => (
             t.gold,
-            t.gold_leaf(crate::desktop::theme::Press::Normal).label,
+            if light_primary { t.canvas } else { t.gold_leaf(crate::desktop::theme::Press::Normal).label },
         ),
         ButtonVariant::Secondary => (t.raised, t.text),
         ButtonVariant::Ghost => (t.surface.opacity(0.), t.text),
@@ -206,10 +207,8 @@ pub fn button_colors(variant: ButtonVariant, t: &Tokens) -> ButtonColors {
     let (hover, pressed) = if variant == ButtonVariant::Ghost {
         (t.raised, t.border)
     } else {
-        (
-            mix(background, foreground, 0.12),
-            mix(background, foreground, 0.22),
-        )
+        let shade = if light_primary { t.text } else { foreground };
+        (mix(background, shade, 0.12), mix(background, shade, 0.22))
     };
     ButtonColors {
         background,

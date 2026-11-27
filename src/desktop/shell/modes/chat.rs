@@ -16,7 +16,12 @@ pub struct ChatPage {
 }
 impl ChatPage {
     pub fn new(state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self::with_record(state, unique("chat"), window, cx)
+        let thread = if state.read(cx).scene.as_deref() == Some("capture") {
+            crate::desktop::targets::modes::CAPTURE_CHAT.into()
+        } else {
+            unique("chat")
+        };
+        Self::with_record(state, thread, window, cx)
     }
     fn with_record(
         state: Entity<AppState>,
@@ -195,16 +200,13 @@ impl Render for ChatPage {
                     })),
             )
             .child(TextArea::from_state("chat-input", &self.input, &t, cx).rows(1, 3))
-            .child(
-                Button::new("action:chat.send", tr(lang, "Send"), &t)
+            .child(h_flex().gap(theme::space(d, Step::Sm))
+                .child(Button::new("action:chat.send", tr(lang, "Send"), &t)
                     .disabled(self.pending)
-                    .on_click(cx.listener(|this, _, window, cx| this.send(window, cx))),
-            )
-            .child(
-                Button::new("action:chat.promote", tr(lang, "Make it a quick task"), &t)
+                    .on_click(cx.listener(|this, _, window, cx| this.send(window, cx))))
+                .child(Button::new("action:chat.promote", tr(lang, "Make it a quick task"), &t)
                     .disabled(self.pending)
-                    .on_click(cx.listener(|this, _, _, cx| this.promote(cx))),
-            );
+                    .on_click(cx.listener(|this, _, _, cx| this.promote(cx)))));
         body = body.children(error_notice(self.error.clone(), "chat-error", &t));
         let state = self.guard.state("chat.page", snapshot.state, cx);
         let content = body.into_any_element();

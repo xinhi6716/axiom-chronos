@@ -89,8 +89,8 @@ const TEXT: i18n::Table = &[
     ),
     ("Over the line in {over} of {seen} runs, so this is a pattern.", "{seen} 次中有 {over} 次超過，不是偶發。"),
     (
-        "**What to do:** split the wish into smaller parts so a new agent takes over each one, and have it search large files instead of reading them whole.",
-        "**建議：** 把願望拆成幾個較小的部分，讓每個部分由新的 agent 接手；大檔案用搜尋的，不要整份讀進來。",
+        "Split the wish into smaller parts so a new agent takes over each one, and have it search large files instead of reading them whole.",
+        "把願望拆成幾個較小的部分，讓每個部分由新的 agent 接手。請 agent 搜尋大檔案，只讀需要的段落。",
     ),
     ("Cost by model", "各模型花費"),
     ("Cost by role", "各角色花費"),
@@ -304,6 +304,17 @@ fn context_panel(summary: &Summary, all_runs: bool, cx: &App) -> Div {
     content.children(summary.contexts.iter().enumerate().map(|(ix, row)| context_row(ix, row, 1., all_runs, cx)))
 }
 
+fn context_advice(lang: i18n::Lang) -> &'static str {
+    i18n::translate(lang, TEXT, "Split the wish into smaller parts so a new agent takes over each one, and have it search large files instead of reading them whole.")
+}
+
+#[::core::prelude::v1::test]
+fn review_usage_advice_has_no_raw_markdown() {
+    for lang in [i18n::Lang::En, i18n::Lang::ZhTw] {
+        assert!(!context_advice(lang).contains("**"), "Usage advice is drawn as plain text");
+    }
+}
+
 fn warning_alert(ix: usize, warning: &Warning, all_runs: bool, cx: &App) -> Alert {
     let t = cx.tokens();
     match warning {
@@ -326,11 +337,7 @@ fn warning_alert(ix: usize, warning: &Warning, all_runs: bool, cx: &App) -> Aler
             }
             let body = format!(
                 "{why}\n\n{}",
-                tr(
-                    cx,
-                    TEXT,
-                    "**What to do:** split the wish into smaller parts so a new agent takes over each one, and have it search large files instead of reading them whole.",
-                ),
+                context_advice(*cx.global::<i18n::Lang>()),
             );
             Alert::new(("usage-warning", ix), tr(cx, TEXT, "{agent}: context too large").replace("{agent}", &role_name(*cx.global::<i18n::Lang>(), agent)), body, &t).tone(TagTone::Warning)
         }
