@@ -53,6 +53,18 @@
 | --- | --- | --- | --- |
 | Bridge judge factory (AM-176) | ro-sandbox | 3.1 | PB-51 |
 
+## Skipped and ignored
+
+| Test | Owner | Rulings | Readiness |
+| --- | --- | --- | --- |
+| `tests/arch_close.rs::fan_out_within_structure` | arch-3-1 | AM-2026-11-27-202, AM-2026-11-27-208, AM-2026-11-27-210, AM-2026-11-27-211 | Reduce the recorded fan-out targets to the strict R4 limits in 3.1. |
+| `tests/arch_close.rs::paper_fan_out_fits_ruled_target` | arch-3-1 | AM-2026-11-27-202, AM-2026-11-27-208, AM-2026-11-27-210, AM-2026-11-27-211 | Move paper's direct council, engine and usage dependencies behind the R4 seams in 3.1. |
+| `tests/arch_close.rs::no_domain_edge_from_orch_or_bridge` | arch-3-1 | AM-2026-11-27-202, AM-2026-11-27-208, AM-2026-11-27-210, AM-2026-11-27-211 | Move the direct bridge-to-paper provider dependency behind the R4 seam in 3.1. |
+| `tests/arch_close.rs::no_reexport_at_old_sink_path` | arch-3-1 | AM-2026-11-27-202, AM-2026-11-27-208, AM-2026-11-27-210, AM-2026-11-27-211 | Migrate the remaining callers and remove the old-sink re-exports in 3.1. |
+| `tests/arch_close.rs::desktop_cli_edges_only_to_base_seams_protocol` | arch-3-1 | AM-2026-11-27-202, AM-2026-11-27-208, AM-2026-11-27-210, AM-2026-11-27-211 | Move the remaining desktop and CLI presentation bypasses behind the R4 seams in 3.1. |
+| `tests/arch_close.rs::research_edges_only_through_seams` | arch-3-1 | AM-2026-11-27-202, AM-2026-11-27-208, AM-2026-11-27-210, AM-2026-11-27-211 | Move the remaining desktop and non-desktop research bypasses behind the R4 seams in 3.1. |
+| `tests/arch_close.rs::final_architecture_gate_passes` | arch-3-1 | AM-2026-11-27-202, AM-2026-11-27-208, AM-2026-11-27-210, AM-2026-11-27-211 | Close the recorded 3.1 architecture residuals and re-enable the full final R4 gate. |
+
 ## Known gaps
 
 - The dual-core countersign outside `council rule`, the Bridge orch/goal adjudicator and finding verifier, and the arena judges use Codex's read-only sandbox. A shared Bridge judge factory with Axiom AppContainer confinement and declared-input staging is planned for 3.1.

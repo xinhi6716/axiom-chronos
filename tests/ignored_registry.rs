@@ -715,6 +715,7 @@ fn deferred_3_1_requires_approved_metadata() {
         (entry("arch-3-1", "", note), "deferred_3_1 requires an approved PB-51 ruling"),
         (entry("arch-close", ruling, note), "deferred_3_1 requires an approved 3.1 owner"),
         (entry("arch-3-1", "ruling = \"AM-2026-11-27-209\"\n", note), "deferred_3_1 requires an approved PB-51 ruling"),
+        (entry("arch-3-1", "ruling = \"AM-2026-11-27-211, AM-2026-11-27-209\"\n", note), "deferred_3_1 requires an approved PB-51 ruling"),
         (entry("arch-3-1", ruling, "readiness = \"  \"\n"), "deferred_3_1 requires a non-empty readiness note"),
     ] {
         let errors = parse_registry(&text).expect_err("invalid deferral must be refused");

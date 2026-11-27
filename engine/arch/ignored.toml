@@ -189,50 +189,64 @@ runner = "Owner-approved Graph A/B evidence run under docs/graph-ab.md. Set AXIO
 file = "tests/arch_close.rs"
 test = "fan_out_within_structure"
 reason = "PB-51, AM-202 and AM-208: this branch retains fan-out targets above the strict R4 limits"
-owner = "arch-close"
-resolution = "remove"
+owner = "arch-3-1"
+resolution = "deferred_3_1"
+ruling = "AM-2026-11-27-202, AM-2026-11-27-208, AM-2026-11-27-210, AM-2026-11-27-211"
+readiness = "Reduce the recorded fan-out targets to the strict R4 limits in 3.1."
 
 [[ignore]]
 file = "tests/arch_close.rs"
 test = "paper_fan_out_fits_ruled_target"
 reason = "PB-51, AM-202, AM-208 and AM-211: paper still names council, engine and usage directly"
-owner = "arch-close"
-resolution = "remove"
+owner = "arch-3-1"
+resolution = "deferred_3_1"
+ruling = "AM-2026-11-27-202, AM-2026-11-27-208, AM-2026-11-27-210, AM-2026-11-27-211"
+readiness = "Move paper's direct council, engine and usage dependencies behind the R4 seams in 3.1."
 
 [[ignore]]
 file = "tests/arch_close.rs"
 test = "no_domain_edge_from_orch_or_bridge"
 reason = "PB-51, AM-202, AM-208 and AM-211: bridge paper providers still depend directly on paper"
-owner = "arch-close"
-resolution = "remove"
+owner = "arch-3-1"
+resolution = "deferred_3_1"
+ruling = "AM-2026-11-27-202, AM-2026-11-27-208, AM-2026-11-27-210, AM-2026-11-27-211"
+readiness = "Move the direct bridge-to-paper provider dependency behind the R4 seam in 3.1."
 
 [[ignore]]
 file = "tests/arch_close.rs"
 test = "no_reexport_at_old_sink_path"
 reason = "PB-51, AM-202 and AM-208: 36 old-sink symbols remain in protected or pinned paths"
-owner = "arch-close"
-resolution = "remove"
+owner = "arch-3-1"
+resolution = "deferred_3_1"
+ruling = "AM-2026-11-27-202, AM-2026-11-27-208, AM-2026-11-27-210, AM-2026-11-27-211"
+readiness = "Migrate the remaining callers and remove the old-sink re-exports in 3.1."
 
 [[ignore]]
 file = "tests/arch_close.rs"
 test = "desktop_cli_edges_only_to_base_seams_protocol"
 reason = "PB-51, AM-202 and AM-208: desktop and CLI presentation bypass remains"
-owner = "arch-close"
-resolution = "remove"
+owner = "arch-3-1"
+resolution = "deferred_3_1"
+ruling = "AM-2026-11-27-202, AM-2026-11-27-208, AM-2026-11-27-210, AM-2026-11-27-211"
+readiness = "Move the remaining desktop and CLI presentation bypasses behind the R4 seams in 3.1."
 
 [[ignore]]
 file = "tests/arch_close.rs"
 test = "research_edges_only_through_seams"
 reason = "PB-51, AM-202 and AM-208: desktop and protected non-desktop research bypass remains"
-owner = "arch-close"
-resolution = "remove"
+owner = "arch-3-1"
+resolution = "deferred_3_1"
+ruling = "AM-2026-11-27-202, AM-2026-11-27-208, AM-2026-11-27-210, AM-2026-11-27-211"
+readiness = "Move the remaining desktop and non-desktop research bypasses behind the R4 seams in 3.1."
 
 [[ignore]]
 file = "tests/arch_close.rs"
 test = "final_architecture_gate_passes"
 reason = "PB-51, AM-202 and AM-208: full R4 final still reports the recorded 3.1 residuals"
-owner = "arch-close"
-resolution = "remove"
+owner = "arch-3-1"
+resolution = "deferred_3_1"
+ruling = "AM-2026-11-27-202, AM-2026-11-27-208, AM-2026-11-27-210, AM-2026-11-27-211"
+readiness = "Close the recorded 3.1 architecture residuals and re-enable the full final R4 gate."
 
 [[ignore]]
 file = "tests/graph_seed_words.rs"

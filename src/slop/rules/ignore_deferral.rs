@@ -9,10 +9,12 @@ pub(super) fn readiness_note(fields: &BTreeMap<String, String>) -> Result<&str, 
     ) {
         return Err("deferred_3_1 requires an approved 3.1 owner");
     }
-    if !matches!(
-        field("ruling"),
-        "AM-2026-11-27-202" | "AM-2026-11-27-208" | "AM-2026-11-27-210"
-    ) {
+    if !field("ruling").split(',').map(str::trim).all(|ruling| {
+        matches!(
+            ruling,
+            "AM-2026-11-27-202" | "AM-2026-11-27-208" | "AM-2026-11-27-210" | "AM-2026-11-27-211"
+        )
+    }) {
         return Err("deferred_3_1 requires an approved PB-51 ruling");
     }
     if fields.contains_key("runner") {
