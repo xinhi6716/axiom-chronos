@@ -18,7 +18,9 @@ fn mentioned(text: &str, seats: &[PlazaSeat]) -> Vec<Speaker> {
         .collect()
 }
 fn transcript_source(source: ModeSource) -> impl Source<View> {
-    source
+    crate::desktop::perf::TranscriptSource::new(source, "plaza", |view: &View| {
+        view.plaza.messages.iter().map(|message| message.id).collect()
+    })
 }
 
 pub struct PlazaPage {

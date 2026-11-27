@@ -4,7 +4,15 @@ pub(super) fn targets() -> Vec<Target> { vec![
  entry("settings", "sessions_settings", Opening::Screen(Screen::Doctor)),
  entry("session", "sessions_settings", Opening::Page("session"))
 ] }
-pub(super) fn prepare(t: &Target, s: CaptureState, state: &mut AppState) -> Result<(), Unregistered> { super::prepare_basic(t,s,state) }
+pub(super) fn prepare(t: &Target, s: CaptureState, state: &mut AppState) -> Result<(), Unregistered> {
+ if t.id == "session" && s == CaptureState::Live && state.ux.seams.sessions.is_some() {
+  if let Some(id) = crate::desktop::perf::fixture_target("session") {
+   state.ux.page = Some(super::Page::Session(id.into()));
+   return Ok(());
+  }
+ }
+ super::prepare_basic(t,s,state)
+}
 
 pub(crate) fn open(t: &Target, s: CaptureState, state: &gpui_kit::Entity<AppState>, window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) -> Result<(), Unregistered> {
  let _ = (state, window, cx);

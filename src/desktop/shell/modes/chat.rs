@@ -4,7 +4,9 @@ use crate::desktop::data::Source;
 use crate::desktop::ux::seams::{ModeKind, ModeRef};
 
 fn transcript_source(source: ModeSource) -> impl Source<View> {
-    source
+    crate::desktop::perf::TranscriptSource::new(source, "chat", |view: &View| {
+        view.chat.messages.iter().map(|message| message.id).collect()
+    })
 }
 
 pub struct ChatPage {
@@ -21,7 +23,8 @@ pub struct ChatPage {
 }
 impl ChatPage {
     pub fn new(state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self::with_record(state, unique("chat"), window, cx)
+        let thread = crate::desktop::perf::fixture_target("chat").unwrap_or_else(|| unique("chat"));
+        Self::with_record(state, thread, window, cx)
     }
     fn with_record(
         state: Entity<AppState>,

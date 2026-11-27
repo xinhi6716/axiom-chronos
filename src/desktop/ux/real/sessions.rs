@@ -53,7 +53,9 @@ impl State {
         {
             return Err(Failure::new("gap", "The service log was truncated; some session frames may be missing."));
         }
-        Ok(entry.frames.iter().filter(|f| f.seq > after).cloned().collect())
+        let frames: Vec<_> = entry.frames.iter().filter(|f| f.seq > after).cloned().collect();
+        crate::desktop::perf::session_frames(id, &frames);
+        Ok(frames)
     }
     pub(super) fn snapshot(&mut self, snapshot: &Snapshot) {
         #[cfg(test)]

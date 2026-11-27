@@ -1,7 +1,18 @@
 use gpui_kit::*;
+use crate::{
+ base::Res,
+ council::Status,
+ desktop::data::{Cursor, Delta, Source},
+ paper::{PassId, PassRecord},
+};
+use std::{collections::HashMap, path::Path};
 use std::{fs::OpenOptions, io::{BufWriter, Write}, path::PathBuf, sync::{mpsc::{sync_channel, SyncSender}, Mutex, OnceLock}, time::Instant};
 
-struct Recorder { tx: SyncSender<String>, started: Instant, last: Option<Instant>, first: bool, first_at: Option<Instant>, content_ready: bool, interactive: bool, pending: Vec<(u64, Instant)> }
+struct Recorder { tx: SyncSender<String>, started: Instant, last: Option<Instant>, first: bool, first_at: Option<Instant>, content_ready: bool, interactive: bool, pending: Vec<(Option<&'static str>, u64, Instant)>,
+ paper: HashMap<PathBuf, (Vec<(PassId, Status)>, u64)>,
+ session: HashMap<String, u64>,
+ fixture: Option<serde_json::Value>,
+}
 static RECORDER: OnceLock<Mutex<Option<Recorder>>> = OnceLock::new();
 fn recorder() -> &'static Mutex<Option<Recorder>> { RECORDER.get_or_init(|| Mutex::new(None)) }
 fn send(r: &Recorder, line: String) { let _ = r.tx.try_send(line); }
@@ -16,20 +27,96 @@ fn display_record(id: u32, displays: &[super::targets::place::DisplayInfo], plac
 
 pub fn install(path: PathBuf, started: Instant, _cx: &mut App) { install_recorder(path, started); }
 fn install_recorder(path: PathBuf, started: Instant) {
+ let fixture = std::fs::read(path.with_extension("target"))
+  .ok().and_then(|bytes| serde_json::from_slice(&bytes).ok());
  let (tx, rx) = sync_channel::<String>(1024);
  std::thread::spawn(move || {
   let Ok(file) = OpenOptions::new().create(true).append(true).open(path) else { return };
   let mut writer = BufWriter::new(file);
   while let Ok(line) = rx.recv() { if writeln!(writer, "{line}").is_err() { break; } let _ = writer.flush(); }
  });
- *recorder().lock().unwrap() = Some(Recorder { tx, started, last: None, first: false, first_at: None, content_ready: false, interactive: false, pending: Vec::new() });
+ *recorder().lock().unwrap() = Some(Recorder { tx, started, last: None, first: false, first_at: None, content_ready: false, interactive: false, pending: Vec::new(), paper: HashMap::new(), session: HashMap::new(), fixture });
 }
 pub fn interactive(_cx: &App) { mark_interactive(); }
 fn mark_interactive() {
  if let Some(r) = recorder().lock().unwrap().as_mut() { if !r.interactive { r.interactive = true; send(r, format!("{{\"t\":\"interactive\",\"since_start_us\":{}}}", us(r.started.elapsed()))); } }
 }
 pub fn event_received(seq: u64) {
- if let Some(r) = recorder().lock().unwrap().as_mut() { let now = Instant::now(); send(r, format!("{{\"t\":\"event\",\"seq\":{seq},\"at_us\":{}}}", us(now.saturating_duration_since(r.started)))); r.pending.push((seq, now)); }
+ if let Some(r) = recorder().lock().unwrap().as_mut() {
+  record_event(r, None, seq);
+ }
+}
+
+fn source_field(source: Option<&str>) -> String {
+ source.map_or_else(String::new, |source| format!(",\"source\":\"{source}\""))
+}
+
+fn record_event(r: &mut Recorder, source: Option<&'static str>, seq: u64) {
+ let now = Instant::now();
+ let tag = source_field(source);
+ send(r, format!("{{\"t\":\"event\",\"seq\":{seq},\"at_us\":{}{tag}}}", us(now.saturating_duration_since(r.started))));
+ r.pending.push((source, seq, now));
+}
+
+pub(crate) fn fixture_target(source: &str) -> Option<String> {
+ let guard = recorder().lock().unwrap();
+ let fixture = guard.as_ref()?.fixture.as_ref()?;
+ (fixture["source"] == source).then(|| fixture["id"].as_str()).flatten().map(str::to_owned)
+}
+
+pub(crate) struct TranscriptSource<S, F> {
+ inner: S,
+ source: &'static str,
+ sequences: F,
+ newest: Option<u64>,
+}
+impl<S, F> TranscriptSource<S, F> {
+ pub(crate) fn new(inner: S, source: &'static str, sequences: F) -> Self {
+  Self { inner, source, sequences, newest: None }
+ }
+}
+impl<T: 'static, S: Source<T>, F: Fn(&T) -> Vec<u64> + Send + 'static> Source<T> for TranscriptSource<S, F> {
+ fn poll(&mut self, cursor: Cursor) -> Res<(Delta<T>, Cursor)> {
+  let next = self.inner.poll(cursor)?;
+  if let Delta::Replace(view) = &next.0 {
+   if let Some(r) = recorder().lock().unwrap().as_mut() {
+    let sequences = (self.sequences)(view);
+    let latest = sequences.last().copied().unwrap_or(0);
+    let previous = self.newest.replace(latest.max(self.newest.unwrap_or(0)));
+    if let Some(previous) = previous {
+     for seq in sequences.into_iter().filter(|&seq| seq > previous) {
+      record_event(r, Some(self.source), seq);
+     }
+    }
+   }
+  }
+  Ok(next)
+ }
+}
+
+pub(crate) fn session_frames(id: &str, frames: &[crate::desktop::ux::seams::Frame]) {
+ if let Some(r) = recorder().lock().unwrap().as_mut() {
+  let latest = frames.last().map_or(0, |f| f.seq);
+  let previous = r.session.entry(id.into()).or_insert(latest);
+  let after = *previous;
+  *previous = after.max(latest);
+  for frame in frames.iter().filter(|f| f.seq > after) {
+   record_event(r, Some("session"), frame.seq);
+  }
+ }
+}
+
+pub(crate) fn paper_progress(store: &Path, passes: &[PassRecord]) {
+ if let Some(r) = recorder().lock().unwrap().as_mut() {
+  let states: Vec<_> = passes.iter().map(|pass| (pass.pass, pass.status)).collect();
+  let entry = r.paper.entry(store.into()).or_insert_with(|| (states.clone(), 0));
+  if entry.0 != states {
+   entry.0 = states;
+   entry.1 += 1;
+   let seq = entry.1;
+   record_event(r, Some("paper.progress"), seq);
+  }
+ }
 }
 /// Marks the moment an animation that a frame-time scenario measures begins to play.
 pub fn motion_started(name: &str) {
@@ -60,7 +147,10 @@ fn frame_end(start: Instant, window: Option<(&Window, &App)>, motions: &[&'stati
   if !r.content_ready && r.first_at.is_some_and(|first| now.saturating_duration_since(first) >= ready_after()) {
    r.content_ready = r.tx.try_send(format!("{{\"t\":\"content_ready\",\"since_start_us\":{}}}", us(now.saturating_duration_since(r.started)))).is_ok();
   }
-  for (seq, at) in std::mem::take(&mut r.pending) { send(r, format!("{{\"t\":\"pixel\",\"seq\":{seq},\"latency_us\":{}}}", us(now.saturating_duration_since(at)))); }
+  for (source, seq, at) in std::mem::take(&mut r.pending) {
+   let tag = source_field(source);
+   send(r, format!("{{\"t\":\"pixel\",\"seq\":{seq},\"latency_us\":{}{tag}}}", us(now.saturating_duration_since(at))));
+  }
  }
 }
 pub struct Root { view: AnyView }
@@ -106,6 +196,7 @@ pub(crate) mod tests {
    let (tx, lines) = sync_channel(capacity);
    let previous = recorder().lock().unwrap().replace(Recorder {
     tx, started, last: None, first: false, first_at: None, content_ready: false, interactive: false, pending: Vec::new(),
+    paper: HashMap::new(), session: HashMap::new(), fixture: None,
    });
    Self { started, lines, previous, _exclusive: exclusive }
   }
