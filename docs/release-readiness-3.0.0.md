@@ -845,7 +845,9 @@ The engine maps record each adopted mechanism and its checks. This table records
 | PL-064 | A failing base remains a release blocker. PB-53 requires Windows evidence for 3.0. | R13 |
 | PL-066 | upstream text removed in 0.15.43: multi-phase-plan dropped its appendices. Chronos keeps the risks-section plan lint as its own planned mechanism for the plan file of step 3; it is not built yet, so this row stays planned. | AM-2026-11-25-193 |
 | PL-067 | enforced mechanism kept; upstream text removed in 0.15.43: the live-lane boot recipe left multi-phase-plan; isolated desktop smoke runs stay off the main screen (owner rule). | AM-2026-11-25-193 |
+| PL-071 | Chronos publishes tagged releases to GitHub with gh. The workflow has a fixed forge. | R13 |
 | PL-072 | Chronos uses narrow units and modules within one release PR rather than five stacked PRs. | R13 |
+| PL-074 | Chronos lands wish units through the merge queue. The tag-based release workflow does not start PR babysitting. | R13 |
 | PL-075 | enforced mechanism kept; upstream text removed in 0.15.43: Orchestrate left upstream; the dispatcher still never edits project files. | AM-2026-11-25-193 |
 | PL-076 | enforced mechanism kept; upstream text removed in 0.15.43: Orchestrate left upstream; the supervisor keeps no polling or relay by the core. Listed for 3.1. | AM-2026-11-25-193 |
 | PL-079 | enforced mechanism kept; upstream text removed in 0.15.43: Orchestrate left upstream; the pool keeps rolling refill of free slots. | AM-2026-11-25-193 |

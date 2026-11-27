@@ -1055,6 +1055,16 @@ tests = [
 deviation = { reason = "Guide illustrations are reference-only files carrying no independent behavioral rule and are never installed in the engine plugin.", evidence = ["tools/pstack/validate.rs", "engine/skills/wish/SKILL.md"], ruling = "R13" }
 
 [[entry]]
+id = "PL-071"
+module = "pstack-drift-guard"
+today = "deviation"
+state = "deviation"
+adds_change = false
+code = []
+tests = []
+deviation = { reason = "Chronos publishes tagged releases to GitHub with gh. The workflow has a fixed forge.", evidence = [".github/workflows/release.yml"], ruling = "R13" }
+
+[[entry]]
 id = "PL-072"
 module = "pstack-drift-guard"
 today = "deviation"
@@ -1064,6 +1074,16 @@ code = []
 tests = [
 ]
 deviation = { reason = "Chronos uses narrow units and modules within one release PR rather than five stacked PRs.", evidence = ["tools/pstack/validate.rs", "engine/skills/wish/SKILL.md"], ruling = "R13" }
+
+[[entry]]
+id = "PL-074"
+module = "pstack-drift-guard"
+today = "deviation"
+state = "deviation"
+adds_change = false
+code = []
+tests = []
+deviation = { reason = "Chronos lands wish units through the merge queue. The tag-based release workflow does not start PR babysitting.", evidence = [".github/workflows/release.yml", "src/orch/worktrees/queue/supervise.rs"], ruling = "R13" }
 
 [[entry]]
 id = "PM-39"
