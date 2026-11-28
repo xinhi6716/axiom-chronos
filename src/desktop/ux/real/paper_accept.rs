@@ -18,41 +18,41 @@ use std::{
 
 const SESSION: &str = "paper-accept";
 
-fn hold_curl_for_test() -> crate::research_workspace::curl_env::CurlEnvGuard {
-    crate::research_workspace::curl_env::CurlEnvGuard::hold()
-}
-
 #[test]
 fn curl_research_and_paper_interleaving_is_serialized() {
     use std::{
         ffi::OsStr,
-        sync::{mpsc, Arc, Barrier},
+        sync::{mpsc, Barrier},
     };
-    let mut research = crate::desktop::research::hold_curl_for_test();
+    let body = crate::desktop::research::curl_test_body();
+    let mut research = body.curl();
     let previous = std::env::var_os("AXIOM_CURL_CMD");
     research.replace(Some(OsStr::new("research-command")));
-    let barrier = Arc::new(Barrier::new(2));
-    let start = barrier.clone();
+    let barrier = Barrier::new(2);
     let (entered, observed) = mpsc::channel();
     let (release, wait) = mpsc::channel();
-    let paper = std::thread::spawn(move || {
-        start.wait();
-        let mut guard = hold_curl_for_test();
-        guard.replace(Some(OsStr::new("paper-command")));
-        entered.send(std::env::var_os("AXIOM_CURL_CMD")).unwrap();
-        wait.recv_timeout(Duration::from_secs(5)).unwrap();
+    let (body, start) = (&body, &barrier);
+    let (early, while_research, eventual) = std::thread::scope(|scope| {
+        let paper = scope.spawn(move || {
+            start.wait();
+            let mut guard = body.curl();
+            guard.replace(Some(OsStr::new("paper-command")));
+            entered.send(std::env::var_os("AXIOM_CURL_CMD")).unwrap();
+            wait.recv_timeout(Duration::from_secs(5)).unwrap();
+        });
+        barrier.wait();
+        let early = observed.recv_timeout(Duration::from_millis(150));
+        let while_research = std::env::var_os("AXIOM_CURL_CMD");
+        drop(research);
+        let eventual = match &early {
+            Ok(value) => value.clone(),
+            Err(_) => observed.recv_timeout(Duration::from_secs(5)).unwrap(),
+        };
+        release.send(()).unwrap();
+        paper.join().unwrap();
+        (early, while_research, eventual)
     });
-    barrier.wait();
-    let early = observed.recv_timeout(Duration::from_millis(150));
-    let while_research = std::env::var_os("AXIOM_CURL_CMD");
-    drop(research);
-    let eventual = match &early {
-        Ok(value) => value.clone(),
-        Err(_) => observed.recv_timeout(Duration::from_secs(5)).unwrap(),
-    };
-    release.send(()).unwrap();
-    paper.join().unwrap();
-    let restore_check = crate::desktop::research::hold_curl_for_test();
+    let restore_check = body.curl();
     let restored = std::env::var_os("AXIOM_CURL_CMD");
     drop(restore_check);
     assert!(
@@ -384,7 +384,8 @@ fn models_round_trip_and_changed_model_rejects_old_estimate() {
 
 #[test]
 fn second_write_is_busy() {
-    let mut curl = hold_curl_for_test();
+    let body = crate::desktop::research::curl_test_body();
+    let mut curl = body.curl();
     struct Cleanup {
         release: PathBuf,
     }

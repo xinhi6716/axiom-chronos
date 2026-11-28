@@ -54,9 +54,26 @@ pub use crate::desktop::ux::seams::research::{
 };
 pub use adapter::ResearchSeams;
 
+/// A whole CURL_ENV test body (AM-228): CURL_ENV alone is unfair, so another
+/// test could take it between one test's release and reacquire.
 #[cfg(test)]
-pub(crate) fn hold_curl_for_test() -> crate::research_workspace::curl_env::CurlEnvGuard {
-    crate::research_workspace::curl_env::CurlEnvGuard::hold()
+pub(crate) struct CurlTestBody {
+    _lock: std::sync::MutexGuard<'static, ()>,
+}
+
+#[cfg(test)]
+pub(crate) fn curl_test_body() -> CurlTestBody {
+    static CURL_TESTS: Mutex<()> = Mutex::new(());
+    CurlTestBody {
+        _lock: CURL_TESTS.lock().unwrap_or_else(|e| e.into_inner()),
+    }
+}
+
+#[cfg(test)]
+impl CurlTestBody {
+    pub(crate) fn curl(&self) -> crate::research_workspace::curl_env::CurlEnvGuard {
+        crate::research_workspace::curl_env::CurlEnvGuard::hold()
+    }
 }
 
 #[cfg(test)]
