@@ -261,33 +261,56 @@ fn round5_frame_memory_leaves_two_readable_body_lines(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn round5_frame_composer_keeps_the_research_summary_in_view(cx: &mut TestAppContext) {
-    let mut state = demo::state();
-    state.scene = Some("capture".into());
-    state.reduce_motion = true;
-    let (window, shell, state) = open_shell(cx, state, (1100., 700.), Lang::ZhTw);
-    open_target(window, &shell, &state, cx, "dialog.composer");
-    window.update(cx, |_, w, cx| {
-        w.render_frame(cx);
-        for _ in 0..20 {
-            if w.find("composer-research-switch").focused() == Some(true) {
-                break;
-            }
-            w.press("tab", cx);
+    // M12 was recorded on composer.live.en.dark.1100x700: the composer target's capture scene, with
+    // Advanced research off, where the dialog body cut the card's description. With research on,
+    // the card also shows its summary line.
+    for (lang, research_on) in [(Lang::En, false), (Lang::ZhTw, true)] {
+        let mut state = demo::state();
+        state.scene = Some("capture".into());
+        state.reduce_motion = true;
+        let (window, shell, state) = open_shell(cx, state, (1100., 700.), lang);
+        open_target(window, &shell, &state, cx, "composer");
+        if research_on {
+            window.update(cx, |_, w, cx| {
+                w.render_frame(cx);
+                for _ in 0..20 {
+                    if w.find("composer-research-switch").focused() == Some(true) {
+                        break;
+                    }
+                    w.press("tab", cx);
+                }
+                assert_eq!(w.find("composer-research-switch").focused(), Some(true));
+                w.press("space", cx);
+            }).unwrap();
+            cx.run_until_parked();
         }
-        assert_eq!(w.find("composer-research-switch").focused(), Some(true));
-        w.press("space", cx);
-    }).unwrap();
-    cx.run_until_parked();
-    window.update(cx, |_, w, cx| {
-        w.render_frame(cx);
-        let body = w.try_find("dialog.composer.form").expect("composer viewport").bounds();
-        let summary = w.try_find("composer-research-summary").expect("research summary").bounds();
-        assert!(summary.origin.y >= body.origin.y && summary.bottom() <= body.bottom().min(w.viewport_size().height),
-            "research summary {summary:?} overflows {body:?}");
-        let above = w.try_find("composer-creative-row").expect("creative row").bounds();
-        let card = w.try_find("composer-research").expect("research card").bounds();
-        assert!(card.origin.y - above.bottom() <= px(8.), "research card starts at {card:?} below {above:?}");
-    }).unwrap();
+        window.update(cx, |_, w, cx| {
+            w.render_frame(cx);
+            // The form scrolls in the dialog body, clipped to the surface's overflow_hidden content
+            // box (gpui-component dialog.rs): inside the 1 px border and the padding, and one surface
+            // gap, max(padding, 8 px), above the footer. The bottom padding gives that padding.
+            let surface = w.try_find("surface").expect("dialog surface").bounds();
+            let footer = w.try_find("composer-footer").expect("composer footer").bounds();
+            let border = px(1.);
+            let padding = surface.bottom() - border - footer.bottom();
+            let (top, bottom) = (surface.origin.y + border + padding, footer.origin.y - padding.max(px(8.)));
+            let form = w.try_find("dialog.composer.form").expect("composer form").bounds();
+            assert!(form.bottom() > bottom, "{lang:?}: the form must overflow the dialog body: {form:?}, body ends at {bottom:?}");
+            let card_id: gpui_kit::ElementId = "composer-research".into();
+            let card_text: Vec<_> = gpui_kit::base::test_support::texts(w).into_iter()
+                .filter(|text| text.path().contains(&card_id)).map(|text| (text.text().to_owned(), text.bounds())).collect();
+            assert!(!card_text.is_empty(), "{lang:?}: the research card paints its text");
+            let summary = w.try_find("composer-research-summary").map(|summary| summary.bounds());
+            assert_eq!(summary.is_some(), research_on, "{lang:?}: the summary shows only with research on");
+            for (text, bounds) in summary.map(|summary| ("summary".to_owned(), summary)).into_iter().chain(card_text) {
+                assert!(bounds.origin.y >= top && bounds.bottom() <= bottom,
+                    "{lang:?}: research card {text:?} at {bounds:?} is clipped by the dialog body {top:?}..{bottom:?}");
+            }
+            let above = w.try_find("composer-creative-row").expect("creative row").bounds();
+            let card = w.try_find("composer-research").expect("research card").bounds();
+            assert!(card.origin.y - above.bottom() <= px(8.), "research card starts at {card:?} below {above:?}");
+        }).unwrap();
+    }
 }
 
 #[gpui_kit::test]

@@ -548,6 +548,8 @@ impl Composer {
                 .into_any_element()
         };
         h_flex()
+            .id("composer-footer")
+            .test_support()
             .w_full()
             .justify_between()
             .gap_3()
