@@ -6139,15 +6139,7 @@
     {
       "file": "src/desktop/research/adapter.rs",
       "from": "desktop",
-      "symbol": "research_workspace::stages::StageState::NotStarted",
-      "test_only": false,
-      "to": "research_workspace",
-      "uses": 1
-    },
-    {
-      "file": "src/desktop/research/adapter.rs",
-      "from": "desktop",
-      "symbol": "research_workspace::stages::blocker",
+      "symbol": "research_workspace::stages::first_blocking",
       "test_only": false,
       "to": "research_workspace",
       "uses": 1

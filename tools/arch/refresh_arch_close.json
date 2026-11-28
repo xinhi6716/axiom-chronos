@@ -4294,7 +4294,7 @@
         "from": "desktop",
         "test_only": false,
         "to": "research_workspace",
-        "uses": 41
+        "uses": 40
       },
       {
         "file": "src/desktop/research/adapter/accept.rs",
@@ -4856,7 +4856,7 @@
         "from": "desktop",
         "test_only": false,
         "to": "research_workspace",
-        "uses": 41
+        "uses": 40
       },
       {
         "file": "src/desktop/research/adapter/accept.rs",
