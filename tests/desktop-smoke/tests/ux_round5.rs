@@ -263,8 +263,8 @@ fn round5_frame_memory_leaves_two_readable_body_lines(cx: &mut TestAppContext) {
 fn round5_frame_composer_keeps_the_research_summary_in_view(cx: &mut TestAppContext) {
     // M12 was recorded on composer.live.en.dark.1100x700: the composer target's capture scene, with
     // Advanced research off, where the dialog body cut the card's description. With research on,
-    // the card also shows its summary line.
-    for (lang, research_on) in [(Lang::En, false), (Lang::ZhTw, true)] {
+    // the card also shows its summary line, which the longer English copy pushes lowest.
+    for (lang, research_on) in [(Lang::En, false), (Lang::En, true), (Lang::ZhTw, true)] {
         let mut state = demo::state();
         state.scene = Some("capture".into());
         state.reduce_motion = true;

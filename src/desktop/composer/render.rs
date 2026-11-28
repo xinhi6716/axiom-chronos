@@ -415,7 +415,6 @@ impl Composer {
         let t = cx.tokens();
         let look = self.research.look(motion::now(cx), self.state.read(cx).reduce_motion);
         let view = cx.weak_entity();
-        let state = tr(cx, T, if self.research.is_on() { "On" } else { "Off" });
         let summary = self.research.is_on().then(|| match Self::research_rounds(cx) {
             Ok(rounds) => fill(
                 tr(cx, T, "{} rounds per phase · Every member is metered"),
@@ -443,7 +442,7 @@ impl Composer {
                     .pl(px(superswitch::EMBLEM_GUTTER))
                     .pr_4()
                     .py_3()
-                    .gap_4()
+                    .gap_2()
                     .child(
                         v_flex()
                             .flex_1()
@@ -471,9 +470,11 @@ impl Composer {
                             })),
                     )
                     .child(
-                        Toggle::new("composer-research-switch", state, &t)
+                        // The card's title names the switch, so only the switch shows and the
+                        // description keeps the width to wrap English in two lines.
+                        Toggle::new("composer-research-switch", tr(cx, T, "Advanced research"), &t)
+                            .switch_only()
                             .checked(self.research.is_on())
-                            .accessibility_label(tr(cx, T, "Advanced research"))
                             .tooltip(tr(cx, T, "Advanced research"))
                             .on_change(move |checked, _, cx| {
                                 let _ = view.update(cx, |this, cx| {
