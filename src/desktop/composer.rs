@@ -306,7 +306,7 @@ impl Composer {
                         false
                     })
                     .entrance(motion::DIALOG_ENTRANCE)
-                    .title(tr(cx, T, "New wish"))
+                    .title(div().id("composer-title").child(tr(cx, T, "New wish")).test_support())
                     .child(this.dialog_body(cx))
                     .footer(this.footer(cx))
             })

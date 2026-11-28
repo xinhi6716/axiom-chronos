@@ -286,14 +286,14 @@ fn round5_frame_composer_keeps_the_research_summary_in_view(cx: &mut TestAppCont
         }
         window.update(cx, |_, w, cx| {
             w.render_frame(cx);
-            // The form scrolls in the dialog body, clipped to the surface's overflow_hidden content
-            // box (gpui-component dialog.rs): inside the 1 px border and the padding, and one surface
-            // gap, max(padding, 8 px), above the footer. The bottom padding gives that padding.
+            // The form scrolls in the dialog body (gpui-component dialog.rs). The body starts one
+            // gap_y_2 (8 px) below the dialog title and ends one surface gap, max(padding, 8 px),
+            // above the footer. The surface's bottom padding, inside its 1 px border, gives that padding.
             let surface = w.try_find("surface").expect("dialog surface").bounds();
+            let title = w.try_find("composer-title").expect("composer title").bounds();
             let footer = w.try_find("composer-footer").expect("composer footer").bounds();
-            let border = px(1.);
-            let padding = surface.bottom() - border - footer.bottom();
-            let (top, bottom) = (surface.origin.y + border + padding, footer.origin.y - padding.max(px(8.)));
+            let padding = surface.bottom() - px(1.) - footer.bottom();
+            let (top, bottom) = (title.bottom() + px(8.), footer.origin.y - padding.max(px(8.)));
             let form = w.try_find("dialog.composer.form").expect("composer form").bounds();
             assert!(form.bottom() > bottom, "{lang:?}: the form must overflow the dialog body: {form:?}, body ends at {bottom:?}");
             let card_id: gpui_kit::ElementId = "composer-research".into();
