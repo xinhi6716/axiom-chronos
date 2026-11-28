@@ -8409,22 +8409,6 @@
       "uses": 1
     },
     {
-      "file": "src/desktop/ux/real/paper_accept.rs",
-      "from": "desktop",
-      "symbol": "research_workspace::curl_env::CurlEnvGuard",
-      "test_only": true,
-      "to": "research_workspace",
-      "uses": 1
-    },
-    {
-      "file": "src/desktop/ux/real/paper_accept.rs",
-      "from": "desktop",
-      "symbol": "research_workspace::curl_env::CurlEnvGuard::hold",
-      "test_only": true,
-      "to": "research_workspace",
-      "uses": 1
-    },
-    {
       "file": "src/desktop/ux/real/background_accept.rs",
       "from": "desktop",
       "symbol": "service::RunningService",

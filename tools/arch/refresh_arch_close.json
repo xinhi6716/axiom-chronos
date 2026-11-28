@@ -4402,13 +4402,6 @@
         "uses": 15
       },
       {
-        "file": "src/desktop/ux/real/paper_accept.rs",
-        "from": "desktop",
-        "test_only": true,
-        "to": "research_workspace",
-        "uses": 2
-      },
-      {
         "file": "src/desktop/ux/real/background_accept.rs",
         "from": "desktop",
         "test_only": true,
@@ -4962,13 +4955,6 @@
         "test_only": true,
         "to": "research_workspace",
         "uses": 15
-      },
-      {
-        "file": "src/desktop/ux/real/paper_accept.rs",
-        "from": "desktop",
-        "test_only": true,
-        "to": "research_workspace",
-        "uses": 2
       },
       {
         "file": "src/paper/paper_member.rs",

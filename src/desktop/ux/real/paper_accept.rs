@@ -25,7 +25,7 @@ fn curl_research_and_paper_interleaving_is_serialized() {
         sync::{mpsc, Barrier},
     };
     let body = crate::desktop::research::curl_test_body();
-    let mut research = body.curl();
+    let mut research = crate::desktop::research::hold_curl(&body);
     let previous = std::env::var_os("AXIOM_CURL_CMD");
     research.replace(Some(OsStr::new("research-command")));
     let barrier = Barrier::new(2);
@@ -35,7 +35,7 @@ fn curl_research_and_paper_interleaving_is_serialized() {
     let (early, while_research, eventual) = std::thread::scope(|scope| {
         let paper = scope.spawn(move || {
             start.wait();
-            let mut guard = body.curl();
+            let mut guard = crate::desktop::research::hold_curl(body);
             guard.replace(Some(OsStr::new("paper-command")));
             entered.send(std::env::var_os("AXIOM_CURL_CMD")).unwrap();
             wait.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -52,7 +52,7 @@ fn curl_research_and_paper_interleaving_is_serialized() {
         paper.join().unwrap();
         (early, while_research, eventual)
     });
-    let restore_check = body.curl();
+    let restore_check = crate::desktop::research::hold_curl(body);
     let restored = std::env::var_os("AXIOM_CURL_CMD");
     drop(restore_check);
     assert!(
@@ -385,7 +385,7 @@ fn models_round_trip_and_changed_model_rejects_old_estimate() {
 #[test]
 fn second_write_is_busy() {
     let body = crate::desktop::research::curl_test_body();
-    let mut curl = body.curl();
+    let mut curl = crate::desktop::research::hold_curl(&body);
     struct Cleanup {
         release: PathBuf,
     }

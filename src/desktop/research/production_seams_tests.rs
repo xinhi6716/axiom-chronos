@@ -7,10 +7,10 @@ fn no_curl_test_starts_while_another_curl_test_body_runs() {
     let (entered, observed) = mpsc::channel();
     let other = std::thread::spawn(move || {
         let other = super::curl_test_body();
-        drop(other.curl());
+        drop(super::hold_curl(&other));
         entered.send(()).unwrap();
     });
-    drop(body.curl());
+    drop(super::hold_curl(&body));
     let inside_window = observed.recv_timeout(Duration::from_millis(300));
     drop(body);
     other.join().unwrap();
@@ -23,7 +23,7 @@ fn no_curl_test_starts_while_another_curl_test_body_runs() {
 #[test]
 fn production_seams_install_paper_without_vault() {
     let body = super::curl_test_body();
-    let mut guard = body.curl();
+    let mut guard = super::hold_curl(&body);
     let executable = std::env::current_exe().unwrap();
     guard.replace(Some(std::ffi::OsStr::new(
         &serde_json::to_string(&[executable]).unwrap(),
@@ -37,7 +37,7 @@ fn production_seams_install_paper_without_vault() {
 #[test]
 fn production_seams_skip_paper_when_curl_config_is_invalid() {
     let body = super::curl_test_body();
-    let mut guard = body.curl();
+    let mut guard = super::hold_curl(&body);
     guard.replace(Some(std::ffi::OsStr::new("invalid-json")));
     let tmp = tempfile::tempdir().unwrap();
     let seams = ResearchSeams::production(tmp.path());
@@ -48,7 +48,7 @@ fn production_seams_skip_paper_when_curl_config_is_invalid() {
 #[test]
 fn production_seams_skip_paper_when_curl_command_is_missing() {
     let body = super::curl_test_body();
-    let mut guard = body.curl();
+    let mut guard = super::hold_curl(&body);
     let tmp = tempfile::tempdir().unwrap();
     let missing = tmp.path().join("nonexistent-curl-executable");
     guard.replace(Some(std::ffi::OsStr::new(

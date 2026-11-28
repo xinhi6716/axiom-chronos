@@ -69,11 +69,10 @@ pub(crate) fn curl_test_body() -> CurlTestBody {
     }
 }
 
+/// CURL_ENV, reachable only from inside a test body.
 #[cfg(test)]
-impl CurlTestBody {
-    pub(crate) fn curl(&self) -> crate::research_workspace::curl_env::CurlEnvGuard {
-        crate::research_workspace::curl_env::CurlEnvGuard::hold()
-    }
+pub(crate) fn hold_curl(_body: &CurlTestBody) -> crate::research_workspace::curl_env::CurlEnvGuard {
+    crate::research_workspace::curl_env::CurlEnvGuard::hold()
 }
 
 #[cfg(test)]
