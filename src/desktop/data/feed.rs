@@ -20,6 +20,25 @@ const WAIT_SLICE_MS: u64 = 50;
 /// The shortest gap between two polls, whatever period the feed was given.
 const MIN_PERIOD_MS: u64 = 1;
 
+/// What one poll did to the feed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Applied {
+    /// A newer reply had already won; this one was dropped.
+    Superseded,
+    /// Applied, and nothing an observer can show changed.
+    Unchanged,
+    /// Applied with a new value or a new panel state.
+    Changed,
+}
+impl Applied {
+    pub fn applied(self) -> bool {
+        self != Self::Superseded
+    }
+    pub fn changed(self) -> bool {
+        self == Self::Changed
+    }
+}
+
 struct Inner<T> {
     generation: u64,
     applied: u64,
@@ -77,18 +96,19 @@ impl<T: Clone> FeedCore<T> {
             updated_ms: i.updated_ms,
         }
     }
-    /// Returns false when a newer reply has already won.
+    /// Observers redraw only on [`Applied::Changed`]: an unchanged poll used to notify too, so an idle window
+    /// redrew on every feed tick (AM-2026-12-01-243).
     pub fn apply(
         &self,
         generation: u64,
         result: Res<(Delta<T>, Cursor)>,
         now_ms: i64,
         fault: Option<Fault>,
-    ) -> bool {
+    ) -> Applied {
         let (value, updated, missing_is_empty, stale_after) = {
             let mut i = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             if generation <= i.applied {
-                return false;
+                return Applied::Superseded;
             }
             i.applied = generation;
             (
@@ -162,8 +182,14 @@ impl<T: Clone> FeedCore<T> {
         };
         let mut i = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if i.applied != generation {
-            return false;
+            return Applied::Superseded;
         }
+        let same_value = match (&i.value, &new_value) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        let changed = !same_value || i.state != state;
         let previous_value = std::mem::replace(&mut i.value, new_value);
         i.state = state;
         i.updated_ms = updated_ms;
@@ -173,7 +199,11 @@ impl<T: Clone> FeedCore<T> {
         i.version = i.version.checked_add(1).expect("feed version overflow");
         drop(i);
         drop(previous_value);
-        true
+        if changed {
+            Applied::Changed
+        } else {
+            Applied::Unchanged
+        }
     }
 }
 
@@ -247,7 +277,7 @@ impl<T: Clone + Send + Sync + 'static> Feed<T> {
                     })
                     .await;
                 source = returned;
-                if applied {
+                if applied.changed() {
                     if let Some(watcher) = weak_watcher.upgrade() {
                         let _ = cx.update(|cx| watcher.update(cx, |_, cx| cx.notify()));
                     }

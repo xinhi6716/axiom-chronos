@@ -657,7 +657,7 @@ mod refusal_tests {
             )),
             0,
             None
-        ));
+        ).applied());
         let ready = core.snapshot();
         assert_eq!(ready.state, PanelState::Ready);
         assert_eq!(
@@ -666,7 +666,7 @@ mod refusal_tests {
         );
 
         let generation = core.begin_poll();
-        assert!(core.apply(generation, source.poll(core.cursor()), 0, None));
+        assert!(core.apply(generation, source.poll(core.cursor()), 0, None).applied());
         let failed = core.snapshot();
         assert_eq!(
             failed.state,
@@ -690,7 +690,7 @@ mod refusal_tests {
         let mut source = SessionSource::without_service("missing");
         let core = data::feed::FeedCore::new(true, None);
         let generation = core.begin_poll();
-        assert!(core.apply(generation, source.poll(core.cursor()), 0, None));
+        assert!(core.apply(generation, source.poll(core.cursor()), 0, None).applied());
         let snapshot = core.snapshot();
         assert_eq!(snapshot.state, PanelState::Ready);
         let value = snapshot.value.unwrap();

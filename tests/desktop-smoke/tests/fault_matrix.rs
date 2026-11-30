@@ -512,9 +512,9 @@ mod rules {
         let core = FeedCore::new(true, None);
         let old = core.begin_poll();
         let new = core.begin_poll();
-        assert!(core.apply(new, Ok((Delta::Replace("new"), Cursor(2))), 2, None));
+        assert!(core.apply(new, Ok((Delta::Replace("new"), Cursor(2))), 2, None).applied());
         let before = core.snapshot();
-        assert!(!core.apply(old, Ok((Delta::Replace("old"), Cursor(1))), 3, None));
+        assert!(!core.apply(old, Ok((Delta::Replace("old"), Cursor(1))), 3, None).applied());
         let after = core.snapshot();
         assert_eq!(after.value.as_deref(), Some(&"new"));
         assert_eq!(after.version, before.version);

@@ -79,7 +79,7 @@ fn poll(source: status::StatusSource, feed: &FeedCore<Value>) -> status::StatusS
     })
     .join()
     .expect("status source worker must not panic");
-    assert!(feed.apply(generation, result, 1_000_000, None));
+    assert!(feed.apply(generation, result, 1_000_000, None).applied());
     source
 }
 

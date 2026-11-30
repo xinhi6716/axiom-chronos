@@ -1,4 +1,4 @@
-use super::feed::FeedCore;
+use super::feed::{Applied, FeedCore};
 use super::outbox::{Outbox, Outcome, TicketState};
 use super::*;
 use crate::base::Failure;
@@ -428,7 +428,32 @@ fn snapshot_while_patch_runs_and_newer_reply_wins() {
     assert_eq!(*snapshot.unwrap().value.unwrap(), 1);
     apply(&core, Ok((Delta::Replace(3), Cursor(3))), 3, None);
     release_tx.send(()).unwrap();
-    assert!(!worker.join().unwrap());
+    assert_eq!(worker.join().unwrap(), Applied::Superseded);
     assert_eq!(*core.snapshot().value.unwrap(), 3);
     assert_eq!(core.cursor(), Cursor(3));
+}
+#[test]
+fn only_a_visible_change_notifies_observers() {
+    // AM-2026-12-01-243: an unchanged poll used to report a change, so an idle window redrew on every feed tick.
+    let core = FeedCore::new(true, None);
+    let mut poll = |result: crate::base::Res<(Delta<i32>, Cursor)>, now: i64| {
+        let generation = core.begin_poll();
+        core.apply(generation, result, now, None).changed()
+    };
+    assert!(poll(Ok((Delta::Replace(1), Cursor(1))), 10), "first value");
+    assert!(!poll(Ok((Delta::Unchanged, Cursor(1))), 20), "unchanged poll");
+    assert!(!poll(Ok((Delta::Unchanged, Cursor(1))), 30), "second unchanged poll");
+    assert!(poll(Ok((Delta::Patch(Box::new(|v| *v += 1)), Cursor(2))), 40), "patched value");
+    assert!(poll(Err(Failure::new("offline", "down")), 50), "panel state change");
+    assert!(!poll(Err(Failure::new("offline", "down")), 60), "same failed state");
+    assert!(poll(Ok((Delta::Unchanged, Cursor(2))), 70), "recovery to ready");
+    let empty = FeedCore::<i32>::new(true, None);
+    let generation = empty.begin_poll();
+    assert_eq!(empty.apply(generation, Ok((Delta::Unchanged, Cursor(0))), 10, None), Applied::Changed, "loading to empty");
+    let generation = empty.begin_poll();
+    assert_eq!(empty.apply(generation, Ok((Delta::Unchanged, Cursor(0))), 20, None), Applied::Unchanged, "still empty");
+    let stale = empty.begin_poll();
+    let newer = empty.begin_poll();
+    assert_eq!(empty.apply(newer, Ok((Delta::Replace(2), Cursor(1))), 30, None), Applied::Changed, "newer reply");
+    assert_eq!(empty.apply(stale, Ok((Delta::Replace(3), Cursor(2))), 40, None), Applied::Superseded, "older reply");
 }

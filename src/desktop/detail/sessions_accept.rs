@@ -190,7 +190,7 @@ fn lost_and_closed_stop_frame_polling_and_reconnect_resumes() {
 fn poll_feed(source: &mut SessionSource, core: &FeedCore<SessionSnapshot>) {
     let generation = core.begin_poll();
     let result = source.poll(core.cursor());
-    assert!(core.apply(generation, result, 0, None));
+    assert!(core.apply(generation, result, 0, None).applied());
 }
 
 #[test]
@@ -293,7 +293,7 @@ fn initial_fault_recovers_full_transcript_from_unadvanced_cursor() {
         source.poll(core.cursor()),
         0,
         Some(Fault::Corrupt)
-    ));
+    ).applied());
     assert!(matches!(core.snapshot().state, PanelState::Corrupt { .. }));
     assert_eq!(core.cursor(), Cursor(0));
     poll_feed(&mut source, &core);
