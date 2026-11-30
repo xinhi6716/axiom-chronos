@@ -110,7 +110,13 @@ fn initial_state(options: &Options) -> crate::base::Res<model::AppState> {
         };
         // ux: end
     }
-    if !options.demo { state.quota = Default::default(); }
+    if !options.demo {
+        state.quota = Default::default();
+        // The live feeds set these on their first update; until then nothing reads as loaded (AM-2026-12-01-236).
+        for kind in [model::FeedKind::Runs, model::FeedKind::Memory, model::FeedKind::Checks, model::FeedKind::Usage, model::FeedKind::Quota] {
+            state.feeds.get_mut(kind).loaded = false;
+        }
+    }
     state.feeds.quit_requested = options.confirm_quit;
     Ok(state)
 }
@@ -528,6 +534,23 @@ mod strip_startup_tests {
         assert_eq!(parse_options(&["--place".into(), "nowhere".into()]).unwrap_err(), "unknown place: nowhere");
         let options = parse_options(&["--offscreen".into()]).unwrap();
         assert!(!launch::plays(skips_intro(&options), None, false));
+    }
+    // AM-2026-12-01-236: a real start copied demo::state()'s loaded flags, so the wish list read as loaded and
+    // empty before its first live update. A live Paper launch target then failed as unregistered (F3 rehearsal
+    // baeed8bd run.uOYfm0y7), and the window could show "no wishes" before the real list arrived.
+    #[test]
+    fn real_start_has_no_feed_loaded_before_its_first_live_update() {
+        use model::FeedKind;
+        let kinds = [FeedKind::Runs, FeedKind::Memory, FeedKind::Checks, FeedKind::Usage, FeedKind::Quota];
+        let real = initial_state(&Options::default()).unwrap();
+        for kind in kinds {
+            assert!(!real.feeds.get(kind).loaded, "{kind:?} must wait for its first live update");
+        }
+        let demo = initial_state(&Options { demo: true, ..Default::default() }).unwrap();
+        let empty = initial_state(&Options { demo: true, empty: true, ..Default::default() }).unwrap();
+        for kind in kinds {
+            assert!(demo.feeds.get(kind).loaded && empty.feeds.get(kind).loaded, "{kind:?}: demo data is loaded at once");
+        }
     }
     #[test]
     fn real_and_empty_starts_have_no_demo_running_counts() {
