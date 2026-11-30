@@ -12,6 +12,7 @@ impl Engine {
         Self {
             // ux: begin feed state init
             ux_feed: feed::Feed::default(),
+            ux_last_empty: false,
             // ux: end
             board_scheduler: crate::board::Scheduler::new(Duration::from_secs(BOARD_MIN_GAP_SECS)),
             board_cache: Arc::new(Mutex::new(crate::board::Cache::new())),
@@ -178,13 +179,19 @@ impl Engine {
         self.schedule_memory();
         self.publish();
         // ux: begin feed poll
+        // Applying no rows twice in a row is a no-op, and each push redraws the whole window, so an
+        // idle tick stays off the UI thread (AM-2026-12-01-246 F5). Receipts are stamped in `poll`.
         if let Some(snapshot) = &self.snapshot {
             let rows = self.ux_feed.poll(snapshot, &self.hosted, &self.ledgers);
-            self.inbox.push(Update::Ux(rows));
+            if !(rows.is_empty() && self.ux_last_empty) {
+                self.ux_last_empty = rows.is_empty();
+                self.inbox.push(Update::Ux(rows));
+            }
         }
         // ux: end
         self.schedule_quota(false);
-        self.refresh_pools(false);
+        // The ledger is read every tick, as before, now that an idle tick pushes nothing.
+        self.refresh_pools(true);
     }
 
     /// Runs one command. Returns whether the disk should be read again right away.

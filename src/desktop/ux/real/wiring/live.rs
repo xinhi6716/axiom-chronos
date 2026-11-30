@@ -489,7 +489,9 @@ pub fn connect_service(
     cx.spawn(async move |cx| {
         let _observer = observer;
         let mut followed: Option<SharedString> = None;
+        let mut labels = None;
         while let Some(updates) = inbox.next().await {
+            let quota_read = updates.iter().any(|update| matches!(update, Update::Quota(_)));
             let alive = cx.update(|cx| {
                 let mut spent = Vec::new();
                 let result = state.update(cx, |s, cx| {
@@ -503,6 +505,9 @@ pub fn connect_service(
                 });
                 for tokens in spent {
                     crate::desktop::settings::add_board_tokens(tokens.input, tokens.output, cx);
+                }
+                if quota_read {
+                    labels = Some(quota_clock(state.clone(), cx));
                 }
                 result
             });
@@ -518,6 +523,22 @@ pub fn connect_service(
         });
     })
     .detach();
+}
+
+/// Redraws when the quota strip's wall-clock labels next change: idle engine ticks no longer redraw
+/// the app (AM-2026-12-01-246 F5). Notifying AppState repaints both the Shell and the Mini strip.
+fn quota_clock(state: gpui_kit::WeakEntity<AppState>, cx: &mut App) -> gpui_kit::Task<()> {
+    cx.spawn(async move |cx| loop {
+        let wait = cx.update(|cx| {
+            let lang = cx.try_global::<crate::desktop::i18n::Lang>().copied().unwrap_or(crate::desktop::i18n::Lang::En);
+            state.upgrade().and_then(|state| crate::desktop::quota::next_repaint(state.read(cx), lang))
+        });
+        let Some(wait) = wait else { return };
+        cx.background_executor().timer(wait).await;
+        if state.update(cx, |_, cx| cx.notify()).is_err() {
+            return;
+        }
+    })
 }
 
 fn board_settings_changed(
@@ -657,6 +678,8 @@ type EvolveJob = dyn Fn(&evolve::Inputs, &Path, &Config) -> Res<evolve::StartOut
 /// Everything that is owned by the worker thread.
 struct Engine {
     ux_feed: feed::Feed,
+    /// The last `Update::Ux` held no rows; another empty one would change nothing on screen.
+    ux_last_empty: bool,
     board_scheduler: crate::board::Scheduler,
     board_cache: Arc<Mutex<crate::board::Cache>>,
     board_model: Option<Arc<dyn crate::board::Model>>,
