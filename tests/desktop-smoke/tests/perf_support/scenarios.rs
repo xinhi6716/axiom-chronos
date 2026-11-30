@@ -343,7 +343,10 @@ fn frames(
     };
     let start_ms = retention::now_ms();
     let start = Instant::now();
-    let start_us = read(&app.log, true)
+    // ready(false) above waits for first_frame and content_ready and posts no click, so no interactive record
+    // is required here. 1a4511b0 changed the wait but not this read, and F3 failed with "missing interactive
+    // record" (ea4e3fbb run.2MFmLmvT, AM-2026-11-28-232).
+    let start_us = read(&app.log, false)
         .unwrap()
         .frames
         .last()
