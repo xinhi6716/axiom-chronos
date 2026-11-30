@@ -17,7 +17,8 @@ pub struct Workload {
 }
 
 pub fn workload(home: &Path, rows: usize, seed: u64) -> Workload {
-    let root = home.join("research");
+    // Not <home>/research: that is the app's research home, and a source may not overlap it (AM-2026-12-01-240).
+    let root = home.join("research-workload");
     fs::create_dir_all(root.join("data")).expect("create research data");
     fs::write(root.join("research-manifest.json"), r#"{"manifest_version":1,"research_id":"perf","research_version":"1","title":"Performance","capabilities":["evidence","dataset"],"settings":{},"versions":{},"artifacts":[{"id":"evidence","role":"evidence","path":"data/evidence.csv","format":"csv"},{"id":"measurements","role":"measurements","path":"data/measurements.csv","format":"csv"}]}"#).unwrap();
     // Split total rows in the same 4:1 ratio as research_gates::synthetic.

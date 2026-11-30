@@ -19,6 +19,23 @@ mod rules {
         assert!(result.is_err(), "an unreported stale exe must be refused: {result:?}");
     }
 
+    // AM-2026-12-01-240: the F3 workload was generated at <home>/research, which is the app's own research home.
+    // The app refuses to keep a session for a source that overlaps its research home, so the large-data scenario
+    // could never find the workspace in the recent list (acd42464 rehearsal run.14Ct8ww0, scenarios.rs:723).
+    #[test]
+    fn workload_root_stays_outside_the_app_research_home() {
+        use super::perf_support::workload;
+        let home = tempfile::tempdir().unwrap();
+        let work = workload::workload(home.path(), 50, workload::REGRESSION_SEED);
+        let research_home = home.path().join("research");
+        assert!(
+            !work.root.starts_with(&research_home) && !research_home.starts_with(&work.root),
+            "the workload {} overlaps the app's research home {}",
+            work.root.display(),
+            research_home.display(),
+        );
+    }
+
     // AM-2026-11-28-232: F3 builds chronos once, before the measured timeline, and hands cargo's reported
     // executable to the tests. A measurement that runs cargo itself shows up in the quiet timeline and voids
     // the run (merge/perf-final-desktop/ea4e3fbb/run.2MFmLmvT). The temp dir is not a cargo tree, so any
