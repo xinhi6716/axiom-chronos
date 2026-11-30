@@ -9,10 +9,10 @@ use std::{
 };
 
 pub(super) fn release_executable() -> PathBuf {
-    let exe = std::env::var_os("AXIOM_PERF_EXE").expect("AXIOM_PERF_EXE must be cargo's reported executable");
-    release_support::evidence_exe(
-        &release_support::repo(), Some(Path::new(&exe)), release_support::candidate_build,
-    ).unwrap_or_else(|e| panic!("{e}"))
+    let exe = std::env::var_os("AXIOM_PERF_EXE").map(PathBuf::from);
+    let target = std::env::var_os("CARGO_TARGET_DIR").map(PathBuf::from);
+    setup::measured_executable(&release_support::repo(), exe.as_deref(), target.as_deref())
+        .unwrap_or_else(|e| panic!("{e}"))
 }
 
 pub(super) fn archive_dir() -> PathBuf {

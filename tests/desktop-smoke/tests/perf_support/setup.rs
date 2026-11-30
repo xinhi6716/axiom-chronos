@@ -4,6 +4,33 @@ use std::{
     path::{Path, PathBuf},
 };
 
+/// The chronos.exe that F3 measures, from cargo's report to the F3 script (AXIOM_PERF_EXE).
+/// f3-run.sh builds it once and records source_id before and after the measured timeline. The measurement
+/// itself never runs cargo, because a cargo process inside that timeline voids the run as not quiet
+/// (AM-2026-11-28-232). The running-process identity check in App still compares the live image to this file.
+pub fn measured_executable(repo: &Path, requested: Option<&Path>, target: Option<&Path>) -> Result<PathBuf, String> {
+    let requested = requested.ok_or("AXIOM_PERF_EXE must be cargo's reported executable")?;
+    crate::release_support::evidence_exe(repo, Some(requested), |_| script_built(requested, target))
+}
+
+fn script_built(requested: &Path, target: Option<&Path>) -> Result<PathBuf, String> {
+    let release = target
+        .ok_or("CARGO_TARGET_DIR is required")?
+        .join("release")
+        .canonicalize()
+        .map_err(|e| format!("canonical release directory: {e}"))?;
+    let exe = requested
+        .canonicalize()
+        .map_err(|e| format!("canonical AXIOM_PERF_EXE: {e}"))?;
+    if exe.parent() != Some(release.as_path())
+        || !exe.is_file()
+        || !exe.file_name().is_some_and(|s| s.eq_ignore_ascii_case("chronos.exe"))
+    {
+        return Err("AXIOM_PERF_EXE must be chronos.exe under CARGO_TARGET_DIR/release".into());
+    }
+    Ok(exe)
+}
+
 pub fn ready(text: &str) -> bool {
     let mut first = None;
     for record in text

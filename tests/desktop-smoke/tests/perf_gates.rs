@@ -19,6 +19,38 @@ mod rules {
         assert!(result.is_err(), "an unreported stale exe must be refused: {result:?}");
     }
 
+    // AM-2026-11-28-232: F3 builds chronos once, before the measured timeline, and hands cargo's reported
+    // executable to the tests. A measurement that runs cargo itself shows up in the quiet timeline and voids
+    // the run (merge/perf-final-desktop/ea4e3fbb/run.2MFmLmvT). The temp dir is not a cargo tree, so any
+    // cargo call fails here.
+    #[test]
+    fn measurement_uses_the_script_built_exe_without_running_cargo() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("pool");
+        let exe = target.join("release/chronos.exe");
+        std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        std::fs::write(&exe, b"script-built").unwrap();
+        let measured = super::perf_support::setup::measured_executable(dir.path(), Some(&exe), Some(&target));
+        assert_eq!(
+            measured.map(|path| path.canonicalize().unwrap()),
+            Ok(exe.canonicalize().unwrap()),
+            "the measured exe is the script's cargo-reported chronos.exe, resolved without running cargo",
+        );
+    }
+
+    #[test]
+    fn measurement_refuses_an_exe_outside_the_release_pool() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("pool");
+        std::fs::create_dir_all(target.join("release")).unwrap();
+        let elsewhere = dir.path().join("chronos.exe");
+        std::fs::write(&elsewhere, b"elsewhere").unwrap();
+        let measured = super::perf_support::setup::measured_executable(dir.path(), Some(&elsewhere), Some(&target));
+        assert!(measured.is_err(), "only chronos.exe under CARGO_TARGET_DIR/release is measured: {measured:?}");
+        let missing = super::perf_support::setup::measured_executable(dir.path(), None, Some(&target));
+        assert!(missing.is_err(), "AXIOM_PERF_EXE is required: {missing:?}");
+    }
+
     #[test]
     fn readiness_requires_first_frame_then_content_ready() {
         use super::perf_support::setup::ready;
