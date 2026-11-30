@@ -1,22 +1,23 @@
 use super::{
     faults::{self, Fault},
-    Cursor, Delta, Snapshot, Source,
+    Cursor, Delta, Idle, Snapshot, Source,
 };
 use crate::{
     base::{Failure, Res},
     desktop::components::panel::PanelState,
 };
-use gpui_kit::{App, AppContext, AsyncApp, Context, Entity};
+use gpui_kit::{App, AppContext, AsyncApp, Context, Entity, Subscription, Task};
 use std::{
+    future::Future,
+    pin::Pin,
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex,
     },
+    task::{Poll, Waker},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-/// Between polls the loop sleeps at most this long at a time, so a retry is picked up promptly.
-const WAIT_SLICE_MS: u64 = 50;
 /// The shortest gap between two polls, whatever period the feed was given.
 const MIN_PERIOD_MS: u64 = 1;
 
@@ -207,8 +208,6 @@ impl<T: Clone> FeedCore<T> {
     }
 }
 
-struct Watcher;
-
 pub(super) fn slow_delay(fault: &Option<Fault>) -> Option<Duration> {
     match fault {
         Some(Fault::Slow { ms }) => Some(Duration::from_millis(*ms)),
@@ -218,18 +217,21 @@ pub(super) fn slow_delay(fault: &Option<Fault>) -> Option<Duration> {
 pub struct Feed<T> {
     core: FeedCore<T>,
     watcher: Entity<Watcher>,
-    retry: Arc<AtomicBool>,
+    signal: Arc<Signal>,
 }
 impl<T> Clone for Feed<T> {
     fn clone(&self) -> Self {
         Self {
             core: self.core.clone(),
             watcher: self.watcher.clone(),
-            retry: self.retry.clone(),
+            signal: self.signal.clone(),
         }
     }
 }
 impl<T: Clone + Send + Sync + 'static> Feed<T> {
+    /// Polls `source` every `every`. Between polls the loop waits on one timer, or, while the source
+    /// says nothing can change ([`Source::idle`]) or the feed is inactive, on no timer at all; a retry, a
+    /// fault-plan change or activation ends the wait at once (AM-2026-12-01-246).
     pub fn spawn(
         panel: &'static str,
         mut source: impl Source<T>,
@@ -238,33 +240,56 @@ impl<T: Clone + Send + Sync + 'static> Feed<T> {
     ) -> Self {
         let core = FeedCore::new(source.missing_is_empty(), source.stale_after());
         let weak_core = Arc::downgrade(&core.inner);
-        let watcher = cx.new(|_| Watcher);
+        let signal = Arc::new(Signal::new());
+        let fault_signal = signal.clone();
+        let faults = cx.observe_global::<faults::FaultPlan>(move |_| fault_signal.wake());
+        let watcher = cx.new(|_| Watcher {
+            signal: signal.clone(),
+            _faults: faults,
+        });
         let weak_watcher = watcher.downgrade();
-        let retry = Arc::new(AtomicBool::new(false));
-        let retry_worker = retry.clone();
+        let worker = signal.clone();
+        let period = every.max(Duration::from_millis(MIN_PERIOD_MS));
         cx.spawn(async move |cx: &mut AsyncApp| {
             let mut next = Instant::now();
+            // The fault the last completed poll ran under; None until the first poll completes.
+            let mut settled: Option<Option<Fault>> = None;
             loop {
                 let Some(inner) = weak_core.upgrade() else {
                     break;
                 };
                 let core = FeedCore { inner };
-                if Instant::now() < next && !retry_worker.swap(false, Ordering::AcqRel) {
+                let forced = worker.take();
+                let hidden = settled.is_some() && !worker.active();
+                if !forced && (hidden || Instant::now() < next) {
                     drop(core);
-                    cx.background_executor()
-                        .timer(
-                            next.saturating_duration_since(Instant::now())
-                                .min(Duration::from_millis(WAIT_SLICE_MS)),
-                        )
-                        .await;
+                    let idle = (!hidden && settled == Some(None))
+                        .then(|| source.idle())
+                        .flatten();
+                    let timer = (!hidden && idle.is_none()).then(|| {
+                        cx.background_executor()
+                            .timer(next.saturating_duration_since(Instant::now()))
+                    });
+                    if worker.wait(idle, timer).await == Woke::Source {
+                        next = Instant::now();
+                    }
+                    continue;
+                }
+                let fault = cx.update(|cx| faults::active(panel, cx));
+                if !forced
+                    && fault.is_none()
+                    && settled == Some(None)
+                    && source.unchanged(core.cursor())
+                {
+                    next = Instant::now() + period;
                     continue;
                 }
                 let generation = core.begin_poll();
                 let cursor = core.cursor();
-                let fault = cx.update(|cx| faults::active(panel, cx));
                 if let Some(delay) = slow_delay(&fault) {
                     cx.background_executor().timer(delay).await;
                 }
+                let polled_under = fault.clone();
                 let (returned, applied) = cx
                     .background_spawn(async move {
                         let result = source.poll(cursor);
@@ -277,28 +302,111 @@ impl<T: Clone + Send + Sync + 'static> Feed<T> {
                     })
                     .await;
                 source = returned;
+                settled = Some(polled_under);
                 if applied.changed() {
                     if let Some(watcher) = weak_watcher.upgrade() {
                         let _ = cx.update(|cx| watcher.update(cx, |_, cx| cx.notify()));
                     }
                 }
-                next = Instant::now() + every.max(Duration::from_millis(MIN_PERIOD_MS));
+                next = Instant::now() + period;
             }
         })
         .detach();
         Self {
             core,
             watcher,
-            retry,
+            signal,
         }
     }
     pub fn snapshot(&self) -> Snapshot<T> {
         self.core.snapshot()
     }
+    /// Polls at once. Call it on the UI thread.
     pub fn retry(&self) {
-        self.retry.store(true, Ordering::Release);
+        self.signal.wake();
+    }
+    /// An inactive feed stops polling until it is activated again, which polls at once; it keeps its last
+    /// value. A feed made inactive before its first poll completes still completes that poll, so it always
+    /// holds a value. Call it on the UI thread.
+    pub fn set_active(&self, active: bool) {
+        if self.signal.active.swap(active, Ordering::AcqRel) != active && active {
+            self.signal.wake();
+        }
     }
     pub fn observe<V: 'static>(&self, cx: &mut Context<V>) {
         cx.observe(&self.watcher, |_, _, cx| cx.notify()).detach();
+    }
+}
+
+/// What observers watch. It drops with the last [`Feed`] handle, which ends the feed's loop.
+struct Watcher {
+    signal: Arc<Signal>,
+    _faults: Subscription,
+}
+impl Drop for Watcher {
+    fn drop(&mut self) {
+        self.signal.wake();
+    }
+}
+
+/// What ended a feed's wait between polls.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Woke {
+    Signal,
+    Source,
+    Timer,
+}
+
+/// Ends a feed's wait at once: a retry, a fault-plan change, activation, or the feed being dropped. Every
+/// caller runs on the UI thread, because the deterministic test scheduler rejects wakes from other threads.
+struct Signal {
+    poll_now: AtomicBool,
+    active: AtomicBool,
+    waker: Mutex<Option<Waker>>,
+}
+impl Signal {
+    fn new() -> Self {
+        Self {
+            poll_now: AtomicBool::new(false),
+            active: AtomicBool::new(true),
+            waker: Mutex::new(None),
+        }
+    }
+    fn wake(&self) {
+        self.poll_now.store(true, Ordering::Release);
+        let waker = self.waker.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(waker) = waker {
+            waker.wake();
+        }
+    }
+    fn take(&self) -> bool {
+        self.poll_now.swap(false, Ordering::AcqRel)
+    }
+    fn active(&self) -> bool {
+        self.active.load(Ordering::Acquire)
+    }
+    /// Waits for this signal, the source's idle future or the timer, whichever comes first.
+    fn wait(
+        &self,
+        mut idle: Option<Idle>,
+        mut timer: Option<Task<()>>,
+    ) -> impl Future<Output = Woke> + '_ {
+        std::future::poll_fn(move |cx| {
+            {
+                let mut waker = self.waker.lock().unwrap_or_else(|e| e.into_inner());
+                if !waker.as_ref().is_some_and(|w| w.will_wake(cx.waker())) {
+                    *waker = Some(cx.waker().clone());
+                }
+            }
+            if self.poll_now.load(Ordering::Acquire) {
+                Poll::Ready(Woke::Signal)
+            } else if idle.as_mut().is_some_and(|idle| idle.as_mut().poll(cx).is_ready()) {
+                Poll::Ready(Woke::Source)
+            } else if timer.as_mut().is_some_and(|timer| Pin::new(timer).poll(cx).is_ready()) {
+                Poll::Ready(Woke::Timer)
+            } else {
+                Poll::Pending
+            }
+        })
     }
 }
