@@ -72,26 +72,26 @@ fn disk_probe(home: PathBuf) {
 }
 
 /// Idle engine ticks no longer redraw the app (AM-2026-12-01-246 F5), so the quota clock must
-/// notify AppState itself when a countdown on the strip next changes.
+/// notify AppState itself when a countdown on the strip next changes. The clock it reads is held
+/// 100 ms before that change, so neither setup time nor the fractional second can move the change
+/// out of the wait (AM-2026-12-01-248 G6).
 #[test]
 fn the_quota_clock_redraws_when_a_countdown_label_changes() {
+    const NOW: i64 = 1_704_067_200;
     let (done, finished) = mpsc::channel();
     let app = std::thread::spawn(move || {
         gpui_kit::platform::headless().run(move |cx| {
-            let now = SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_secs() as i64;
-            let mut state = crate::desktop::demo::state_at(now);
+            let mut state = crate::desktop::demo::state_at(NOW);
             let weekly = state.quota.codex.weekly.as_mut().unwrap();
             weekly.used = 1.0;
-            // "resets in 2 min" now, "1 min" from the next whole second.
-            weekly.resets_at = Some(now + 61);
+            // "resets in 2 min" until NOW + 1, then "1 min".
+            weekly.resets_at = Some(NOW + 61);
             let state = cx.new(|_| state);
             let notified = Rc::new(Cell::new(0));
             let seen = notified.clone();
             cx.observe(&state, move |_, _| seen.set(seen.get() + 1)).detach();
-            let clock = quota_clock(state.downgrade(), cx);
+            let held = || Duration::from_secs(NOW as u64) + Duration::from_millis(900);
+            let clock = quota_clock(state.downgrade(), held, cx);
             let started = Instant::now();
             cx.spawn(async move |cx| {
                 while notified.get() == 0 && started.elapsed() < Duration::from_secs(5) {
@@ -119,7 +119,7 @@ fn the_quota_clock_stops_when_nothing_on_the_strip_waits_on_the_clock() {
             let mut state = crate::desktop::demo::state();
             state.quota = Default::default();
             let state = cx.new(|_| state);
-            let clock = quota_clock(state.downgrade(), cx);
+            let clock = quota_clock(state.downgrade(), crate::desktop::quota::wall_clock, cx);
             cx.spawn(async move |cx| {
                 cx.background_executor().timer(Duration::from_millis(200)).await;
                 let _ = done.send(clock.is_ready());

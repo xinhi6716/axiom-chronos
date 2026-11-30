@@ -511,7 +511,7 @@ pub fn connect_service(
                     crate::desktop::settings::add_board_tokens(tokens.input, tokens.output, cx);
                 }
                 if quota_read {
-                    labels = Some(quota_clock(state.clone(), cx));
+                    labels = Some(quota_clock(state.clone(), crate::desktop::quota::wall_clock, cx));
                 }
                 result
             });
@@ -531,11 +531,12 @@ pub fn connect_service(
 
 /// Redraws when the quota strip's wall-clock labels next change: idle engine ticks no longer redraw
 /// the app (AM-2026-12-01-246 F5). Notifying AppState repaints both the Shell and the Mini strip.
-fn quota_clock(state: gpui_kit::WeakEntity<AppState>, cx: &mut App) -> gpui_kit::Task<()> {
+/// `now` reads the wall clock the labels are drawn from; tests hold it still.
+fn quota_clock(state: gpui_kit::WeakEntity<AppState>, now: impl Fn() -> Duration + 'static, cx: &mut App) -> gpui_kit::Task<()> {
     cx.spawn(async move |cx| loop {
         let wait = cx.update(|cx| {
             let lang = cx.try_global::<crate::desktop::i18n::Lang>().copied().unwrap_or(crate::desktop::i18n::Lang::En);
-            state.upgrade().and_then(|state| crate::desktop::quota::next_repaint(state.read(cx), lang))
+            state.upgrade().and_then(|state| crate::desktop::quota::next_repaint(state.read(cx), lang, now()))
         });
         let Some(wait) = wait else { return };
         cx.background_executor().timer(wait).await;

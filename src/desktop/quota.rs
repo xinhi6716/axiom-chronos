@@ -30,11 +30,15 @@ impl Ticker {
 /// age in days, a new local date in a tooltip), so two days bound the search.
 const LABEL_HORIZON_S: i64 = 2 * 86_400;
 
-/// How long until the strip drawn from `state` reads differently with no new data: a reset
-/// countdown ticking down, a reset passing, a reading going stale or aging, a new local date in a
-/// tooltip. `None` when nothing on it depends on the clock, as with no quota data at all.
-pub(crate) fn next_repaint(state: &AppState, lang: Lang) -> Option<Duration> {
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+/// The wall clock the strip's labels read, as time since the Unix epoch.
+pub(crate) fn wall_clock() -> Duration {
+    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default()
+}
+
+/// How long after `now` (from [`wall_clock`]) the strip drawn from `state` reads differently with
+/// no new data: a reset countdown ticking down, a reset passing, a reading going stale, a new local
+/// date in a tooltip. `None` when nothing on it depends on the clock, as with no quota data at all.
+pub(crate) fn next_repaint(state: &AppState, lang: Lang, now: Duration) -> Option<Duration> {
     let secs = i64::try_from(now.as_secs()).ok()?;
     let at = first_change(state, secs, lang, adapter_quota::local_offset_minutes)?;
     let wait = Duration::from_secs(u64::try_from(at - secs).ok()?);
@@ -372,11 +376,11 @@ mod tests {
         let weekly = state.quota.codex.weekly.as_mut().unwrap();
         weekly.used = 1.0;
         weekly.resets_at = Some(now + 150);
-        let wait = next_repaint(&state, Lang::En);
+        let wait = next_repaint(&state, Lang::En, wall_clock());
         assert!(wait.is_some_and(|wait| wait <= Duration::from_secs(30)),
             "a reset countdown must repaint at its next minute boundary, got {wait:?}");
         state.quota = Default::default();
-        assert_eq!(next_repaint(&state, Lang::En), None, "with no quota data nothing on the strip waits on the clock");
+        assert_eq!(next_repaint(&state, Lang::En, wall_clock()), None, "with no quota data nothing on the strip waits on the clock");
     }
 
     #[test]
