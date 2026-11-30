@@ -508,17 +508,18 @@ mod rules {
         assert!(!has(cx, window, "retry:synthetic"));
     }
     #[gpui_kit::test]
-    fn retry_polls_without_a_timer(cx: &mut TestAppContext) {
+    fn retry_polls_after_the_shortest_gap(cx: &mut TestAppContext) {
         let feed =
             cx.update(|cx| Feed::spawn("synthetic", TestSource, Duration::from_secs(60), cx));
         cx.run_until_parked();
         let polled = feed.snapshot().version;
         assert!(polled > 0, "the feed must poll once at start");
         feed.retry();
+        cx.executor().advance_clock(Duration::from_millis(1));
         cx.run_until_parked();
         assert!(
             feed.snapshot().version > polled,
-            "retry must poll without waiting for a wait-slice timer"
+            "retry must poll after the shortest gap, not at the next wait slice"
         );
     }
     #[test]

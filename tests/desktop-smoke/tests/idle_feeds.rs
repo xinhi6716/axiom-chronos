@@ -17,7 +17,7 @@ use axiom::desktop::{
     Shell, Store,
 };
 use gpui_kit::{
-    component::ThemeMode, px, size, AppContext as _, Bounds, PlatformDispatcher as _, Point,
+    component::ThemeMode, px, size, AppContext as _, Bounds, Point,
     TestAppContext, WindowBounds, WindowOptions,
 };
 use research_support::fixture_copy;
@@ -157,7 +157,7 @@ impl TurnPolicy for CountingPolicy {
 static HOME_LOCK: Mutex<()> = Mutex::new(());
 struct Home {
     _lock: std::sync::MutexGuard<'static, ()>,
-    dir: tempfile::TempDir,
+    _dir: tempfile::TempDir,
     prior: Option<std::ffi::OsString>,
 }
 impl Home {
@@ -166,7 +166,7 @@ impl Home {
         let dir = tempfile::tempdir().expect("temporary Axiom home");
         let prior = std::env::var_os("AXIOM_HOME");
         std::env::set_var("AXIOM_HOME", dir.path());
-        Self { _lock: lock, dir, prior }
+        Self { _lock: lock, _dir: dir, prior }
     }
 }
 impl Drop for Home {
@@ -217,11 +217,12 @@ fn hidden_settings_screen_does_not_poll(cx: &mut TestAppContext) {
         tick(cx);
     }
     assert_eq!(policy.reads(), at_ready, "hidden settings screen kept polling");
-    // Opening Settings polls at once, without waiting for the settings period.
+    // Opening Settings polls after the shortest gap, without waiting for the settings period.
     state.update(cx, |state, cx| {
         state.ux.page = None;
         state.set_view(Screen::Doctor, cx);
     });
+    cx.executor().advance_clock(Duration::from_millis(1));
     cx.run_until_parked();
     assert!(policy.reads() > at_ready, "showing Settings must poll the settings feed at once");
 }

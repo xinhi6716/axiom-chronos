@@ -18,8 +18,13 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-/// The shortest gap between two polls, whatever period the feed was given.
+/// The shortest gap between two polls, whatever period the feed was given. A retry, a fault-plan change or
+/// activation also polls after this gap rather than inside the update that asked for it.
 const MIN_PERIOD_MS: u64 = 1;
+/// Under the test scheduler, timers run on virtual time while a feed's deadline is real `Instant` time, so a
+/// timed wait re-checks the deadline at least this often there, as every wait did before AM-2026-12-01-246.
+/// On a real clock one timer to the deadline is exact.
+const TEST_SLICE_MS: u64 = 50;
 
 /// What one poll did to the feed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -230,8 +235,9 @@ impl<T> Clone for Feed<T> {
 }
 impl<T: Clone + Send + Sync + 'static> Feed<T> {
     /// Polls `source` every `every`. Between polls the loop waits on one timer, or, while the source
-    /// says nothing can change ([`Source::idle`]) or the feed is inactive, on no timer at all; a retry, a
-    /// fault-plan change or activation ends the wait at once (AM-2026-12-01-246).
+    /// says nothing can change ([`Source::idle`]) or the feed is inactive, on no timer at all. A retry, a
+    /// fault-plan change or activation ends the wait at once and polls after the shortest gap
+    /// (AM-2026-12-01-246).
     pub fn spawn(
         panel: &'static str,
         mut source: impl Source<T>,
@@ -249,17 +255,28 @@ impl<T: Clone + Send + Sync + 'static> Feed<T> {
         });
         let weak_watcher = watcher.downgrade();
         let worker = signal.clone();
-        let period = every.max(Duration::from_millis(MIN_PERIOD_MS));
+        let gap = Duration::from_millis(MIN_PERIOD_MS);
+        let period = every.max(gap);
         cx.spawn(async move |cx: &mut AsyncApp| {
+            let slice = cx
+                .background_executor()
+                .is_test()
+                .then(|| Duration::from_millis(TEST_SLICE_MS));
             let mut next = Instant::now();
             // The fault the last completed poll ran under; None until the first poll completes.
             let mut settled: Option<Option<Fault>> = None;
+            let mut forced = false;
             loop {
                 let Some(inner) = weak_core.upgrade() else {
                     break;
                 };
                 let core = FeedCore { inner };
-                let forced = worker.take();
+                if worker.take() {
+                    drop(core);
+                    cx.background_executor().timer(gap).await;
+                    forced = true;
+                    continue;
+                }
                 let hidden = settled.is_some() && !worker.active();
                 if !forced && (hidden || Instant::now() < next) {
                     drop(core);
@@ -267,16 +284,18 @@ impl<T: Clone + Send + Sync + 'static> Feed<T> {
                         .then(|| source.idle())
                         .flatten();
                     let timer = (!hidden && idle.is_none()).then(|| {
-                        cx.background_executor()
-                            .timer(next.saturating_duration_since(Instant::now()))
+                        let remaining = next.saturating_duration_since(Instant::now());
+                        let wait = slice.map_or(remaining, |slice| remaining.min(slice));
+                        cx.background_executor().timer(wait)
                     });
                     if worker.wait(idle, timer).await == Woke::Source {
                         next = Instant::now();
                     }
                     continue;
                 }
+                let skippable = !std::mem::take(&mut forced);
                 let fault = cx.update(|cx| faults::active(panel, cx));
-                if !forced
+                if skippable
                     && fault.is_none()
                     && settled == Some(None)
                     && source.unchanged(core.cursor())
@@ -321,13 +340,13 @@ impl<T: Clone + Send + Sync + 'static> Feed<T> {
     pub fn snapshot(&self) -> Snapshot<T> {
         self.core.snapshot()
     }
-    /// Polls at once. Call it on the UI thread.
+    /// Polls after the shortest gap, whatever is left of the period. Call it on the UI thread.
     pub fn retry(&self) {
         self.signal.wake();
     }
-    /// An inactive feed stops polling until it is activated again, which polls at once; it keeps its last
-    /// value. A feed made inactive before its first poll completes still completes that poll, so it always
-    /// holds a value. Call it on the UI thread.
+    /// An inactive feed stops polling until it is activated again, which polls after the shortest gap. It
+    /// keeps its last value, and a feed made inactive before its first poll completes still completes that
+    /// poll, so it always holds a value. Call it on the UI thread.
     pub fn set_active(&self, active: bool) {
         if self.signal.active.swap(active, Ordering::AcqRel) != active && active {
             self.signal.wake();
