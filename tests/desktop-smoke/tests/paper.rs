@@ -1123,6 +1123,13 @@ fn saving_edited_models_invalidates_estimate(cx: &mut TestAppContext) {
     })
     .unwrap();
     capture(cx, window);
+    // The save retries the status feed, which polls at once (AM-2026-12-01-248 G3), so the baseline is taken
+    // before the click: without that retry no status poll happens inside the 1 s virtual advance below.
+    let polls = fake
+        .calls()
+        .iter()
+        .filter(|c| matches!(c, PaperCall::Status(_)))
+        .count();
     click(cx, window, "paper-save-models");
     let mut expected = models::PassModels::default();
     expected.gemini_revise = "gemini-custom".into();
@@ -1133,11 +1140,6 @@ fn saving_edited_models_invalidates_estimate(cx: &mut TestAppContext) {
         "{:?}",
         fake.calls()
     );
-    let polls = fake
-        .calls()
-        .iter()
-        .filter(|c| matches!(c, PaperCall::Status(_)))
-        .count();
     cx.executor()
         .advance_clock(std::time::Duration::from_secs(1));
     capture(cx, window);
