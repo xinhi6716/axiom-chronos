@@ -33,7 +33,8 @@ fn git(repo: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
 }
 
 pub fn source_id(repo: &Path) -> Result<String, String> {
-    const PATHS: [&str; 6] = ["src", "assets", "Cargo.lock", "Cargo.toml", "build.rs", "engine"];
+    // third_party holds the vendored, patched gpui-pre-windows the app links (AM-2026-12-01-244).
+    const PATHS: [&str; 7] = ["src", "assets", "Cargo.lock", "Cargo.toml", "build.rs", "engine", "third_party"];
     let mut status_args = vec!["status", "--porcelain", "--"];
     status_args.extend(PATHS);
     if !git(repo, &status_args)?.is_empty() {
@@ -49,6 +50,7 @@ pub fn source_id(repo: &Path) -> Result<String, String> {
             "HEAD:Cargo.toml",
             "HEAD:build.rs",
             "HEAD:engine",
+            "HEAD:third_party",
         ],
     )?;
     Ok(format!("{:x}", Sha256::digest(output)))

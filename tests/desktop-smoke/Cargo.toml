@@ -28,3 +28,7 @@ path = "../../src/desktop/mesh/visual_window.rs"
 [[test]]
 name = "detail_viewport"
 path = "../../src/desktop/detail/parts/event_viewport_ui.rs"
+
+# Demand-driven vsync on Windows (AM-2026-12-01-244); see ../../third_party/gpui-pre-windows-0.3.11/PATCHES.md.
+[patch.crates-io]
+gpui-pre-windows = { path = "../../third_party/gpui-pre-windows-0.3.11" }

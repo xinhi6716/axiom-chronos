@@ -50,3 +50,7 @@ proptest = "=1.12.0"
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(loom)'] }
+
+# Demand-driven vsync on Windows (AM-2026-12-01-244); see third_party/gpui-pre-windows-0.3.11/PATCHES.md.
+[patch.crates-io]
+gpui-pre-windows = { path = "third_party/gpui-pre-windows-0.3.11" }

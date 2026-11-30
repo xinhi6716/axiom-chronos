@@ -258,7 +258,8 @@ mod rules {
             assert!(result.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&result.stderr));
         };
         git(&["init", "-q"]);
-        for path in ["src/main.rs", "assets/fixture.txt", "Cargo.lock", "Cargo.toml", "build.rs", "engine/registry.txt"] {
+        for path in ["src/main.rs", "assets/fixture.txt", "Cargo.lock", "Cargo.toml", "build.rs", "engine/registry.txt",
+            "third_party/gpui-pre-windows/src/vsync.rs"] {
             write(repo, path, "initial\n");
         }
         git(&["add", "-f", "."]);
@@ -276,6 +277,19 @@ mod rules {
             (dirty.is_err(), staged.is_err(), fresh(&captured, &current)),
             (true, true, false),
             "an engine-only edit must refuse dirty and staged trees and invalidate earlier evidence after commit"
+        );
+
+        // The app links the patched gpui-pre-windows under third_party (AM-2026-12-01-244).
+        write(repo, "third_party/gpui-pre-windows/src/vsync.rs", "changed
+");
+        let vendored_dirty = source_id(repo);
+        git(&["add", "third_party/gpui-pre-windows/src/vsync.rs"]);
+        git(&["commit", "-qm", "change vendored gpui only"]);
+        let vendored = source_id(repo).unwrap();
+        assert_eq!(
+            (vendored_dirty.is_err(), fresh(&current, &vendored)),
+            (true, false),
+            "a vendored-crate edit must refuse a dirty tree and invalidate earlier evidence after commit"
         );
     }
 
