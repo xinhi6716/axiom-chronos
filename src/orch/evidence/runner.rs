@@ -478,6 +478,11 @@ pub(crate) fn record_verify_tree(store: &Path, unit: &str, repo: &Path) -> Res<(
         &row("verify", &brief.verify, result.exit_code, tree.clone()),
         &required,
     )?;
+    if result.exit_code == 0 && !result.timed_out {
+        record_quality(store, unit, repo, &tree, &|rows| with_lock(store, false, || {
+            rows.iter().try_for_each(|row| append_evidence_locked(store, unit, row))
+        }))?;
+    }
     if journey {
         proof_inputs::record_journey(store, unit, repo, &brief.verify, result.exit_code,
             tree.clone(), &dir.join(format!("{unit}.verify.txt")))?;

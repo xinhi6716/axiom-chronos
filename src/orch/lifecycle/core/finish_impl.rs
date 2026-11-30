@@ -429,6 +429,12 @@ fn finish_body(
         }
     }
     if let (Some(code), Some(tree), Some(output)) = (verify_exit, verify_tree, verify_output.as_deref()) {
+        if code == 0 {
+            super::evidence::record_quality(store, unit, repo, &tree, &|rows| with_lock(store, false, || {
+                check_owner(store, unit, attempt_id)?;
+                rows.iter().try_for_each(|row| super::evidence::append_evidence_locked(store, unit, row))
+            }))?;
+        }
         proof_inputs::observe(store, &cp, repo, &brief.verify, code, tree, output)?;
         if code == 0 { matrix::pins_after_verify(store, unit, repo, Some(attempt_id))?; }
         proof_inputs::record(store, unit)?;
