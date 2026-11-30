@@ -360,7 +360,6 @@ impl Shell {
     pub(super) fn state_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let state = self.state.read(cx);
         let screen = state.view;
-        self.doctor.read(cx).follow_screen(state);
         let started: Vec<_> = state
             .runs
             .iter()
