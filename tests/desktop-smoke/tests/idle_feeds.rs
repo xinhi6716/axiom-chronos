@@ -3,6 +3,7 @@
 mod research_support;
 use axiom::desktop::{
     components::panel::PanelState,
+    data::{Feed, Snapshot},
     demo, i18n,
     model::Screen,
     research::{
@@ -99,24 +100,37 @@ fn quiet_research_feeds_schedule_no_wake(cx: &mut TestAppContext) {
         !wakes_pending(cx),
         "research feeds kept a wake-up scheduled while the research worker was quiet"
     );
-    // Work sent after the quiet period still reaches every feed: the send wakes them.
+    // Work sent after the quiet period still reaches every feed whose Slot it rewrites: the send wakes them all.
     let root = fixture_copy("rram");
-    let blank = feeds.map.snapshot().value;
+    let before = (
+        feeds.map.snapshot(),
+        feeds.sources.snapshot(),
+        feeds.evidence.snapshot(),
+        feeds.dataset.snapshot(),
+        feeds.exports.snapshot(),
+    );
     adapter.open(root.join("project"), Some(root.join("store")));
+    let unreached = |feeds: &ResearchFeeds| -> Vec<&'static str> {
+        [
+            ("map", reached(&feeds.map, &before.0)),
+            ("sources", reached(&feeds.sources, &before.1)),
+            ("evidence", reached(&feeds.evidence, &before.2)),
+            ("dataset", reached(&feeds.dataset, &before.3)),
+            ("exports", reached(&feeds.exports, &before.4)),
+        ]
+        .into_iter()
+        .filter_map(|(feed, reached)| (!reached).then_some(feed))
+        .collect()
+    };
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         tick(cx);
-        let map = feeds.map.snapshot();
-        if map.state == PanelState::Ready && map.value != blank {
+        let pending = unreached(&feeds);
+        if pending.is_empty() {
             break;
         }
-        assert!(Instant::now() < deadline, "the opened research never reached the map feed: {:?}", map.state);
+        assert!(Instant::now() < deadline, "the opened research never reached these feeds: {pending:?}");
     }
-    assert!(
-        !states(&feeds).contains(&PanelState::Loading),
-        "every research feed must hold a value after the open: {:?}",
-        states(&feeds)
-    );
     let deadline = Instant::now() + Duration::from_secs(10);
     while wakes_pending(cx) {
         assert!(
@@ -125,6 +139,29 @@ fn quiet_research_feeds_schedule_no_wake(cx: &mut TestAppContext) {
         );
         tick(cx);
     }
+    // Every feed is parked now, and a parked feed shows its Slot's last value: no write after it parked is lost.
+    let behind: Vec<&str> = [
+        ("map", holds(&feeds.map, adapter.map())),
+        ("sources", holds(&feeds.sources, adapter.sources())),
+        ("evidence", holds(&feeds.evidence, adapter.evidence())),
+        ("dataset", holds(&feeds.dataset, adapter.dataset())),
+        ("exports", holds(&feeds.exports, adapter.exports())),
+    ]
+    .into_iter()
+    .filter_map(|(feed, holds)| (!holds).then_some(feed))
+    .collect();
+    assert!(behind.is_empty(), "these parked research feeds do not show their Slot's last value: {behind:?}");
+}
+
+/// The feed polled again since `before` and now shows a different value.
+fn reached<T: Clone + PartialEq + Send + Sync + 'static>(feed: &Feed<T>, before: &Snapshot<T>) -> bool {
+    let now = feed.snapshot();
+    now.state == PanelState::Ready && now.version > before.version && now.value != before.value
+}
+
+/// The feed shows exactly what its Slot holds.
+fn holds<T: Clone + PartialEq + Send + Sync + 'static, E>(feed: &Feed<T>, slot: Result<T, E>) -> bool {
+    matches!((feed.snapshot().value, slot), (Some(held), Ok(slot)) if *held == slot)
 }
 
 #[derive(Default)]
