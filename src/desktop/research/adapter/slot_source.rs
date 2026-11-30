@@ -1,10 +1,7 @@
 //! The feed side of the output Slots: polling, the unchanged fast path, and parking while no counted work
 //! can write a Slot (AM-2026-12-01-246).
-use super::{FeedValue, Slot};
-use crate::{
-    base::Res,
-    desktop::data::{Cursor, Delta, Idle, Source},
-};
+use super::{FeedValue, Res, Slot};
+use crate::desktop::data::{Cursor, Delta, Idle, Source};
 use std::{
     collections::HashMap,
     future::Future,
