@@ -302,6 +302,21 @@ pub fn notice_copy(n:&Notice, lang:Lang) -> NoticeCopy { let n=crate::desktop::l
 pub fn board_sentence(text:&str, lang:Lang) -> Option<&'static str> { crate::desktop::demo::board_sentence(text,lang) }
 pub fn sample_run() -> Run { crate::desktop::demo::sample_run() }
 pub fn sample_state() -> AppState { crate::desktop::demo::state() }
+/// An approval card as the Run banner and the Wish detail show it. It lives here, not in the seam, because the
+/// seam layer names no interface language.
+impl crate::desktop::ux::seams::ApprovalCard {
+    pub(crate) fn action_target(&self, lang: Lang) -> String {
+        let sep = if lang == Lang::ZhTw
+            && !self.action.ends_with(|c: char| c.is_ascii_alphanumeric())
+            && !self.target.starts_with(|c: char| c.is_ascii_alphanumeric())
+        {
+            ""
+        } else {
+            " "
+        };
+        format!("{}{sep}{}", self.action, self.target).trim().to_owned()
+    }
+}
 
 // ---- Plain text engine
 const BATCH: usize = 40;

@@ -454,6 +454,11 @@ pub fn run(options: Options) -> i32 {
     if failed.load(std::sync::atomic::Ordering::Relaxed) { 1 } else { 0 }
 }
 
+/// How long a live Paper launch target waits at most for the runs feed's first load.
+const LAUNCH_RUNS_WAIT_SECS: u64 = 15;
+/// How often a waiting live Paper launch target checks whether the runs feed has loaded.
+const LAUNCH_RUNS_CHECK_MS: u64 = 50;
+
 /// Applies a launch `--target` to the main window, and fails the run when the target cannot open. A live Paper
 /// target first waits, at most 15 s, for the runs feed's first load (targets::waits_for_runs). Capture scenes have
 /// their data before the window opens, and they and every other target open at once.
@@ -470,9 +475,9 @@ pub fn apply_launch_target(
         return open_launch_target(handle, &state, &shell, &t, s, &failed, cx);
     }
     cx.spawn(async move |cx| {
-        let deadline = std::time::Instant::now() + Duration::from_secs(15);
+        let deadline = std::time::Instant::now() + Duration::from_secs(LAUNCH_RUNS_WAIT_SECS);
         loop {
-            cx.background_executor().timer(Duration::from_millis(50)).await;
+            cx.background_executor().timer(Duration::from_millis(LAUNCH_RUNS_CHECK_MS)).await;
             let waiting = cx.update(|cx| targets::waits_for_runs(&t, s, state.read(cx)));
             if !waiting || std::time::Instant::now() >= deadline {
                 break;

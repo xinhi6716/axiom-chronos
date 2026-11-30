@@ -13,19 +13,6 @@ pub struct ApprovalCard {
     pub scope: String,
     pub cost_usd: Option<f64>,
 }
-impl ApprovalCard {
-    pub(crate) fn action_target(&self, lang: crate::desktop::i18n::Lang) -> String {
-        let sep = if lang == crate::desktop::i18n::Lang::ZhTw
-            && !self.action.ends_with(|c: char| c.is_ascii_alphanumeric())
-            && !self.target.starts_with(|c: char| c.is_ascii_alphanumeric())
-        {
-            ""
-        } else {
-            " "
-        };
-        format!("{}{sep}{}", self.action, self.target).trim().to_owned()
-    }
-}
 #[derive(Clone, Debug, PartialEq)]
 pub enum Verdict {
     Approve,

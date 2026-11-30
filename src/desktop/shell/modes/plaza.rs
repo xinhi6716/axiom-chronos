@@ -18,7 +18,7 @@ fn mentioned(text: &str, seats: &[PlazaSeat]) -> Vec<Speaker> {
         .collect()
 }
 fn transcript_source(source: ModeSource) -> impl Source<View> {
-    crate::desktop::perf::TranscriptSource::new(source, "plaza", |view: &View| {
+    crate::desktop::data::transcript_source(source, "plaza", |view: &View| {
         view.plaza.messages.iter().map(|message| message.id).collect()
     })
 }

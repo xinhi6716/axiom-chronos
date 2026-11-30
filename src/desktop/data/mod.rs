@@ -58,3 +58,20 @@ pub use super::perf::event_received;
 pub fn motion_started(name: &str) {
     super::perf::motion_started(name);
 }
+/// A transcript feed's source that tells the perf recorder of each newer item it delivers: `sequences` reads
+/// the items' sequence numbers from a value, and `source` names the feed in the record.
+pub(crate) fn transcript_source<T: 'static>(
+    inner: impl Source<T>,
+    source: &'static str,
+    sequences: impl Fn(&T) -> Vec<u64> + Send + 'static,
+) -> impl Source<T> {
+    super::perf::TranscriptSource::new(inner, source, sequences)
+}
+/// The record a perf fixture asks the `source` view to open, while the perf recorder runs with one.
+pub(crate) fn perf_fixture_target(source: &str) -> Option<String> {
+    super::perf::fixture_target(source)
+}
+/// Call when the Paper progress feed delivers a changed pass list, numbered by `seq`.
+pub(crate) fn paper_progress(seq: u64) {
+    super::perf::paper_progress(seq);
+}
