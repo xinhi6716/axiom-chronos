@@ -25,12 +25,24 @@ pub enum Delta<T> {
     Replace(T),
     Patch(Box<dyn FnOnce(&mut T) + Send>),
 }
+/// What a feed waits on, instead of its period, while its source knows its value cannot change.
+pub type Idle = std::pin::Pin<Box<dyn std::future::Future<Output = ()>>>;
 pub trait Source<T>: Send + 'static {
     fn poll(&mut self, cursor: Cursor) -> Res<(Delta<T>, Cursor)>;
     fn missing_is_empty(&self) -> bool {
         true
     }
     fn stale_after(&self) -> Option<Duration> {
+        None
+    }
+    /// A cheap check the feed runs on the UI thread before a periodic poll: true only when `poll(cursor)`
+    /// would return `Delta::Unchanged` and the same cursor, so the feed skips the poll.
+    fn unchanged(&mut self, _cursor: Cursor) -> bool {
+        false
+    }
+    /// After a poll or an `unchanged` check, a future that resolves once the value may change again, for a
+    /// source that can tell. The feed waits on it with no timer. None keeps the feed on its period.
+    fn idle(&mut self) -> Option<Idle> {
         None
     }
 }
