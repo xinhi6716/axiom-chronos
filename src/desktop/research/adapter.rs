@@ -116,10 +116,13 @@ display_feed!(dto::DatasetDisplay, rows);
 display_feed!(dto::ExportsDisplay, results);
 
 struct SlotInner<T> {
-    version: u64,
-    result: Res<T>,
+    /// Stored only under `result`'s lock, after the value it names: a reader holding the lock reads the
+    /// version of the value it reads, and the UI thread compares a cursor with no lock at all, so it never
+    /// waits while the research worker compares, replaces or drops a display (AM-2026-12-01-248 G1).
+    version: std::sync::atomic::AtomicU64,
+    result: Mutex<Res<T>>,
 }
-struct Slot<T>(Arc<Mutex<SlotInner<T>>>);
+struct Slot<T>(Arc<SlotInner<T>>);
 impl<T> Clone for Slot<T> {
     fn clone(&self) -> Self {
         Self(self.0.clone())
@@ -127,21 +130,31 @@ impl<T> Clone for Slot<T> {
 }
 impl<T: Default> Default for Slot<T> {
     fn default() -> Self {
-        Self(Arc::new(Mutex::new(SlotInner {
-            version: 1,
-            result: Ok(T::default()),
-        })))
+        Self(Arc::new(SlotInner {
+            version: 1.into(),
+            result: Mutex::new(Ok(T::default())),
+        }))
+    }
+}
+impl<T> Slot<T> {
+    fn version(&self) -> u64 {
+        self.0.version.load(std::sync::atomic::Ordering::Acquire)
+    }
+    fn lock(&self) -> std::sync::MutexGuard<'_, Res<T>> {
+        self.0.result.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 impl<T: FeedValue> Slot<T> {
     fn set(&self, result: Res<T>) {
-        let mut inner = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if inner.result != result {
-            inner.version = inner
+        let mut stored = self.lock();
+        if *stored != result {
+            let version = self.version().checked_add(1).expect("research cursor overflow");
+            let previous = std::mem::replace(&mut *stored, result);
+            self.0
                 .version
-                .checked_add(1)
-                .expect("research cursor overflow");
-            inner.result = result;
+                .store(version, std::sync::atomic::Ordering::Release);
+            drop(stored);
+            drop(previous);
         }
     }
     fn replace(&self, value: T) {
@@ -151,11 +164,7 @@ impl<T: FeedValue> Slot<T> {
         self.set(Err(Failure::new(kind, message)));
     }
     fn snapshot(&self) -> Res<T> {
-        self.0
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .result
-            .clone()
+        self.lock().clone()
     }
     /// A source that never parks: tests poll it directly.
     #[cfg(test)]
