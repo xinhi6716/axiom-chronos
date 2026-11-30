@@ -2,7 +2,7 @@
 //! not keep polling. The idle_cpu gate measures the cost; these tests pin the behaviour behind it.
 mod research_support;
 use axiom::desktop::{
-    components::panel::PanelState,
+    components::{panel::PanelState, POLL_INTERVAL},
     data::{Feed, Snapshot},
     demo, i18n,
     model::Screen,
@@ -227,6 +227,8 @@ fn hidden_settings_screen_does_not_poll(cx: &mut TestAppContext) {
     let policy = Arc::new(CountingPolicy::default());
     let mut state = demo::state();
     state.ux.seams.turn_policy = Some(policy.clone());
+    // The idle gate's case: Settings is the current screen and the Research page covers it.
+    state.view = Screen::Doctor;
     state.ux.page = Some(Page::Research);
     let state = cx.new(|_| state);
     let shell_state = state.clone();
@@ -254,12 +256,16 @@ fn hidden_settings_screen_does_not_poll(cx: &mut TestAppContext) {
         tick(cx);
     }
     assert_eq!(policy.reads(), at_ready, "hidden settings screen kept polling");
-    // Opening Settings polls after the shortest gap, without waiting for the settings period.
-    state.update(cx, |state, cx| {
-        state.ux.page = None;
-        state.set_view(Screen::Doctor, cx);
-    });
+    // Closing the page shows Settings, which polls after the shortest gap, without waiting for the settings
+    // period, and then keeps polling on that period.
+    state.update(cx, |state, cx| state.close_page(cx));
     cx.executor().advance_clock(Duration::from_millis(1));
     cx.run_until_parked();
-    assert!(policy.reads() > at_ready, "showing Settings must poll the settings feed at once");
+    let shown = policy.reads();
+    assert!(shown > at_ready, "showing Settings must poll the settings feed at once");
+    let deadline = Instant::now() + POLL_INTERVAL * 20;
+    while policy.reads() == shown {
+        assert!(Instant::now() < deadline, "shown Settings stopped polling after its first poll");
+        tick(cx);
+    }
 }
