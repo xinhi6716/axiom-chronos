@@ -2,7 +2,7 @@ use crate::base::{Failure, Res};
 
 pub(super) const UNKNOWN: &str = "unknown";
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) struct SpendRow {
     pub member: String,
     pub dollars: String,

@@ -3,15 +3,31 @@
 mod research_support;
 use axiom::desktop::{
     components::panel::PanelState,
+    demo, i18n,
+    model::Screen,
     research::{
         adapter::{ResearchAdapter, ResearchFeeds},
         ResearchSeams,
     },
-    ux::seams::research::ResearchPort as _,
+    theme,
+    ux::{
+        seams::{research::ResearchPort as _, FastCost, TurnPolicy, TurnSettings},
+        Page,
+    },
+    Shell, Store,
 };
-use gpui_kit::{PlatformDispatcher as _, TestAppContext};
+use gpui_kit::{
+    component::ThemeMode, px, size, AppContext as _, Bounds, PlatformDispatcher as _, Point,
+    TestAppContext, WindowBounds, WindowOptions,
+};
 use research_support::fixture_copy;
-use std::time::{Duration, Instant};
+use std::{
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc, Mutex,
+    },
+    time::{Duration, Instant},
+};
 
 /// One step of the fault_matrix clock: 60 ms of virtual time, then 55 ms of real time, because feeds
 /// measure their period with `std::time::Instant`.
@@ -109,4 +125,103 @@ fn quiet_research_feeds_schedule_no_wake(cx: &mut TestAppContext) {
         );
         tick(cx);
     }
+}
+
+#[derive(Default)]
+struct CountingPolicy {
+    fast_cost_reads: AtomicUsize,
+}
+impl CountingPolicy {
+    fn reads(&self) -> usize {
+        self.fast_cost_reads.load(Ordering::SeqCst)
+    }
+}
+impl TurnPolicy for CountingPolicy {
+    fn current(&self) -> TurnSettings {
+        TurnSettings::default()
+    }
+    fn set_extreme(&self, _on: bool) -> TurnSettings {
+        TurnSettings::default()
+    }
+    fn begin_turn(&self) -> TurnSettings {
+        TurnSettings::default()
+    }
+    /// The settings feed reads this once per poll, so the count is the number of settings polls.
+    fn fast_cost(&self) -> Option<FastCost> {
+        self.fast_cost_reads.fetch_add(1, Ordering::SeqCst);
+        None
+    }
+}
+
+/// AXIOM_HOME is process-global: the settings page reads it when the Shell is built.
+static HOME_LOCK: Mutex<()> = Mutex::new(());
+struct Home {
+    _lock: std::sync::MutexGuard<'static, ()>,
+    dir: tempfile::TempDir,
+    prior: Option<std::ffi::OsString>,
+}
+impl Home {
+    fn new() -> Self {
+        let lock = HOME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().expect("temporary Axiom home");
+        let prior = std::env::var_os("AXIOM_HOME");
+        std::env::set_var("AXIOM_HOME", dir.path());
+        Self { _lock: lock, dir, prior }
+    }
+}
+impl Drop for Home {
+    fn drop(&mut self) {
+        match &self.prior {
+            Some(prior) => std::env::set_var("AXIOM_HOME", prior),
+            None => std::env::remove_var("AXIOM_HOME"),
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn hidden_settings_screen_does_not_poll(cx: &mut TestAppContext) {
+    let _home = Home::new();
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        theme::apply(ThemeMode::Dark, None, cx);
+        i18n::set(i18n::Lang::En, cx);
+        cx.set_global(Store::open(true).unwrap());
+    });
+    let policy = Arc::new(CountingPolicy::default());
+    let mut state = demo::state();
+    state.ux.seams.turn_policy = Some(policy.clone());
+    state.ux.page = Some(Page::Research);
+    let state = cx.new(|_| state);
+    let shell_state = state.clone();
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds {
+            origin: Point::default(),
+            size: size(px(1440.), px(900.)),
+        })),
+        ..Default::default()
+    };
+    cx.update(|cx| {
+        gpui_kit::open_window(options, cx, |window, cx| {
+            cx.new(|cx| Shell::new(shell_state, false, window, cx))
+        })
+    })
+    .expect("open Shell");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    cx.run_until_parked();
+    while policy.reads() == 0 {
+        assert!(Instant::now() < deadline, "the settings feed must poll once at start");
+        tick(cx);
+    }
+    let at_ready = policy.reads();
+    for _ in 0..20 {
+        tick(cx);
+    }
+    assert_eq!(policy.reads(), at_ready, "hidden settings screen kept polling");
+    // Opening Settings polls at once, without waiting for the settings period.
+    state.update(cx, |state, cx| {
+        state.ux.page = None;
+        state.set_view(Screen::Doctor, cx);
+    });
+    cx.run_until_parked();
+    assert!(policy.reads() > at_ready, "showing Settings must poll the settings feed at once");
 }

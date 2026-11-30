@@ -162,6 +162,23 @@ fn settings_spend_refuses_unreadable_or_malformed_ledger() {
 }
 
 #[test]
+fn unchanged_settings_do_not_notify() {
+    use crate::desktop::data::{feed::{Applied, FeedCore}, Source};
+    let home = tempfile::tempdir().unwrap();
+    let mut source = adapter::SettingsSource(Ok(home.path().to_owned()), None);
+    let core = FeedCore::new(source.missing_is_empty(), source.stale_after());
+    let mut poll = |now_ms| {
+        let generation = core.begin_poll();
+        core.apply(generation, source.poll(core.cursor()), now_ms, None)
+    };
+    assert_eq!(poll(1), Applied::Changed, "the first settings poll must publish a value");
+    assert_eq!(poll(2), Applied::Unchanged, "unchanged settings must not notify");
+    std::fs::create_dir_all(home.path().join("research/program")).unwrap();
+    std::fs::write(home.path().join("research/program/budget.json"), "{").unwrap();
+    assert_eq!(poll(3), Applied::Changed, "a changed ledger must still notify");
+}
+
+#[test]
 fn settings_spend_refreshes_and_missing_files_are_empty() {
     use crate::desktop::data::{Cursor, Delta, Source};
     let home = tempfile::tempdir().unwrap();

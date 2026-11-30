@@ -20,8 +20,24 @@ pub(super) struct SettingsSnapshot {
     pub fast_cost: Option<crate::desktop::ux::seams::FastCost>,
     pub spend: crate::base::Res<Vec<super::spend::SpendRow>>,
 }
+impl SettingsSnapshot {
+    /// The feed cursor for this snapshot. It is never 0, the cursor of a feed that holds nothing yet.
+    fn fingerprint(&self) -> Cursor {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        self.argon.hash(&mut hasher);
+        self.fast_cost.map(|cost| cost.multiplier.to_bits()).hash(&mut hasher);
+        match &self.spend {
+            Ok(rows) => (true, rows).hash(&mut hasher),
+            Err(error) => (false, &error.kind, &error.message).hash(&mut hasher),
+        }
+        Cursor(hasher.finish().max(1))
+    }
+}
 pub(super) struct SettingsSource(pub crate::base::Res<std::path::PathBuf>, pub Option<Arc<dyn crate::desktop::ux::seams::TurnPolicy>>);
 impl Source<SettingsSnapshot> for SettingsSource {
+    /// The cursor is the fingerprint of the snapshot the feed holds, which the feed updates only when it
+    /// applies a value, so an unchanged poll returns `Delta::Unchanged` and notifies nobody (AM-2026-12-01-246).
     fn poll(&mut self, cursor: Cursor) -> crate::base::Res<(Delta<SettingsSnapshot>, Cursor)> {
         let home = self.0.as_ref().map_err(Clone::clone)?;
         let spend = match std::fs::read_to_string(home.join("research/program/budget.json")) {
@@ -29,11 +45,16 @@ impl Source<SettingsSnapshot> for SettingsSource {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
             Err(error) => Err(crate::base::Failure::new("io", error.to_string())),
         };
-        Ok((Delta::Replace(SettingsSnapshot {
+        let snapshot = SettingsSnapshot {
             argon: crate::desktop::model::facade::usage::argon_every_round(home),
             fast_cost: self.1.as_ref().and_then(|policy| policy.fast_cost()),
             spend,
-        }), cursor))
+        };
+        let fingerprint = snapshot.fingerprint();
+        if fingerprint == cursor {
+            return Ok((Delta::Unchanged, cursor));
+        }
+        Ok((Delta::Replace(snapshot), fingerprint))
     }
 }
 

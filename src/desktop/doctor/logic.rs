@@ -1,5 +1,11 @@
-use super::{theme, PanelState, SettingPrior, Undoable};
+use super::{theme, AppState, PanelState, SettingPrior, Undoable};
+use crate::desktop::model::Screen;
 use gpui_kit::{Pixels, SharedString};
+
+/// Settings is on screen: its screen is current and no page covers it.
+pub(super) fn settings_shown(state: &AppState) -> bool {
+    state.view == Screen::Doctor && state.ux.page.is_none()
+}
 
 pub(super) fn is_change(prior: SettingPrior, now: SettingPrior) -> bool { prior != now }
 pub(super) fn record_if_changed(current: SettingPrior, choice: SettingPrior, setter: impl FnOnce() -> SettingPrior) -> Option<Undoable> {
