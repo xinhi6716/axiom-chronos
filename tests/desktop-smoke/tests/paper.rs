@@ -1524,3 +1524,42 @@ fn switching_pdf_discards_in_flight_preview(cx: &mut TestAppContext) {
         std::thread::sleep(Duration::from_millis(5));
     }
 }
+
+// AM-2026-12-01-234: F3 launches `--target paper.progress` against real data (ddf9ac93 run.Gmp94hhp:
+// "unregistered target: paper.progress (live)", then the app exited). A Paper target opens the first wish's
+// paper, and the runs feed loads that wish only after the main window is open. The launch target must wait for
+// the feed's first load and then open, not fail.
+#[gpui_kit::test]
+fn live_paper_launch_target_waits_for_the_first_runs_load(cx: &mut TestAppContext) {
+    use axiom::desktop::{
+        apply_launch_target,
+        model::FeedKind,
+        targets::{self, CaptureState},
+    };
+    let fake = Arc::new(FakePaper::new());
+    let (loaded, session) = state(&fake, false);
+    let (mut empty, _) = state(&fake, false);
+    empty.runs.clear();
+    empty.current = None;
+    empty.feeds.get_mut(FeedKind::Runs).loaded = false;
+    let (window, app, shell) =
+        ux_support::open_shell(cx, Lang::En, empty, Screen::Run, gpui_kit::size(gpui_kit::px(1440.), gpui_kit::px(900.)));
+    let failed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let target = targets::find("paper.progress").expect("paper.progress target");
+    cx.update(|cx| apply_launch_target(window, app.clone(), shell, target, CaptureState::Live, failed.clone(), cx));
+    cx.run_until_parked();
+    assert!(!failed.load(std::sync::atomic::Ordering::Relaxed),
+        "a live Paper target must wait for the runs feed instead of failing as unregistered");
+    let (runs, current) = (loaded.runs, loaded.current);
+    app.update(cx, |state, cx| {
+        state.runs = runs;
+        state.current = current;
+        state.feeds.get_mut(FeedKind::Runs).loaded = true;
+        cx.notify();
+    });
+    cx.executor().advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+    assert!(!failed.load(std::sync::atomic::Ordering::Relaxed), "the target opens once the runs load");
+    let page = app.read_with(cx, |state, _| state.ux.page.clone());
+    assert!(matches!(&page, Some(Page::Paper(s)) if s.as_ref() == session), "Paper progress opens for the first wish: {page:?}");
+}

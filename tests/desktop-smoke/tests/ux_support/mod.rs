@@ -158,10 +158,21 @@ pub fn open(
 pub fn open_sized(
     cx: &mut TestAppContext,
     lang: Lang,
-    mut state: AppState,
+    state: AppState,
     screen: Screen,
     window_size: gpui_kit::Size<gpui_kit::Pixels>,
 ) -> (AnyWindowHandle, Entity<AppState>) {
+    let (window, state, _) = open_shell(cx, lang, state, screen, window_size);
+    (window, state)
+}
+/// Like `open_sized`, and also returns the Shell entity, for tests that drive launch targets.
+pub fn open_shell(
+    cx: &mut TestAppContext,
+    lang: Lang,
+    mut state: AppState,
+    screen: Screen,
+    window_size: gpui_kit::Size<gpui_kit::Pixels>,
+) -> (AnyWindowHandle, Entity<AppState>, Entity<Shell>) {
     cx.update(|cx| {
         gpui_kit::init(cx);
         theme::apply(ThemeMode::Dark, None, cx);
@@ -179,7 +190,7 @@ pub fn open_sized(
         ..Default::default()
     };
     let shell_state = state.clone();
-    let (window, _) = cx
+    let (window, shell) = cx
         .update(|cx| {
             gpui_kit::open_window(options, cx, |window, cx| {
                 cx.new(|cx| Shell::new(shell_state, false, window, cx))
@@ -189,7 +200,7 @@ pub fn open_sized(
     for _ in 0..4 {
         frame(cx, window);
     }
-    (window, state)
+    (window, state, shell)
 }
 fn frame(cx: &mut TestAppContext, window: AnyWindowHandle) {
     cx.run_until_parked();

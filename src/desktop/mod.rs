@@ -422,11 +422,7 @@ pub fn run(options: Options) -> i32 {
                                 return;
                             }
                             if let Some(t) = &capture {
-                                handle.update(cx, |_, window, cx| {
-                                    let prepared = state.update(cx, |state, cx| { let result = targets::prepare(t, capture_state, state); cx.notify(); result });
-                                    let result = prepared.and_then(|()| shell.as_ref().unwrap().update(cx, |shell, cx| shell.apply_target(t, capture_state, window, cx)));
-                                    if let Err(error) = result { eprintln!("unregistered target: {} ({})", error.target, error.state.key()); run_failed.store(true, std::sync::atomic::Ordering::Relaxed); cx.quit(); }
-                                }).expect("could not update the main window");
+                                apply_launch_target(handle, state.clone(), shell.clone().unwrap(), t.clone(), capture_state, run_failed.clone(), cx);
                             }
                             if let Some(seconds) = quit_after {
                                 cx.spawn(async move |cx| {
@@ -439,11 +435,7 @@ pub fn run(options: Options) -> i32 {
                     return;
                 }
                 if let Some(t) = &capture {
-                    handle.update(cx, |_, window, cx| {
-                        let prepared = state.update(cx, |state, cx| { let result = targets::prepare(t, options.capture_state, state); cx.notify(); result });
-                        let result = prepared.and_then(|()| shell.as_ref().unwrap().update(cx, |shell, cx| shell.apply_target(t, options.capture_state, window, cx)));
-                        if let Err(error) = result { eprintln!("unregistered target: {} ({})", error.target, error.state.key()); run_failed.store(true, std::sync::atomic::Ordering::Relaxed); cx.quit(); }
-                    }).expect("could not update the main window");
+                    apply_launch_target(handle, state.clone(), shell.clone().unwrap(), t.clone(), options.capture_state, run_failed.clone(), cx);
                 }
         }
         if let Some(seconds) = options.quit_after {
@@ -454,6 +446,54 @@ pub fn run(options: Options) -> i32 {
         }
     });
     if failed.load(std::sync::atomic::Ordering::Relaxed) { 1 } else { 0 }
+}
+
+/// Applies a launch `--target` to the main window, and fails the run when the target cannot open. A live Paper
+/// target first waits, at most 15 s, for the runs feed's first load (targets::waits_for_runs). Capture scenes have
+/// their data before the window opens, and they and every other target open at once.
+pub fn apply_launch_target(
+    handle: gpui_kit::AnyWindowHandle,
+    state: gpui_kit::Entity<model::AppState>,
+    shell: gpui_kit::Entity<Shell>,
+    t: targets::Target,
+    s: targets::CaptureState,
+    failed: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    cx: &mut gpui_kit::App,
+) {
+    if !targets::waits_for_runs(&t, s, state.read(cx)) {
+        return open_launch_target(handle, &state, &shell, &t, s, &failed, cx);
+    }
+    cx.spawn(async move |cx| {
+        let deadline = std::time::Instant::now() + Duration::from_secs(15);
+        loop {
+            cx.background_executor().timer(Duration::from_millis(50)).await;
+            let waiting = cx.update(|cx| targets::waits_for_runs(&t, s, state.read(cx)));
+            if !waiting || std::time::Instant::now() >= deadline {
+                break;
+            }
+        }
+        let _ = cx.update(|cx| open_launch_target(handle, &state, &shell, &t, s, &failed, cx));
+    }).detach();
+}
+
+fn open_launch_target(
+    handle: gpui_kit::AnyWindowHandle,
+    state: &gpui_kit::Entity<model::AppState>,
+    shell: &gpui_kit::Entity<Shell>,
+    t: &targets::Target,
+    s: targets::CaptureState,
+    failed: &std::sync::atomic::AtomicBool,
+    cx: &mut gpui_kit::App,
+) {
+    handle.update(cx, |_, window, cx| {
+        let prepared = state.update(cx, |state, cx| { let result = targets::prepare(&t, s, state); cx.notify(); result });
+        let result = prepared.and_then(|()| shell.update(cx, |shell, cx| shell.apply_target(&t, s, window, cx)));
+        if let Err(error) = result {
+            eprintln!("unregistered target: {} ({})", error.target, error.state.key());
+            failed.store(true, std::sync::atomic::Ordering::Relaxed);
+            cx.quit();
+        }
+    }).expect("could not update the main window");
 }
 
 #[cfg(test)]

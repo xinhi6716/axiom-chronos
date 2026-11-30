@@ -94,6 +94,11 @@ pub fn all() -> Vec<Target> { let mut v = Vec::new();
  v.extend(modes::targets());
  v }
 pub fn find(id: &str) -> Option<Target> { all().into_iter().find(|t| t.id == id) }
+/// A live Paper target opens the first wish's paper. In a live launch the runs feed loads the wishes after the main
+/// window opens, so the target waits for that first load instead of failing (AM-2026-12-01-234).
+pub fn waits_for_runs(t: &Target, s: CaptureState, state: &AppState) -> bool {
+  s == CaptureState::Live && t.group == "paper" && state.runs.is_empty() && !state.feeds.get(super::model::FeedKind::Runs).loaded
+}
 pub(crate) fn unavailable(t: &Target, s: CaptureState) -> Unregistered { Unregistered { target: t.id.into(), state: s } }
 type OpenHook = fn(&Target, CaptureState, &gpui_kit::Entity<AppState>, &mut gpui_kit::Window, &mut gpui_kit::App) -> Result<(), Unregistered>;
 fn hook(group: &str) -> Option<OpenHook> {
