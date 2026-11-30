@@ -36,7 +36,11 @@ impl OpenWrites {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         match &mut *state {
             OpenWritesState::Indexing(pending) => pending.push(change),
-            OpenWritesState::Ready(source) => self.enqueue(source, change),
+            OpenWritesState::Ready(source) => {
+                self.enqueue(source, change);
+                // save runs on the UI thread, which may wake feeds parked on a quiet worker.
+                self.outputs.activity.wake();
+            }
             OpenWritesState::Closed => {}
         }
     }
@@ -68,21 +72,26 @@ impl OpenWrites {
             && path.parent().is_some_and(|parent| engine::export::home_is_separate_from_sources(&source, parent))
     }
 
+    /// Counts the write until its report has run, so a parked feed still sees a failed save's notice.
+    /// From the research worker (`complete`) the open command's own count is still running, so only `save`
+    /// needs to wake parked feeds.
     fn enqueue(&self, source: &Arc<Located>, change: SessionUpdate) {
         let outputs = self.outputs.clone();
+        let done = self.outputs.activity.begin();
         let report = Box::new(move |result: Res<SessionPrefs>| {
             if let Err(error) = result {
                 outputs.preference_notices.replace(vec![error.message]);
             }
+            drop(done);
         });
-        if self
+        if let Err(unsent) = self
             .queue
             .send(SessionCommand::Update(source.clone(), change, report))
-            .is_err()
         {
             self.outputs
                 .preference_notices
                 .replace(vec!["session writer stopped".into()]);
+            drop(unsent);
         }
     }
 }

@@ -37,8 +37,9 @@ impl Worker {
             action_state: None,
         }
     }
-    pub(super) fn run(mut self, rx: mpsc::Receiver<Command>) {
-        for command in rx {
+    /// `_done` drops after the command's last Slot write, so feeds may park once every command has run.
+    pub(super) fn run(mut self, rx: mpsc::Receiver<(Command, Done)>) {
+        for (command, _done) in rx {
             match command {
                 #[cfg(test)]
                 Command::Probe(probe) => probe(),

@@ -53,11 +53,10 @@ mod accept;
 
 use crate::{
     base::{Failure, Res},
-    desktop::{
-        data::{Cursor, Delta, Source},
-        ux::seams::research as dto,
-    },
+    desktop::ux::seams::research as dto,
 };
+#[cfg(test)]
+use crate::desktop::data::{Cursor, Source};
 use std::{
     collections::HashMap,
     sync::{mpsc, Mutex},
@@ -158,11 +157,10 @@ impl<T: FeedValue> Slot<T> {
             .result
             .clone()
     }
+    /// A source that never parks: tests poll it directly.
+    #[cfg(test)]
     fn source(&self) -> SlotSource<T> {
-        SlotSource {
-            slot: self.clone(),
-            previous: None,
-        }
+        SlotSource::new(self.clone(), None)
     }
 }
 impl<T: Clone + PartialEq + Send + 'static> Slot<Vec<T>> {
@@ -173,35 +171,8 @@ impl<T: Clone + PartialEq + Send + 'static> Slot<Vec<T>> {
         self.replace(rows);
     }
 }
-struct SlotSource<T> {
-    slot: Slot<T>,
-    previous: Option<(Cursor, T)>,
-}
-impl<T: FeedValue> Source<T> for SlotSource<T> {
-    fn poll(&mut self, cursor: Cursor) -> Res<(Delta<T>, Cursor)> {
-        let inner = self.slot.0.lock().unwrap_or_else(|e| e.into_inner());
-        let next = Cursor(inner.version);
-        let value = match inner.result.clone() {
-            Ok(value) => value,
-            Err(error) => T::capability(&error).ok_or(error)?,
-        };
-        if cursor == next {
-            return Ok((Delta::Unchanged, next));
-        }
-        let delta = match &self.previous {
-            Some((prior_cursor, prior)) if *prior_cursor == cursor => {
-                prior.append_delta(&value).map(Delta::Patch)
-            }
-            _ => None,
-        }
-        .unwrap_or_else(|| Delta::Replace(value.clone()));
-        self.previous = Some((next, value));
-        Ok((delta, next))
-    }
-    fn missing_is_empty(&self) -> bool {
-        true
-    }
-}
+mod slot_source;
+use slot_source::{Activity, Done, SlotSource};
 #[cfg(test)]
 type SharedRows<T> = Slot<Vec<T>>;
 fn spawn_worker(f: impl FnOnce() + Send + 'static) {
@@ -220,6 +191,14 @@ struct Outputs {
     load: Mutex<dto::LoadState>,
     views: Mutex<HashMap<dto::Tab, dto::TabView>>,
     preview_waiters: Mutex<Vec<MapSignal>>,
+    /// Every Slot write happens inside a unit counted here: a worker command or a session write.
+    activity: Arc<Activity>,
+}
+impl Outputs {
+    /// A feed source for one Slot that parks while no counted unit can write it.
+    fn source<T: FeedValue>(&self, slot: &Slot<T>) -> SlotSource<T> {
+        SlotSource::new(slot.clone(), Some(self.activity.clone()))
+    }
 }
 
 pub struct ResearchFeeds {
@@ -234,7 +213,7 @@ pub struct ResearchFeeds {
 /// A single ordered background worker owns all engine operations.
 #[derive(Clone)]
 pub struct ResearchAdapter {
-    sender: mpsc::Sender<Command>,
+    sender: mpsc::Sender<(Command, Done)>,
     outputs: Arc<Outputs>,
 }
 #[derive(Default)]
@@ -325,7 +304,7 @@ impl ResearchAdapter {
         ResearchFeeds {
             page: crate::desktop::data::Feed::spawn(
                 "research.page",
-                self.outputs.page.source(),
+                self.outputs.source(&self.outputs.page),
                 period,
                 cx,
             ),
@@ -334,13 +313,13 @@ impl ResearchAdapter {
             evidence: self.evidence_feed(cx),
             dataset: crate::desktop::data::Feed::spawn(
                 "research.dataset.panel",
-                self.outputs.dataset.source(),
+                self.outputs.source(&self.outputs.dataset),
                 period,
                 cx,
             ),
             exports: crate::desktop::data::Feed::spawn(
                 "research.exports.panel",
-                self.outputs.exports.source(),
+                self.outputs.source(&self.outputs.exports),
                 period,
                 cx,
             ),
@@ -353,7 +332,7 @@ impl ResearchAdapter {
         const FEED_PERIOD_MS: u64 = 100;
         crate::desktop::data::Feed::spawn(
             "research.preferences",
-            self.outputs.preference_notices.source(),
+            self.outputs.source(&self.outputs.preference_notices),
             Duration::from_millis(FEED_PERIOD_MS),
             cx,
         )
@@ -365,7 +344,7 @@ impl ResearchAdapter {
         const FEED_PERIOD_MS: u64 = 100;
         crate::desktop::data::Feed::spawn(
             "research.dataset.panel",
-            self.outputs.dataset.source(),
+            self.outputs.source(&self.outputs.dataset),
             Duration::from_millis(FEED_PERIOD_MS),
             cx,
         )
@@ -377,7 +356,7 @@ impl ResearchAdapter {
         const FEED_PERIOD_MS: u64 = 100;
         crate::desktop::data::Feed::spawn(
             "research.exports.panel",
-            self.outputs.exports.source(),
+            self.outputs.source(&self.outputs.exports),
             Duration::from_millis(FEED_PERIOD_MS),
             cx,
         )
@@ -389,7 +368,7 @@ impl ResearchAdapter {
         const FEED_PERIOD_MS: u64 = 100;
         crate::desktop::data::Feed::spawn(
             "research.sources.panel",
-            self.outputs.sources.source(),
+            self.outputs.source(&self.outputs.sources),
             Duration::from_millis(FEED_PERIOD_MS),
             cx,
         )
@@ -401,7 +380,7 @@ impl ResearchAdapter {
         const FEED_PERIOD_MS: u64 = 100;
         crate::desktop::data::Feed::spawn(
             "research.evidence.panel",
-            self.outputs.evidence.source(),
+            self.outputs.source(&self.outputs.evidence),
             Duration::from_millis(FEED_PERIOD_MS),
             cx,
         )
@@ -413,7 +392,7 @@ impl ResearchAdapter {
         const FEED_PERIOD_MS: u64 = 100;
         crate::desktop::data::Feed::spawn(
             "research.map.panel",
-            self.outputs.map.source(),
+            self.outputs.source(&self.outputs.map),
             Duration::from_millis(FEED_PERIOD_MS),
             cx,
         )
@@ -438,8 +417,11 @@ impl ResearchAdapter {
         self.send(Command::MapReady(MapSignal(state.clone())));
         MapWaiter(state)
     }
+    /// Counts the command until the worker has run it, then wakes parked feeds; callers are on the UI thread.
     fn send(&self, command: Command) {
-        let _ = self.sender.send(command);
+        let done = self.outputs.activity.begin();
+        let _ = self.sender.send((command, done));
+        self.outputs.activity.wake();
     }
     pub(super) fn view_saved(&self, tab: dto::Tab, view: dto::TabView) {
         self.send(Command::View(tab, view, false));
