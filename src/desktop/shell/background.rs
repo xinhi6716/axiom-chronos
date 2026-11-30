@@ -612,8 +612,8 @@ impl Shell {
                             div().id("action:dialog.close.cancel").test_support().child(Button::new("keep-open")
                                 .label(copy.cancel.clone())
                                 .on_click(move |_, window, cx| {
-                                    let _ = cancel.update(cx, |s, _| s.asking_close = false);
                                     window.close_dialog(cx);
+                                    let _ = cancel.update(cx, |s, cx| s.keep_open(window, cx));
                                 })),
                         )
                         .child(
@@ -634,10 +634,17 @@ impl Shell {
                         ),
                 )))
                 .centered()
-                .on_close(move |_, _, cx| {
-                    let _ = closed.update(cx, |s, _| s.asking_close = false);
+                .on_close(move |_, window, cx| {
+                    let _ = closed.update(cx, |s, cx| s.keep_open(window, cx));
                 })
         });
+    }
+
+    /// The background-close prompt closed with the window kept: the mode chosen under it applies
+    /// now, as after the quit prompt (AM-2026-12-01-248 G5).
+    fn keep_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.asking_close = false;
+        self.apply_wanted(window, cx);
     }
     // ux: end
 

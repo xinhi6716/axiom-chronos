@@ -9,10 +9,10 @@ use axiom::desktop::{
     i18n::Lang,
     model::Screen,
     settings::{self, FocusPanel, WindowMode},
-    ux::seams::{FastCost, TurnPolicy, TurnSettings},
+    ux::seams::{BackgroundService, FakeBackground, FastCost, TurnPolicy, TurnSettings},
 };
-use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{AppContext as _, TestAppContext, VisualTestContext};
+use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
+use gpui_kit::{AnyWindowHandle, AppContext as _, ElementId, TestAppContext, VisualTestContext};
 use std::{
     sync::{
         atomic::{AtomicUsize, Ordering},
@@ -73,6 +73,12 @@ fn stays_quiet(cx: &mut TestAppContext, policy: &CountingPolicy, message: &str) 
     assert_eq!(policy.reads(), before, "{message}");
 }
 
+fn shown(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) -> bool {
+    let id: ElementId = id.to_owned().into();
+    cx.update_window(window, |_, window, _| window.try_find(id.clone()).is_some())
+        .unwrap()
+}
+
 fn set_mode(cx: &mut TestAppContext, mode: WindowMode) {
     cx.update(|cx| {
         settings::set_mode(mode, cx);
@@ -114,4 +120,33 @@ fn settings_left_current_under_focus_does_not_poll(cx: &mut TestAppContext) {
     set_mode(cx, WindowMode::Full);
     assert_eq!(state.read_with(cx, |s, _| s.view), Screen::Doctor);
     polls_after(cx, &policy, hidden, "leaving Focus onto Settings must poll again");
+}
+
+/// F6 stopped notifying unchanged Store edits, which used to re-run `apply_wanted` after the
+/// background-close prompt; its Cancel and its close now apply the mode themselves, as the
+/// quit prompt's Keep working does (AM-2026-12-01-248 G5).
+#[gpui_kit::test]
+fn a_mode_chosen_under_the_background_close_prompt_applies_when_it_closes(cx: &mut TestAppContext) {
+    let mut initial = demo::state();
+    initial.ux.seams.background = Some(Arc::new(FakeBackground::new(true)) as Arc<dyn BackgroundService>);
+    let (window, state) = ux_support::open(cx, Lang::En, initial, Screen::Wishes);
+    for close in ["cancel", "escape"] {
+        assert!(!VisualTestContext::from_window(window, cx).simulate_close(), "running wishes ask before closing");
+        cx.run_until_parked();
+        assert!(shown(cx, window, "close-keeps-working"), "the background-close prompt is open ({close})");
+        set_mode(cx, WindowMode::Focus(FocusPanel::Graph));
+        assert_eq!(state.read_with(cx, |s, _| s.view), Screen::Wishes, "the prompt holds the mode back ({close})");
+        cx.update_window(window, |_, window, cx| match close {
+            "cancel" => window.click("keep-open", cx),
+            _ => window.press("escape", cx),
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert!(!shown(cx, window, "close-keeps-working"), "the prompt closed ({close})");
+        assert_eq!(state.read_with(cx, |s, _| s.view), Screen::Run,
+            "the Focus chosen under the background-close prompt must apply once it closes ({close})");
+        set_mode(cx, WindowMode::Full);
+        state.update(cx, |s, cx| s.set_view(Screen::Wishes, cx));
+        cx.run_until_parked();
+    }
 }
