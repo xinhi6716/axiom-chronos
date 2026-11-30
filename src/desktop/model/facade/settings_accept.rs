@@ -161,3 +161,30 @@ fn private_helpers_behave_and_old_module_has_no_helpers() {
     settings.window = Some(WindowPlacement { x: 3000., y: 3000., ..saved });
     assert!(matches!(recovered_bounds(&settings, &[display], default, min), WindowBounds::Windowed(rect) if rect == fallback));
 }
+
+/// Store observers re-run on every `global_mut`, so an edit that changes nothing must not reach
+/// them: the shell calls `remember_screen` on every state change (AM-2026-12-01-246 F6).
+#[test]
+fn a_settings_edit_notifies_store_observers_only_when_it_changes_a_value() {
+    use crate::desktop::components::controls::headless::with_headless_app;
+    use std::{cell::Cell, rc::Rc};
+    let outcome = with_headless_app(|cx| {
+        cx.set_global(Store::at(None));
+        let flush = cx.new(|_| ());
+        let notified = Rc::new(Cell::new(0));
+        let seen = notified.clone();
+        cx.observe_global::<Store>(move |_| seen.set(seen.get() + 1)).detach();
+        flush.update(cx, |_, _| {});
+        notified.set(0);
+        let screen = Store::current(cx).last_screen;
+        flush.update(cx, |_, cx| remember_screen(screen, cx));
+        assert_eq!(notified.get(), 0, "a no-op settings edit notified Store observers");
+        let other = if screen == Screen::Usage { Screen::Run } else { Screen::Usage };
+        flush.update(cx, |_, cx| remember_screen(other, cx));
+        assert_eq!(notified.get(), 1, "a settings edit that changes a value must notify Store observers once");
+        assert_eq!(Store::current(cx).last_screen, other);
+    });
+    if let Err(panic) = outcome {
+        std::panic::resume_unwind(panic);
+    }
+}

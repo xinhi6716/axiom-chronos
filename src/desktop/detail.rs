@@ -355,7 +355,8 @@ pub struct Detail {
     event_log_changed: bool,
     expanded_events: std::collections::HashSet<String>,
     approval_cards: Vec<super::ux::seams::ApprovalCard>,
-    _approval_poll: Option<Task<()>>,
+    /// Runs only while a run exists: cards come from wish stores (AM-2026-12-01-246 F4).
+    approval_poll: Option<Task<()>>,
     approval_reasons: HashMap<(String, u64), Entity<gpui_kit::component::input::InputState>>,
     action_panel: Option<Entity<actions::UnitActionsPanel>>,
     worker_sessions: Vec<super::ux::seams::WorkerSession>,
@@ -381,14 +382,6 @@ impl Detail {
         state.update(cx, |state, cx| {
             if state.ux.approvals.cards.is_none() { load_cards(state, cx); }
         });
-        let approval_poll = state.read(cx).ux.seams.approvals.as_ref().map(|_| {
-            cx.spawn(async move |detail, cx| loop {
-                cx.background_executor().timer(super::components::POLL_INTERVAL).await;
-                if detail.update(cx, |detail, cx| detail.state.update(cx, load_cards)).is_err() {
-                    break;
-                }
-            })
-        });
         if let Some(service) = state.read(cx).ux.seams.sessions.clone() {
             let task = cx.background_spawn(async move { service.sessions() });
             cx.spawn(async move |this, cx| { let sessions = task.await; this.update(cx, |this, cx| { this.worker_sessions = sessions; cx.notify(); }).ok(); }).detach();
@@ -405,7 +398,7 @@ impl Detail {
             event_log_changed: true,
             expanded_events: std::collections::HashSet::new(),
             approval_cards: Vec::new(),
-            _approval_poll: approval_poll,
+            approval_poll: None,
             approval_reasons: HashMap::new(),
             action_panel,
             worker_sessions: Vec::new(),
@@ -426,7 +419,29 @@ impl Detail {
         this
     }
 
+    /// Starts the approval poll when a run appears, reading the cards at once, and drops it when
+    /// the last run goes, so an app with no runs reads no approval directory.
+    fn sync_approval_poll(&mut self, cx: &mut Context<Self>) {
+        let app = self.state.read(cx);
+        let wanted = app.ux.seams.approvals.is_some() && !app.runs.is_empty();
+        if wanted == self.approval_poll.is_some() {
+            return;
+        }
+        if !wanted {
+            self.approval_poll = None;
+            return;
+        }
+        self.state.update(cx, load_cards);
+        self.approval_poll = Some(cx.spawn(async move |detail, cx| loop {
+            cx.background_executor().timer(super::components::POLL_INTERVAL).await;
+            if detail.update(cx, |detail, cx| detail.state.update(cx, load_cards)).is_err() {
+                break;
+            }
+        }));
+    }
+
     fn model_changed(&mut self, cx: &mut Context<Self>) {
+        self.sync_approval_poll(cx);
         self.event_log_changed = true;
         let app = self.state.read(cx);
         let correction = match (&self.anchor, app.run()) {

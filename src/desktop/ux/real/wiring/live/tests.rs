@@ -5,6 +5,7 @@ use std::{fs, prelude::v1::test};
 mod background;
 mod board;
 mod commands;
+mod labels;
 mod memory;
 mod projection;
 mod quota;

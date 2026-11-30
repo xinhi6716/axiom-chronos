@@ -17,11 +17,52 @@ fn ink(t: &Tokens, tone: QuotaTone) -> Hsla {
     }
 }
 
+// The shell still calls these hooks; the strip's wall-clock labels repaint through `next_repaint`,
+// which the live wiring turns into one AppState timer, so the Mini strip refreshes too.
 pub fn repaint_after<T>(_: &T) -> Option<Duration> { None }
 pub struct Ticker;
 impl Ticker {
     pub fn new() -> Self { Self }
     pub fn sync<V: 'static>(&mut self, _: bool, _: &mut Context<V>) {}
+}
+
+/// Clock-driven changes come at most a day apart once nothing else is pending (a stale reading's
+/// age in days, a new local date in a tooltip), so two days bound the search.
+const LABEL_HORIZON_S: i64 = 2 * 86_400;
+
+/// How long until the strip drawn from `state` reads differently with no new data: a reset
+/// countdown ticking down, a reset passing, a reading going stale or aging, a new local date in a
+/// tooltip. `None` when nothing on it depends on the clock, as with no quota data at all.
+pub(crate) fn next_repaint(state: &AppState, lang: Lang) -> Option<Duration> {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+    let secs = i64::try_from(now.as_secs()).ok()?;
+    let at = first_change(state, secs, lang, adapter_quota::local_offset_minutes)?;
+    let wait = Duration::from_secs(u64::try_from(at - secs).ok()?);
+    Some(wait.saturating_sub(Duration::from_nanos(u64::from(now.subsec_nanos()))))
+}
+
+/// The first second after `now` at which the strip's rows, full and compact, read differently.
+/// Every clock-driven change in them only moves forward (countdowns fall, ages grow, a reading
+/// stays stale), so once they differ from `now`'s they differ at every later second, and a
+/// bisection finds the first change.
+fn first_change(state: &AppState, now: i64, lang: Lang, offset: impl Fn(i64) -> i32) -> Option<i64> {
+    let rows = |at: i64| [false, true].map(|compact| usage::quota_rows(&state.quota, at, offset(at), lang, compact));
+    let start = rows(now);
+    let (mut same, mut changed) = (now, now.checked_add(LABEL_HORIZON_S)?);
+    if rows(changed) == start {
+        return None;
+    }
+    while changed - same > 1 {
+        let mid = same + (changed - same) / 2;
+        if rows(mid) == start { same = mid } else { changed = mid }
+    }
+    Some(changed)
+}
+
+/// What the strip's low-disk notice reads for `space`, `None` while it is hidden. Only a unit's
+/// spelling depends on the language, so this text changes exactly when the shown one does.
+pub(crate) fn low_disk_text(space: Option<super::ux::seams::DiskSpace>) -> Option<String> {
+    space.filter(super::doctor::storage::is_low).map(|space| super::doctor::storage::bytes_text(space.free_bytes, Lang::En))
 }
 
 pub fn strip(state: &AppState, cx: &App) -> AnyElement { strip_layout(state, cx, None, None) }
@@ -316,6 +357,49 @@ mod tests {
         assert_eq!(fit(0.), (false, false, true));
         assert_eq!(compact_fit(90., 60., None, 20., None, None, 5.), (true, false, true));
         assert_eq!(compact_fit(89., 60., None, 20., None, None, 5.), (false, false, true));
+    }
+
+    /// Idle engine ticks no longer redraw the window (AM-2026-12-01-246 F5), so a label drawn from
+    /// the wall clock must say when it next changes.
+    #[test]
+    fn a_reset_countdown_asks_for_a_repaint_at_its_next_minute() {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64;
+        let mut state = crate::desktop::demo::state_at(now);
+        let weekly = state.quota.codex.weekly.as_mut().unwrap();
+        weekly.used = 1.0;
+        weekly.resets_at = Some(now + 150);
+        let wait = next_repaint(&state, Lang::En);
+        assert!(wait.is_some_and(|wait| wait <= Duration::from_secs(30)),
+            "a reset countdown must repaint at its next minute boundary, got {wait:?}");
+        state.quota = Default::default();
+        assert_eq!(next_repaint(&state, Lang::En), None, "with no quota data nothing on the strip waits on the clock");
+    }
+
+    #[test]
+    fn the_first_change_is_the_second_the_strip_reads_differently() {
+        const NOW: i64 = 1_704_067_200;
+        let utc = |_: i64| 0;
+        let fresh = crate::desktop::demo::state_at(NOW);
+        // Readings older than 15 minutes are stale, so a fresh one changes 901 s after it was seen.
+        assert_eq!(first_change(&fresh, NOW, Lang::En, utc), Some(NOW + 901));
+
+        let mut countdown = crate::desktop::demo::state_at(NOW);
+        let weekly = countdown.quota.codex.weekly.as_mut().unwrap();
+        weekly.used = 1.0;
+        weekly.resets_at = Some(NOW + 150);
+        for (at, next) in [(NOW, NOW + 30), (NOW + 30, NOW + 90), (NOW + 90, NOW + 150), (NOW + 150, NOW + 151)] {
+            assert_eq!(first_change(&countdown, at, Lang::En, utc), Some(next),
+                "3 min, 2 min, 1 min, then the plain value at the reset and a stale one after it");
+        }
+
+        let mut stale = crate::desktop::demo::state_at(NOW);
+        let window = stale.quota.claude.five_hour.clone().map(|mut window| { window.observed_at = NOW - 1000; window });
+        stale.quota = Default::default();
+        stale.quota.claude.five_hour = window;
+        assert_eq!(first_change(&stale, NOW, Lang::En, utc), Some(NOW + 20), "a stale reading's age moves to 17 min");
+
+        stale.quota = Default::default();
+        assert_eq!(first_change(&stale, NOW, Lang::En, utc), None);
     }
 
     #[test]

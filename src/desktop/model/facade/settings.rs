@@ -591,8 +591,14 @@ impl Store {
 
     /// Applies a change and, when it changed anything, saves shortly after on a background thread.
     pub fn edit(cx: &mut App, change: impl FnOnce(&mut Settings)) {
+        let mut next = cx.global::<Self>().settings.clone();
+        change(&mut next);
+        // `global_mut` notifies every Store observer, so an edit that changes nothing stops here.
+        if next == cx.global::<Self>().settings {
+            return;
+        }
         let store = cx.global_mut::<Self>();
-        if store.edit_pending(change).is_none() {
+        if store.edit_pending(|settings| *settings = next).is_none() {
             return;
         }
         let pending = cx.spawn(async move |cx: &mut AsyncApp| {

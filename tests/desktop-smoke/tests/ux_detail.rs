@@ -443,3 +443,54 @@ fn session_en(cx: &mut TestAppContext) {
 fn session_zh_tw(cx: &mut TestAppContext) {
     watch_session_opens_the_selected_worker_session(cx, Lang::ZhTw);
 }
+
+/// Counts `pending` reads, which the Detail approval poll makes every interval.
+#[derive(Default)]
+struct CountingApprovals(std::sync::atomic::AtomicUsize);
+
+impl CountingApprovals {
+    fn reads(&self) -> usize {
+        self.0.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+impl ApprovalService for CountingApprovals {
+    fn pending(&self) -> Vec<ApprovalCard> {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Vec::new()
+    }
+    fn decide(&self, _: &axiom::desktop::ux::seams::Decision) -> axiom::base::Res<axiom::desktop::ux::seams::ApprovalReceipt> {
+        Err(axiom::base::Failure::new("unsupported", "this fake only counts reads"))
+    }
+}
+
+/// AM-2026-12-01-246 F4: approval cards come only from wish stores, so with no run the poll
+/// would read an empty directory twice a second for nothing.
+#[gpui_kit::test]
+fn the_approval_poll_waits_for_a_run(cx: &mut TestAppContext) {
+    let mut s = clean();
+    let run = s.runs.remove(0);
+    s.current = None;
+    let approvals = Arc::new(CountingApprovals::default());
+    s.ux.seams.approvals = Some(approvals.clone());
+    let (_, state) = ux_support::open(cx, Lang::En, s, Screen::Run);
+    let at_ready = approvals.reads();
+    for _ in 0..10 {
+        cx.executor().advance_clock(std::time::Duration::from_millis(500));
+        cx.run_until_parked();
+    }
+    assert_eq!(approvals.reads(), at_ready, "approval poll ran with no runs");
+    state.update(cx, |s, cx| {
+        s.runs = vec![run];
+        s.current = Some(0);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let resumed = approvals.reads();
+    assert!(resumed > at_ready, "a run appearing must load its approvals");
+    for _ in 0..2 {
+        cx.executor().advance_clock(std::time::Duration::from_millis(500));
+        cx.run_until_parked();
+    }
+    assert!(approvals.reads() > resumed, "the approval poll must run again while a run exists");
+}

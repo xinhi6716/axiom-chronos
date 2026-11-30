@@ -396,3 +396,83 @@ fn a_wish_first_read_while_already_at_work_is_not_due() {
     poll(&mut rig, &mut state);
     assert!(!state.ux.launches.is_due("s1"), "it began before the app watched it; the replay stays on offer");
 }
+
+/// AM-2026-12-01-246 F5: an empty batch after an empty batch changes nothing on screen, so it must
+/// not wake the UI (each push notifies AppState and redraws the whole window).
+#[test]
+fn an_idle_tick_with_nothing_new_does_not_wake_the_ui() {
+    let (mut rig, _) = setup();
+    rig.engine.tick();
+    let pushed = rig.inbox.lock().pushed;
+    rig.engine.tick();
+    assert_eq!(rig.inbox.lock().pushed, pushed, "an idle tick with nothing new woke the UI");
+}
+
+#[test]
+fn a_wish_found_or_gone_after_idle_ticks_still_reaches_the_ui() {
+    let (mut rig, mut state) = setup();
+    let home = rig._dir.path().to_path_buf();
+    poll(&mut rig, &mut state);
+    poll(&mut rig, &mut state);
+    goal(&home, "s1");
+    poll(&mut rig, &mut state);
+    assert!(
+        state.ux.usage_sessions.iter().any(|u| u.session.as_ref() == "s1"),
+        "a wish found after idle ticks must reach the UI"
+    );
+    fs::remove_file(home.join("goals/s1.json")).unwrap();
+    poll(&mut rig, &mut state);
+    assert!(
+        state.ux.usage_sessions.is_empty(),
+        "the first empty batch after a wish left must still reach the UI"
+    );
+}
+
+/// An idle tick pushes nothing now, yet the pool ledger and limits are still read every tick, so a
+/// change made by another process reaches the strip.
+#[test]
+fn idle_ticks_still_read_the_pool_files() {
+    let (mut rig, _) = setup();
+    let home = rig._dir.path().to_path_buf();
+    rig.engine.tick();
+    let first = rig.updates().into_iter().find_map(|u| match u {
+        Update::Pools(statuses) => Some(statuses),
+        _ => None,
+    });
+    rig.engine.tick();
+    write(&home.join("settings/pools.json"), r#"{"argon":{"token_limit":5000}}"#);
+    rig.engine.tick();
+    assert!(
+        rig.updates().iter().any(|u| matches!(u, Update::Pools(statuses) if Some(statuses) != first.as_ref())),
+        "an idle tick must still read the pool files"
+    );
+}
+
+/// The strip's low-disk notice reads the disk when it is drawn, so a tick wakes the UI exactly when
+/// that notice would read differently, and stays quiet while it reads the same.
+#[test]
+fn ticks_send_the_disk_only_when_the_low_disk_notice_changes() {
+    use crate::desktop::ux::seams::{DiskSpace, FakeStorage};
+    let (mut rig, mut state) = setup();
+    let space = |free_bytes| DiskSpace { free_bytes, total_bytes: 512 << 30 };
+    let storage = Arc::new(FakeStorage::new(vec![], Some(space(64 << 30))));
+    rig.engine.disk = disk::DiskWatch::new(Some(storage.clone()));
+    let quiet = |rig: &mut tests::Rig, free_bytes: u64, why: &str| {
+        storage.set_space(space(free_bytes));
+        let pushed = rig.inbox.lock().pushed;
+        rig.engine.tick();
+        assert_eq!(rig.inbox.lock().pushed, pushed, "{why}");
+    };
+    let reach = |rig: &mut tests::Rig, state: &mut AppState, free_bytes: u64, why: &str| {
+        storage.set_space(space(free_bytes));
+        poll(rig, state);
+        assert_eq!(state.ux.disk, Some(space(free_bytes)), "{why}");
+    };
+    poll(&mut rig, &mut state);
+    assert_eq!(state.ux.disk, Some(space(64 << 30)), "the first reading reaches the UI");
+    quiet(&mut rig, 32 << 30, "free space that is not low woke the UI");
+    reach(&mut rig, &mut state, 1 << 30, "the disk going low must reach the UI");
+    reach(&mut rig, &mut state, 512 << 20, "a new amount on the notice must reach the UI");
+    quiet(&mut rig, (512 << 20) + (1 << 10), "a reading with the same notice woke the UI");
+    reach(&mut rig, &mut state, 64 << 30, "the notice going away must reach the UI");
+}
