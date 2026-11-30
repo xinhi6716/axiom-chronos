@@ -14,6 +14,7 @@ impl Engine {
             ux_feed: feed::Feed::default(),
             ux_last_empty: false,
             // ux: end
+            disk: disk::DiskWatch::default(),
             board_scheduler: crate::board::Scheduler::new(Duration::from_secs(BOARD_MIN_GAP_SECS)),
             board_cache: Arc::new(Mutex::new(crate::board::Cache::new())),
             board_model: None,
@@ -189,6 +190,11 @@ impl Engine {
             }
         }
         // ux: end
+        // The strip's low-disk notice reads the disk when it is drawn, and an idle tick no longer
+        // redraws, so a reading goes to the UI whenever that notice would read differently.
+        if let Some(space) = self.disk.changed() {
+            self.inbox.push(Update::Disk(space));
+        }
         self.schedule_quota(false);
         // The ledger is read every tick, as before, now that an idle tick pushes nothing.
         self.refresh_pools(true);

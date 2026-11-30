@@ -100,6 +100,7 @@ pub(super) fn apply(state: &mut AppState, updates: Vec<Update>) -> Vec<crate::bo
                 }
             }
             Update::Checks(checks) => state.checks = checks,
+            Update::Disk(space) => state.ux.disk = space,
             Update::Failed {
                 action,
                 session,

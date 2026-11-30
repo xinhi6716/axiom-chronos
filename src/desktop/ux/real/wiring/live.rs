@@ -38,6 +38,7 @@ use crate::desktop::live::{activity, council, events};
 mod board;
 mod board_state;
 mod commands;
+mod disk;
 mod feed;
 mod launch_facts;
 mod mapping;
@@ -213,6 +214,8 @@ enum Update {
     CodexModels(Vec<RunningModel>),
     LiveModels(Vec<RunningModel>),
     Checks(Vec<Check>),
+    /// A free-space reading whose low-disk notice differs from the last one sent.
+    Disk(Option<crate::desktop::ux::seams::DiskSpace>),
     Failed {
         action: Action,
         session: Option<String>,
@@ -456,6 +459,7 @@ pub fn connect_service(
     );
     engine.service_enabled = true;
     engine.service_spawn = spawn;
+    engine.disk = disk::DiskWatch::new(state.read(cx).ux.seams.storage.clone());
     let prefs = settings_board(cx);
     let mut prior = None;
     if board_settings_changed(&mut prior, prefs) {
@@ -680,6 +684,8 @@ struct Engine {
     ux_feed: feed::Feed,
     /// The last `Update::Ux` held no rows; another empty one would change nothing on screen.
     ux_last_empty: bool,
+    /// Wakes the UI when the strip's low-disk notice would read differently.
+    disk: disk::DiskWatch,
     board_scheduler: crate::board::Scheduler,
     board_cache: Arc<Mutex<crate::board::Cache>>,
     board_model: Option<Arc<dyn crate::board::Model>>,

@@ -59,6 +59,12 @@ fn first_change(state: &AppState, now: i64, lang: Lang, offset: impl Fn(i64) -> 
     Some(changed)
 }
 
+/// What the strip's low-disk notice reads for `space`, `None` while it is hidden. Only a unit's
+/// spelling depends on the language, so this text changes exactly when the shown one does.
+pub(crate) fn low_disk_text(space: Option<super::ux::seams::DiskSpace>) -> Option<String> {
+    space.filter(super::doctor::storage::is_low).map(|space| super::doctor::storage::bytes_text(space.free_bytes, Lang::En))
+}
+
 pub fn strip(state: &AppState, cx: &App) -> AnyElement { strip_layout(state, cx, None, None) }
 pub fn compact_strip(state: &AppState, window: &gpui_kit::Window, cx: &App) -> AnyElement { strip_layout(state, cx, Some(window), None) }
 pub fn strip_with(state: &Entity<AppState>, flash: f32, cx: &App) -> AnyElement {

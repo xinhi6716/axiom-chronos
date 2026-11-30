@@ -447,3 +447,32 @@ fn idle_ticks_still_read_the_pool_files() {
         "an idle tick must still read the pool files"
     );
 }
+
+/// The strip's low-disk notice reads the disk when it is drawn, so a tick wakes the UI exactly when
+/// that notice would read differently, and stays quiet while it reads the same.
+#[test]
+fn ticks_send_the_disk_only_when_the_low_disk_notice_changes() {
+    use crate::desktop::ux::seams::{DiskSpace, FakeStorage};
+    let (mut rig, mut state) = setup();
+    let space = |free_bytes| DiskSpace { free_bytes, total_bytes: 512 << 30 };
+    let storage = Arc::new(FakeStorage::new(vec![], Some(space(64 << 30))));
+    rig.engine.disk = disk::DiskWatch::new(Some(storage.clone()));
+    let quiet = |rig: &mut tests::Rig, free_bytes: u64, why: &str| {
+        storage.set_space(space(free_bytes));
+        let pushed = rig.inbox.lock().pushed;
+        rig.engine.tick();
+        assert_eq!(rig.inbox.lock().pushed, pushed, "{why}");
+    };
+    let reach = |rig: &mut tests::Rig, state: &mut AppState, free_bytes: u64, why: &str| {
+        storage.set_space(space(free_bytes));
+        poll(rig, state);
+        assert_eq!(state.ux.disk, Some(space(free_bytes)), "{why}");
+    };
+    poll(&mut rig, &mut state);
+    assert_eq!(state.ux.disk, Some(space(64 << 30)), "the first reading reaches the UI");
+    quiet(&mut rig, 32 << 30, "free space that is not low woke the UI");
+    reach(&mut rig, &mut state, 1 << 30, "the disk going low must reach the UI");
+    reach(&mut rig, &mut state, 512 << 20, "a new amount on the notice must reach the UI");
+    quiet(&mut rig, (512 << 20) + (1 << 10), "a reading with the same notice woke the UI");
+    reach(&mut rig, &mut state, 64 << 30, "the notice going away must reach the UI");
+}
