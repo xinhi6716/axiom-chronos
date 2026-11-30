@@ -1,7 +1,7 @@
 use super::*;
 use crate::desktop::ux::seams::storage::{DiskSpace, FakeStorage, StorageService as _};
 use gpui_kit::AppContext as _;
-use std::{cell::Cell, rc::Rc};
+use std::{cell::{Cell, RefCell}, rc::Rc, time::UNIX_EPOCH};
 
 /// The strip's low-disk notice reads the disk when it is drawn, and idle engine ticks no longer
 /// redraw the app (AM-2026-12-01-246 F5), so the disk filling up in an idle home must still reach
@@ -109,6 +109,93 @@ fn the_quota_clock_redraws_when_a_countdown_label_changes() {
         .expect("the headless app finished its check");
     app.join().unwrap();
     assert!(notified >= 1, "the quota strip was not redrawn when its countdown changed");
+}
+
+/// connect_service arms the quota clock when a batch brings a quota reading (AM-2026-12-01-248
+/// G7): with the home idle, the next redraw comes from that clock, when the countdown changes.
+#[test]
+fn a_quota_batch_through_connect_service_redraws_at_the_countdown() {
+    isolated_probe(
+        concat!(module_path!(), "::a_quota_batch_through_connect_service_redraws_at_the_countdown"),
+        |home| quota_batch_probe(home.to_owned()),
+        |_| {},
+    );
+}
+
+/// Seconds from the probe's start to the countdown change: past startup, the tick that drops the
+/// wish, and a whole idle tick after it.
+const COUNTDOWN_CHANGE_S: u64 = 20;
+
+fn quota_batch_probe(home: PathBuf) {
+    let start = SystemTime::now();
+    let change = UNIX_EPOCH + Duration::from_secs(crate::app::unix(start).unwrap() + COUNTDOWN_CHANGE_S);
+    // A finished wish whose log holds a Claude reading of a used-up week: "resets in 2 min"
+    // until `change`, then "1 min".
+    let reset = crate::app::unix(change).unwrap() + 60;
+    let goal = home.join("goals/s1.json");
+    goal_file(&home, "s1", json!({"wish": "x", "status": "done", "amendments": []}));
+    write(
+        &home.join("logs/20261110-120000-wish-1.jsonl"),
+        &format!(
+            "{}\n{}\n{}\n",
+            json!({"type": "system", "subtype": "init", "session_id": "s1"}),
+            json!({"type": "user", "timestamp": crate::app::iso(start)}),
+            json!({"type": "rate_limit_event", "rate_limit_info": {"unifiedWindows": {
+                "seven_day": {"utilization": 1.0, "resetsAt": reset, "status": "rejected"}}}}),
+        ),
+    );
+    let (done, finished) = mpsc::channel();
+    let app = std::thread::spawn(move || {
+        gpui_kit::platform::headless().run(move |cx| {
+            cx.set_global(crate::desktop::settings::Store::at(None));
+            let mut state = state_with(vec![]);
+            state.quota = Default::default();
+            state.ux.seams.background = Some(Arc::new(crate::desktop::ux::seams::FakeBackground::new(true)));
+            let state = cx.new(|_| state);
+            // Every redraw, when it came and whether the Claude reading had reached the state.
+            let redraws = Rc::new(RefCell::new(Vec::<(SystemTime, bool)>::new()));
+            let seen = redraws.clone();
+            cx.observe(&state, move |state, cx| {
+                seen.borrow_mut().push((SystemTime::now(), state.read(cx).quota.claude.weekly.is_some()));
+            })
+            .detach();
+            connect_service(state.clone(), home, None, cx);
+            // Following the wish reads its log in full, and the reading in it, at once.
+            let followed = state.read(cx).backend.as_ref().map(|backend| backend.follow("s1"));
+            cx.spawn(async move |cx| {
+                let mut dropped = false;
+                while SystemTime::now() < change + Duration::from_secs(3) {
+                    // Every engine tick redraws while a wish exists, so once the reading is in,
+                    // the wish goes: the engine keeps the reading and the home falls idle.
+                    if !dropped && cx.update(|cx| state.read(cx).quota.claude.weekly.is_some()) {
+                        dropped = std::fs::remove_file(&goal).is_ok();
+                    }
+                    cx.background_executor().timer(Duration::from_millis(50)).await;
+                }
+                cx.update(|cx| {
+                    if let Some(backend) = state.read(cx).backend.as_ref() {
+                        backend.shutdown(Duration::from_secs(10));
+                    }
+                });
+                let _ = done.send((followed.is_some_and(|sent| sent.is_ok()) && dropped, redraws.borrow().clone()));
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
+    });
+    let (set_up, redraws) = finished
+        .recv_timeout(Duration::from_secs(60))
+        .expect("the headless app finished its check");
+    app.join().unwrap();
+    assert!(set_up, "the backend must follow the wish, and its goal must go once the reading is in");
+    let landed = redraws.iter().find(|(_, read)| *read).map(|(at, _)| *at);
+    let idle_from = change - (IDLE_POLL + Duration::from_secs(1));
+    assert!(landed.is_some_and(|at| at < idle_from),
+        "the Claude reading must reach the state before the home falls idle: {redraws:?}");
+    assert!(!redraws.iter().any(|(at, _)| *at >= idle_from && *at < change),
+        "a whole engine tick before the countdown changes must pass with no redraw: {redraws:?}");
+    assert!(redraws.iter().any(|(at, _)| *at >= change && *at < change + Duration::from_secs(2)),
+        "after a quota batch, the strip must be redrawn when its countdown changes: {redraws:?}");
 }
 
 #[test]
