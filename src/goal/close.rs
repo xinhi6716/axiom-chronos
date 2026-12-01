@@ -62,6 +62,11 @@ pub(super) fn check_blocked(store: &Path, note: &str) -> Res<()> {
 /// or not anything was tried.
 const ATTEMPT_DIRS: [&str; 3] = ["reports", "astra", "receipts"];
 
+/// The report a review or answer wish writes, relative to its store: the coordinator may write
+/// it with Write while the goal is active, and cites it when the wish closes inconclusive
+/// (AM-2026-12-02-255 (1)).
+pub(crate) const READ_ONLY_REPORT: &str = "reports/answer.md";
+
 /// The write-up half of a blocked close, without its authority reason: an inconclusive close
 /// of a project wish ends it like a blocked one (AM-2026-12-02-251 (1)). With no authority
 /// half, its evidence must be a file the attempt left under an attempt directory
@@ -69,7 +74,7 @@ const ATTEMPT_DIRS: [&str; 3] = ["reports", "astra", "receipts"];
 pub(super) fn check_inconclusive(store: &Path, note: &str) -> Res<()> {
     let refused = Failure::new(
         "blocked_write_up",
-        "an inconclusive close of a project wish needs Tried: <attempt> and Evidence: <nonempty file the attempt left under reports/, astra/ or receipts/ of this wish store>; the rest of the store is engine bookkeeping, which is no attempt evidence",
+        format!("an inconclusive close of a project wish needs Tried: <attempt> and Evidence: <nonempty file the attempt left under reports/, astra/ or receipts/ of this wish store>; a review or answer wish writes its report to {READ_ONLY_REPORT} with Write and cites that; the rest of the store is engine bookkeeping, which is no attempt evidence"),
     );
     let cited = store.join(field(note, "Evidence:")).canonicalize().ok();
     let root = store.canonicalize().ok();

@@ -146,6 +146,7 @@ fn inconclusive_evidence_is_an_attempt_artifact_not_the_stores_bookkeeping() {
 #[test]
 fn inconclusive_evidence_is_a_file_under_reports_astra_or_receipts() {
     let (home, store) = close_fixture();
+    goal::set_mode(home.path(), "s", "answer").unwrap();
     assert!(!store.join("policy.json").exists(), "the default policy: dual-core is off");
     assert_eq!(orch::run(&store, &["init".to_string()], false, false).exit_code, 0);
     orch::events::append_event(&store, "person_request", None, None, serde_json::json!({})).unwrap();
@@ -175,7 +176,13 @@ fn inconclusive_evidence_is_a_file_under_reports_astra_or_receipts() {
         );
         assert_eq!(goal::load(home.path(), "s").unwrap().unwrap().status, "active");
     }
-    fs::write(store.join("reports/answer.md"), "the answer and the runs behind it").unwrap();
+    let report = store.join("reports/answer.md");
+    let write = serde_json::json!({"hook_event_name":"PreToolUse","session_id":"s","tool_name":"Write","tool_input":{"file_path":report}});
+    assert!(
+        axiom::hook::handle(&write, Some(home.path()), false).is_none_or(|v| v["hookSpecificOutput"]["permissionDecision"] != "deny"),
+        "the coordinator of an answer wish may write its report there"
+    );
+    fs::write(&report, "the answer and the runs behind it").unwrap();
     assert!(
         close("reports/answer.md").is_ok(),
         "a read-only wish cites the report it wrote under reports/"

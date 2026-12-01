@@ -13,6 +13,7 @@ pub use batch::{sleep_unless_stopped, wait_for_batch, Batch, BatchEnd, Waited, B
 
 pub use crate::base::goal::{accept_hold, load, Goal, Interjection};
 pub(crate) use new_task::{committed_switch, switch_task};
+pub(crate) use close::READ_ONLY_REPORT;
 
 fn io_error(e: impl std::fmt::Display) -> Failure {
     Failure::new("io", e.to_string())
