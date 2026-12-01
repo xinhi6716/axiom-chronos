@@ -2,6 +2,7 @@ use super::{
     activity::{ActivitySource, OrchActivitySource},
     council, events, *,
 };
+use crate::app::cache as files;
 use crate::base::events::Event as OrchEvent;
 use crate::desktop::ux::{
     self, activity::Projection, celestial::CouncilView, events::Notice, usage::UsageSession,
@@ -103,6 +104,10 @@ struct Log {
     partial: Vec<u8>,
     dropping: bool,
     notices: Vec<Notice>,
+    /// The run's length and time when last read, and whether that read stopped at its budget
+    /// with more of the log still to read.
+    seen: Option<(u64, Option<String>)>,
+    more: bool,
 }
 
 fn merge_notices(to: &mut Vec<Notice>, from: impl IntoIterator<Item = Notice>) {
@@ -116,17 +121,30 @@ fn merge_notices(to: &mut Vec<Notice>, from: impl IntoIterator<Item = Notice>) {
 }
 
 impl Log {
-    fn read(&mut self, path: &Path) {
-        let Ok(mut file) = std::fs::File::open(path) else {
+    /// Reads what the run's log gained, only when the poll shows its length or time changed or
+    /// the last read stopped at its budget (AM-2026-12-02-252).
+    fn follow(&mut self, run: &app::Run) {
+        let seen = (run.bytes, run.modified.clone());
+        if self.seen.as_ref() == Some(&seen) && !self.more {
             return;
+        }
+        let read = self.read(&run.log);
+        self.more = read > 0 && self.offset < run.bytes;
+        self.seen = Some(seen);
+    }
+
+    /// Reads up to the budget from where the last read stopped; returns the bytes read.
+    fn read(&mut self, path: &Path) -> u64 {
+        let Ok(mut file) = std::fs::File::open(path) else {
+            return 0;
         };
         crate::app::note_read();
-        let Ok(meta) = file.metadata() else { return };
+        let Ok(meta) = file.metadata() else { return 0 };
         if meta.len() < self.offset {
             *self = Self::default();
         }
         if file.seek(SeekFrom::Start(self.offset)).is_err() {
-            return;
+            return 0;
         }
         let mut bytes = Vec::new();
         if (&mut file)
@@ -134,9 +152,10 @@ impl Log {
             .read_to_end(&mut bytes)
             .is_err()
         {
-            return;
+            return 0;
         }
-        self.offset += bytes.len() as u64;
+        let read = bytes.len() as u64;
+        self.offset += read;
         for byte in bytes {
             if byte == b'\n' {
                 if !self.dropping {
@@ -161,6 +180,7 @@ impl Log {
                 }
             }
         }
+        read
     }
 }
 
@@ -169,6 +189,11 @@ pub(super) struct Feed {
     projections: HashMap<String, Projection>,
     logs: HashMap<PathBuf, Log>,
     maps: super::launch_facts::MapCache,
+    /// What each session's events, and each store's launch facts and council, showed when last
+    /// read: each is read again only when its files show a change (AM-2026-12-02-252).
+    events: HashMap<String, files::Seen>,
+    facts: HashMap<PathBuf, (files::Seen, ux::seams::launch::LaunchFacts)>,
+    councils: HashMap<PathBuf, (files::Seen, Option<CouncilView>)>,
 }
 
 impl Feed {
@@ -200,6 +225,7 @@ impl Feed {
         let source = OrchActivitySource;
         let mut paths = HashSet::new();
         let mut stores = HashSet::new();
+        let mut listings = files::Listings::default();
         for wish in &snapshot.wishes {
             let session = &wish.session;
             let mut activity = Vec::new();
@@ -209,31 +235,62 @@ impl Feed {
                 stores.insert(store.clone());
                 let first = !self.projections.contains_key(session);
                 let projection = self.projections.entry(session.clone()).or_default();
+                // A missing store is seen in its parent's listing, without listing the store.
+                let present = listings.has_dir(store);
+                let file = |listings: &mut files::Listings, name: &str| {
+                    present.then(|| listings.stamp(&store.join(name))).flatten()
+                };
                 // The upstream reader loads the file at once; bound that read on this thread.
-                if std::fs::metadata(store.join("events.jsonl"))
-                    .is_ok_and(|m| m.len() <= READ_BUDGET)
-                {
-                    crate::app::note_read();
-                    if let Ok(events) = source.events(store, projection.last_seq) {
-                        note_received(&events, projection.last_seq);
-                        projection.apply(&events);
-                        activity = events;
+                if let Some(stamp) = file(&mut listings, "events.jsonl").filter(|s| s.len <= READ_BUDGET) {
+                    let mut shown = files::Shown::default();
+                    shown.add(store.join("events.jsonl"), Some(stamp));
+                    let seen = self.events.entry(session.clone()).or_default();
+                    if seen.due(&shown) {
+                        let read_at = SystemTime::now();
+                        crate::app::note_read();
+                        if let Ok(events) = source.events(store, projection.last_seq) {
+                            note_received(&events, projection.last_seq);
+                            projection.apply(&events);
+                            activity = events;
+                            seen.read(shown, read_at);
+                        }
                     }
                 }
-                crate::app::note_read();
+                let mut shown = files::Shown::default();
+                for name in ["modules.md", "claims.tsv"] {
+                    shown.add(store.join(name), file(&mut listings, name));
+                }
+                let (seen, facts) = self.facts.entry(store.clone()).or_default();
+                if seen.due(&shown) {
+                    let read_at = SystemTime::now();
+                    crate::app::note_read();
+                    *facts = self.maps.facts(store);
+                    seen.read(shown, read_at);
+                }
                 launch = Some(ux::seams::launch::Seen {
-                    facts: self.maps.facts(store),
+                    facts: facts.clone(),
                     claimed: activity.iter().any(|e| e.kind == crate::base::events::MODULE_CLAIMED),
                     first,
                 });
-                crate::app::note_read();
-                council_view = council::read_council(&store.join("astra"));
+                let astra = store.join("astra");
+                let mut shown = files::Shown::default();
+                if present && listings.has_dir(&astra) {
+                    shown.add_dir(&astra, &mut listings);
+                }
+                let (seen, view) = self.councils.entry(store.clone()).or_default();
+                if seen.due(&shown) {
+                    let read_at = SystemTime::now();
+                    crate::app::note_read();
+                    *view = council::read_council(&astra);
+                    seen.read(shown, read_at);
+                }
+                council_view = view.clone();
             }
             let mut notices = Vec::new();
             for run in &wish.runs {
                 paths.insert(run.log.clone());
                 let log = self.logs.entry(run.log.clone()).or_default();
-                log.read(&run.log);
+                log.follow(run);
                 merge_notices(&mut notices, log.notices.clone());
             }
             if let Some(h) = hosted.get(session) {
@@ -294,6 +351,10 @@ impl Feed {
         }
         self.logs.retain(|path, _| paths.contains(path));
         self.maps.retain(&stores);
+        self.facts.retain(|store, _| stores.contains(store));
+        self.councils.retain(|store, _| stores.contains(store));
+        let sessions: HashSet<&str> = snapshot.wishes.iter().map(|w| w.session.as_str()).collect();
+        self.events.retain(|session, _| sessions.contains(session.as_str()));
         for (session, h) in hosted
             .iter()
             .filter(|(s, _)| !snapshot.wishes.iter().any(|w| &w.session == *s))
