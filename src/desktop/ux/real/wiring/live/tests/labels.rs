@@ -122,17 +122,54 @@ fn a_quota_batch_through_connect_service_redraws_at_the_countdown() {
     );
 }
 
-/// Seconds from the probe's start to the countdown change: past startup, the tick that drops the
-/// wish, and a whole idle tick after it.
+/// Seconds from the probe's start to the countdown's first change: past startup, the tick that
+/// drops the wish, and a whole idle tick after it.
 const COUNTDOWN_CHANGE_S: u64 = 20;
+/// The labels these probes watch read differently once a minute. When setup under load is still
+/// going in the idle tick before one change, a probe measures a later change instead, so no fixed
+/// wall-clock timeline decides its result (AM-2026-12-01-249 G9 c, d); this many are on offer.
+const LATER_CHANGES: u64 = 2;
+const MINUTE: Duration = Duration::from_secs(60);
+/// What a probe's headless app may take past the last change it can measure: that change's check,
+/// the engine's shutdown and the app's exit.
+const PAST_LAST_CHANGE: Duration = Duration::from_secs(60);
+
+/// No redraw for a whole engine tick: the last one, if any, is older than that.
+fn quiet(last_redraw: Option<SystemTime>) -> bool {
+    last_redraw.is_some_and(|at| at.elapsed().is_ok_and(|idle| idle > IDLE_POLL + Duration::from_secs(1)))
+}
+
+/// Waits until `settled` says the setup is done and the home is idle, then returns the first of
+/// `changes` (ascending) from then on, so the whole idle tick before it comes after every setup
+/// redraw. A home that has not settled by the idle tick before the last change gets that change,
+/// and the probe's assertions report what was still redrawing.
+async fn change_to_measure(
+    cx: &mut gpui_kit::AsyncApp,
+    changes: &[SystemTime],
+    mut settled: impl FnMut(&mut gpui_kit::AsyncApp) -> bool,
+) -> SystemTime {
+    let last = *changes.last().expect("a change to measure");
+    loop {
+        let now = SystemTime::now();
+        if settled(cx) {
+            return changes.iter().copied().find(|change| *change >= now).unwrap_or(last);
+        }
+        if now + IDLE_POLL + Duration::from_secs(1) >= last {
+            return last;
+        }
+        cx.background_executor().timer(Duration::from_millis(50)).await;
+    }
+}
 
 fn quota_batch_probe(home: PathBuf) {
-    let start = SystemTime::now();
-    let started = start.duration_since(UNIX_EPOCH).unwrap();
-    let change = UNIX_EPOCH + Duration::from_secs(started.as_secs() + COUNTDOWN_CHANGE_S);
-    // A finished wish whose log holds a Claude reading of a used-up week: "resets in 2 min"
-    // until `change`, then "1 min".
-    let reset = started.as_secs() + COUNTDOWN_CHANGE_S + 60;
+    let started = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    // The seconds at which the countdown reads one minute less, a minute apart.
+    let changes: Vec<SystemTime> = (0..=LATER_CHANGES as u32)
+        .map(|later| UNIX_EPOCH + Duration::from_secs(started.as_secs() + COUNTDOWN_CHANGE_S) + MINUTE * later)
+        .collect();
+    // A finished wish whose log holds a Claude reading of a used-up week that resets a minute after
+    // the last change: "resets in 4 min" until the first change, then one minute less at each.
+    let reset = started.as_secs() + COUNTDOWN_CHANGE_S + MINUTE.as_secs() * (LATER_CHANGES + 1);
     // The reading is seen now: an RFC 3339 UTC time from the `YYYYMMDD-HHMMSS` log stamp.
     let stamp = crate::desktop::model::facade::usage::log_stamp(started.as_secs() as i64, 0);
     let seen_at = format!("{}-{}-{}T{}:{}:{}Z", &stamp[..4], &stamp[4..6], &stamp[6..8], &stamp[9..11], &stamp[11..13], &stamp[13..15]);
@@ -148,6 +185,7 @@ fn quota_batch_probe(home: PathBuf) {
                 "seven_day": {"utilization": 1.0, "resetsAt": reset, "status": "rejected"}}}}),
         ),
     );
+    let budget = changes.last().unwrap().duration_since(SystemTime::now()).unwrap_or_default() + PAST_LAST_CHANGE;
     let (done, finished) = mpsc::channel();
     let app = std::thread::spawn(move || {
         gpui_kit::platform::headless().run(move |cx| {
@@ -156,24 +194,38 @@ fn quota_batch_probe(home: PathBuf) {
             state.quota = Default::default();
             state.ux.seams.background = Some(Arc::new(crate::desktop::ux::seams::FakeBackground::new(true)));
             let state = cx.new(|_| state);
-            // Every redraw, when it came and whether the Claude reading had reached the state.
-            let redraws = Rc::new(RefCell::new(Vec::<(SystemTime, bool)>::new()));
+            // Every redraw: when it came, whether the Claude reading had reached the state, and
+            // whether the wish was still there.
+            let redraws = Rc::new(RefCell::new(Vec::<(SystemTime, bool, bool)>::new()));
             let seen = redraws.clone();
             cx.observe(&state, move |state, cx| {
-                seen.borrow_mut().push((SystemTime::now(), state.read(cx).quota.claude.weekly.is_some()));
+                let state = state.read(cx);
+                let wish = state.runs.iter().any(|run| run.session.as_ref() == "s1");
+                seen.borrow_mut().push((SystemTime::now(), state.quota.claude.weekly.is_some(), wish));
             })
             .detach();
             connect_service(state.clone(), home, None, cx);
             // Following the wish reads its log in full, and the reading in it, at once.
             let followed = state.read(cx).backend.as_ref().map(|backend| backend.follow("s1"));
             cx.spawn(async move |cx| {
-                let mut dropped = false;
-                while SystemTime::now() < change + Duration::from_secs(3) {
+                let mut dropped = None;
+                let change = change_to_measure(cx, &changes, |cx| {
                     // Once the reading is in, the wish goes, so only the quota clock is left to
                     // redraw: the engine keeps the reading and the home falls idle.
-                    if !dropped && cx.update(|cx| state.read(cx).quota.claude.weekly.is_some()) {
-                        dropped = std::fs::remove_file(&goal).is_ok();
+                    if dropped.is_none()
+                        && cx.update(|cx| state.read(cx).quota.claude.weekly.is_some())
+                        && std::fs::remove_file(&goal).is_ok()
+                    {
+                        dropped = Some(SystemTime::now());
                     }
+                    // The reading can land before the wish is drawn, so the wish has gone once it
+                    // was drawn and the last redraw no longer has it.
+                    let redraws = redraws.borrow();
+                    let gone = redraws.iter().any(|(_, _, wish)| *wish) && redraws.last().is_some_and(|(_, _, wish)| !wish);
+                    dropped.is_some() && gone && quiet(redraws.last().map(|(at, ..)| *at))
+                })
+                .await;
+                while SystemTime::now() < change + Duration::from_secs(3) {
                     cx.background_executor().timer(Duration::from_millis(50)).await;
                 }
                 cx.update(|cx| {
@@ -181,24 +233,25 @@ fn quota_batch_probe(home: PathBuf) {
                         backend.shutdown(Duration::from_secs(10));
                     }
                 });
-                let _ = done.send((followed.is_some_and(|sent| sent.is_ok()) && dropped, redraws.borrow().clone()));
+                let set_up = followed.is_some_and(|sent| sent.is_ok()) && dropped.is_some();
+                let _ = done.send((set_up, change, redraws.borrow().clone()));
                 cx.update(|cx| cx.quit());
             })
             .detach();
         });
     });
-    let (set_up, redraws) = finished
-        .recv_timeout(Duration::from_secs(60))
+    let (set_up, change, redraws) = finished
+        .recv_timeout(budget)
         .expect("the headless app finished its check");
     app.join().unwrap();
     assert!(set_up, "the backend must follow the wish, and its goal must go once the reading is in");
-    let landed = redraws.iter().find(|(_, read)| *read).map(|(at, _)| *at);
+    let landed = redraws.iter().find(|(_, read, _)| *read).map(|(at, ..)| *at);
     let idle_from = change - (IDLE_POLL + Duration::from_secs(1));
     assert!(landed.is_some_and(|at| at < idle_from),
         "the Claude reading must reach the state before the home falls idle: {redraws:?}");
-    assert!(!redraws.iter().any(|(at, _)| *at >= idle_from && *at < change),
+    assert!(!redraws.iter().any(|(at, ..)| *at >= idle_from && *at < change),
         "a whole engine tick before the countdown changes must pass with no redraw: {redraws:?}");
-    assert!(redraws.iter().any(|(at, _)| *at >= change && *at < change + Duration::from_secs(2)),
+    assert!(redraws.iter().any(|(at, ..)| *at >= change && *at < change + Duration::from_secs(2)),
         "after a quota batch, the strip must be redrawn when its countdown changes: {redraws:?}");
 }
 
@@ -214,9 +267,11 @@ fn an_unchanged_wish_is_redrawn_only_when_its_activity_line_changes() {
     );
 }
 
-/// Seconds from writing the wish to its last-activity line changing: past the tick that finds it,
-/// the reads that tick starts, and a whole idle tick after them.
+/// Seconds from writing the wish to its last-activity line's first change: past the tick that
+/// finds it, the reads that tick starts, and a whole idle tick after them.
 const LINE_CHANGE_S: u64 = 25;
+/// How long the empty home may take to go idle before the wish is written.
+const STARTUP: Duration = Duration::from_secs(30);
 
 fn activity_line_probe(home: PathBuf) {
     const WISH: &str = "w-1234567890123-abcdef";
@@ -245,23 +300,30 @@ fn activity_line_probe(home: PathBuf) {
             cx.spawn(async move |cx| {
                 // Startup redraws first, then the empty home goes idle.
                 let started = Instant::now();
-                let quiet = || redraws.borrow().last().is_some_and(|(at, _)| {
-                    at.elapsed().is_ok_and(|idle| idle > IDLE_POLL + Duration::from_secs(1))
-                });
-                while !quiet() && started.elapsed() < Duration::from_secs(30) {
+                let last_redraw = || redraws.borrow().last().map(|(at, _)| *at);
+                while !quiet(last_redraw()) && started.elapsed() < STARTUP {
                     cx.background_executor().timer(Duration::from_millis(50)).await;
                 }
-                // A finished wish whose last signal is three minutes old at `change`: its line
-                // reads "No signal for 2 min" until then, and "3 min" from then on.
-                let change = SystemTime::now() + Duration::from_secs(LINE_CHANGE_S);
-                let change_ms = change.duration_since(UNIX_EPOCH).unwrap().as_millis() as i64;
+                // A finished wish whose last signal is three minutes old at the first change: its
+                // line reads "No signal for 2 min" until then, and one minute more at each change.
+                let first = SystemTime::now() + Duration::from_secs(LINE_CHANGE_S);
+                let first_ms = first.duration_since(UNIX_EPOCH).unwrap().as_millis() as i64;
+                let signal_ms = first_ms - 180_000;
+                let first = UNIX_EPOCH + Duration::from_millis(first_ms as u64);
+                let changes: Vec<SystemTime> = (0..=LATER_CHANGES as u32).map(|later| first + MINUTE * later).collect();
                 goal_file(&home, "s1", json!({"wish": "x", "wish_id": WISH, "project": "proj", "status": "done", "amendments": []}));
                 write(&home.join("logs/20261110-120000-wish-1.jsonl"), &format!("{}\n", json!({"type": "system", "subtype": "init", "session_id": "s1"})));
                 write(
                     &home.join("orchestrate/proj").join(WISH).join("events.jsonl"),
-                    &format!("{}\n", json!({"seq": 1, "ts": "", "ts_ms": change_ms - 180_000, "kind": "heartbeat", "wish": WISH, "module": null, "unit": null, "data": {}})),
+                    &format!("{}\n", json!({"seq": 1, "ts": "", "ts_ms": signal_ms, "kind": "heartbeat", "wish": WISH, "module": null, "unit": null, "data": {}})),
                 );
-                let change = UNIX_EPOCH + Duration::from_millis(change_ms as u64);
+                // Settled once the wish and its lost signal are drawn and a whole tick passed.
+                let change = change_to_measure(cx, &changes, |_| {
+                    let redraws = redraws.borrow();
+                    let shown = redraws.iter().any(|(_, line)| line.as_deref().is_some_and(|line| line.starts_with("No signal for")));
+                    shown && quiet(redraws.last().map(|(at, _)| *at))
+                })
+                .await;
                 while SystemTime::now() < change + Duration::from_secs(3) {
                     cx.background_executor().timer(Duration::from_millis(50)).await;
                 }
@@ -270,23 +332,30 @@ fn activity_line_probe(home: PathBuf) {
                         backend.shutdown(Duration::from_secs(10));
                     }
                 });
-                let _ = done.send((change, redraws.borrow().clone()));
+                let _ = done.send((signal_ms, change, redraws.borrow().clone()));
                 cx.update(|cx| cx.quit());
             })
             .detach();
         });
     });
-    let (change, redraws) = finished
-        .recv_timeout(Duration::from_secs(90))
+    let budget = STARTUP + Duration::from_secs(LINE_CHANGE_S) + MINUTE * LATER_CHANGES as u32 + PAST_LAST_CHANGE;
+    let (signal_ms, change, redraws) = finished
+        .recv_timeout(budget)
         .expect("the headless app finished its check");
     app.join().unwrap();
+    // The line counts whole minutes since the last signal: one less just before `change`.
+    let line = |at: SystemTime| {
+        let at_ms = at.duration_since(UNIX_EPOCH).unwrap().as_millis() as i64;
+        format!("No signal for {} min", (at_ms - signal_ms) / 60_000)
+    };
+    let (before, after) = (line(change - Duration::from_millis(1)), line(change));
     let idle_from = change - (IDLE_POLL + Duration::from_secs(1));
-    assert!(redraws.iter().any(|(at, line)| *at < idle_from && line.as_deref() == Some("No signal for 2 min")),
+    assert!(redraws.iter().any(|(at, line)| *at < idle_from && line.as_deref() == Some(before.as_str())),
         "the wish and its last signal must reach the state before the home falls idle: {redraws:?}");
     assert!(!redraws.iter().any(|(at, _)| *at >= idle_from && *at < change),
         "a whole engine tick before the activity line changes must pass with no redraw: {redraws:?}");
     assert!(redraws.iter().any(|(at, line)| *at >= change && *at < change + Duration::from_secs(2)
-            && line.as_deref() == Some("No signal for 3 min")),
+            && line.as_deref() == Some(after.as_str())),
         "the open wish must be redrawn when its activity line changes: {redraws:?}");
 }
 

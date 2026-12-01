@@ -26,8 +26,11 @@ impl Ticker {
     pub fn sync<V: 'static>(&mut self, _: bool, _: &mut Context<V>) {}
 }
 
-/// Clock-driven changes come at most a day apart once nothing else is pending (a stale reading's
-/// age in days, a new local date in a tooltip), so two days bound the search.
+/// The strip draws only fresh readings (a stale one's dash and the age in its tooltip are never
+/// drawn, AM-2026-12-01-248 G4), and a fresh reading goes stale, which hides its row, no later
+/// than `STALE_AFTER_S` (15 min) after it was observed. So a drawn row reads differently within
+/// 15 min unless its reading was observed ahead of this clock; two days bound the search with room
+/// to spare.
 const LABEL_HORIZON_S: i64 = 2 * 86_400;
 
 /// The wall clock the strip's labels read, as time since the Unix epoch.

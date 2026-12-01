@@ -290,7 +290,7 @@ pub fn approval_card(
         .id("approval-card")
         .test_support()
         .gap(theme::space(d, Step::Sm))
-        .child(marked("approval-action", format!("{wish} · {}", card.action_target(lang))))
+        .child(marked("approval-action", format!("{wish} · {}", crate::desktop::model::facade::work::action_target(card, lang))))
         .child(h_flex().flex_wrap().gap_x(theme::space(d, Step::Lg))
             .child(marked("approval-scope", format!("{}: {}", tr("Scope"), card.scope)))
             .child(marked("approval-cost", format!("{}: {}", tr("Cost"), cost))))

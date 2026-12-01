@@ -16,10 +16,36 @@ use gpui_kit::{AnyWindowHandle, AppContext as _, ElementId, TestAppContext, Visu
 use std::{
     sync::{
         atomic::{AtomicUsize, Ordering},
-        Arc,
+        Arc, Mutex, MutexGuard,
     },
     time::{Duration, Instant},
 };
+
+/// AXIOM_HOME is process-global, and the Settings screen reads it when the Shell is built and on
+/// every poll of its feed, so a test that draws Settings keeps a temporary home of its own.
+static HOME_LOCK: Mutex<()> = Mutex::new(());
+struct Home {
+    _lock: MutexGuard<'static, ()>,
+    dir: tempfile::TempDir,
+    prior: Option<std::ffi::OsString>,
+}
+impl Home {
+    fn new() -> Self {
+        let lock = HOME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().expect("temporary Axiom home");
+        let prior = std::env::var_os("AXIOM_HOME");
+        std::env::set_var("AXIOM_HOME", dir.path());
+        Self { _lock: lock, dir, prior }
+    }
+}
+impl Drop for Home {
+    fn drop(&mut self) {
+        match &self.prior {
+            Some(prior) => std::env::set_var("AXIOM_HOME", prior),
+            None => std::env::remove_var("AXIOM_HOME"),
+        }
+    }
+}
 
 /// 60 ms of virtual time, then 55 ms of real time, because feeds measure their period with
 /// `std::time::Instant`.
@@ -91,6 +117,9 @@ fn set_mode(cx: &mut TestAppContext, mode: WindowMode) {
 /// screen where it was (AM-2026-12-01-248 G2).
 #[gpui_kit::test]
 fn settings_left_current_under_focus_does_not_poll(cx: &mut TestAppContext) {
+    let home = Home::new();
+    assert_eq!(settings::axiom_home().ok().as_deref(), Some(home.dir.path()),
+        "the Settings screen this test draws must read a temporary home of its own");
     let policy = Arc::new(CountingPolicy::default());
     let mut state = demo::state();
     state.ux.seams.turn_policy = Some(policy.clone());
@@ -127,6 +156,8 @@ fn settings_left_current_under_focus_does_not_poll(cx: &mut TestAppContext) {
 /// quit prompt's Keep working does (AM-2026-12-01-248 G5).
 #[gpui_kit::test]
 fn a_mode_chosen_under_the_background_close_prompt_applies_when_it_closes(cx: &mut TestAppContext) {
+    // The Shell builds the Settings screen, which reads AXIOM_HOME, so this test holds the lock too.
+    let _home = Home::new();
     let mut initial = demo::state();
     initial.ux.seams.background = Some(Arc::new(FakeBackground::new(true)) as Arc<dyn BackgroundService>);
     let (window, state) = ux_support::open(cx, Lang::En, initial, Screen::Wishes);

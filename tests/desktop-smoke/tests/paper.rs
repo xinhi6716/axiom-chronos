@@ -1123,8 +1123,8 @@ fn saving_edited_models_invalidates_estimate(cx: &mut TestAppContext) {
     })
     .unwrap();
     capture(cx, window);
-    // The save retries the status feed, which polls at once (AM-2026-12-01-248 G3), so the baseline is taken
-    // before the click: without that retry no status poll happens inside the 1 s virtual advance below.
+    // The save retries the status feed, and a retry polls at once with no timer (AM-2026-12-01-248 G3), so the
+    // Status poll is checked right after the click, before any clock advance.
     let polls = fake
         .calls()
         .iter()
@@ -1140,9 +1140,6 @@ fn saving_edited_models_invalidates_estimate(cx: &mut TestAppContext) {
         "{:?}",
         fake.calls()
     );
-    cx.executor()
-        .advance_clock(std::time::Duration::from_secs(1));
-    capture(cx, window);
     assert!(
         fake.calls()
             .iter()
@@ -1150,6 +1147,9 @@ fn saving_edited_models_invalidates_estimate(cx: &mut TestAppContext) {
             .count()
             > polls
     );
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    capture(cx, window);
     assert!(!shown(cx, window, "paper-estimate"));
     assert!(!shown(cx, window, "paper-ack"));
 }
