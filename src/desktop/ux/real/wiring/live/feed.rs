@@ -120,6 +120,7 @@ impl Log {
         let Ok(mut file) = std::fs::File::open(path) else {
             return;
         };
+        crate::app::note_read();
         let Ok(meta) = file.metadata() else { return };
         if meta.len() < self.offset {
             *self = Self::default();
@@ -212,17 +213,20 @@ impl Feed {
                 if std::fs::metadata(store.join("events.jsonl"))
                     .is_ok_and(|m| m.len() <= READ_BUDGET)
                 {
+                    crate::app::note_read();
                     if let Ok(events) = source.events(store, projection.last_seq) {
                         note_received(&events, projection.last_seq);
                         projection.apply(&events);
                         activity = events;
                     }
                 }
+                crate::app::note_read();
                 launch = Some(ux::seams::launch::Seen {
                     facts: self.maps.facts(store),
                     claimed: activity.iter().any(|e| e.kind == crate::base::events::MODULE_CLAIMED),
                     first,
                 });
+                crate::app::note_read();
                 council_view = council::read_council(&store.join("astra"));
             }
             let mut notices = Vec::new();

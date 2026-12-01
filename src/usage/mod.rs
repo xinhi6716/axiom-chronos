@@ -17,6 +17,8 @@ pub mod review_stats;
 mod report;
 mod scan;
 mod tally;
+#[cfg(test)]
+mod locate_tests;
 
 pub use tally::{
     AgentRow, CodexRow, CodexTokens, Instance, Ledger, Period, PeriodRun, Prices, RunCost, Tally,
@@ -112,7 +114,24 @@ fn entries_with_suffix(dir: &Path, suffix: &str) -> Res<Vec<PathBuf>> {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static IDENTITY_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static TRANSCRIPT_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+/// Counts reading a log to learn its session, and looking for a session's transcript.
+fn note_identity_read() {
+    #[cfg(test)]
+    IDENTITY_READS.set(IDENTITY_READS.get() + 1);
+}
+#[cfg(test)]
+fn take_test_reads() -> (usize, usize) {
+    (IDENTITY_READS.replace(0), TRANSCRIPT_LOOKUPS.replace(0))
+}
+
 fn find_transcript(projects: &Path, session: &str, cwd: Option<&str>) -> Res<Option<PathBuf>> {
+    #[cfg(test)]
+    TRANSCRIPT_LOOKUPS.set(TRANSCRIPT_LOOKUPS.get() + 1);
     let name = format!("{session}.jsonl");
     if let Some(cwd) = cwd {
         let path = projects.join(transcript_dir_name(cwd)).join(&name);
@@ -155,6 +174,7 @@ pub fn chronos_sessions(home: &Path) -> Res<BTreeSet<String>> {
 fn discover(locations: &Locations) -> Res<BTreeMap<String, Run>> {
     let mut runs = BTreeMap::<String, Run>::new();
     for log in entries_with_suffix(&locations.home.join("logs"), ".jsonl")? {
+        note_identity_read();
         let gemini = gemini::identity(&log);
         let is_gemini = gemini.is_some();
         let Some((session, cwd)) = scan::log_identity(&log).or(gemini) else {

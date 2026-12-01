@@ -15,6 +15,18 @@ mod store;
 pub use log::{AgentView, ModelUsage, OpenCall, Run, Scan, Summary, Tokens};
 pub use store::{AstraFiles, Claim, Counts, GoalView, ModuleView, UnitView};
 
+#[cfg(test)]
+thread_local! { static READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+/// Counts one read of a wish's files on this thread, so a test can see what an idle poll reads.
+pub(crate) fn note_read() {
+    #[cfg(test)]
+    READS.set(READS.get() + 1);
+}
+#[cfg(test)]
+pub(crate) fn take_test_reads() -> usize {
+    READS.replace(0)
+}
+
 pub const STAGES: [&str; 7] = [
     "astra",
     "critic",
@@ -142,7 +154,10 @@ impl Poller {
             let view = match &store {
                 Some(path) => stores
                     .entry(path.clone())
-                    .or_insert_with(|| store::view(path, &mut warnings))
+                    .or_insert_with(|| {
+                        note_read();
+                        store::view(path, &mut warnings)
+                    })
                     .clone(),
                 _ => None,
             };
@@ -226,6 +241,7 @@ fn goals(home: &Path, warnings: &mut Vec<String>) -> Vec<Loaded> {
         let Some(session) = path.file_stem().and_then(|s| s.to_str()) else {
             continue;
         };
+        note_read();
         match goal::load(home, session) {
             Ok(Some(goal)) => out.push(Loaded {
                 session: session.into(),
@@ -297,6 +313,7 @@ fn recorded(
     if !db.is_file() {
         return Some(vec![]);
     }
+    note_read();
     let result = (|| -> rusqlite::Result<Vec<MemoryEntry>> {
         let conn = rusqlite::Connection::open_with_flags(
             &db,

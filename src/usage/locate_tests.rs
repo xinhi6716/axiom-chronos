@@ -1,0 +1,50 @@
+//! The desktop asks for one session's ledger at a time, one per engine tick, while any open wish
+//! has none (AM-2026-12-02-252). Each ledger must cost what that session has, not what the home has.
+use super::*;
+use serde_json::json;
+
+fn write(path: &Path, text: &str) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, text).unwrap();
+}
+
+/// A home with `n` sessions, each with a stream log and a goal, and no transcripts.
+fn home_of(n: usize) -> (tempfile::TempDir, Locations) {
+    let dir = tempfile::tempdir().unwrap();
+    let locations = Locations {
+        home: dir.path().join("home"),
+        projects: dir.path().join("projects"),
+    };
+    for i in 0..n {
+        let session = format!("s{i}");
+        let init = json!({"type":"system","subtype":"init","session_id":session,"cwd":format!("E:\\p{i}")});
+        let result = json!({"type":"result","total_cost_usd":0.1});
+        write(
+            &locations.home.join("logs").join(format!("20261109-1000{i:02}-wish.jsonl")),
+            &format!("{init}\n{result}\n"),
+        );
+        write(
+            &locations.home.join("goals").join(format!("{session}.json")),
+            &json!({"wish":"w","status":"active"}).to_string(),
+        );
+    }
+    (dir, locations)
+}
+
+#[test]
+fn a_session_ledger_rereads_no_unchanged_log_and_looks_only_for_its_own_transcript() {
+    let (_dir, locations) = home_of(6);
+    ledger(&locations, Some("s0")).unwrap();
+    take_test_reads();
+    let next = ledger(&locations, Some("s1")).unwrap();
+    let (reads, lookups) = take_test_reads();
+    assert_eq!(next.cwd.as_deref(), Some("E:\\p1"), "the ledger is the second session's own");
+    assert_eq!(
+        reads, 0,
+        "the second session's ledger read {reads} unchanged logs again to find its own"
+    );
+    assert_eq!(
+        lookups, 1,
+        "the second session's ledger looked for {lookups} transcripts, not only its own"
+    );
+}

@@ -144,6 +144,7 @@ fn s(v: &Value) -> Option<String> {
     v.as_str().filter(|x| !x.is_empty()).map(str::to_owned)
 }
 fn read_range(path: &Path, archived: Option<&[u8]>, start: u64, len: u64) -> std::io::Result<Vec<u8>> {
+    super::note_read();
     if let Some(bytes) = archived {
         let start = (start as usize).min(bytes.len());
         let end = start.saturating_add(len as usize).min(bytes.len());
@@ -545,6 +546,7 @@ pub(crate) fn refresh(
         let physical = if plain { path.clone() } else { crate::storage::archive::archived_path(&path) };
         let Ok(meta) = std::fs::metadata(&physical) else { continue };
         let archived = if plain { None } else {
+            super::note_read();
             match crate::storage::archive::read(&path) {
                 Ok(bytes) => Some(bytes),
                 Err(e) => {
