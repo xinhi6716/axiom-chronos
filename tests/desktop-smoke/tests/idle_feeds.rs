@@ -256,10 +256,9 @@ fn hidden_settings_screen_does_not_poll(cx: &mut TestAppContext) {
         tick(cx);
     }
     assert_eq!(policy.reads(), at_ready, "hidden settings screen kept polling");
-    // Closing the page shows Settings, which polls after the shortest gap, without waiting for the settings
-    // period, and then keeps polling on that period.
+    // Closing the page shows Settings, which polls at once, without waiting for the settings period or any
+    // timer, and then keeps polling on that period.
     state.update(cx, |state, cx| state.close_page(cx));
-    cx.executor().advance_clock(Duration::from_millis(1));
     cx.run_until_parked();
     let shown = policy.reads();
     assert!(shown > at_ready, "showing Settings must poll the settings feed at once");

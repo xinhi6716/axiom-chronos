@@ -177,6 +177,18 @@ pub(crate) mod field_tokens {
     pub const OPEN_MARK: Pixels = px(2.0);
 }
 
+/// Measurements of the Paper page's two columns.
+pub(crate) mod paper_tokens {
+    use gpui_kit::{px, Pixels};
+
+    /// The form column's share of the width while the form is the task: at setup, or in a compact window.
+    pub const FORM_SHARE_WIDE: f32 = 0.6;
+    /// The form column's share once the side column follows a run.
+    pub const FORM_SHARE: f32 = 0.4;
+    /// The line height of Body text in the side column.
+    pub const SIDE_BODY_LINE_HEIGHT: Pixels = px(20.);
+}
+
 /// Controls and buttons: right angles, softened by a hair (PB-61, Vienna Secession).
 pub const RADIUS: Pixels = px(2.);
 /// Large panels and cards.

@@ -215,7 +215,7 @@ impl Source<PaperView> for ProgressSource {
         {
             if previous.as_ref().is_some_and(|previous| *previous != view.passes) {
                 *sequence += 1;
-                super::perf::paper_progress(*sequence);
+                data::paper_progress(*sequence);
             }
             *previous = Some(view.passes.clone());
         }

@@ -4,7 +4,7 @@ use crate::desktop::data::Source;
 use crate::desktop::ux::seams::{ModeKind, ModeRef};
 
 fn transcript_source(source: ModeSource) -> impl Source<View> {
-    crate::desktop::perf::TranscriptSource::new(source, "chat", |view: &View| {
+    crate::desktop::data::transcript_source(source, "chat", |view: &View| {
         view.chat.messages.iter().map(|message| message.id).collect()
     })
 }
@@ -26,7 +26,7 @@ impl ChatPage {
         let thread = if state.read(cx).scene.as_deref() == Some("capture") {
             crate::desktop::targets::modes::CAPTURE_CHAT.into()
         } else {
-            crate::desktop::perf::fixture_target("chat").unwrap_or_else(|| unique("chat"))
+            crate::desktop::data::perf_fixture_target("chat").unwrap_or_else(|| unique("chat"))
         };
         Self::with_record(state, thread, window, cx)
     }

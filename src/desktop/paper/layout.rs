@@ -433,9 +433,9 @@ impl Render for PaperPage {
         });
         let form = div()
             .w(relative(if !full_spacing || stage == Stage::Setup {
-                0.6
+                theme::paper_tokens::FORM_SHARE_WIDE
             } else {
-                0.4
+                theme::paper_tokens::FORM_SHARE
             }))
             .flex_shrink_0()
             .h_full()
@@ -460,7 +460,7 @@ impl Render for PaperPage {
             .line_height(if !full_spacing || stage == Stage::Setup {
                 theme::font(density, theme::TypeSize::Caption) * (4. / 3.)
             } else {
-                px(20.)
+                theme::paper_tokens::SIDE_BODY_LINE_HEIGHT
             })
             .children(sections.into_iter().map(|(_, element)| element));
         let content = gpui_kit::component::h_flex()
