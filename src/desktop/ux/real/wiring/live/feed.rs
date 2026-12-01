@@ -428,22 +428,22 @@ mod tests {
     /// A store file the feed could not read is read again on the next poll although the store's
     /// listings show no change: the rows of a poll while `file` was held, and of the next one.
     fn rows_held_then_free(file: &str) -> (Row, Row) {
-        crate::compose_graph();
-        let home = tempfile::tempdir().unwrap();
+        let mut rig = super::super::tests::rig();
+        let home = rig.engine.home.clone();
         let goal = serde_json::json!({"wish":"w","wish_id":"w-1762682400000-a00000","project":"proj","status":"done","cwd":"E:\\codex\\proj"});
-        std::fs::create_dir_all(home.path().join("goals")).unwrap();
-        std::fs::write(home.path().join("goals/s0.json"), goal.to_string()).unwrap();
-        let store = home.path().join("orchestrate/proj/w-1762682400000-a00000");
+        std::fs::create_dir_all(home.join("goals")).unwrap();
+        std::fs::write(home.join("goals/s0.json"), goal.to_string()).unwrap();
+        let store = home.join("orchestrate/proj/w-1762682400000-a00000");
         std::fs::create_dir_all(store.join("astra")).unwrap();
         let turn = serde_json::json!({"type":"council","subtype":"turn_start","member":"fable","phase":"A","round":1});
         std::fs::write(store.join("astra/council-events.jsonl"), format!("{turn}\n")).unwrap();
         std::fs::write(store.join("claims.tsv"), "unit\tattempt\tscope\tstarted\tmodule\twish\tpid\tpeers\nu1\ta1\tsrc\t1\tm\tw\t41\t\n").unwrap();
         std::fs::write(store.join("modules.md"), "## m\nPURPOSE p\nKIND library\nPATHS src/\nDEPENDS none\nCONTRACT c\nACCEPT test, `cargo test`\n").unwrap();
         let hour_ago = SystemTime::now() - Duration::from_secs(3600);
-        for file in [home.path().join("goals/s0.json"), store.join("astra/council-events.jsonl"), store.join("claims.tsv"), store.join("modules.md")] {
+        for file in [home.join("goals/s0.json"), store.join("astra/council-events.jsonl"), store.join("claims.tsv"), store.join("modules.md")] {
             std::fs::File::options().write(true).open(file).unwrap().set_modified(hour_ago).unwrap();
         }
-        let snapshot = Poller::new(home.path()).poll();
+        let snapshot = rig.engine.poller.poll();
         let mut feed = Feed::default();
         let poll = |feed: &mut Feed| feed.poll(&snapshot, &HashMap::new(), &HashMap::new(), &mut files::Listings::default()).remove(0);
         let held = super::super::tests::deny_reads(&store.join(file));

@@ -95,6 +95,8 @@ impl Listings {
     }
 
     /// The file's stamp as its directory's listing shows it; `None` when it is not there.
+    // Read by the desktop feed only.
+    #[cfg_attr(not(feature = "app"), allow(dead_code))]
     pub(crate) fn stamp(&mut self, file: &Path) -> Option<Stamp> {
         let (dir, name) = (file.parent()?, file.file_name()?);
         self.of(dir)?.files.get(name).cloned()
@@ -163,8 +165,11 @@ impl<T> Kept<T> {
 
 /// What some files showed when they were last read, for a reader that keeps what it read itself.
 #[derive(Default)]
+// Kept by the desktop feed only.
+#[cfg_attr(not(feature = "app"), allow(dead_code))]
 pub(crate) struct Seen(Option<Kept<()>>);
 
+#[cfg_attr(not(feature = "app"), allow(dead_code))]
 impl Seen {
     /// Whether reading again could give something new: the files show a change since the last
     /// read, or had not settled by then.

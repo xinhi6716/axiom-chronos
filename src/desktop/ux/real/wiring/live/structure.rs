@@ -121,9 +121,15 @@ fn contract_text(module: &app::ModuleView) -> Option<TextSource> {
     (!parts.is_empty()).then(|| TextSource::Inline(parts.join("\n\n").into()))
 }
 
-fn review_text(unit: &app::UnitView) -> Option<TextSource> {
-    if let Some(path) = &unit.review_verdict {
-        return Some(TextSource::Path(path.clone()));
+/// The reviewer's verdict file when the store showed one when it was read, else the review row.
+fn review_text(wish: &app::Wish, unit: &app::UnitView) -> Option<TextSource> {
+    let verdict = wish.store.as_ref().map(|store| {
+        store
+            .join("reports")
+            .join(format!("{}.verdict.json", unit.id))
+    });
+    if let Some(path) = verdict.filter(|_| unit.review_verdict) {
+        return Some(TextSource::Path(path));
     }
     let review = unit.review.as_ref()?;
     Some(TextSource::Inline(
@@ -197,7 +203,7 @@ pub(super) fn structure(
                 brief: unit.brief.clone().map(TextSource::Path),
                 report: unit.report.clone().map(TextSource::Path),
                 verify: unit.verify_output.clone().map(TextSource::Path),
-                review: review_text(unit),
+                review: review_text(wish, unit),
             },
         });
     }
