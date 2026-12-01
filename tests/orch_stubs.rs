@@ -785,7 +785,7 @@ fn keeps_unit_claim_finish_review_accept() {
     assert_eq!(orch::read_units(store).unwrap()[0].state, "built");
     let evidence = orch::evidence(store, "a").unwrap();
     let kinds: Vec<_> = evidence.iter().map(|e| e.kind.as_str()).collect();
-    assert_eq!(kinds, ["run", "scope", "verify"]);
+    assert_eq!(kinds, ["run", "scope", "verify", "lint"]);
     proof_fixture::proof_for_verify(store, "a", &proof_fixture::git_head(&repo));
     run(&["accept", "m", "--repo", repo.to_str().unwrap()]);
     assert_eq!(orch::read_units(store).unwrap()[0].state, "built");
@@ -828,7 +828,7 @@ fn keeps_unit_claim_finish_review_accept() {
             .iter()
             .map(|e| e.kind.as_str())
             .collect::<Vec<_>>(),
-        ["run", "scope", "verify", "accept", "review"]
+        ["run", "scope", "verify", "lint", "accept", "review"]
     );
 }
 

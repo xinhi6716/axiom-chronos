@@ -70,7 +70,11 @@ fn matrix_command(store: &Path, unit: &str, attempt: &str, row: &TestRow, repo: 
     let lane = crate::orch::evidence::unit_lane(store, unit, repo)?;
     env.extend(lane.iter().flat_map(|l| l.env()));
     let lease = crate::storage::Ledger::open(&home)?.lease(&scratch)?;
-    let result = base::proc::run_shell_env(&row.command, cwd, Duration::from_secs(1800), &env);
+    let held = lane
+        .as_ref()
+        .map(|lane| lane.hold(cwd, crate::storage::lane::Clean::AfterAnotherCheckout))
+        .transpose();
+    let result = held.and_then(|_hold| base::proc::run_shell_env(&row.command, cwd, Duration::from_secs(1800), &env));
     drop(lease);
     drop(lane);
     let _ = crate::storage::retention::remove_scratch(&home, &scratch, &owner, "unit_ended", false);

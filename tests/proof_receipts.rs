@@ -476,3 +476,248 @@ fn follow_on_closes_obligation_only_with_matching_passing_matrix_on_verify_tree(
     ev("matrix", &format!("1-aaaa|{id}|cargo test"), 0, "tree:t0");
     assert!(!closes(&[row("cargo test")]), "a pass on another tree than the VERIFY tree does not close it");
 }
+
+/// The toolchain of a `QualityCycle` repository.
+#[derive(Clone, Copy)]
+enum Project {
+    Cargo { lockfile: bool },
+    Python,
+    /// No toolchain manifest at all.
+    Plain,
+}
+
+/// A repository with one unit of module `module` whose VERIFY and matrix test are a Python seed.
+struct QualityCycle {
+    _root: tempfile::TempDir,
+    store: PathBuf,
+    reply: Value,
+    rows: Vec<orch::Evidence>,
+}
+
+impl QualityCycle {
+    fn run(project: Project, module: &str) -> Self {
+        use axiom::bridge::{call, Bridge, Config};
+        axiom::cli::compose::compose();
+        common::enable_sandbox_fixtures();
+        let root = common::temp();
+        let repo = root.path().join("repo");
+        fs::create_dir_all(repo.join("src")).unwrap();
+        git(&repo, &["init", "-q"]);
+        fs::write(repo.join("src/restart.txt"), "base\n").unwrap();
+        fs::write(repo.join(".gitignore"), "/target\n__pycache__/\n").unwrap();
+        match project {
+            Project::Cargo { lockfile } => {
+                fs::write(
+                    repo.join("Cargo.toml"),
+                    "[package]\nname = \"quality-fixture\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[lib]\npath = \"src/lib.rs\"\n",
+                )
+                .unwrap();
+                fs::write(repo.join("src/lib.rs"), "pub fn answer() -> u32 {\n    42\n}\n").unwrap();
+                if lockfile {
+                    let lock = axiom::base::proc::cmd("cargo")
+                        .args(["generate-lockfile", "--offline"])
+                        .current_dir(&repo)
+                        .output()
+                        .unwrap();
+                    assert!(lock.status.success(), "fixture lockfile: {}", String::from_utf8_lossy(&lock.stderr));
+                }
+            }
+            Project::Python => {
+                fs::write(repo.join("pyproject.toml"), "[project]\nname = \"quality-fixture\"\nversion = \"0.1.0\"\n").unwrap();
+                fs::write(repo.join("src/answer.py"), "def answer():\n    return 42\n").unwrap();
+            }
+            Project::Plain => {}
+        }
+        git(&repo, &["add", "-A"]);
+        git(&repo, &["-c", "user.name=T", "-c", "user.email=t@t", "commit", "-qm", "seed"]);
+        let store = orch::store_for(root.path(), "demo").unwrap();
+        fs::create_dir_all(store.join("inbox")).unwrap();
+        fs::write(
+            store.join("modules.md"),
+            format!("## {module}\nPURPOSE x\nPATHS src/ tests/\nDEPENDS none\nCONTRACT x\nACCEPT test `echo accepted`\n"),
+        )
+        .unwrap();
+        let python = common::python();
+        let brief = store.join("one.brief");
+        fs::write(
+            &brief,
+            format!(
+                "GOAL implement\nRISK trivial\nSCOPE src/restart.txt tests/seed.py\nVERIFY \"{python}\" tests/seed.py\n\
+                 CONTRACT seed must be implemented\n  FAKE_MATRIX_STUB tests/seed.py src/restart.txt\n\
+                 TEST_MATRIX seed | failure | tests/seed.py::test_seed_result | requires the implementation | \"{python}\" tests/seed.py\n\
+                 CONTEXT\nFAKE_WRITE src/restart.txt\n\
+                 FAKE_SELFCHECK {{\"status\":\"pass\",\"changed\":false,\"fixed\":0,\"findings\":[]}}\n"
+            ),
+        )
+        .unwrap();
+        fs::write(
+            store.join("units.tsv"),
+            format!("id\ttrack\tstate\tbranch\tpr\tsha\tbrief\none\t{module}\tpending\t\t\t\t{}\n", brief.display()),
+        )
+        .unwrap();
+        let mut config = Config::from_home(Some(root.path().into()));
+        config.codex = Ok(common::fake("fake_codex"));
+        config.wsl = None;
+        config.on_windows = false;
+        let reply = call(
+            &Bridge::new(config),
+            "codex_run",
+            &json!({"project":"demo","unit":"one","role":"terra","cwd":repo,"cycle":true}),
+        )["structuredContent"]
+            .clone();
+        let rows = orch::evidence(&store, "one").unwrap();
+        Self { _root: root, store, reply, rows }
+    }
+
+    fn verify(&self) -> &orch::Evidence {
+        let verify = self.rows.iter().rfind(|row| row.kind == "verify")
+            .unwrap_or_else(|| panic!("the real cycle must run VERIFY: {}", self.reply));
+        assert_eq!(verify.exit_code, 0, "{}", self.reply);
+        verify
+    }
+
+    fn receipt(&self) -> Value {
+        fs::read_to_string(self.store.join("evidence/proof.jsonl"))
+            .unwrap_or_default()
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .rfind(|row| row["unit"] == "one")
+            .unwrap_or_else(|| panic!("orch-core must record a proof receipt: {}", self.reply))
+    }
+
+    fn check(&self, kind: &str) -> (Value, Value) {
+        let receipt = self.receipt();
+        let row = receipt["e03_run"].as_array().unwrap().iter()
+            .find(|row| row["kind"] == kind).cloned().unwrap_or(Value::Null);
+        (row["status"].clone(), row["command"].clone())
+    }
+}
+
+#[test]
+fn quality_unit_passes_the_gate_through_codex_run_with_engine_types_and_lint() {
+    let cycle = QualityCycle::run(Project::Cargo { lockfile: true }, "m");
+    let verify = cycle.verify();
+    let receipt = cycle.receipt();
+    assert_eq!(receipt["producer"], "orch-core");
+    assert_eq!(receipt["tree"], verify.commit.as_str());
+    assert_eq!(
+        cycle.check("types"),
+        (json!("PASS"), json!("cargo check --locked --offline")),
+        "the engine's VERIFY runner must record the project's type check on the VERIFY tree: {receipt}; reply {}",
+        cycle.reply
+    );
+    assert_eq!(
+        cycle.check("lint"),
+        (json!("PASS"), json!("axiom lint --code")),
+        "the engine's VERIFY runner must record axiom lint --code on the VERIFY tree: {receipt}"
+    );
+    for kind in ["types", "lint"] {
+        assert_eq!(
+            cycle.rows.iter().filter(|row| row.kind == kind && row.commit == verify.commit).count(),
+            1,
+            "one engine {kind} evidence row on the VERIFY tree: {:?}",
+            cycle.rows
+        );
+    }
+    assert_eq!(
+        proof::gate(&cycle.store, "one").err().map(|e| e.message),
+        None,
+        "a default-class Quality unit must pass the unchanged proof gate in production"
+    );
+    assert_eq!(cycle.reply["next"], "review", "the unit must reach review: {}", cycle.reply);
+    assert!(
+        cycle.reply["pack"].as_str().is_some_and(|pack| PathBuf::from(pack).is_file()),
+        "the review pack must exist: {}",
+        cycle.reply
+    );
+}
+
+#[test]
+fn quality_unit_whose_project_build_fails_is_refused_at_review() {
+    let cycle = QualityCycle::run(Project::Cargo { lockfile: false }, "m");
+    cycle.verify();
+    assert_eq!(
+        cycle.check("types"),
+        (json!("FAIL"), json!("cargo check --locked --offline")),
+        "a project whose locked build cannot run records a failing types check: {}",
+        cycle.reply
+    );
+    assert_eq!(cycle.check("lint").0, json!("PASS"));
+    let output = fs::read_to_string(cycle.store.join("reports/one.types.txt")).unwrap();
+    assert!(output.contains("--locked"), "the types output is kept for the worker: {output}");
+    let refused = proof::gate(&cycle.store, "one").unwrap_err();
+    assert_eq!(
+        (refused.kind.as_str(), refused.message.as_str()),
+        ("proof_incomplete", "missing or invalid passing E03 RUN (failed: types; see reports/one.types.txt)"),
+        "the unchanged gate refuses a failing project build and points at its output"
+    );
+    assert_ne!(cycle.reply["next"], "review", "{}", cycle.reply);
+}
+
+#[test]
+fn python_quality_unit_passes_the_gate_through_codex_run() {
+    let cycle = QualityCycle::run(Project::Python, "m");
+    let verify = cycle.verify();
+    let receipt = cycle.receipt();
+    let (status, command) = cycle.check("types");
+    assert_eq!(
+        (status, command.as_str().is_some_and(|c| c.contains("-m compileall"))),
+        (json!("PASS"), true),
+        "the engine's VERIFY runner must record a Python project's build check on the VERIFY tree: {receipt}; reply {}",
+        cycle.reply
+    );
+    assert_eq!(cycle.check("lint"), (json!("PASS"), json!("axiom lint --code")), "{receipt}");
+    assert_eq!(
+        cycle.rows.iter().filter(|row| row.kind == "types" && row.commit == verify.commit).count(),
+        1,
+        "{:?}",
+        cycle.rows
+    );
+    assert_eq!(
+        proof::gate(&cycle.store, "one").err().map(|e| e.message),
+        None,
+        "a Quality unit of a Python project must pass the unchanged proof gate in production"
+    );
+    assert_eq!(cycle.reply["next"], "review", "the unit must reach review: {}", cycle.reply);
+}
+
+#[test]
+fn quality_unit_without_a_known_toolchain_is_told_why_it_is_refused() {
+    let cycle = QualityCycle::run(Project::Plain, "m");
+    cycle.verify();
+    let output = fs::read_to_string(cycle.store.join("reports/one.types.txt")).unwrap_or_default();
+    assert!(
+        output.contains("Cargo.toml") && output.contains("pyproject.toml"),
+        "the worker must be told which toolchain manifests were looked for: {output:?}"
+    );
+    let receipt = cycle.receipt();
+    assert_eq!(cycle.check("types").0, Value::Null, "no build ran, so none is claimed: {receipt}");
+    assert!(
+        receipt["e05_limits"]["not_run"].as_array().unwrap().iter()
+            .any(|limit| limit["check"] == "types" && limit["missing_tool"] == "project build"),
+        "{receipt}"
+    );
+    let refused = proof::gate(&cycle.store, "one").unwrap_err();
+    assert!(
+        refused.message.contains("E03 types") && refused.message.contains("reports/one.types.txt"),
+        "the refusal points at the types output: {}",
+        refused.message
+    );
+    assert_ne!(cycle.reply["next"], "review", "{}", cycle.reply);
+}
+
+#[test]
+fn perf_unit_is_not_held_to_the_quality_type_check() {
+    let cycle = QualityCycle::run(Project::Cargo { lockfile: false }, "perf");
+    cycle.verify();
+    let kinds: Vec<_> = cycle.rows.iter().map(|row| row.kind.as_str()).collect();
+    assert!(
+        !kinds.contains(&"types") && !kinds.contains(&"lint"),
+        "a perf unit's VERIFY must not run the Quality class's types and lint checks, whose failure would refuse its proof: {kinds:?}"
+    );
+    let receipt = cycle.receipt();
+    assert!(
+        receipt["e03_run"].as_array().unwrap().iter().all(|row| row["status"] != "FAIL"),
+        "{receipt}"
+    );
+}

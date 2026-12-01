@@ -458,6 +458,8 @@ AM-2026-11-28-219 and AM-2026-11-28-225 defer this work to 3.1 under PB-51.
 
 ## Known gaps
 
+- Pstack is pinned at 0.15.48, behind upstream 0.15.49, by ruling AM-2026-12-01-235. Upstream 0.15.49 adds only Lean 4 proof compilation to `/statechart`, which 3.0 does not use; the sync is the first 3.1 unit. The drift-guard config records the pin (`upstream_pin` in `engine/pstack-map/pstack-drift-guard.toml`), so the release workflow's `pstack_drift::ci_upstream_version_is_current` step reports "pinned behind upstream 0.15.49 by ruling AM-2026-12-01-235". A newer upstream, or a pin without a named ruling, still fails it.
+
 - The dual-core countersign outside `council rule`, the Bridge orch/goal adjudicator and finding verifier, and the arena judges use Codex's read-only sandbox. A shared Bridge judge factory with Axiom AppContainer confinement and declared-input staging is planned for 3.1.
 
 ## Potato adoption

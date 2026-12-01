@@ -507,6 +507,23 @@ fn the_goal_cannot_close_blocked_while_a_handoff_waits() {
 }
 
 #[test]
+fn the_goal_cannot_close_inconclusive_while_a_handoff_waits() {
+    let r = run();
+    handoff(&r, "m2", "start b1");
+    let note = "Tried: two runs of the cache change; they disagree within noise";
+    assert_eq!(
+        goal::set_status(&r.home, "s", "inconclusive", Some(note)).err().map(|e| e.kind),
+        Some("handoff_pending".to_owned()),
+        "an inconclusive close must not abandon a handoff nobody was offered"
+    );
+    assert_eq!(goal::load(&r.home, "s").unwrap().unwrap().status, "active");
+    orch::take_handoff(&r.store, Some("m2")).unwrap();
+    goal::set_status(&r.home, "s", "inconclusive", Some(note)).unwrap();
+    let closed = goal::load(&r.home, "s").unwrap().unwrap();
+    assert_eq!((closed.status.as_str(), closed.note.as_deref()), ("inconclusive", Some(note)));
+}
+
+#[test]
 fn whole_wish_handoff_reaches_a_module_dispatcher_and_is_taken() {
     // stalled_out reads the process-wide stall limit that other tests change.
     let _g = ENV.lock().unwrap_or_else(|e| e.into_inner());

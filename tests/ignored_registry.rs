@@ -34,6 +34,8 @@ const BETA1_MARKER: &str = "3.0.0-beta.1";
 const REGISTRY_PATH: &str = "engine/arch/ignored.toml";
 const READINESS_PATH: &str = "docs/release-readiness-3.0.0.md";
 const SKIPPED_SECTION: &str = "## Skipped and ignored";
+const RELEASE_WORKFLOW: &str = ".github/workflows/release.yml";
+const RELEASE_CI_RUNNER: &str = "release CI workflow";
 const DESKTOP_ARCH_PATH: &str = "tests/desktop_architecture.rs";
 const LAYOUT_MATRIX_PATH: &str = "tests/desktop-smoke/tests/layout_matrix.rs";
 const FAULT_MATRIX_PATH: &str = "tests/desktop-smoke/tests/fault_matrix.rs";
@@ -318,7 +320,40 @@ fn reconcile(repo: &Path) -> Result<Vec<RegistryEntry>, Vec<String>> {
         }
     }
     check_deferral_readiness(repo, &entries, &mut errors);
+    check_release_ci_runners(repo, &entries, &mut errors);
     if errors.is_empty() { Ok(entries) } else { Err(errors) }
+}
+
+/// A manual runner that names the release CI workflow must be a step of that workflow: a
+/// `cargo test` line naming the entry's test target, `--ignored` and the test.
+fn check_release_ci_runners(repo: &Path, entries: &[RegistryEntry], errors: &mut Vec<String>) {
+    let mut runners = entries.iter().filter(|entry| {
+        matches!(&entry.resolution, Resolution::ManualRunner { runner } if runner.starts_with(RELEASE_CI_RUNNER))
+    }).peekable();
+    if runners.peek().is_none() { return; }
+    let workflow = match fs::read_to_string(repo.join(RELEASE_WORKFLOW)) {
+        Ok(text) => text,
+        Err(error) => {
+            errors.push(format!("cannot read {RELEASE_WORKFLOW} for release CI runners: {error}"));
+            return;
+        }
+    };
+    for entry in runners {
+        let target = Path::new(&entry.file).file_stem().and_then(|stem| stem.to_str()).unwrap_or_default();
+        let step = workflow.lines().any(|line| {
+            let words: Vec<_> = line.split_whitespace().collect();
+            line.contains("cargo test")
+                && words.windows(2).any(|pair| pair == ["--test", target])
+                && words.contains(&"--ignored")
+                && words.contains(&entry.test.as_str())
+        });
+        if !step {
+            errors.push(format!(
+                "{RELEASE_WORKFLOW} lacks the step its manual runner names for {}::{} (line {})",
+                entry.file, entry.test, entry.line
+            ));
+        }
+    }
 }
 
 fn check_deferral_readiness(repo: &Path, entries: &[RegistryEntry], errors: &mut Vec<String>) {
@@ -757,4 +792,28 @@ fn in_flight_remove_entry_passes_while_ignore_remains() {
     write_file(dir.path(), "tests/in_flight.rs", "#[test]\nfn pending_fix() {}\n");
     let errors = reconcile(dir.path()).unwrap_err();
     assert!(errors.iter().any(|e| e.contains("stale registry entry") && e.contains("tests/in_flight.rs::pending_fix")), "got {errors:?}");
+}
+
+#[test]
+fn release_ci_runner_needs_its_step_in_the_release_workflow() {
+    let dir = base_fixture();
+    write_file(dir.path(), "tests/drift.rs", "#[test]\n#[ignore]\nfn upstream_is_current() {}\n");
+    write_file(
+        dir.path(),
+        REGISTRY_PATH,
+        "version = 1\n\n[[ignore]]\nfile = \"tests/drift.rs\"\ntest = \"upstream_is_current\"\nreason = \"needs the fetched upstream manifest\"\nowner = \"pstack-drift-guard\"\nresolution = \"manual_runner\"\nrunner = \"release CI workflow (cargo test --locked --offline --test drift -- --ignored upstream_is_current); evidence: CI run log\"\n",
+    );
+    let workflow = ".github/workflows/release.yml";
+    write_file(dir.path(), workflow, "jobs:\n  build:\n    steps:\n      - run: cargo test --locked\n");
+    let errors = reconcile(dir.path()).expect_err("a runner naming the release CI workflow needs its step there");
+    assert!(
+        errors.iter().any(|e| e.contains(workflow) && e.contains("tests/drift.rs::upstream_is_current")),
+        "got {errors:?}"
+    );
+    write_file(
+        dir.path(),
+        workflow,
+        "jobs:\n  build:\n    steps:\n      - run: cargo test --locked\n      - run: cargo test --locked --offline --test drift -- --ignored upstream_is_current\n",
+    );
+    assert_eq!(reconcile(dir.path()).map(|entries| entries.len()), Ok(1), "the workflow step satisfies the runner");
 }

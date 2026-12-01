@@ -363,6 +363,13 @@ fn finish_body(
                     super::evidence::update_unit_state_with_writer_locked(store, unit, Some(writer))
                 })?;
             }
+            if check.exit_code == 0 {
+                // A finish cut after its VERIFY row ran only part of that VERIFY's quality runs.
+                super::evidence::record_quality(store, unit, repo, &check.commit, &|rows| with_lock(store, false, || {
+                    check_owner(store, unit, attempt_id)?;
+                    rows.iter().try_for_each(|row| super::evidence::append_evidence_locked(store, unit, row))
+                }))?;
+            }
             verify_exit = Some(check.exit_code);
             verify_tail = std::fs::read_to_string(&output_path).unwrap_or_default();
             verify_output = Some(output_path);
@@ -382,25 +389,38 @@ fn finish_body(
             let mut verify_env = base::proc::scratch_env(&verify_scratch)
                 .map_err(|e| Failure::new("io", e.to_string()))?;
             let lane = super::evidence::unit_lane(store, unit, repo)?;
-            verify_env.extend(lane.iter().flat_map(|l| l.env()));
-            let verify_result = if proof_inputs::surface_required(&brief) {
-                proof_inputs::run_journey(store, unit, repo, &brief)
-            } else {
-                base::proc::run_shell_env(
-                &brief.verify,
-                repo,
-                Duration::from_secs(1800),
-                &verify_env,
-                )
-            };
+            // The hold keeps other evidence runs out of the lane from its clean through the
+            // type check, which builds where VERIFY built.
+            let verified: Res<(base::proc::ShellRun, String, Res<Vec<_>>)> = (|| {
+                let _hold = lane
+                    .as_ref()
+                    .map(|lane| lane.hold(repo, crate::storage::lane::Clean::Always))
+                    .transpose()?;
+                verify_env.extend(lane.iter().flat_map(|l| l.env()));
+                let result = if proof_inputs::surface_required(&brief) {
+                    proof_inputs::run_journey(store, unit, repo, &brief)?
+                } else {
+                    base::proc::run_shell_env(&brief.verify, repo, Duration::from_secs(1800), &verify_env)?
+                };
+                let tree = snapshot(repo, &brief.scope);
+                let produced = if result.exit_code == 0 && !result.timed_out {
+                    let (name, sub) = super::evidence::CACHE_ENV;
+                    let mut env = verify_env.clone();
+                    env.push((name.to_owned(), verify_scratch.join(sub).to_string_lossy().into_owned()));
+                    let run = |command: &str| base::proc::run_shell_env(command, repo, Duration::from_secs(1800), &env);
+                    super::evidence::quality_rows(store, unit, repo, &tree, &run)
+                } else {
+                    Ok(Vec::new())
+                };
+                Ok((result, tree, produced))
+            })();
             drop(lane);
             drop(lease);
             drop(verify_cleanup);
-            match verify_result {
-                Ok(result) => {
+            match verified {
+                Ok((result, post_verify_tree, produced)) => {
                     verify_exit = Some(result.exit_code);
                     let path = dir.join(format!("{unit}.verify.txt"));
-                    let post_verify_tree = snapshot(repo, &brief.scope);
                     with_lock(store, false, || {
                         check_owner(store, unit, attempt_id)?;
                         base::atomic_write(&path, result.output.as_bytes())
@@ -416,11 +436,13 @@ fn finish_body(
                         .chars()
                         .rev()
                         .collect();
-                    super::evidence::append_check(
+                    let produced = produced?;
+                    super::evidence::append_check_with(
                         store,
                         unit,
                         repo,
                         &mk("verify", &brief.verify, result.exit_code, post_verify_tree.clone()),
+                        &produced,
                     )?;
                     verify_tree = Some(post_verify_tree);
                 }

@@ -634,7 +634,7 @@ tests = ["tests/pstack_skills.rs::trigger_table_targets_exist"]
 id = "PO-86"
 disposition = "adopt"
 owner = "playbook-router"
-mechanism = "The playbook router blocks completion while a mandatory step is unresolved"
+mechanism = "The playbook library's close gate (playbook::done_gate) refuses while a mandatory step is unresolved; no production path calls it yet: goal close and the Stop hook wiring is pending amendment AM-2026-12-01-245 (a)"
 tests = ["tests/playbook_router.rs::unresolved_playbook_step_blocks_done"]
 
 [[entry]]

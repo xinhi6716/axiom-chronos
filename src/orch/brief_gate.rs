@@ -427,6 +427,11 @@ pub(crate) fn install_comment_review(review: CommentReview) {
     COMMENT_REVIEW.set(review).expect("comment review already installed");
 }
 
+/// The installed code lint (the rules of `axiom lint --code`); None before application composition.
+pub(super) fn code_lint() -> Option<CandidateLint> {
+    CANDIDATE_LINT.get().copied()
+}
+
 pub fn pre_review_lint(store: &Path, unit: &str, repo: &Path) -> Res<Vec<Value>> {
     pre_review_lint_candidate(store, unit, repo, |repo, base, head, layers, paths| {
         let lint = CANDIDATE_LINT.get().ok_or_else(|| {

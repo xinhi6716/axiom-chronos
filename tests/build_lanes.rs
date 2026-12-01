@@ -448,3 +448,325 @@ fn retention_reclaims_idle_lanes_and_never_a_lane_in_use() {
         EntryState::Present
     );
 }
+
+/// A Cargo checkout whose `probe` test prints `body`, every file dated `age_s` seconds ago.
+fn probe_checkout(dir: &Path, body: &str, age_s: u64) {
+    fs::create_dir_all(dir.join("src")).unwrap();
+    fs::create_dir_all(dir.join("tests")).unwrap();
+    fs::write(
+        dir.join("Cargo.toml"),
+        "[package]\nname = \"lane-probe\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )
+    .unwrap();
+    fs::write(dir.join("src/lib.rs"), "pub fn probe() -> u32 {\n    1\n}\n").unwrap();
+    fs::write(
+        dir.join("tests/probe.rs"),
+        format!("#[test]\nfn probe() {{\n    assert_eq!(lane_probe::probe(), 1);\n    println!(\"{body}\");\n}}\n"),
+    )
+    .unwrap();
+    fs::write(dir.join(".gitignore"), "/target/\n").unwrap();
+    let lock = Command::new("cargo")
+        .args(["generate-lockfile", "--offline"])
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(lock.status.success(), "{}", String::from_utf8_lossy(&lock.stderr));
+    let when = SystemTime::now() - std::time::Duration::from_secs(age_s);
+    for file in ["Cargo.toml", "Cargo.lock", "src/lib.rs", "tests/probe.rs"] {
+        fs::File::options().write(true).open(dir.join(file)).unwrap().set_modified(when).unwrap();
+    }
+}
+
+fn verify_unit(store: &Path, unit: &str, checkout: &Path, worker_run: bool) {
+    let brief = store.join(format!("{unit}.brief"));
+    fs::write(
+        &brief,
+        "GOAL x\nSCOPE tests/probe.rs\nVERIFY cargo test --locked --offline --test probe -- --nocapture\n",
+    )
+    .unwrap();
+    let mut rows = fs::read_to_string(store.join("units.tsv"))
+        .unwrap_or_else(|_| "id\ttrack\tstate\tbranch\tpr\tsha\tbrief\n".into());
+    rows.push_str(&format!("{unit}\tprobe\tpending\t\t\t\t{}\n", brief.display()));
+    fs::write(store.join("units.tsv"), rows).unwrap();
+    if !worker_run {
+        return;
+    }
+    let tree = orch::snapshot(checkout, &["tests/probe.rs".into()]);
+    orch::append_evidence(
+        store,
+        unit,
+        &orch::Evidence { kind: "run".into(), command: "worker".into(), exit_code: 0, commit: tree, ts: "now".into() },
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_lane_shared_by_two_checkouts_runs_the_second_checkouts_code() {
+    if !common::in_isolated_member_home() {
+        return;
+    }
+    let f = Fixture::new();
+    let (first, second) = (f.home.join("checkout-a"), f.home.join("checkout-b"));
+    probe_checkout(&first, "BODY-FIRST", 0);
+    probe_checkout(&second, "BODY-SECOND", 86_400);
+    for checkout in [&first, &second] {
+        git(checkout, &["init", "-q"]);
+        git(checkout, &["add", "."]);
+        git(checkout, &["commit", "-qm", "init"]);
+    }
+    let lanes = axiom::base::data_home().unwrap().join("build-lanes");
+    for (unit, checkout, body) in [("a", &first, "BODY-FIRST"), ("b", &second, "BODY-SECOND")] {
+        verify_unit(&f.store, unit, checkout, true);
+        let run = orch::record_verify(&f.store, unit, checkout).unwrap();
+        assert_eq!(run.exit_code, 0, "{}", run.output);
+        assert!(
+            run.output.contains(body),
+            "the VERIFY evidence run for checkout {unit} must execute that checkout's test body {body}: {}",
+            run.output
+        );
+    }
+    assert!(
+        lanes.read_dir().unwrap().count() >= 1,
+        "both checkouts built in the numbered lane pool"
+    );
+}
+
+#[test]
+fn a_module_lane_shared_by_two_worktrees_runs_the_second_worktrees_code() {
+    if !common::in_isolated_member_home() {
+        return;
+    }
+    let f = Fixture::new();
+    let (main, second) = (f.home.join("main"), f.home.join("second"));
+    probe_checkout(&main, "BODY-FIRST", 0);
+    git(&main, &["init", "-q"]);
+    git(&main, &["add", "."]);
+    git(&main, &["commit", "-qm", "init"]);
+    git(&main, &["worktree", "add", "-q", second.to_str().unwrap()]);
+    probe_checkout(&second, "BODY-SECOND", 86_400);
+    fs::write(
+        f.store.join("modules.md"),
+        "## probe\nPURPOSE x\nPATHS tests/\nDEPENDS none\nCONTRACT x\nACCEPT test `echo ok`\n",
+    )
+    .unwrap();
+    for (unit, checkout, body) in [("a", &main, "BODY-FIRST"), ("b", &second, "BODY-SECOND")] {
+        verify_unit(&f.store, unit, checkout, false);
+        let orch::Begin::Run { attempt_id, .. } =
+            orch::begin_unit(&f.store, unit, "terra", checkout, false).unwrap()
+        else {
+            panic!("unit {unit} needs a real attempt");
+        };
+        let finished = orch::finish_unit(
+            &f.store, unit, &attempt_id, checkout, "terra", "model",
+            &serde_json::json!({"status":"completed","file_changes":[]}),
+        )
+        .unwrap();
+        let output = fs::read_to_string(finished.verify_output.as_ref().unwrap()).unwrap();
+        assert_eq!(finished.verify_exit, Some(0), "{output}");
+        assert!(
+            output.contains(body),
+            "the engine VERIFY for worktree {unit} must execute that worktree's test body {body}: {output}"
+        );
+    }
+}
+
+/// Registers `unit` of module `probe` in `store` with VERIFY `verify` on `tests/probe.rs`.
+fn unit_with_verify(store: &Path, unit: &str, verify: &str) {
+    let brief = store.join(format!("{unit}.brief"));
+    fs::write(&brief, format!("GOAL x\nSCOPE tests/probe.rs\nVERIFY {verify}\n")).unwrap();
+    let mut rows = fs::read_to_string(store.join("units.tsv"))
+        .unwrap_or_else(|_| "id\ttrack\tstate\tbranch\tpr\tsha\tbrief\n".into());
+    rows.push_str(&format!("{unit}\tprobe\tpending\t\t\t\t{}\n", brief.display()));
+    fs::write(store.join("units.tsv"), rows).unwrap();
+}
+
+/// A probe checkout without a lockfile, committed, so Cargo cannot clean it by package.
+fn unlocked_checkout(dir: &Path) {
+    probe_checkout(dir, "BODY", 0);
+    fs::remove_file(dir.join("Cargo.lock")).unwrap();
+    git(dir, &["init", "-q"]);
+    git(dir, &["add", "."]);
+    git(dir, &["commit", "-qm", "init"]);
+}
+
+/// Files another repository's builds left in both pool lanes, and a stale fingerprint of the
+/// probe package itself.
+fn plant_pool(lanes: &Path) -> Vec<PathBuf> {
+    let mut foreign = Vec::new();
+    for slot in ["0", "1"] {
+        for (path, theirs) in [
+            ("debug/.fingerprint/other-0123456789abcdef/lib-other", true),
+            ("debug/deps/libother-0123456789abcdef.rlib", true),
+            ("debug/.fingerprint/lane-probe-0123456789abcdef/lib-lane-probe", false),
+        ] {
+            let p = lanes.join(slot).join(path);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(&p, "x").unwrap();
+            if theirs {
+                foreign.push(p);
+            }
+        }
+    }
+    foreign
+}
+
+#[test]
+fn a_pool_lane_clean_keeps_other_packages_artifacts() {
+    if !common::in_isolated_member_home() {
+        return;
+    }
+    let f = Fixture::new();
+    let lanes = axiom::base::data_home().unwrap().join("build-lanes");
+    let foreign = plant_pool(&lanes);
+    let checkout = f.home.join("checkout");
+    unlocked_checkout(&checkout);
+    verify_unit(&f.store, "a", &checkout, true);
+    orch::record_verify(&f.store, "a", &checkout).unwrap();
+    for path in &foreign {
+        assert!(
+            path.exists(),
+            "a clean for one checkout must leave other packages' artifacts in the shared pool lane: {} is gone",
+            path.display()
+        );
+    }
+    assert!(
+        ["0", "1"].iter().any(|slot| !lanes.join(slot).join("debug/.fingerprint/lane-probe-0123456789abcdef").exists()),
+        "the probe package's own stale fingerprint is removed in the lane the run used"
+    );
+}
+
+#[test]
+fn a_manifest_cargo_cannot_load_cleans_nothing_and_leaves_the_lane_unclaimed() {
+    if !common::in_isolated_member_home() {
+        return;
+    }
+    let f = Fixture::new();
+    let lanes = axiom::base::data_home().unwrap().join("build-lanes");
+    let foreign = plant_pool(&lanes);
+    let checkout = f.home.join("checkout");
+    unlocked_checkout(&checkout);
+    let manifest = fs::read_to_string(checkout.join("Cargo.toml")).unwrap();
+    fs::write(checkout.join("Cargo.toml"), "this is not a manifest\n").unwrap();
+    for unit in ["a", "b"] {
+        verify_unit(&f.store, unit, &checkout, true);
+    }
+    let run = orch::record_verify(&f.store, "a", &checkout).unwrap();
+    assert_ne!(run.exit_code, 0, "the VERIFY reports Cargo's own manifest error: {}", run.output);
+    for path in &foreign {
+        assert!(
+            path.exists(),
+            "a workspace Cargo cannot load must not wipe the shared pool lane: {} is gone",
+            path.display()
+        );
+    }
+    let stale = |slot: &str| lanes.join(slot).join("debug/.fingerprint/lane-probe-0123456789abcdef");
+    assert!(stale("0").exists() && stale("1").exists(), "nothing of the unlisted workspace is cleaned");
+    fs::write(checkout.join("Cargo.toml"), manifest).unwrap();
+    orch::record_verify(&f.store, "b", &checkout).unwrap();
+    assert!(
+        !stale("0").exists() || !stale("1").exists(),
+        "the lane was never recorded as clean for this checkout, so the next run cleans it"
+    );
+    assert!(foreign.iter().all(|path| path.exists()));
+}
+
+#[test]
+fn one_checkouts_repeated_evidence_runs_keep_its_pool_lane_warm() {
+    if !common::in_isolated_member_home() {
+        return;
+    }
+    let f = Fixture::new();
+    let checkout = f.home.join("checkout");
+    probe_checkout(&checkout, "BODY-ONE", 0);
+    git(&checkout, &["init", "-q"]);
+    git(&checkout, &["add", "."]);
+    git(&checkout, &["commit", "-qm", "init"]);
+    for unit in ["a", "b"] {
+        verify_unit(&f.store, unit, &checkout, true);
+    }
+    let first = orch::record_verify(&f.store, "a", &checkout).unwrap();
+    assert!(first.exit_code == 0 && first.output.contains("BODY-ONE"), "{}", first.output);
+    let second = orch::record_verify(&f.store, "b", &checkout).unwrap();
+    assert_eq!(second.exit_code, 0, "{}", second.output);
+    assert!(
+        second.output.contains("BODY-ONE") && !second.output.contains("Compiling lane-probe"),
+        "a second evidence run of the checkout that built the pool lane last must find it warm: {}",
+        second.output
+    );
+}
+
+#[test]
+fn an_evidence_run_holds_its_module_lane_from_clean_to_build() {
+    if !common::in_isolated_member_home() {
+        return;
+    }
+    let f = Fixture::new();
+    let (main, old) = (f.home.join("main"), f.home.join("old"));
+    probe_checkout(&main, "BODY-B", 0);
+    git(&main, &["init", "-q"]);
+    git(&main, &["add", "."]);
+    git(&main, &["commit", "-qm", "init"]);
+    git(&main, &["worktree", "add", "-q", old.to_str().unwrap()]);
+    probe_checkout(&old, "BODY-A", 86_400);
+    let script = f.home.join("signal.py");
+    fs::write(
+        &script,
+        "import os, sys, time\nopen(sys.argv[1], 'w').close()\nend = time.time() + 300\n\
+         while len(sys.argv) > 2 and not os.path.exists(sys.argv[2]) and time.time() < end:\n    time.sleep(0.1)\n",
+    )
+    .unwrap();
+    let (a_started, b_started, go) = (f.home.join("a-started"), f.home.join("b-started"), f.home.join("go"));
+    let python = common::python();
+    let cargo = "cargo test --locked --offline --test probe -- --nocapture";
+    let other = f.home.join("orchestrate/demo/w-2234567890123-abcdef");
+    assert_eq!(orch::run(&other, &["init".into()], true, false).exit_code, 0);
+    for store in [&f.store, &other] {
+        fs::write(
+            store.join("modules.md"),
+            "## probe\nPURPOSE x\nPATHS tests/\nDEPENDS none\nCONTRACT x\nACCEPT test `echo ok`\n",
+        )
+        .unwrap();
+    }
+    unit_with_verify(
+        &f.store,
+        "a",
+        &format!("\"{python}\" \"{}\" \"{}\" \"{}\" && {cargo}", script.display(), a_started.display(), go.display()),
+    );
+    unit_with_verify(&other, "b", &format!("\"{python}\" \"{}\" \"{}\" && {cargo}", script.display(), b_started.display()));
+    let finish = |store: PathBuf, unit: &'static str, checkout: PathBuf| {
+        let orch::Begin::Run { attempt_id, .. } = orch::begin_unit(&store, unit, "terra", &checkout, false).unwrap() else {
+            panic!("unit {unit} needs a real attempt");
+        };
+        std::thread::spawn(move || {
+            let finished = orch::finish_unit(
+                &store, unit, &attempt_id, &checkout, "terra", "model",
+                &serde_json::json!({"status":"completed","file_changes":[]}),
+            )
+            .unwrap();
+            fs::read_to_string(finished.verify_output.unwrap()).unwrap()
+        })
+    };
+    let wait = |path: &Path, secs: u64| {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(secs);
+        while !path.exists() && std::time::Instant::now() < end {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        path.exists()
+    };
+    let a = finish(f.store.clone(), "a", old.clone());
+    assert!(wait(&a_started, 300), "unit a's VERIFY never started");
+    let b = finish(other.clone(), "b", main.clone());
+    let mut b = Some(b);
+    let mut b_output = None;
+    if wait(&b_started, 15) {
+        b_output = b.take().map(|b| b.join().unwrap());
+    }
+    fs::write(&go, "").unwrap();
+    let a_output = a.join().unwrap();
+    let b_output = b_output.unwrap_or_else(|| b.unwrap().join().unwrap());
+    assert!(
+        a_output.contains("BODY-A"),
+        "unit a's VERIFY must execute its own checkout's test body while another wish's evidence run shares the module lane: {a_output}"
+    );
+    assert!(b_output.contains("BODY-B"), "{b_output}");
+}

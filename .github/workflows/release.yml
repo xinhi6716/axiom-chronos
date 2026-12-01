@@ -32,6 +32,14 @@ jobs:
         run: echo 'CARGO_HOME=D:/cargo-home' >> "$GITHUB_ENV"
       - run: python tools/laya/fetch.py --runtime
       - run: cargo test --locked
+      - name: Check the vendored Pstack against upstream (pstack_drift::ci_upstream_version_is_current)
+        # A newer upstream fails unless engine/pstack-map/pstack-drift-guard.toml pins it by a named ruling.
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          AXIOM_PSTACK_UPSTREAM_JSON="$(curl -fsSL https://raw.githubusercontent.com/cursor/plugins/main/pstack/plugin.json)"
+          export AXIOM_PSTACK_UPSTREAM_JSON
+          cargo test --locked --offline --no-fail-fast --test pstack_drift -- --ignored ci_upstream_version_is_current --nocapture
       - run: cargo build --release --locked
       - run: cp ${{ matrix.bin }} ${{ matrix.asset }}
         shell: bash

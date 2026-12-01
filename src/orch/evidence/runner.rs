@@ -53,6 +53,18 @@ pub(super) fn run_scratch(
     dir: &Path,
     build: Build,
 ) -> Res<(ShellRun, Option<usize>)> {
+    run_scratch_with(store, command, repo, dir, build, &[])
+}
+
+/// `run_scratch` with `extra` variables, each a name and a directory under the scratch `dir`.
+pub(super) fn run_scratch_with(
+    store: &Path,
+    command: &str,
+    repo: &Path,
+    dir: &Path,
+    build: Build,
+    extra: &[(&str, &str)],
+) -> Res<(ShellRun, Option<usize>)> {
     let (home, owner) = crate::orch::store::storage_context(store)?;
     std::fs::create_dir_all(dir).map_err(io)?;
     let lease = crate::storage::Ledger::open(&home)?.register_scratch_and_lease(dir, &owner)?;
@@ -74,9 +86,16 @@ pub(super) fn run_scratch(
                 None
             }
             Build::Lane(module) | Build::Accept(module) => {
-                crate::orch::validation::lease_build_lane(repo, module, &mut env)?
+                let lane = crate::orch::validation::lease_build_lane(repo, module, &mut env)?;
+                if let Some((_, target)) = lane.as_ref().and(env.iter().rfind(|(key, _)| key == "CARGO_TARGET_DIR")) {
+                    crate::storage::lane::clean_for_checkout(repo, Path::new(target))?;
+                }
+                lane
             }
         };
+        for (name, sub) in extra {
+            env.push(((*name).to_owned(), dir.join(sub).to_string_lossy().into_owned()));
+        }
         if matches!(build, Build::Accept(_)) {
             env.push(("ORCH_STORE".into(), store.canonicalize().map_err(io)?.to_string_lossy().into_owned()));
         }
@@ -451,6 +470,11 @@ pub(crate) fn record_verify_tree(store: &Path, unit: &str, repo: &Path) -> Res<(
             crate::orch::validation::append_row(&store.join("evidence/mutations.jsonl"), &outcome)?;
         }
     }
+    let produced = if result.exit_code == 0 && !result.timed_out {
+        quality_rows(store, unit, repo, &tree, &|command| super::pool_types(store, unit, repo, command))?
+    } else {
+        Vec::new()
+    };
     if required_snapshot(repo, &brief.scope)? != tree {
         return Err(Failure::new(
             "validation_key_stale",
@@ -476,6 +500,7 @@ pub(crate) fn record_verify_tree(store: &Path, unit: &str, repo: &Path) -> Res<(
         unit,
         repo,
         &row("verify", &brief.verify, result.exit_code, tree.clone()),
+        &produced,
         &required,
     )?;
     if journey {

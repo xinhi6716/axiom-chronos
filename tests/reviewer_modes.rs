@@ -324,7 +324,7 @@ fn requirements_and_events() {
     let rows = f.rows();
     assert_eq!(
         rows.iter().map(|r| r.kind.as_str()).collect::<Vec<_>>(),
-        vec!["run", "verify", "require", "require", "require"]
+        vec!["run", "verify", "lint", "require", "require", "require"]
     );
     assert_eq!(
         rows.iter()
