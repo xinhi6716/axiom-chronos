@@ -7,10 +7,12 @@ use serde::Serialize;
 use std::{
     collections::{BTreeSet, HashMap},
     path::{Path, PathBuf},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
+pub(crate) mod cache;
 mod log;
+mod memory;
 mod store;
 pub use log::{AgentView, ModelUsage, OpenCall, Run, Scan, Summary, Tokens};
 pub use store::{AstraFiles, Claim, Counts, GoalView, ModuleView, UnitView};
@@ -102,6 +104,9 @@ pub struct Poller {
     budget: u64,
     logs: HashMap<PathBuf, log::State>,
     follow: BTreeSet<String>,
+    goals: HashMap<PathBuf, cache::Kept<Result<Option<Goal>, String>>>,
+    stores: HashMap<PathBuf, cache::Kept<(Option<store::View>, Vec<String>)>>,
+    memory: memory::Recorded,
 }
 impl Poller {
     pub fn new(home: &Path) -> Self {
@@ -114,15 +119,20 @@ impl Poller {
             budget: budget.max(1),
             logs: HashMap::new(),
             follow: BTreeSet::new(),
+            goals: HashMap::new(),
+            stores: HashMap::new(),
+            memory: memory::Recorded::default(),
         }
     }
     /// Scan this session's logs fully as well; active goals are always followed.
     pub fn follow(&mut self, session: &str) {
         self.follow.insert(session.into());
     }
+    /// Reads what changed since the last poll and gives the whole home as it is now.
     pub fn poll(&mut self) -> Snapshot {
         let mut warnings = Vec::new();
-        let goals = goals(&self.home, &mut warnings);
+        let mut listings = cache::Listings::default();
+        let goals = goals(&self.home, &mut self.goals, &mut warnings);
         let live = goals
             .iter()
             .find(|g| g.goal.status == "active")
@@ -133,10 +143,18 @@ impl Poller {
             .map(|g| g.session.clone())
             .chain(self.follow.iter().cloned())
             .collect();
+        // A wish not done may still have its process writing its log.
+        let open: BTreeSet<String> = goals
+            .iter()
+            .filter(|g| g.goal.status != "done")
+            .map(|g| g.session.clone())
+            .chain(self.follow.iter().cloned())
+            .collect();
         let runs = log::refresh(
             &mut self.logs,
             &self.home.join("logs"),
             &|s| deep.contains(s),
+            &|s| open.contains(s),
             self.budget,
             &mut warnings,
         );
@@ -149,15 +167,13 @@ impl Poller {
         let mut stores: HashMap<PathBuf, Option<store::View>> = HashMap::new();
         let mut wishes = Vec::new();
         let mut needs_you = Vec::new();
+        self.memory.begin(&self.home);
         for g in goals {
             let store = orch::store_for_goal(&self.home, &g.goal).ok();
             let view = match &store {
                 Some(path) => stores
                     .entry(path.clone())
-                    .or_insert_with(|| {
-                        note_read();
-                        store::view(path, &mut warnings)
-                    })
+                    .or_insert_with(|| store_view(&mut self.stores, path, &mut listings, &mut warnings))
                     .clone(),
                 _ => None,
             };
@@ -174,7 +190,7 @@ impl Poller {
                 .zip(end)
                 .map(|(s, e)| (s as f64 - 60.0, e as f64 + 60.0));
             let memory = match &g.goal.project {
-                Some(p) => recorded(&self.home, p, &g.goal.wish, window, &mut warnings),
+                Some(p) => self.memory.of(p, &g.goal.wish, window, &mut warnings),
                 None => None,
             };
             let stages = stages(&g.goal, view.as_ref(), scan, memory.as_deref());
@@ -203,6 +219,8 @@ impl Poller {
                 runs,
             });
         }
+        self.memory.end();
+        self.stores.retain(|path, _| stores.contains_key(path));
         Snapshot {
             home: self.home.clone(),
             taken: base::now_iso(),
@@ -218,21 +236,60 @@ pub fn snapshot(home: &Path) -> Snapshot {
     Poller::new(home).poll()
 }
 
+/// The store's view, read again only when a file it reads shows a change: the store's files and
+/// those in its reports, astra and briefs directories. Its warnings come again with it each poll.
+fn store_view(
+    kept: &mut HashMap<PathBuf, cache::Kept<(Option<store::View>, Vec<String>)>>,
+    store: &Path,
+    listings: &mut cache::Listings,
+    warnings: &mut Vec<String>,
+) -> Option<store::View> {
+    if !listings.has_dir(store) {
+        return None;
+    }
+    let mut shown = cache::Shown::default();
+    for dir in ["", "reports", "astra", "briefs"] {
+        shown.add_dir(&store.join(dir), listings);
+    }
+    let (view, said) = cache::reuse(kept, store.to_path_buf(), shown, || {
+        note_read();
+        let mut said = Vec::new();
+        let view = store::view(store, &mut said);
+        (view, said)
+    });
+    warnings.extend(said.iter().cloned());
+    view.clone()
+}
+
 struct Loaded {
     session: String,
     goal: Goal,
     modified: Option<SystemTime>,
 }
-fn goals(home: &Path, warnings: &mut Vec<String>) -> Vec<Loaded> {
+/// Every goal in the home, newest first. A goal file is read again only when its listing shows
+/// a change, or when it had changed too recently for that to be sure.
+fn goals(
+    home: &Path,
+    kept: &mut HashMap<PathBuf, cache::Kept<Result<Option<Goal>, String>>>,
+    warnings: &mut Vec<String>,
+) -> Vec<Loaded> {
     let entries = match std::fs::read_dir(home.join("goals")) {
         Ok(e) => e,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return vec![],
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            kept.clear();
+            return vec![];
+        }
         Err(e) => {
             warnings.push(format!("goals: {e}"));
             return vec![];
         }
     };
+    let load = |session: &str| {
+        note_read();
+        goal::load(home, session).map_err(|e| e.message)
+    };
     let mut out = Vec::new();
+    let mut present = BTreeSet::new();
     for entry in entries.flatten() {
         let path = entry.path();
         if path.extension().and_then(|s| s.to_str()) != Some("json") {
@@ -241,17 +298,27 @@ fn goals(home: &Path, warnings: &mut Vec<String>) -> Vec<Loaded> {
         let Some(session) = path.file_stem().and_then(|s| s.to_str()) else {
             continue;
         };
-        note_read();
-        match goal::load(home, session) {
+        let meta = entry.metadata().ok();
+        let loaded = match &meta {
+            Some(meta) => {
+                let mut shown = cache::Shown::default();
+                shown.add(path.clone(), Some(base::read_view::Stamp::of(meta)));
+                present.insert(path.clone());
+                cache::reuse(kept, path.clone(), shown, || load(session)).clone()
+            }
+            None => load(session),
+        };
+        match loaded {
             Ok(Some(goal)) => out.push(Loaded {
                 session: session.into(),
                 goal,
-                modified: entry.metadata().and_then(|m| m.modified()).ok(),
+                modified: meta.and_then(|m| m.modified().ok()),
             }),
             Ok(None) => {}
-            Err(e) => warnings.push(format!("goals/{session}.json: {}", e.message)),
+            Err(message) => warnings.push(format!("goals/{session}.json: {message}")),
         }
     }
+    kept.retain(|path, _| present.contains(path));
     out.sort_by(|a, b| {
         b.modified
             .cmp(&a.modified)
@@ -299,62 +366,6 @@ pub(crate) fn unmarked(wish: &str) -> &str {
         rest = rest[end + 1..].trim_start();
     }
     rest.trim()
-}
-/// Entries recorded for `project` inside the wish's run window, or whose wish text
-/// contains (or is contained in) this wish; None when memory.db cannot be read.
-fn recorded(
-    home: &Path,
-    project: &str,
-    wish: &str,
-    window: Option<(f64, f64)>,
-    warnings: &mut Vec<String>,
-) -> Option<Vec<MemoryEntry>> {
-    let db = home.join("memory").join("memory.db");
-    if !db.is_file() {
-        return Some(vec![]);
-    }
-    note_read();
-    let result = (|| -> rusqlite::Result<Vec<MemoryEntry>> {
-        let conn = rusqlite::Connection::open_with_flags(
-            &db,
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )?;
-        conn.busy_timeout(Duration::from_millis(250))?;
-        let mut stmt = conn.prepare(
-            "SELECT id, unit, title, created FROM entries WHERE project = ?1 AND \
-             ((?2 IS NOT NULL AND created BETWEEN ?2 AND ?3) OR \
-              (?4 <> '' AND (instr(wish, ?4) > 0 OR instr(?4, wish) > 0))) ORDER BY id",
-        )?;
-        let rows = stmt.query_map(
-            rusqlite::params![
-                project,
-                window.map(|w| w.0),
-                window.map(|w| w.1),
-                unmarked(wish)
-            ],
-            |r| {
-                let created: f64 = r.get(3)?;
-                let created = Duration::try_from_secs_f64(created)
-                    .ok()
-                    .and_then(|d| UNIX_EPOCH.checked_add(d))
-                    .unwrap_or(UNIX_EPOCH);
-                Ok(MemoryEntry {
-                    id: r.get(0)?,
-                    unit: r.get(1)?,
-                    title: r.get(2)?,
-                    created: iso(created),
-                })
-            },
-        )?;
-        rows.collect()
-    })();
-    match result {
-        Ok(entries) => Some(entries),
-        Err(e) => {
-            warnings.push(format!("memory.db: {e}"));
-            None
-        }
-    }
 }
 fn stages(
     goal: &Goal,

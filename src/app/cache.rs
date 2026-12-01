@@ -1,0 +1,164 @@
+//! What the poller read from files, kept while the files' stamps show them unchanged
+//! (AM-2026-12-02-252: each idle poll read every wish's files again).
+//!
+//! Stamps come from directory listings, which on Windows carry each entry's length and times at
+//! no cost beyond the listing, and each directory is listed at most once per poll. What was read
+//! from a file that had changed too recently for its stamp to be sure to change again is read
+//! again on the next poll.
+use crate::base::read_view::Stamp;
+use std::{
+    collections::{hash_map::Entry, BTreeMap, BTreeSet, HashMap},
+    ffi::{OsStr, OsString},
+    hash::Hash,
+    path::{Path, PathBuf},
+    time::SystemTime,
+};
+
+/// A directory's files with their stamps, and its subdirectories, as one listing gave them.
+#[derive(Default)]
+pub(crate) struct Listing {
+    files: BTreeMap<OsString, Stamp>,
+    dirs: BTreeSet<OsString>,
+}
+
+impl Listing {
+    fn of(dir: &Path) -> Option<Self> {
+        let mut listing = Self::default();
+        for entry in std::fs::read_dir(dir).ok()?.flatten() {
+            let Ok(kind) = entry.file_type() else { continue };
+            // A link is told by what it points to, as reading through it would.
+            let (is_dir, meta) = if kind.is_symlink() {
+                let meta = std::fs::metadata(entry.path()).ok();
+                (meta.as_ref().is_some_and(|m| m.is_dir()), meta)
+            } else {
+                (kind.is_dir(), entry.metadata().ok())
+            };
+            if is_dir {
+                listing.dirs.insert(entry.file_name());
+            } else if let Some(meta) = meta {
+                listing.files.insert(entry.file_name(), Stamp::of(&meta));
+            }
+        }
+        Some(listing)
+    }
+
+    pub(crate) fn files(&self) -> impl Iterator<Item = (&OsStr, &Stamp)> {
+        self.files.iter().map(|(name, stamp)| (name.as_os_str(), stamp))
+    }
+}
+
+/// One poll's directory listings; a directory that cannot be listed counts as missing.
+#[derive(Default)]
+pub(crate) struct Listings(HashMap<PathBuf, Option<Listing>>);
+
+impl Listings {
+    pub(crate) fn of(&mut self, dir: &Path) -> Option<&Listing> {
+        self.0
+            .entry(dir.to_path_buf())
+            .or_insert_with(|| Listing::of(dir))
+            .as_ref()
+    }
+
+    /// The file's stamp as its directory's listing shows it; `None` when it is not there.
+    pub(crate) fn stamp(&mut self, file: &Path) -> Option<Stamp> {
+        let (dir, name) = (file.parent()?, file.file_name()?);
+        self.of(dir)?.files.get(name).cloned()
+    }
+
+    pub(crate) fn has_dir(&mut self, path: &Path) -> bool {
+        let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
+            return false;
+        };
+        self.of(dir).is_some_and(|listing| listing.dirs.contains(name))
+    }
+}
+
+/// Some files as their stamps show them, in the order they were added; `None` is a missing file.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Shown(Vec<(PathBuf, Option<Stamp>)>);
+
+impl Shown {
+    pub(crate) fn add(&mut self, file: PathBuf, stamp: Option<Stamp>) {
+        self.0.push((file, stamp));
+    }
+
+    /// Every file under `dir` that `listings` shows, recursing into none.
+    pub(crate) fn add_dir(&mut self, dir: &Path, listings: &mut Listings) {
+        if let Some(listing) = listings.of(dir) {
+            for (name, stamp) in listing.files() {
+                self.0.push((dir.join(name), Some(stamp.clone())));
+            }
+        }
+    }
+
+    /// Whether a later change to any file shown must change what is shown: each had settled by
+    /// `read_at`. A missing file changes what is shown by appearing.
+    pub(crate) fn settled_at(&self, read_at: SystemTime) -> bool {
+        self.0
+            .iter()
+            .all(|(_, stamp)| stamp.as_ref().is_none_or(|stamp| stamp.settled_at(read_at)))
+    }
+}
+
+/// What was read from some files, with what they showed then.
+pub(crate) struct Kept<T> {
+    shown: Shown,
+    settled: bool,
+    value: T,
+}
+
+impl<T> Kept<T> {
+    fn read(shown: Shown, read: impl FnOnce() -> T) -> Self {
+        let settled = shown.settled_at(SystemTime::now());
+        Self {
+            shown,
+            settled,
+            value: read(),
+        }
+    }
+
+    fn current(&self, shown: &Shown) -> bool {
+        self.settled && self.shown == *shown
+    }
+}
+
+/// What some files showed when they were last read, for a reader that keeps what it read itself.
+#[derive(Default)]
+pub(crate) struct Seen(Option<Kept<()>>);
+
+impl Seen {
+    /// Whether reading again could give something new: the files show a change since the last
+    /// read, or had not settled by then.
+    pub(crate) fn due(&self, shown: &Shown) -> bool {
+        !self.0.as_ref().is_some_and(|kept| kept.current(shown))
+    }
+
+    /// Records a read, begun at `read_at`, of the files showing `shown`.
+    pub(crate) fn read(&mut self, shown: Shown, read_at: SystemTime) {
+        let settled = shown.settled_at(read_at);
+        self.0 = Some(Kept {
+            shown,
+            settled,
+            value: (),
+        });
+    }
+}
+
+/// The value kept under `key` while its files show `shown` as when it was read and had settled
+/// by then; otherwise `read` again and kept.
+pub(crate) fn reuse<'a, K: Eq + Hash, T>(
+    kept: &'a mut HashMap<K, Kept<T>>,
+    key: K,
+    shown: Shown,
+    read: impl FnOnce() -> T,
+) -> &'a T {
+    match kept.entry(key) {
+        Entry::Occupied(mut entry) => {
+            if !entry.get().current(&shown) {
+                entry.insert(Kept::read(shown, read));
+            }
+            &entry.into_mut().value
+        }
+        Entry::Vacant(entry) => &entry.insert(Kept::read(shown, read)).value,
+    }
+}

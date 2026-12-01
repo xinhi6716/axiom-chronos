@@ -1,0 +1,131 @@
+//! The memory entries shown with each wish, read from memory.db.
+use super::{cache::Shown, iso, note_read, unmarked, MemoryEntry};
+use crate::base::read_view::Stamp;
+use std::{
+    collections::{HashMap, HashSet},
+    path::{Path, PathBuf},
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+/// What one query asks: the project, the wish and the wish's run window.
+type Query = (String, String, Option<(u64, u64)>);
+
+/// The entries each wish's query gave, kept while memory.db and its write-ahead log show the
+/// same stamps (AM-2026-12-02-252). A process holding the database open writes through a handle
+/// it keeps, so the files are measured themselves rather than by their directory listing; an
+/// empty write-ahead log holds nothing, so only one with frames counts.
+#[derive(Default)]
+pub(super) struct Recorded {
+    db: Option<PathBuf>,
+    shown: Option<Shown>,
+    settled: bool,
+    kept: HashMap<Query, Vec<MemoryEntry>>,
+    asked: HashSet<Query>,
+}
+
+impl Recorded {
+    /// Starts a poll: forgets every entry read if the database changed since.
+    pub(super) fn begin(&mut self, home: &Path) {
+        let db = home.join("memory").join("memory.db");
+        let Some(meta) = std::fs::metadata(&db).ok().filter(|meta| meta.is_file()) else {
+            self.db = None;
+            self.shown = None;
+            self.kept.clear();
+            return;
+        };
+        let mut shown = Shown::default();
+        shown.add(db.clone(), Some(Stamp::of(&meta)));
+        let mut wal = db.clone().into_os_string();
+        wal.push("-wal");
+        let wal = PathBuf::from(wal);
+        if let Some(meta) = std::fs::metadata(&wal).ok().filter(|meta| meta.len() > 0) {
+            shown.add(wal, Some(Stamp::of(&meta)));
+        }
+        if !self.settled || self.shown.as_ref() != Some(&shown) {
+            self.kept.clear();
+            self.settled = shown.settled_at(SystemTime::now());
+            self.shown = Some(shown);
+        }
+        self.db = Some(db);
+    }
+
+    /// Entries recorded for `project` inside the wish's run window, or whose wish text contains
+    /// (or is contained in) this wish; None when memory.db cannot be read.
+    pub(super) fn of(
+        &mut self,
+        project: &str,
+        wish: &str,
+        window: Option<(f64, f64)>,
+        warnings: &mut Vec<String>,
+    ) -> Option<Vec<MemoryEntry>> {
+        let Some(db) = &self.db else {
+            return Some(vec![]);
+        };
+        let query = (
+            project.to_owned(),
+            wish.to_owned(),
+            window.map(|(from, to)| (from.to_bits(), to.to_bits())),
+        );
+        self.asked.insert(query.clone());
+        if let Some(entries) = self.kept.get(&query) {
+            return Some(entries.clone());
+        }
+        match recorded(db, project, wish, window) {
+            Ok(entries) => {
+                self.kept.insert(query, entries.clone());
+                Some(entries)
+            }
+            Err(e) => {
+                warnings.push(format!("memory.db: {e}"));
+                None
+            }
+        }
+    }
+
+    /// Ends a poll: drops what no wish asked for this time.
+    pub(super) fn end(&mut self) {
+        let asked = std::mem::take(&mut self.asked);
+        self.kept.retain(|query, _| asked.contains(query));
+    }
+}
+
+fn recorded(
+    db: &Path,
+    project: &str,
+    wish: &str,
+    window: Option<(f64, f64)>,
+) -> rusqlite::Result<Vec<MemoryEntry>> {
+    note_read();
+    let conn = rusqlite::Connection::open_with_flags(
+        db,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    conn.busy_timeout(Duration::from_millis(250))?;
+    let mut stmt = conn.prepare(
+        "SELECT id, unit, title, created FROM entries WHERE project = ?1 AND \
+         ((?2 IS NOT NULL AND created BETWEEN ?2 AND ?3) OR \
+          (?4 <> '' AND (instr(wish, ?4) > 0 OR instr(?4, wish) > 0))) ORDER BY id",
+    )?;
+    let rows = stmt.query_map(
+        rusqlite::params![
+            project,
+            window.map(|w| w.0),
+            window.map(|w| w.1),
+            unmarked(wish)
+        ],
+        |r| {
+            let created: f64 = r.get(3)?;
+            let created = Duration::try_from_secs_f64(created)
+                .ok()
+                .and_then(|d| UNIX_EPOCH.checked_add(d))
+                .unwrap_or(UNIX_EPOCH);
+            Ok(MemoryEntry {
+                id: r.get(0)?,
+                unit: r.get(1)?,
+                title: r.get(2)?,
+                created: iso(created),
+            })
+        },
+    )?;
+    rows.collect()
+}

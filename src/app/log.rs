@@ -92,6 +92,8 @@ pub struct OpenCall {
 #[derive(Default)]
 pub(crate) struct State {
     seen: Option<(u64, Option<SystemTime>, bool)>,
+    /// The log's length as read; for an archived log, the length unpacked.
+    size: Option<u64>,
     head: Option<Head>,
     summary: Option<Summary>,
     scan: Option<ScanState>,
@@ -524,14 +526,23 @@ impl ScanState {
         }
     }
 }
+/// Brings each log in `dir` up to date and returns them as runs. A log is read only when its
+/// stamp changed, and then only what is new; an archived log is unpacked only then.
+///
+/// Stamps come from the directory listing, except for logs that a live process may be writing:
+/// every log of a session that `open` names, and every log whose session is not known yet. NTFS
+/// shows a file in its directory listing as it was when a writer opened it until the writer
+/// closes it, and a run's process holds its log open until it ends, so those logs are measured
+/// themselves.
 pub(crate) fn refresh(
     states: &mut HashMap<PathBuf, State>,
     dir: &Path,
     deep: &dyn Fn(&str) -> bool,
+    open: &dyn Fn(&str) -> bool,
     budget: u64,
     warnings: &mut Vec<String>,
 ) -> Vec<Run> {
-    let entries = match crate::storage::archive::list(dir, ".jsonl") {
+    let entries = match crate::storage::archive::list_listed(dir, ".jsonl") {
         Ok(e) => e,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return vec![],
         Err(e) => {
@@ -541,11 +552,32 @@ pub(crate) fn refresh(
     };
     let mut runs = Vec::new();
     let mut present = HashSet::new();
-    for path in entries {
-        let plain = path.is_file();
-        let physical = if plain { path.clone() } else { crate::storage::archive::archived_path(&path) };
-        let Ok(meta) = std::fs::metadata(&physical) else { continue };
-        let archived = if plain { None } else {
+    for entry in entries {
+        let path = entry.path;
+        let known = states
+            .get(&path)
+            .and_then(|state| state.head.as_ref())
+            .and_then(|head| head.session.as_deref());
+        let meta = if known.is_none_or(open) {
+            let physical = if entry.archived { crate::storage::archive::archived_path(&path) } else { path.clone() };
+            let Ok(meta) = std::fs::metadata(&physical) else { continue };
+            meta
+        } else {
+            entry.metadata
+        };
+        let modified = meta.modified().ok();
+        let fingerprint = (meta.len(), modified, entry.archived);
+        let state = states.entry(path.clone()).or_default();
+        let changed = state.seen != Some(fingerprint);
+        if entry.archived && changed {
+            *state = State::default();
+        }
+        let reread_head = state.head.is_none() || (changed && state.head.as_ref().is_some_and(|h| h.session.is_none()));
+        let session = state.head.as_ref().and_then(|h| h.session.clone());
+        let scan_due = |size: u64| state.scan.as_ref().is_none_or(|scan| scan.offset < size || !scan.complete);
+        let archived = if entry.archived
+            && (reread_head || state.size.is_none_or(|size| session.as_deref().is_some_and(deep) && scan_due(size)))
+        {
             super::note_read();
             match crate::storage::archive::read(&path) {
                 Ok(bytes) => Some(bytes),
@@ -554,6 +586,8 @@ pub(crate) fn refresh(
                     continue;
                 }
             }
+        } else {
+            None
         };
         present.insert(path.clone());
         let name = path
@@ -563,15 +597,13 @@ pub(crate) fn refresh(
         let label = format!("logs/{name}");
         let (skill, started) = name_parts(&name);
         let started_unix = started.as_deref().and_then(stamp_unix);
-        let (size, modified) = (archived.as_ref().map_or(meta.len(), |b| b.len() as u64), meta.modified().ok());
-        let fingerprint = (meta.len(), modified, archived.is_some());
-        let state = states.entry(path.clone()).or_default();
-        let changed = state.seen != Some(fingerprint);
-        if archived.is_some() && changed {
-            *state = State::default();
-        }
-        if state.head.is_none() || (changed && state.head.as_ref().is_some_and(|h| h.session.is_none()))
-        {
+        let size = match (&archived, entry.archived) {
+            (Some(bytes), _) => bytes.len() as u64,
+            (None, true) => state.size.unwrap_or_default(),
+            (None, false) => meta.len(),
+        };
+        state.size = Some(size);
+        if reread_head {
             state.head = Some(head(&path, archived.as_deref(), size, &label, warnings));
         }
         let session = state.head.as_ref().and_then(|h| h.session.clone());
@@ -583,7 +615,7 @@ pub(crate) fn refresh(
             }
             scan.log_start_unix = started_unix;
             if scan.offset < size || !scan.complete {
-                scan.advance(&path, archived.as_deref(), size, if archived.is_some() { size } else { budget }, &label, warnings);
+                scan.advance(&path, archived.as_deref(), size, if entry.archived { size } else { budget }, &label, warnings);
             }
             if scan.summary.is_some() {
                 state.summary = scan.summary.clone();
