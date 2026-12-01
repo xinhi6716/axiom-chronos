@@ -216,6 +216,11 @@ fn a_review_wish_never_routes_to_a_change_default_playbook() {
     completed(&reply);
     assert_eq!(reply["playbook"]["id"], "investigation", "a review wish cannot run feature's mandatory implement: {reply}");
     assert_eq!(w.current().other["playbook"], "investigation");
+    assert_eq!(
+        (w.current().mode.as_deref(), reply["goal"]["mode"].as_str()),
+        (Some("review"), Some("review")),
+        "the re-route changes the playbook only; the declared review mode stays"
+    );
     completed(&w.goal(json!({"steps":all_done(&["trace", "checkpoint", "answer", "unslop"])})));
     completed(&w.done());
 }

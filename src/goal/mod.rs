@@ -431,12 +431,12 @@ pub fn set_mode(home: &Path, session: &str, mode: &str) -> Res<Goal> {
         return Err(Failure::new("mode_locked", "goal mode is locked"));
     }
     let mut playbook = route(&goal.wish, mode);
+    goal.mode = Some(crate::playbook::effective_mode(playbook, mode, &goal.wish)?.into());
     // AM-2026-12-01-250 (5): a review wish cannot carry out a change-default playbook's steps,
-    // so it routes to the read-only Investigation playbook instead.
+    // so it routes to the read-only Investigation playbook instead; the review mode stays.
     if mode == "review" && crate::playbook::default_mode(playbook)? == "change" {
         playbook = crate::playbook::Playbook::Investigation;
     }
-    goal.mode = Some(crate::playbook::effective_mode(playbook, mode, &goal.wish)?.into());
     goal.other
         .insert("playbook".into(), crate::playbook::id(playbook).into());
     goal.mode_locked = true;
