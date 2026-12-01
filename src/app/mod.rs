@@ -15,6 +15,7 @@ mod log;
 mod log_tests;
 mod memory;
 mod store;
+mod watched;
 pub use log::{AgentView, ModelUsage, OpenCall, Run, Scan, Summary, Tokens};
 pub use store::{AstraFiles, Claim, Counts, GoalView, ModuleView, UnitView};
 
@@ -98,6 +99,14 @@ pub struct Poller {
     goals: HashMap<PathBuf, cache::Kept<Result<Option<Goal>, String>>>,
     stores: HashMap<PathBuf, cache::Kept<(Option<store::View>, Vec<String>)>>,
     memory: memory::Recorded,
+    /// The engine's listings and change notices, from its first `refresh`.
+    #[cfg_attr(not(feature = "app"), allow(dead_code))]
+    watched: Option<watched::Watched>,
+    /// The last poll left something to read again with no change shown: a file read before it
+    /// settled, or a read that failed.
+    pending: bool,
+    /// How many sessions were followed at the last poll.
+    followed: usize,
 }
 impl Poller {
     pub fn new(home: &Path) -> Self {
@@ -113,7 +122,58 @@ impl Poller {
             goals: HashMap::new(),
             stores: HashMap::new(),
             memory: memory::Recorded::default(),
+            watched: None,
+            pending: false,
+            followed: 0,
         }
+    }
+    /// The engine's poll. It brings `snapshot` up to date only when something it shows may have
+    /// changed, and says whether it did: a change notice under the goals, logs or stores, a log a
+    /// writer holds that changed, memory.db changing, a newly followed session, or something the
+    /// last poll must read again. Otherwise it lists and reads nothing, and costs nothing per wish
+    /// (AM-2026-12-02-256 (3)). Listings are kept between polls; a notice forgets those it makes
+    /// stale, and lost notices forget them all and are recorded for `take_rescans`.
+    #[cfg_attr(not(feature = "app"), allow(dead_code))]
+    pub(crate) fn refresh(&mut self, snapshot: &mut Option<Snapshot>) -> bool {
+        let mut watched = self.watched.take().unwrap_or_else(|| self.watch(None));
+        let noticed = watched.notice(&self.home);
+        let changed = noticed
+            || snapshot.is_none()
+            || self.pending
+            || self.followed != self.follow.len()
+            || log::live_changed(&self.logs)
+            || self.memory.changed(&self.home);
+        if changed {
+            *snapshot = Some(self.poll_listed(&mut watched.listings));
+        }
+        self.watched = Some(watched);
+        changed
+    }
+    /// The listings the last `refresh` kept, for a reader of the same stores in the same tick.
+    #[cfg_attr(not(feature = "app"), allow(dead_code))]
+    pub(crate) fn listings(&mut self) -> &mut cache::Listings {
+        let watched = self.watched.get_or_insert_with(|| watched::Watched::new(base::watch::Watch::new(&self.home)));
+        &mut watched.listings
+    }
+    /// Why change notices were lost since the last call; each loss made the poll after it read
+    /// every wish again.
+    #[cfg_attr(not(feature = "app"), allow(dead_code))]
+    pub(crate) fn take_rescans(&mut self) -> Vec<String> {
+        self.watched.as_mut().map(|watched| std::mem::take(&mut watched.rescans)).unwrap_or_default()
+    }
+    /// The engine's watch on the home; a test may make its notice buffer small.
+    #[cfg_attr(not(feature = "app"), allow(dead_code))]
+    fn watch(&self, buffer: Option<usize>) -> watched::Watched {
+        let watch = match buffer {
+            Some(bytes) => base::watch::Watch::with_buffer(&self.home, bytes),
+            None => base::watch::Watch::new(&self.home),
+        };
+        watched::Watched::new(watch)
+    }
+    /// Watches the home with a notice buffer of `bytes`, so a test can make notices overflow.
+    #[cfg(test)]
+    pub(crate) fn watch_with_buffer(&mut self, bytes: usize) {
+        self.watched = Some(self.watch(Some(bytes)));
     }
     /// Scan this session's logs fully as well; active goals are always followed.
     pub fn follow(&mut self, session: &str) {
@@ -208,6 +268,10 @@ impl Poller {
         }
         self.memory.end();
         self.stores.retain(|path, _| stores.contains_key(path));
+        self.pending = !self.memory.settled()
+            || self.goals.values().any(|kept| !kept.settled())
+            || self.stores.values().any(|kept| !kept.settled());
+        self.followed = self.follow.len();
         Snapshot {
             home: self.home.clone(),
             taken: base::now_iso(),
@@ -260,6 +324,7 @@ fn goals(
     kept: &mut HashMap<PathBuf, cache::Kept<Result<Option<Goal>, String>>>,
     warnings: &mut Vec<String>,
 ) -> Vec<Loaded> {
+    cache::note_listing(&home.join("goals"));
     let entries = match std::fs::read_dir(home.join("goals")) {
         Ok(e) => e,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {

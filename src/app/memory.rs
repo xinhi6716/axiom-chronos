@@ -24,24 +24,43 @@ pub(super) struct Recorded {
     asked: HashSet<Query>,
 }
 
+/// memory.db and a write-ahead log with frames, as measured now; `None` without a database.
+fn measure(db: &Path) -> Option<Shown> {
+    let meta = std::fs::metadata(db).ok().filter(|meta| meta.is_file())?;
+    let mut shown = Shown::default();
+    shown.add(db.to_path_buf(), Some(Stamp::of(&meta)));
+    let mut wal = db.to_path_buf().into_os_string();
+    wal.push("-wal");
+    let wal = PathBuf::from(wal);
+    if let Some(meta) = std::fs::metadata(&wal).ok().filter(|meta| meta.len() > 0) {
+        shown.add(wal, Some(Stamp::of(&meta)));
+    }
+    Some(shown)
+}
+
 impl Recorded {
+    /// Whether a poll now could read entries other than those kept: the database shows a change
+    /// since the last poll, or had not settled by then.
+    #[cfg_attr(not(feature = "app"), allow(dead_code))]
+    pub(super) fn changed(&self, home: &Path) -> bool {
+        !self.settled || measure(&home.join("memory").join("memory.db")) != self.shown
+    }
+
+    /// Whether the entries kept stand while the database shows no change.
+    pub(super) fn settled(&self) -> bool {
+        self.settled
+    }
+
     /// Starts a poll: forgets every entry read if the database changed since.
     pub(super) fn begin(&mut self, home: &Path) {
         let db = home.join("memory").join("memory.db");
-        let Some(meta) = std::fs::metadata(&db).ok().filter(|meta| meta.is_file()) else {
+        let Some(shown) = measure(&db) else {
             self.db = None;
             self.shown = None;
+            self.settled = true;
             self.kept.clear();
             return;
         };
-        let mut shown = Shown::default();
-        shown.add(db.clone(), Some(Stamp::of(&meta)));
-        let mut wal = db.clone().into_os_string();
-        wal.push("-wal");
-        let wal = PathBuf::from(wal);
-        if let Some(meta) = std::fs::metadata(&wal).ok().filter(|meta| meta.len() > 0) {
-            shown.add(wal, Some(Stamp::of(&meta)));
-        }
         if !self.settled || self.shown.as_ref() != Some(&shown) {
             self.kept.clear();
             self.settled = shown.settled_at(SystemTime::now());

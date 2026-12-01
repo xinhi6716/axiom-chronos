@@ -1,5 +1,23 @@
 use super::*;
 
+/// What a tick on which nothing on disk changed still has to do, and what it reuses from the last
+/// compose (AM-2026-12-02-256 (3)).
+#[derive(Default)]
+pub(super) struct Due {
+    /// A run's status turns with the clock alone at this time: compose again.
+    pub(super) compose: Option<SystemTime>,
+    /// Something the feed's rows show changed outside the snapshot: a ledger, a hosted run.
+    pub(super) feed: bool,
+    /// The models the runs themselves were using when last composed.
+    pub(super) models: Vec<RunningModel>,
+}
+
+impl Due {
+    pub(super) fn compose_by(&self, now: SystemTime) -> bool {
+        self.compose.is_some_and(|at| at <= now)
+    }
+}
+
 impl Engine {
     /// Warnings a run owns are shown on that run; the rest are reported once.
     pub(super) fn report_warnings(&mut self) {
@@ -116,10 +134,12 @@ impl Engine {
         });
     }
 
+    /// The runs as they read now. It also notes when the first of them turns with the clock alone.
     pub(super) fn compose(&mut self) -> Vec<Run> {
         let now = SystemTime::now();
         let mut runs = Vec::new();
         let mut known = HashSet::new();
+        self.due.compose = None;
         if let Some(snapshot) = &self.snapshot {
             for wish in &snapshot.wishes {
                 known.insert(wish.session.clone());
@@ -132,8 +152,10 @@ impl Engine {
                         .get(&wish.session)
                         .and_then(|e| e.ledger.as_ref()),
                     now,
+                    turns: Default::default(),
                 };
                 runs.push(map_wish(wish, &sources, &mut self.titles));
+                self.due.compose = self.due.compose.into_iter().chain(sources.turns.get()).min();
             }
         }
         // Started here but with no goal on disk yet.
@@ -151,14 +173,14 @@ impl Engine {
         runs
     }
 
-    /// Sends the runs if anything about them changed.
-    pub(super) fn publish(&mut self) {
-        let runs = self.compose();
-        let mut live = self
-            .snapshot
-            .as_ref()
-            .map(|snapshot| snapshot_models(snapshot, &runs))
-            .unwrap_or_default();
+    /// Sends the models running now if they changed: the runs' own, as `runs` show them or as
+    /// last composed, and the council members whose locks are held, which no file change shows, so
+    /// this is asked on every tick.
+    pub(super) fn live_models(&mut self, runs: Option<&[Run]>) {
+        if let (Some(runs), Some(snapshot)) = (runs, &self.snapshot) {
+            self.due.models = snapshot_models(snapshot, runs);
+        }
+        let mut live = self.due.models.clone();
         if let Ok(models) = crate::council::running::models(&self.home) {
             live.extend(models.into_iter().map(|(model, count)| RunningModel {
                 provider: if model == crate::council::ARGON_MODEL {
@@ -174,6 +196,12 @@ impl Engine {
             self.live_models = live.clone();
             self.inbox.push(Update::LiveModels(live));
         }
+    }
+
+    /// Sends the runs if anything about them changed.
+    pub(super) fn publish(&mut self) {
+        let runs = self.compose();
+        self.live_models(Some(&runs));
         let changed = self.sent.as_ref() != Some(&runs);
         if changed {
             self.refresh_codex_models();

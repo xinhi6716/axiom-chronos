@@ -161,7 +161,8 @@ fn an_idle_tick_reads_no_brief_and_looks_for_no_verdict_again() {
 }
 
 /// The poller and the feed of one tick share its directory listings: no store directory is
-/// listed twice in a tick.
+/// listed twice in a tick. The first tick is the one that lists them: an idle tick after it lists
+/// none (AM-2026-12-02-256 (3)).
 #[test]
 fn an_idle_tick_lists_no_directory_twice() {
     let mut rig = rig();
@@ -171,7 +172,6 @@ fn an_idle_tick_lists_no_directory_twice() {
     let no_codex = Err(Failure::new("not_installed", "no codex in tests"));
     *rig.engine.codex.resolve_override.lock().unwrap() = Some(no_codex);
     rig.engine.memory_busy = true;
-    rig.engine.tick();
     take_wish_listings();
     rig.engine.tick();
     let listed = take_wish_listings();

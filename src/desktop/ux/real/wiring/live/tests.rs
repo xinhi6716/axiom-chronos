@@ -9,6 +9,7 @@ mod frames;
 mod idle;
 mod labels;
 mod memory;
+mod notices;
 mod projection;
 mod quota;
 mod usage;
@@ -220,6 +221,7 @@ pub(super) fn map_one(home: &Path, hosted: Option<HostedView<'_>>, now: SystemTi
         hosted,
         ledger: None,
         now,
+        turns: Default::default(),
     };
     map_wish(wish, &sources, &mut Default::default())
 }

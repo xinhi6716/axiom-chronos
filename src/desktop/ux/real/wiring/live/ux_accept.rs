@@ -328,6 +328,10 @@ fn oversized_log_is_read_over_polls_and_yields_a_later_notice() {
     file.write_all(&vec![b'x'; (4 << 20) + 10]).unwrap();
     file.write_all(b"\n{\"type\":\"chronos\",\"subtype\":\"max_turns\"}\n")
         .unwrap();
+    // A log no writer held when it was last seen changes only by being closed again, which its
+    // listing and a change notice show (AM-2026-12-02-256 (2)): a run's own writer holds its log
+    // from creating it, and nothing opens a finished log to write to it again.
+    drop(file);
     poll(&mut rig, &mut state);
     assert_eq!(
         rig.engine.ux_feed.log_offset(&path),

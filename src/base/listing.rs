@@ -15,6 +15,8 @@ thread_local! {
     static LISTED: std::cell::RefCell<Vec<std::path::PathBuf>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 /// Counts one attempt to open a wish file to read it on this thread, whether or not it opens.
+// Counted by the desktop feed only.
+#[cfg_attr(not(feature = "app"), allow(dead_code))]
 pub(crate) fn note_open() {
     #[cfg(test)]
     OPENS.set(OPENS.get() + 1);
@@ -65,10 +67,16 @@ pub(crate) struct Listing {
     dirs: BTreeSet<OsString>,
 }
 
+/// Counts one listing of a wish directory made without `Listings` (the goals and the logs).
+pub(crate) fn note_listing(dir: &Path) {
+    #[cfg(test)]
+    LISTED.with_borrow_mut(|listed| listed.push(dir.to_path_buf()));
+    let _ = dir;
+}
+
 impl Listing {
     fn of(dir: &Path) -> Option<Self> {
-        #[cfg(test)]
-        LISTED.with_borrow_mut(|listed| listed.push(dir.to_path_buf()));
+        note_listing(dir);
         let mut listing = Self::default();
         for entry in std::fs::read_dir(dir).ok()?.flatten() {
             let Ok(kind) = entry.file_type() else { continue };
@@ -118,6 +126,37 @@ impl Listings {
             return false;
         };
         self.of(dir).is_some_and(|listing| listing.dirs.contains(name))
+    }
+
+    /// Forgets the listings a change at `path` can have made stale: its directory's, and, should
+    /// it be or have been a directory, its own and every one under it. They are listed again when
+    /// next asked for (AM-2026-12-02-256 (3)). A directory whose times alone changed (`modified`)
+    /// makes none stale: its directory keeps it by name, and a change to what it holds comes with
+    /// a notice of its own. Listing a directory can itself bring such a notice. Says whether any
+    /// listing may be stale.
+    #[cfg_attr(not(feature = "app"), allow(dead_code))]
+    pub(crate) fn forget(&mut self, path: &Path, modified: bool) -> bool {
+        if modified && self.shows_dir(path) {
+            return false;
+        }
+        if let Some(dir) = path.parent() {
+            self.0.remove(dir);
+        }
+        self.0.retain(|dir, _| !dir.starts_with(path));
+        true
+    }
+
+    /// Whether a kept listing shows `path` as a directory; nothing is listed to tell.
+    #[cfg_attr(not(feature = "app"), allow(dead_code))]
+    fn shows_dir(&self, path: &Path) -> bool {
+        let shown = |dir: &Path, name: &OsStr| self.0.get(dir).and_then(Option::as_ref).is_some_and(|l| l.dirs.contains(name));
+        self.0.contains_key(path) || path.parent().zip(path.file_name()).is_some_and(|(dir, name)| shown(dir, name))
+    }
+
+    /// Forgets every listing.
+    #[cfg_attr(not(feature = "app"), allow(dead_code))]
+    pub(crate) fn clear(&mut self) {
+        self.0.clear();
     }
 }
 
@@ -172,6 +211,12 @@ impl<T> Kept<T> {
     fn current(&self, shown: &Shown) -> bool {
         self.settled && self.shown == *shown
     }
+
+    /// Whether what was read stands while its files show no change: they had settled when it was
+    /// read, and the read was whole. Otherwise the next poll reads them again.
+    pub(crate) fn settled(&self) -> bool {
+        self.settled
+    }
 }
 
 /// What some files showed when they were last read, for a reader that keeps what it read itself.
@@ -197,6 +242,12 @@ impl Seen {
             settled,
             value: (),
         });
+    }
+
+    /// Whether the next poll reads again although no file shows a change: the last read failed,
+    /// or its files had not settled.
+    pub(crate) fn pending(&self) -> bool {
+        !self.0.as_ref().is_some_and(Kept::settled)
     }
 }
 

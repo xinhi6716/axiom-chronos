@@ -194,6 +194,8 @@ pub(super) struct Feed {
     events: HashMap<String, files::Seen>,
     facts: HashMap<PathBuf, (files::Seen, ux::seams::launch::LaunchFacts)>,
     councils: HashMap<PathBuf, (files::Seen, Option<CouncilView>)>,
+    /// The last poll left something to read again with no change shown.
+    pending: bool,
 }
 
 impl Feed {
@@ -205,6 +207,18 @@ impl Feed {
     #[cfg(test)]
     pub(super) fn log_offset(&self, path: &Path) -> Option<u64> {
         self.logs.get(path).map(|log| log.offset)
+    }
+
+    /// The council last read for `store`.
+    #[cfg(test)]
+    pub(super) fn council(&self, store: &Path) -> Option<CouncilView> {
+        self.councils.get(store).and_then(|(_, view)| view.clone())
+    }
+
+    /// Whether the next poll must read again although nothing it reads shows a change: a read
+    /// failed, a file read had not settled, or a log was read only up to its budget.
+    pub(super) fn pending(&self) -> bool {
+        self.pending
     }
 
     pub(super) fn rename(&mut self, renames: &[(String, String)]) {
@@ -357,6 +371,10 @@ impl Feed {
         self.councils.retain(|store, _| stores.contains(store));
         let sessions: HashSet<&str> = snapshot.wishes.iter().map(|w| w.session.as_str()).collect();
         self.events.retain(|session, _| sessions.contains(session.as_str()));
+        self.pending = self.events.values().any(files::Seen::pending)
+            || self.facts.values().any(|(seen, _)| seen.pending())
+            || self.councils.values().any(|(seen, _)| seen.pending())
+            || self.logs.values().any(|log| log.more || log.seen.is_none());
         for (session, h) in hosted
             .iter()
             .filter(|(s, _)| !snapshot.wishes.iter().any(|w| &w.session == *s))

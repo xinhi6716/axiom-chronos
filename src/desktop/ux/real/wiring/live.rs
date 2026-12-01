@@ -707,6 +707,7 @@ struct Engine {
     ux_feed: feed::Feed,
     /// What the last `Update::Ux` left on screen; a batch that would change nothing is not pushed.
     ux_pushed: feed::Pushed,
+    due: publication::Due,
     /// Wakes the UI when the strip's low-disk notice would read differently.
     disk: disk::DiskWatch,
     board_scheduler: crate::board::Scheduler,

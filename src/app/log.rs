@@ -562,6 +562,27 @@ impl ScanState {
         }
     }
 }
+/// Whether a log a writer held on the last poll shows a change since: it grew or changed time,
+/// its writer let it go, or it could not be measured. Only such logs change without their listing
+/// showing it, so a poll that notices no change in the logs directory and gets `false` here has
+/// nothing new to read from the logs (AM-2026-12-02-256 (3)).
+#[cfg_attr(not(feature = "app"), allow(dead_code))]
+pub(crate) fn live_changed(states: &HashMap<PathBuf, State>) -> bool {
+    let size = |meta: std::fs::Metadata| (meta.len(), meta.modified().ok());
+    states
+        .iter()
+        .filter(|(_, state)| state.writer.as_ref().is_some_and(|(_, held)| *held))
+        .any(|(path, state)| {
+            crate::base::listing::note_stat();
+            if !matches!(crate::storage::archive::metadata_unless_held(path), Ok(None)) {
+                return true;
+            }
+            crate::base::listing::note_stat();
+            let now = std::fs::metadata(path).ok().map(size);
+            now.is_none_or(|(len, modified)| state.seen != Some((len, modified, false)))
+        })
+}
+
 /// Brings each log in `dir` up to date and returns them as runs. A log is read only when its
 /// stamp changed, and then only what is new; an archived log is unpacked only then. Stamps come
 /// from the directory listing, except for a log a writer holds open, which is measured itself
@@ -573,6 +594,7 @@ pub(crate) fn refresh(
     budget: u64,
     warnings: &mut Vec<String>,
 ) -> Vec<Run> {
+    crate::base::listing::note_listing(dir);
     let entries = match crate::storage::archive::list_listed(dir, ".jsonl") {
         Ok(e) => e,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return vec![],

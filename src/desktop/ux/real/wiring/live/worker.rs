@@ -13,6 +13,7 @@ impl Engine {
             // ux: begin feed state init
             ux_feed: feed::Feed::default(),
             ux_pushed: feed::Pushed::default(),
+            due: Default::default(),
             // ux: end
             disk: disk::DiskWatch::default(),
             board_scheduler: crate::board::Scheduler::new(Duration::from_secs(BOARD_MIN_GAP_SECS)),
@@ -112,6 +113,9 @@ impl Engine {
                         poll_now |= self.handle(command);
                     }
                     self.drain_events();
+                    // A command or an event can change what the feed's rows show (a hosted run,
+                    // a ledger); the next tick reads them again.
+                    self.due.feed = true;
                     self.publish();
                     if poll_now {
                         next_poll = Instant::now();
@@ -124,6 +128,7 @@ impl Engine {
                         next_poll = Instant::now() + self.interval();
                     } else {
                         if self.drain_events() {
+                            self.due.feed = true;
                             self.publish();
                         }
                         self.board_due(now);
@@ -171,24 +176,38 @@ impl Engine {
     }
 
     pub(super) fn tick(&mut self) {
-        self.drain_events();
-        // The poller and the feed read the same stores; they list each directory once a tick.
-        let mut listings = crate::base::listing::Listings::default();
-        self.snapshot = Some(self.poller.poll_listed(&mut listings));
-        self.merge_snapshot_quotas();
+        let events = self.drain_events();
+        // The poller lists and reads only what a change notice, a live writer or memory.db shows
+        // changed; when nothing did, it leaves the snapshot as it is, and the tick composes and
+        // reads nothing per wish (AM-2026-12-02-256 (3)). Lost notices are recorded.
+        let changed = self.poller.refresh(&mut self.snapshot);
+        for rescan in self.poller.take_rescans() {
+            crate::desktop::perf::rescan(&rescan);
+        }
+        // Runs this app hosts end on their own threads, which no file change shows.
         self.reap();
-        self.report_warnings();
+        if changed || events {
+            self.merge_snapshot_quotas();
+            self.report_warnings();
+        }
         self.schedule_ledger();
         self.schedule_memory();
-        self.publish();
+        if changed || events || self.due.compose_by(SystemTime::now()) {
+            self.publish();
+        } else {
+            self.live_models(None);
+        }
         // ux: begin feed poll
         // Each push redraws the whole window, and rows with no new events that show the same as the
         // last batch pushed change nothing, so an idle tick over an unchanged home, wishes or not,
         // stays off the UI thread (AM-2026-12-01-246 F5, review of r14/idle-d). Labels that read
         // the clock have their own redraws (quota and run clocks in live.rs). Receipts are stamped
         // in `poll`.
-        if let Some(snapshot) = &self.snapshot {
-            let rows = self.ux_feed.poll(snapshot, &self.hosted, &self.ledgers, &mut listings);
+        // The feed reads its files through the same listings, and only when something its rows
+        // show may have changed or its last read must be done again.
+        let feed_due = changed || events || std::mem::take(&mut self.due.feed) || self.ux_feed.pending();
+        if let Some(snapshot) = self.snapshot.as_ref().filter(|_| feed_due) {
+            let rows = self.ux_feed.poll(snapshot, &self.hosted, &self.ledgers, self.poller.listings());
             if self.ux_pushed.changes(&rows) {
                 self.inbox.push(Update::Ux(rows));
             }

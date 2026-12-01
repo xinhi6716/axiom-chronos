@@ -123,6 +123,8 @@ pub(super) struct Sources<'a> {
     pub(super) hosted: Option<HostedView<'a>>,
     pub(super) ledger: Option<&'a Ledger>,
     pub(super) now: SystemTime,
+    /// `map_wish` leaves here when the run's status next turns with the clock alone.
+    pub(super) turns: std::cell::Cell<Option<SystemTime>>,
 }
 
 pub(super) fn clipped(text: &str, max_chars: usize) -> String {
@@ -212,6 +214,24 @@ pub(super) fn map_wish(
     titles: &mut Titles,
 ) -> Run {
     let (status, hosted) = status_of(wish, sources.hosted, sources.now);
+    // An active run with no process of this app behind it turns interrupted once it has been quiet
+    // for its limit, with no new data: the engine composes again then, and not on every tick
+    // (AM-2026-12-02-256 (3)). Its status only ever turns once, so the first whole second is found
+    // by halving.
+    let turned = |after: u64| status_of(wish, sources.hosted, sources.now + Duration::from_secs(after)).0 != status;
+    let horizon = LONG_QUIET_LIMIT.as_secs();
+    if status == RunStatus::Active && turned(horizon) {
+        let (mut same, mut turns) = (0, horizon);
+        while turns - same > 1 {
+            let mid = same + (turns - same) / 2;
+            if turned(mid) {
+                turns = mid;
+            } else {
+                same = mid;
+            }
+        }
+        sources.turns.set(Some(sources.now + Duration::from_secs(turns)));
+    }
     let mut warnings: Vec<SharedString> = vec![];
     if let Some(prefix) = store_prefix(wish) {
         warnings.extend(

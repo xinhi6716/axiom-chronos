@@ -314,7 +314,7 @@ impl Engine {
 
     /// Lets go of finished wishes, and forgets ones that ended before recording any goal.
     pub(super) fn reap(&mut self) {
-        if self.service_enabled {
+        if self.service_enabled || self.hosted.is_empty() {
             return;
         }
         let Some(snapshot) = &self.snapshot else {
