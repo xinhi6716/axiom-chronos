@@ -98,29 +98,68 @@ pub fn emit_hashes(root: &Path) -> String {
     }
 }
 
-pub fn upstream_check(local: &str, payload: &str) -> Result<String, String> {
-    fn version(text: &str) -> Result<Vec<u64>, String> {
-        let parts: Vec<_> = text.split('.').collect();
-        if parts.len() != 3
-            || parts
-                .iter()
-                .any(|p| p.is_empty() || !p.bytes().all(|c| c.is_ascii_digit()))
-        {
-            return Err(format!("invalid version {text:?}: expected x.y.z"));
-        }
-        parts
-            .iter()
-            .map(|p| p.parse().map_err(|_| format!("invalid version {text}")))
-            .collect()
+/// The upstream check for the drift guard's mapped Pstack version (`pstack_version`). A newer
+/// upstream stays red unless `upstream_pin = { version, ruling }` names exactly that upstream
+/// version and a ruling listed in the config's `rulings`; then it reports the pin.
+pub fn upstream_status(
+    metadata: &serde_json::Map<String, serde_json::Value>,
+    payload: &str,
+) -> Result<String, String> {
+    let local = metadata
+        .get("pstack_version")
+        .and_then(|v| v.as_str())
+        .ok_or("drift-guard config has no pstack_version")?;
+    let Some(pin) = metadata.get("upstream_pin") else {
+        return upstream_check(local, payload);
+    };
+    let text = |key: &str| pin.get(key).and_then(|v| v.as_str()).unwrap_or("").trim();
+    let (version, ruling) = (text("version"), text("ruling"));
+    if version_parts(version)? <= version_parts(local)? {
+        return Err(format!(
+            "stale upstream_pin {version}: it is not ahead of the vendored Pstack {local}; remove it"
+        ));
     }
-    let current = version(local)?;
+    let named = metadata
+        .get("rulings")
+        .and_then(|v| v.as_array())
+        .is_some_and(|rulings| rulings.iter().any(|r| r.as_str() == Some(ruling)));
+    match upstream_check(local, payload) {
+        Err(_) if !ruling.is_empty() && named && upstream_version(payload)? == version => Ok(
+            format!("Pstack {local} pinned behind upstream {version} by ruling {ruling}"),
+        ),
+        result => result,
+    }
+}
+
+fn version_parts(text: &str) -> Result<Vec<u64>, String> {
+    let parts: Vec<_> = text.split('.').collect();
+    if parts.len() != 3
+        || parts
+            .iter()
+            .any(|p| p.is_empty() || !p.bytes().all(|c| c.is_ascii_digit()))
+    {
+        return Err(format!("invalid version {text:?}: expected x.y.z"));
+    }
+    parts
+        .iter()
+        .map(|p| p.parse().map_err(|_| format!("invalid version {text}")))
+        .collect()
+}
+
+fn upstream_version(payload: &str) -> Result<String, String> {
     let value: serde_json::Value =
         serde_json::from_str(payload).map_err(|e| format!("invalid upstream JSON: {e}"))?;
-    let upstream = value
+    value
         .get("version")
         .and_then(|v| v.as_str())
-        .ok_or("upstream version missing")?;
-    if version(upstream)? > current {
+        .map(str::to_owned)
+        .ok_or_else(|| "upstream version missing".to_owned())
+}
+
+pub fn upstream_check(local: &str, payload: &str) -> Result<String, String> {
+    let current = version_parts(local)?;
+    let upstream = upstream_version(payload)?;
+    if version_parts(&upstream)? > current {
         Err(format!("Pstack {upstream} released: re-vendor and re-map"))
     } else {
         Ok(format!(

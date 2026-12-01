@@ -1479,6 +1479,55 @@ fn fixture_upstream_newer_fails_with_message() {
     );
 }
 
+fn pin_config(pin: &str) -> serde_json::Map<String, serde_json::Value> {
+    let text = format!("pstack_version = \"{VERSION}\"\nrulings = [\"R13\", \"AM-2026-12-01-235\"]\n{pin}\n");
+    guard::parse_map(&text).unwrap().metadata
+}
+
+#[test]
+fn fixture_upstream_newer_is_pinned_only_by_a_named_ruling() {
+    let upstream = "{\"version\":\"0.15.49\"}";
+    let pinned = "upstream_pin = { version = \"0.15.49\", ruling = \"AM-2026-12-01-235\" }";
+    assert_eq!(
+        guard::upstream_status(&pin_config(pinned), upstream),
+        Ok("Pstack 0.15.48 pinned behind upstream 0.15.49 by ruling AM-2026-12-01-235".to_owned()),
+        "a newer upstream pinned by a ruling the config names reports the pin"
+    );
+    for (pin, why) in [
+        ("", "no pin"),
+        ("upstream_pin = { version = \"0.15.49\", ruling = \"\" }", "a pin without a ruling"),
+        ("upstream_pin = { version = \"0.15.49\", ruling = \"AM-2026-12-01-999\" }", "a ruling the config does not name"),
+        ("upstream_pin = { version = \"0.15.49\" }", "a pin missing its ruling"),
+    ] {
+        assert_eq!(
+            guard::upstream_status(&pin_config(pin), upstream),
+            Err("Pstack 0.15.49 released: re-vendor and re-map".to_owned()),
+            "{why} must stay red"
+        );
+    }
+    assert_eq!(
+        guard::upstream_status(&pin_config(pinned), "{\"version\":\"0.15.50\"}"),
+        Err("Pstack 0.15.50 released: re-vendor and re-map".to_owned()),
+        "a pin covers only the upstream version it names"
+    );
+    assert!(
+        guard::upstream_status(&pin_config("upstream_pin = { version = \"0.15.48\", ruling = \"AM-2026-12-01-235\" }"), "{\"version\":\"0.15.48\"}")
+            .is_err_and(|e| e.contains("stale upstream_pin")),
+        "a pin that no longer points ahead of the vendored version must be removed"
+    );
+}
+
+#[test]
+fn real_drift_guard_reports_the_ruled_pin_for_upstream_0_15_49() {
+    let text = fs::read_to_string(repo().join("engine/pstack-map/pstack-drift-guard.toml")).unwrap();
+    let map = guard::parse_map(&text).unwrap();
+    assert_eq!(
+        guard::upstream_status(&map.metadata, "{\"version\":\"0.15.49\"}"),
+        Ok("Pstack 0.15.48 pinned behind upstream 0.15.49 by ruling AM-2026-12-01-235".to_owned()),
+        "3.0 stays on 0.15.48 behind upstream 0.15.49 by AM-2026-12-01-235"
+    );
+}
+
 #[test]
 fn fixture_continuation_paragraphs_and_label_underscores() {
     expect_units("continuation", &[
@@ -1706,12 +1755,10 @@ fn ci_upstream_version_is_current() {
     let text = fs::read_to_string(repo().join("engine/pstack-map/pstack-drift-guard.toml"))
         .expect("required machine map");
     let map = guard::parse_map(&text).expect("valid machine map");
-    let local = map.metadata["pstack_version"]
-        .as_str()
-        .expect("mapped Pstack version");
     let payload = env::var("AXIOM_PSTACK_UPSTREAM_JSON").expect("CI must supply the freshly fetched upstream plugin.json as AXIOM_PSTACK_UPSTREAM_JSON; cargo never fetches");
-    let result = guard::upstream_check(local, &payload);
+    let result = guard::upstream_status(&map.metadata, &payload);
     assert!(result.is_ok(), "{}", result.unwrap_err());
+    println!("{}", result.unwrap());
 }
 
 fn real_map(repo: &Path, fragment: &str) -> guard::Mapping {
