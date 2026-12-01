@@ -216,7 +216,7 @@ pub fn reply_fields(p: Playbook) -> Res<Vec<&'static str>> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::playbook::{check_reply, check_step, effective_mode};
     use std::cell::RefCell;
@@ -228,6 +228,26 @@ mod tests {
 
     pub(super) fn installed() -> Option<Res<&'static Catalog>> {
         INSTALLED.with(|slot| slot.borrow().clone())
+    }
+
+    /// Runs `f` on this thread with bug-fix's entry broken, as one unparseable vendored
+    /// playbook would leave it, and every other entry served.
+    pub(crate) fn with_damaged_bug_fix<T>(f: impl FnOnce() -> T) -> T {
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                INSTALLED.with(|slot| *slot.borrow_mut() = None);
+            }
+        }
+        let text: &'static str = Box::leak(
+            CATALOG
+                .replacen("steps = [\"reproduce:red\"", "steps = [\"extra:journal\", \"reproduce:red\"", 1)
+                .into_boxed_str(),
+        );
+        let damaged = load_catalog(text).map(|catalog| &*Box::leak(Box::new(catalog)));
+        INSTALLED.with(|slot| *slot.borrow_mut() = Some(damaged));
+        let _reset = Reset;
+        f()
     }
 
     fn corrupted() -> Res<&'static Catalog> {
@@ -297,36 +317,6 @@ mod tests {
                 && failure.message.contains("bug-fix")),
             "the damaged playbook fails explicitly and names itself"
         );
-    }
-
-    #[test]
-    fn goal_close_propagates_a_broken_entry_and_skips_only_unknown_ids() {
-        let text: &'static str = Box::leak(
-            CATALOG
-                .replacen("steps = [\"reproduce:red\"", "steps = [\"extra:journal\", \"reproduce:red\"", 1)
-                .into_boxed_str(),
-        );
-        let broken = load_catalog(text).map(|catalog| &*Box::leak(Box::new(catalog)));
-        let home = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(home.path().join("goals")).unwrap();
-        let goal = |playbook: &str| {
-            serde_json::json!({"wish":"fix the counter","cwd":home.path(),"status":"active","amendments":[],
-                "project":"repo","wish_id":"w-0000000000001-00000a","playbook":playbook,"playbook_steps":1})
-                .to_string()
-        };
-        std::fs::write(home.path().join("goals/broken.json"), goal("bug-fix")).unwrap();
-        std::fs::write(home.path().join("goals/removed.json"), goal("orchestrate")).unwrap();
-        INSTALLED.with(|slot| *slot.borrow_mut() = Some(broken));
-        let refused = crate::goal::set_status(home.path(), "broken", "done", None);
-        let removed = crate::goal::set_status(home.path(), "removed", "done", None);
-        INSTALLED.with(|slot| *slot.borrow_mut() = None);
-        assert_eq!(
-            refused.err().map(|e| e.kind).as_deref(),
-            Some("invalid_playbook_catalog"),
-            "a known playbook whose entry is broken fails the close explicitly instead of skipping the gate"
-        );
-        assert_eq!(crate::goal::load(home.path(), "broken").unwrap().unwrap().status, "active");
-        assert!(removed.is_ok(), "an unknown playbook id closes as before: {removed:?}");
     }
 
     #[test]

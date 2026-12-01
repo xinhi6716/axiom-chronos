@@ -158,3 +158,34 @@ pub fn record(home: &Path, session: &str, items: &[(String, StepOutcome)]) -> Re
     }
     Ok(reply)
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::goal::{load, set_status};
+
+    #[test]
+    fn a_broken_entry_for_a_known_playbook_fails_the_close_and_an_unknown_id_closes() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(home.path().join("goals")).unwrap();
+        let goal = |playbook: &str| {
+            serde_json::json!({"wish":"fix the counter","cwd":home.path(),"status":"active","amendments":[],
+                "project":"repo","wish_id":"w-0000000000001-00000a","playbook":playbook,"playbook_steps":1})
+            .to_string()
+        };
+        std::fs::write(home.path().join("goals/broken.json"), goal("bug-fix")).unwrap();
+        std::fs::write(home.path().join("goals/removed.json"), goal("orchestrate")).unwrap();
+        let (refused, removed) = crate::playbook::with_damaged_bug_fix(|| {
+            (
+                set_status(home.path(), "broken", "done", None),
+                set_status(home.path(), "removed", "done", None),
+            )
+        });
+        assert_eq!(
+            refused.err().map(|e| e.kind).as_deref(),
+            Some("invalid_playbook_catalog"),
+            "a known playbook whose entry is broken fails the close explicitly instead of skipping the gate"
+        );
+        assert_eq!(load(home.path(), "broken").unwrap().unwrap().status, "active");
+        assert!(removed.is_ok(), "an id the catalog no longer has is no gated playbook: {removed:?}");
+    }
+}
