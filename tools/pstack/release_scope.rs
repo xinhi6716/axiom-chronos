@@ -34,7 +34,7 @@ fn approved_owner(id: &str) -> Option<&'static str> {
         "GD-54" | "PO-19" | "PO-73" | "PO-74" | "SK-35" => "formal-verify-3-1",
         "GD-52" | "PO-08" | "SK-34" => "modes-live",
         "PO-112" | "PO-87" => "orch-core-3-1",
-        "PL-157" | "PO-92" | "PO-93" => "playbook-router-3-1",
+        "PL-157" | "PO-92" | "PO-93" | "PL-138" | "SK-43" => "playbook-router-3-1",
         "PO-135" | "PO-26" | "PO-27" => "proof-receipts-3-1",
         "GD-02" | "PK-03" => "pstack-drift-guard-3-1",
         "AG-01" | "GD-27" | "GD-43" | "GD-63" | "PK-02" | "PL-005" | "PL-025"

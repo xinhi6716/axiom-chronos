@@ -86,6 +86,7 @@
 | PL-119 | worktrees-fu | 3.1 | PB-51 |
 | PL-120 | release-3-1 | 3.1 | PB-51 |
 | PL-126 | briefs-3-1 | 3.1 | PB-51 |
+| PL-138 | playbook-router-3-1 | 3.1 | PB-51 |
 | PL-139 | evolve-loop | 3.1 | PB-51 |
 | PL-154 | worktrees-fu | 3.1 | PB-51 |
 | PL-157 | playbook-router-3-1 | 3.1 | PB-51 |
@@ -220,6 +221,7 @@
 | SK-38 | briefs-3-1 | 3.1 | PB-51 |
 | SK-39 | pstack-gates-3-1 | 3.1 | PB-51 |
 | SK-40 | evolve-loop | 3.1 | PB-51 |
+| SK-43 | playbook-router-3-1 | 3.1 | PB-51 |
 | SK-46 | formal-template | 3.1 | PB-51 |
 | SK-48 | briefs-3-1 | 3.1 | PB-51 |
 | SK-51 | evolve-loop | 3.1 | PB-51 |
@@ -298,6 +300,7 @@ AM-2026-11-28-218 assigns the seven release-process rows to `release-3-1`.
 | PL-119 | The named test injects a merge_queue watch start and validates the alert. It does not prove the real queue emits that watch event. |
 | PL-120 | Test that the release workflow binds the tag to the last candidate tree that passed the release gate. The current workflow verifies the tag with `--verify-tag`. |
 | PL-126 | Build or verify For a visual-parity goal, map lint refuses a parity module whose PATHS span two components' baselines, and requires shared-primitive modules to come first through DEPENDS; writer worktrees keep owners apart. |
+| PL-138 | Call the reply check from goal close on engine-derived reply evidence. Today only the library check is tested; no production path writes the playbook store it reads. |
 | PL-157 | Connect the selected playbook to all required review lanes. |
 | PL-166 | Bind labelled observation files to the production capture or timing run and its switcher. |
 | PL-167 | The durable unit journal does not prove the wish-level setup, architect skip, ordered playbook, close, and merge-queue outcomes. |
@@ -410,6 +413,7 @@ AM-2026-11-28-218 assigns the seven release-process rows to `release-3-1`.
 | SK-35 | Keep the Chronos model and negative-control obligation. PB-53 covers Linux-only execution and the target-project skill is separately deferred. |
 | SK-38 | Build or verify Brief assembly injects the shipped skill text into a unit's developer_instructions only when its SCOPE contains .ts or .tsx files, using the skill's paths frontmatter as the selector. pre_review_lint flags new 'as' casts (except 'as const'), 'any' and @ts-ignore in TypeScript diffs as minor findings. Deviation for Chronos's own Rust code: principle-type-system-discipline governs it (principles slice). |
 | SK-39 | Persisted settings and advisory effort adjustment exist. Connect provider detection, setup migration notices and role launchers. |
+| SK-43 | Write the design checkpoint into the production wish store, so the scheduler's checkpoint hold engages for a real wish. Today the hold is tested on a hand-written store goal.json only. |
 | SK-48 | Build or verify briefs' grounding runner implements how. It starts exactly one read-only explainer (Codex read-only sandbox) per question, with no explorer fan-out. Engine code assembles its packet from the original question, the graph packet (SK-11) and the brief paragraph of the shipped how SKILL.md, copied verbatim. The explanation is stored, and the text handed to the architect or the core must equal the stored explanation apart from a short preface. |
 | SK-54 | Build or verify Review packs of units whose SCOPE contains .ts or .tsx files carry the shipped patterns.md through engine::pstack::skill (accept-gate), beside the SKILL.md text in the brief (SK-38). pre_review_lint adds the mechanical patterns to SK-38's list: a non-null assertion (x!), a double cast (as unknown as), a JSON.parse or response.json() result used without a schema parse in the same function, a switch over a union's kind or type field without a never-typed default, and a new exported function with four or more positional parameters. Each finding is minor and names its pattern section. |
 | SK-57 | Prove preservation of unknown search evidence through narration and other readers. |

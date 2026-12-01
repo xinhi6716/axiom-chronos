@@ -11,3 +11,33 @@ tests = [
   { fn = "tests/playbook_router.rs::feature_goal_requires_grounding_before_map", first = "beta1-red", platforms = ["windows", "linux"] },
 ]
 remaining = "Connect the selected playbook to all required review lanes."
+
+[[entry]]
+id = "PL-138"
+module = "playbook-router-3-1"
+today = "absent"
+state = "planned"
+release = "3.1"
+ruling = "PB-51"
+adds_change = true
+code = ["engine/playbooks.toml", "src/playbook/reply.rs"]
+tests = [
+  { fn = "tests/playbook_reply.rs::bug_fix_reply_pastes_red_then_green_output_verbatim", first = "beta1-red", platforms = ["windows", "linux"] },
+]
+remaining = "The test shows the library reply check (playbook::resolved_reply) only. No production path calls it: goal close does not run check_reply, nothing writes the playbook store it reads, and the orch report marks each reply field inconclusive. Refusing a close on it needs engine-derived reply evidence (AM-2026-12-01-250, deferred in AM-2026-12-02-255)."
+
+[[entry]]
+id = "SK-43"
+module = "playbook-router-3-1"
+today = "absent"
+state = "planned"
+release = "3.1"
+ruling = "PB-51"
+adds_change = true
+code = ["src/playbook/intake.rs", "src/playbook/gates.rs"]
+tests = [
+  { fn = "tests/wish_intake.rs::explicit_design_checkpoint_parsed_into_goal", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/playbook_router.rs::design_checkpoint_blocks_implementation_until_approved", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/wish_intake.rs::stored_design_checkpoint_holds_implementation_but_allows_the_scaffold", first = "beta1-red", platforms = ["windows", "linux"] },
+]
+remaining = "The tests show the library checkpoint hold on a hand-written store goal.json. Production writes no store goal.json and no checkpoint.json, so the scheduler's design-checkpoint hold never engages for a real wish until the playbook store is re-pointed (AM-2026-12-01-250, deferred in AM-2026-12-02-255)."

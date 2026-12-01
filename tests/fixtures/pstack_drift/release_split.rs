@@ -448,6 +448,7 @@ fn fixture_release_split_maps_record_approved_rows() {
         ]),
         ("playbook-router-3-1", &[
             "PL-157",
+            "PL-138", "SK-43",
         ]),
         ("pstack-drift-guard-3-1", &[
             "GD-02", "PK-03",

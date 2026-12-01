@@ -99,16 +99,6 @@ code = ["src/playbook/answers.rs"]
 tests = [{ fn = "tests/playbook_router.rs::forensics_answer_without_artifact_refused", first = "beta1-red", platforms = ["windows", "linux"] }, { fn = "tests/playbook_router.rs::confirmed_forensics_needs_an_independent_capture_or_fault_injection", first = "beta1-red", platforms = ["windows", "linux"] }]
 
 [[entry]]
-id = "PL-138"
-module = "playbook-router"
-today = "absent"
-state = "mechanism"
-adds_change = true
-code = ["engine/playbooks.toml", "src/playbook/reply.rs"]
-tests = [{ fn = "tests/playbook_reply.rs::bug_fix_reply_pastes_red_then_green_output_verbatim", first = "beta1-red", platforms = ["windows", "linux"] }]
-remaining = "The test shows the library reply check (playbook::resolved_reply) only. No production path calls it: goal close does not run check_reply, nothing writes the playbook store it reads, and the orch report marks each reply field inconclusive. Refusing a close on it needs engine-derived reply evidence, so it stays 3.1 (AM-2026-12-01-250)."
-
-[[entry]]
 id = "PL-155"
 module = "playbook-router"
 today = "partial"
@@ -125,16 +115,6 @@ state = "mechanism"
 adds_change = true
 code = ["src/playbook/answers.rs"]
 tests = [{ fn = "tests/playbook_router.rs::forensics_answer_without_artifact_refused", first = "beta1-red", platforms = ["windows", "linux"] }]
-
-[[entry]]
-id = "SK-43"
-module = "playbook-router"
-today = "absent"
-state = "mechanism"
-adds_change = true
-code = ["src/playbook/intake.rs", "src/playbook/gates.rs"]
-tests = [{ fn = "tests/wish_intake.rs::explicit_design_checkpoint_parsed_into_goal", first = "beta1-red", platforms = ["windows", "linux"] }, { fn = "tests/playbook_router.rs::design_checkpoint_blocks_implementation_until_approved", first = "beta1-red", platforms = ["windows", "linux"] }, { fn = "tests/wish_intake.rs::stored_design_checkpoint_holds_implementation_but_allows_the_scaffold", first = "beta1-red", platforms = ["windows", "linux"] }]
-remaining = "The tests show the library checkpoint hold on a hand-written store goal.json. Production writes no store goal.json and no checkpoint.json, so the scheduler's design-checkpoint hold never engages for a real wish; it stays 3.1 with the playbook store re-point (AM-2026-12-01-250)."
 
 [[entry]]
 id = "GD-01"
