@@ -3043,6 +3043,10 @@ if 'Candidate tree: ' in prompt:
             .args(["supervise", "start", "--repo"]).arg(&f.repo).output().unwrap();
         assert!(output.status.success(), "the CLI wish supervisor must restart: {}", detail(&output));
     };
+    // The build script logs every Cargo build of the fixture. Before landing, the engine's
+    // VERIFY runner type-checks this Quality unit's project after each passing VERIFY
+    // (AM-2026-12-01-247); landing must add exactly one build to those.
+    let verify_builds = fs::read_to_string(&builds).map_or(0, |log| log.lines().count());
     start();
     let supervisor_log = || fs::read_to_string(f.store.join("supervise.log")).unwrap_or_default();
     let integration = format!("refs/heads/integration/{}", f.store.file_name().unwrap().to_string_lossy());
@@ -3057,7 +3061,11 @@ if 'Candidate tree: ' in prompt:
     let build_count = || fs::read_to_string(&builds).unwrap().lines().count();
     let activity = || (queue().len(), events().iter().filter(|event| is_wait(event)).count(), build_count());
     let initial_activity = activity();
-    assert_eq!((initial_activity.1, initial_activity.2), (1, 1));
+    assert_eq!(
+        (initial_activity.1, initial_activity.2),
+        (1, verify_builds + 1),
+        "landing waits once and builds once ({verify_builds} type-check builds came before it)"
+    );
     let repeated = wait_until(Instant::now() + Duration::from_secs(5), || {
         let current = activity();
         (current != initial_activity).then_some(current)
@@ -3086,5 +3094,5 @@ if 'Candidate tree: ' in prompt:
     assert_eq!(f.git(&["merge-base", &landed, &tip]), tip);
     assert_eq!(f.git(&["show", &format!("{landed}:src/lib.rs")]), "pub fn fixture() -> u32 { 42 }");
     assert_eq!(queue().iter().filter(|row| row["state"] == "merged" && row["tip"] == tip).count(), 1);
-    assert_eq!(build_count(), 2, "the evidence change must trigger exactly one retry");
+    assert_eq!(build_count(), verify_builds + 2, "the evidence change must trigger exactly one retry");
 }
