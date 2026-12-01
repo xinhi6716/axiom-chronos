@@ -18,7 +18,9 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-/// The shortest gap between two polls, whatever period the feed was given.
+/// The shortest period a feed polls on, whatever period it was given: a poll that waited out the period
+/// comes at least this long after the last one. A retry, a fault-plan change or activation polls at once
+/// (AM-2026-12-01-248 G3), and a source whose idle future resolves is polled at once, so neither waits for it.
 const MIN_PERIOD_MS: u64 = 1;
 /// Under the test scheduler, timers run on virtual time while a feed's deadline is real `Instant` time, so a
 /// timed wait re-checks the deadline at least this often there, as every wait did before AM-2026-12-01-246.
