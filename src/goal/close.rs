@@ -57,37 +57,31 @@ pub(super) fn check_blocked(store: &Path, note: &str) -> Res<()> {
     )
 }
 
-/// Engine bookkeeping that a project store holds whether or not anything was tried.
-const BOOKKEEPING: [&str; 9] = [
-    "units.tsv",
-    "ledger.tsv",
-    "claims.tsv",
-    "events.jsonl",
-    "decisions.tsv",
-    "step-journal.json",
-    "policy.json",
-    "merge-policy.json",
-    "status.json",
-];
+/// The store directories an attempt leaves its artifacts in: reports, Astra's plans and
+/// reviews, and receipts. Everything else in a store is engine bookkeeping that exists whether
+/// or not anything was tried.
+const ATTEMPT_DIRS: [&str; 3] = ["reports", "astra", "receipts"];
 
 /// The write-up half of a blocked close, without its authority reason: an inconclusive close
 /// of a project wish ends it like a blocked one (AM-2026-12-02-251 (1)). With no authority
-/// half, its evidence must be something the attempt left, not the store's bookkeeping.
+/// half, its evidence must be a file the attempt left under an attempt directory
+/// (AM-2026-12-02-255 (1)).
 pub(super) fn check_inconclusive(store: &Path, note: &str) -> Res<()> {
-    let refused = || {
-        Failure::new(
-            "blocked_write_up",
-            format!(
-                "an inconclusive close of a project wish needs Tried: <attempt> and Evidence: <nonempty file the attempt left in this wish store, such as a report, receipt or review>; the store's bookkeeping ({}) is no attempt evidence",
-                BOOKKEEPING.join(", ")
-            ),
-        )
-    };
+    let refused = Failure::new(
+        "blocked_write_up",
+        "an inconclusive close of a project wish needs Tried: <attempt> and Evidence: <nonempty file the attempt left under reports/, astra/ or receipts/ of this wish store>; the rest of the store is engine bookkeeping, which is no attempt evidence",
+    );
     let cited = store.join(field(note, "Evidence:")).canonicalize().ok();
-    if cited.is_some() && BOOKKEEPING.iter().any(|file| store.join(file).canonicalize().ok() == cited) {
-        return Err(refused());
+    let root = store.canonicalize().ok();
+    let attempt = cited.zip(root).is_some_and(|(cited, root)| {
+        ATTEMPT_DIRS
+            .iter()
+            .any(|dir| cited.starts_with(root.join(dir)) && cited != root.join(dir))
+    });
+    if !attempt {
+        return Err(refused);
     }
-    write_up(store, note, false, refused())
+    write_up(store, note, false, refused)
 }
 
 fn write_up(store: &Path, note: &str, lane_evidence: bool, refused: Failure) -> Res<()> {

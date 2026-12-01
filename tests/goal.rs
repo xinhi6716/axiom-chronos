@@ -142,6 +142,66 @@ fn inconclusive_evidence_is_an_attempt_artifact_not_the_stores_bookkeeping() {
     assert!(close("reports/attempt.txt").is_ok(), "a file the attempt left in the store is evidence");
 }
 
+/// AM-2026-12-02-255 (1): the evidence is an allow-list, not a deny-list of bookkeeping.
+#[test]
+fn inconclusive_evidence_is_a_file_under_reports_astra_or_receipts() {
+    let (home, store) = close_fixture();
+    assert!(!store.join("policy.json").exists(), "the default policy: dual-core is off");
+    assert_eq!(orch::run(&store, &["init".to_string()], false, false).exit_code, 0);
+    orch::events::append_event(&store, "person_request", None, None, serde_json::json!({})).unwrap();
+    fs::write(store.join("answer.md"), "an answer left at the top of the store").unwrap();
+    fs::create_dir_all(store.join("briefs")).unwrap();
+    fs::write(store.join("briefs/u1.md"), "GOAL a brief").unwrap();
+    let close = |evidence: &str| {
+        let note = format!("Tried: read the cache code and ran its tests\nEvidence: {evidence}");
+        goal::set_status(home.path(), "s", "inconclusive", Some(&note))
+    };
+    assert!(close("timestamp.ms").is_err(), "the store clock file is no attempt evidence");
+    let top_level: Vec<String> = fs::read_dir(&store)
+        .unwrap()
+        .map(Result::unwrap)
+        .filter(|entry| entry.file_type().unwrap().is_file())
+        .map(|entry| entry.file_name().into_string().unwrap())
+        .collect();
+    assert!(
+        top_level.iter().any(|file| file == "timestamp.ms") && top_level.iter().any(|file| file == "answer.md"),
+        "the store has its clock and a top-level answer: {top_level:?}"
+    );
+    for evidence in top_level.iter().map(String::as_str).chain(["briefs/u1.md"]) {
+        assert_eq!(
+            close(evidence).err().map(|e| e.kind).as_deref(),
+            Some("blocked_write_up"),
+            "only a file under reports/, astra/ or receipts/ is attempt evidence: {evidence}"
+        );
+        assert_eq!(goal::load(home.path(), "s").unwrap().unwrap().status, "active");
+    }
+    fs::write(store.join("reports/answer.md"), "the answer and the runs behind it").unwrap();
+    assert!(
+        close("reports/answer.md").is_ok(),
+        "a read-only wish cites the report it wrote under reports/"
+    );
+    assert_eq!(goal::load(home.path(), "s").unwrap().unwrap().status, "inconclusive");
+}
+
+#[test]
+fn inconclusive_evidence_under_astra_or_receipts_closes() {
+    for evidence in ["astra/review.json", "receipts/routing.jsonl"] {
+        let (home, store) = close_fixture();
+        let path = store.join(evidence);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let note = format!("Tried: an Astra review of the plan\nEvidence: {evidence}");
+        let close = || goal::set_status(home.path(), "s", "inconclusive", Some(&note));
+        fs::write(&path, "").unwrap();
+        assert_eq!(
+            close().err().map(|e| e.kind).as_deref(),
+            Some("blocked_write_up"),
+            "an empty file is no evidence: {evidence}"
+        );
+        fs::write(&path, "{\"left\":\"by the attempt\"}").unwrap();
+        assert!(close().is_ok(), "a file the attempt left under astra/ or receipts/ is evidence: {evidence}");
+    }
+}
+
 #[test]
 fn inconclusive_close_not_reported_done() {
     let (home, _) = close_fixture();

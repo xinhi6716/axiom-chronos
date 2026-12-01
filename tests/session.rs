@@ -33,8 +33,9 @@ fn output_fixture() -> (tempfile::TempDir, PathBuf, PathBuf) {
 
 /// Ends a fixture wish inconclusive with the write-up a project wish's inconclusive close needs.
 fn end_inconclusive(home: &Path, store: &Path) {
-    fs::write(store.join("attempt.txt"), "fixture ended").unwrap();
-    goal::set_status(home, CORE_ID, "inconclusive", Some("Tried: fixture ended\nEvidence: attempt.txt")).unwrap();
+    fs::create_dir_all(store.join("reports")).unwrap();
+    fs::write(store.join("reports/attempt.txt"), "fixture ended").unwrap();
+    goal::set_status(home, CORE_ID, "inconclusive", Some("Tried: fixture ended\nEvidence: reports/attempt.txt")).unwrap();
 }
 
 fn emit_wish(home: &Path, repo: &Path, events: &[serde_json::Value]) -> std::process::Output {
