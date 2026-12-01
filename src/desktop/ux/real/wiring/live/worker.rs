@@ -172,7 +172,9 @@ impl Engine {
 
     pub(super) fn tick(&mut self) {
         self.drain_events();
-        self.snapshot = Some(self.poller.poll());
+        // The poller and the feed read the same stores; they list each directory once a tick.
+        let mut listings = crate::base::listing::Listings::default();
+        self.snapshot = Some(self.poller.poll_listed(&mut listings));
         self.merge_snapshot_quotas();
         self.reap();
         self.report_warnings();
@@ -186,7 +188,7 @@ impl Engine {
         // the clock have their own redraws (quota and run clocks in live.rs). Receipts are stamped
         // in `poll`.
         if let Some(snapshot) = &self.snapshot {
-            let rows = self.ux_feed.poll(snapshot, &self.hosted, &self.ledgers);
+            let rows = self.ux_feed.poll(snapshot, &self.hosted, &self.ledgers, &mut listings);
             if self.ux_pushed.changes(&rows) {
                 self.inbox.push(Update::Ux(rows));
             }

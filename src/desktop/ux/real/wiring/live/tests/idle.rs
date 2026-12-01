@@ -160,6 +160,27 @@ fn an_idle_tick_reads_no_brief_and_looks_for_no_verdict_again() {
     );
 }
 
+/// The poller and the feed of one tick share its directory listings: no store directory is
+/// listed twice in a tick.
+#[test]
+fn an_idle_tick_lists_no_directory_twice() {
+    let mut rig = rig();
+    let home = rig.engine.home.clone();
+    idle_home(&home);
+    backdate(&home, SystemTime::now() - Duration::from_secs(3600));
+    let no_codex = Err(Failure::new("not_installed", "no codex in tests"));
+    *rig.engine.codex.resolve_override.lock().unwrap() = Some(no_codex);
+    rig.engine.memory_busy = true;
+    rig.engine.tick();
+    take_wish_listings();
+    rig.engine.tick();
+    let listed = take_wish_listings();
+    let mut seen = HashSet::new();
+    let twice: Vec<&PathBuf> = listed.iter().filter(|dir| !seen.insert(*dir)).collect();
+    assert!(!listed.is_empty(), "the tick lists the stores");
+    assert!(twice.is_empty(), "one idle tick listed {} directories, {} of them again: {twice:?}", listed.len(), twice.len());
+}
+
 /// The length the poll gives the first log of `session`.
 fn log_bytes(rig: &mut Rig, session: &str) -> u64 {
     let snapshot = rig.engine.poller.poll();

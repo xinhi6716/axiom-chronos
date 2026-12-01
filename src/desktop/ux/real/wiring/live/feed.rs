@@ -214,12 +214,12 @@ impl Feed {
         snapshot: &Snapshot,
         hosted: &HashMap<String, Hosted>,
         ledgers: &HashMap<String, LedgerEntry>,
+        listings: &mut files::Listings,
     ) -> Vec<Row> {
         let mut rows = Vec::new();
         let source = OrchActivitySource;
         let mut paths = HashSet::new();
         let mut stores = HashSet::new();
-        let mut listings = files::Listings::default();
         for wish in &snapshot.wishes {
             let session = &wish.session;
             let mut activity = Vec::new();
@@ -235,7 +235,7 @@ impl Feed {
                     present.then(|| listings.stamp(&store.join(name))).flatten()
                 };
                 // The upstream reader loads the file at once; bound that read on this thread.
-                if let Some(stamp) = file(&mut listings, "events.jsonl").filter(|s| s.len <= READ_BUDGET) {
+                if let Some(stamp) = file(listings, "events.jsonl").filter(|s| s.len <= READ_BUDGET) {
                     let mut shown = files::Shown::default();
                     shown.add(store.join("events.jsonl"), Some(stamp));
                     let seen = self.events.entry(session.clone()).or_default();
@@ -252,7 +252,7 @@ impl Feed {
                 }
                 let mut shown = files::Shown::default();
                 for name in ["modules.md", "claims.tsv"] {
-                    shown.add(store.join(name), file(&mut listings, name));
+                    shown.add(store.join(name), file(listings, name));
                 }
                 let (seen, facts) = self.facts.entry(store.clone()).or_default();
                 if seen.due(&shown) {
@@ -270,7 +270,7 @@ impl Feed {
                 let astra = store.join("astra");
                 let mut shown = files::Shown::default();
                 if present && listings.has_dir(&astra) {
-                    shown.add_dir(&astra, &mut listings);
+                    shown.add_dir(&astra, listings);
                 }
                 let (seen, view) = self.councils.entry(store.clone()).or_default();
                 if seen.due(&shown) {
@@ -445,7 +445,7 @@ mod tests {
         }
         let snapshot = Poller::new(home.path()).poll();
         let mut feed = Feed::default();
-        let poll = |feed: &mut Feed| feed.poll(&snapshot, &HashMap::new(), &HashMap::new()).remove(0);
+        let poll = |feed: &mut Feed| feed.poll(&snapshot, &HashMap::new(), &HashMap::new(), &mut files::Listings::default()).remove(0);
         let held = super::super::tests::deny_reads(&store.join(file));
         let unread = poll(&mut feed);
         drop(held);

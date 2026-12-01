@@ -99,6 +99,11 @@ pub(super) fn take_wish_reads() -> usize {
     crate::base::listing::take_test_reads()
 }
 
+/// The directories listed for wishes on this thread since the last call, in order.
+pub(super) fn take_wish_listings() -> Vec<PathBuf> {
+    crate::base::listing::take_test_listings()
+}
+
 /// The looks at single wish files' metadata counted on this thread since the last call.
 pub(super) fn take_wish_stats() -> usize {
     crate::base::listing::take_test_stats()

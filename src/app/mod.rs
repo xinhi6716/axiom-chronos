@@ -119,8 +119,12 @@ impl Poller {
     }
     /// Reads what changed since the last poll and gives the whole home as it is now.
     pub fn poll(&mut self) -> Snapshot {
+        self.poll_listed(&mut cache::Listings::default())
+    }
+    /// `poll`, taking directory listings from `listings` and leaving there the ones it makes, so
+    /// that a reader of the same stores later in the tick lists none of them again.
+    pub(crate) fn poll_listed(&mut self, listings: &mut cache::Listings) -> Snapshot {
         let mut warnings = Vec::new();
-        let mut listings = cache::Listings::default();
         let goals = goals(&self.home, &mut self.goals, &mut warnings);
         let live = goals
             .iter()
@@ -162,7 +166,7 @@ impl Poller {
             let view = match &store {
                 Some(path) => stores
                     .entry(path.clone())
-                    .or_insert_with(|| store_view(&mut self.stores, path, &mut listings, &mut warnings))
+                    .or_insert_with(|| store_view(&mut self.stores, path, listings, &mut warnings))
                     .clone(),
                 _ => None,
             };

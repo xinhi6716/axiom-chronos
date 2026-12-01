@@ -11,6 +11,12 @@ use super::read_view::Stamp;
 thread_local! {
     static READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static STATS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static LISTED: std::cell::RefCell<Vec<std::path::PathBuf>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+/// The directories listed for wishes on this thread since the last call, in order.
+#[cfg(test)]
+pub(crate) fn take_test_listings() -> Vec<std::path::PathBuf> {
+    LISTED.take()
 }
 /// Counts one read of a wish's files on this thread, so a test can see what an idle poll reads.
 pub(crate) fn note_read() {
@@ -50,6 +56,8 @@ pub(crate) struct Listing {
 
 impl Listing {
     fn of(dir: &Path) -> Option<Self> {
+        #[cfg(test)]
+        LISTED.with_borrow_mut(|listed| listed.push(dir.to_path_buf()));
         let mut listing = Self::default();
         for entry in std::fs::read_dir(dir).ok()?.flatten() {
             let Ok(kind) = entry.file_type() else { continue };
