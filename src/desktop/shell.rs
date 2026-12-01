@@ -119,7 +119,7 @@ pub(super) fn chrome(mode: WindowMode) -> Chrome {
         rail: !focus,
         title_extras: !focus,
         strip: true,
-        force_run: focus,
+        force_run: mode.forces_run(),
     }
 }
 

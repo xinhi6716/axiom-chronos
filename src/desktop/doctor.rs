@@ -254,9 +254,11 @@ impl DoctorView {
             if done {
                 this.recheck = None;
             }
+            this.follow_screen(cx);
             cx.notify();
         })
         .detach();
+        cx.observe_global::<Store>(|this, cx| this.follow_screen(cx)).detach();
         let rounds = Store::current(cx).council_budgets.rounds.clone();
         let budget_inputs = [cx.new(|cx| {
             let mut input = InputState::new(window, cx);
@@ -288,14 +290,15 @@ impl DoctorView {
         let data_folder = settings::axiom_home();
         let page_feed = super::data::Feed::spawn("settings.page", adapter::SettingsSource(data_folder.clone(), state.read(cx).ux.seams.turn_policy.clone()), super::components::POLL_INTERVAL, cx);
         page_feed.observe(cx);
-        page_feed.set_active(logic::settings_shown(state.read(cx)));
+        page_feed.set_active(logic::settings_shown(state.read(cx), Store::current(cx).mode));
         Self { state, data_folder, recheck: None, budget_inputs, codex_limit, storage_page: None, page_feed, panic_pending: false }
         // ux: end
     }
 
-    /// The settings feed polls only while Settings is on screen; the Shell calls this when the screen changes.
-    pub(in crate::desktop) fn follow_screen(&self, state: &AppState) {
-        self.page_feed.set_active(logic::settings_shown(state));
+    /// The settings feed polls only while Settings is drawn, which the screen, an open page and the
+    /// window mode decide, so this runs on every AppState and Store change.
+    fn follow_screen(&self, cx: &App) {
+        self.page_feed.set_active(logic::settings_shown(self.state.read(cx), Store::current(cx).mode));
     }
 
     fn start_recheck(&mut self, cx: &mut Context<Self>) {

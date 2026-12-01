@@ -12,7 +12,7 @@ impl Engine {
         Self {
             // ux: begin feed state init
             ux_feed: feed::Feed::default(),
-            ux_last_empty: false,
+            ux_pushed: feed::Pushed::default(),
             // ux: end
             disk: disk::DiskWatch::default(),
             board_scheduler: crate::board::Scheduler::new(Duration::from_secs(BOARD_MIN_GAP_SECS)),
@@ -180,12 +180,14 @@ impl Engine {
         self.schedule_memory();
         self.publish();
         // ux: begin feed poll
-        // Applying no rows twice in a row is a no-op, and each push redraws the whole window, so an
-        // idle tick stays off the UI thread (AM-2026-12-01-246 F5). Receipts are stamped in `poll`.
+        // Each push redraws the whole window, and rows with no new events that show the same as the
+        // last batch pushed change nothing, so an idle tick over an unchanged home, wishes or not,
+        // stays off the UI thread (AM-2026-12-01-246 F5, review of r14/idle-d). Labels that read
+        // the clock have their own redraws (quota and run clocks in live.rs). Receipts are stamped
+        // in `poll`.
         if let Some(snapshot) = &self.snapshot {
             let rows = self.ux_feed.poll(snapshot, &self.hosted, &self.ledgers);
-            if !(rows.is_empty() && self.ux_last_empty) {
-                self.ux_last_empty = rows.is_empty();
+            if self.ux_pushed.changes(&rows) {
                 self.inbox.push(Update::Ux(rows));
             }
         }

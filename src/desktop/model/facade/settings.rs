@@ -115,6 +115,8 @@ impl WindowMode {
     pub fn back_to_full(self) -> Self {
         Self::Full
     }
+    /// Focus draws the Run screen in the main window, whatever screen is current.
+    pub fn forces_run(self) -> bool { matches!(self, Self::Focus(_)) }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

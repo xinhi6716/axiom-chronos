@@ -1,6 +1,7 @@
 //! The Run screen: the wish, the stage rail, three resizable columns and the control bar,
 //! plus what surrounds them: setup problems, no runs yet, and the summary when a run ends.
 pub(super) mod board;
+pub(super) mod clock;
 mod activity;
 mod notices;
 mod cards;

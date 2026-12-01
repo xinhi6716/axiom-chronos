@@ -30,23 +30,31 @@ impl Ticker {
 /// age in days, a new local date in a tooltip), so two days bound the search.
 const LABEL_HORIZON_S: i64 = 2 * 86_400;
 
-/// How long until the strip drawn from `state` reads differently with no new data: a reset
-/// countdown ticking down, a reset passing, a reading going stale or aging, a new local date in a
-/// tooltip. `None` when nothing on it depends on the clock, as with no quota data at all.
-pub(crate) fn next_repaint(state: &AppState, lang: Lang) -> Option<Duration> {
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+/// The wall clock the strip's labels read, as time since the Unix epoch.
+pub(crate) fn wall_clock() -> Duration {
+    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default()
+}
+
+/// How long after `now` (from [`wall_clock`]) the strip drawn from `state` reads differently with
+/// no new data: a reset countdown ticking down, a reset passing, a reading going stale, a new local
+/// date in a tooltip. `None` when nothing on it depends on the clock, as with no quota data at all.
+pub(crate) fn next_repaint(state: &AppState, lang: Lang, now: Duration) -> Option<Duration> {
     let secs = i64::try_from(now.as_secs()).ok()?;
     let at = first_change(state, secs, lang, adapter_quota::local_offset_minutes)?;
     let wait = Duration::from_secs(u64::try_from(at - secs).ok()?);
     Some(wait.saturating_sub(Duration::from_nanos(u64::from(now.subsec_nanos()))))
 }
 
-/// The first second after `now` at which the strip's rows, full and compact, read differently.
-/// Every clock-driven change in them only moves forward (countdowns fall, ages grow, a reading
-/// stays stale), so once they differ from `now`'s they differ at every later second, and a
-/// bisection finds the first change.
+/// The first second after `now` at which the rows the strip draws, full and compact, read
+/// differently. Only drawn rows count: the strip omits a stale reading's dash, so the age in its
+/// tooltip is never on screen (AM-2026-12-01-248 G4). Every clock-driven change in them only moves
+/// forward (countdowns fall, a reading goes stale and its row stays hidden), so once they differ
+/// from `now`'s they differ at every later second, and a bisection finds the first change.
 fn first_change(state: &AppState, now: i64, lang: Lang, offset: impl Fn(i64) -> i32) -> Option<i64> {
-    let rows = |at: i64| [false, true].map(|compact| usage::quota_rows(&state.quota, at, offset(at), lang, compact));
+    let rows = |at: i64| [false, true].map(|compact| {
+        let rows = usage::quota_rows(&state.quota, at, offset(at), lang, compact);
+        visible_strip_rows(&rows).into_iter().cloned().collect::<Vec<_>>()
+    });
     let start = rows(now);
     let (mut same, mut changed) = (now, now.checked_add(LABEL_HORIZON_S)?);
     if rows(changed) == start {
@@ -368,11 +376,11 @@ mod tests {
         let weekly = state.quota.codex.weekly.as_mut().unwrap();
         weekly.used = 1.0;
         weekly.resets_at = Some(now + 150);
-        let wait = next_repaint(&state, Lang::En);
+        let wait = next_repaint(&state, Lang::En, wall_clock());
         assert!(wait.is_some_and(|wait| wait <= Duration::from_secs(30)),
             "a reset countdown must repaint at its next minute boundary, got {wait:?}");
         state.quota = Default::default();
-        assert_eq!(next_repaint(&state, Lang::En), None, "with no quota data nothing on the strip waits on the clock");
+        assert_eq!(next_repaint(&state, Lang::En, wall_clock()), None, "with no quota data nothing on the strip waits on the clock");
     }
 
     #[test]
@@ -392,14 +400,27 @@ mod tests {
                 "3 min, 2 min, 1 min, then the plain value at the reset and a stale one after it");
         }
 
-        let mut stale = crate::desktop::demo::state_at(NOW);
-        let window = stale.quota.claude.five_hour.clone().map(|mut window| { window.observed_at = NOW - 1000; window });
-        stale.quota = Default::default();
-        stale.quota.claude.five_hour = window;
-        assert_eq!(first_change(&stale, NOW, Lang::En, utc), Some(NOW + 20), "a stale reading's age moves to 17 min");
+        // A stale reading draws no row: see `hidden_stale_rows_do_not_wait_on_the_clock`.
+        let mut empty = crate::desktop::demo::state_at(NOW);
+        empty.quota = Default::default();
+        assert_eq!(first_change(&empty, NOW, Lang::En, utc), None);
+    }
 
-        stale.quota = Default::default();
-        assert_eq!(first_change(&stale, NOW, Lang::En, utc), None);
+    /// A stale reading's value is a dash, which the strip omits, so the age in its tooltip is
+    /// never drawn and must not wake the window (AM-2026-12-01-248 G4).
+    #[test]
+    fn hidden_stale_rows_do_not_wait_on_the_clock() {
+        const NOW: i64 = 1_704_067_200;
+        let utc = |_: i64| 0;
+        let mut state = crate::desktop::demo::state_at(NOW);
+        let window = state.quota.claude.five_hour.clone().map(|mut window| { window.observed_at = NOW - 1000; window });
+        state.quota = Default::default();
+        state.quota.claude.five_hour = window;
+        assert_eq!(first_change(&state, NOW, Lang::En, utc), None,
+            "a stale-only quota draws no strip row, so nothing on the strip waits on the clock");
+        state.quota.codex = crate::desktop::demo::state_at(NOW).quota.codex;
+        assert_eq!(first_change(&state, NOW, Lang::En, utc), Some(NOW + 901),
+            "beside a hidden stale reading, the strip next changes when the fresh one goes stale");
     }
 
     #[test]
