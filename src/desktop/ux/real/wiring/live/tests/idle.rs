@@ -207,6 +207,50 @@ fn idle_ticks_measure_no_log_that_has_long_been_quiet() {
     );
 }
 
+/// Ticks the engine over `home` once, then again once what the first tick read and wrote has
+/// settled, and leaves the counters at zero.
+fn settled_rig(home_of: impl FnOnce(&Path)) -> Rig {
+    let mut rig = rig();
+    home_of(&rig.engine.home.clone());
+    let no_codex = Err(Failure::new("not_installed", "no codex in tests"));
+    *rig.engine.codex.resolve_override.lock().unwrap() = Some(no_codex);
+    rig.engine.memory_busy = true;
+    rig.engine.tick();
+    std::thread::sleep(settle() + Duration::from_millis(500));
+    rig.engine.tick();
+    let _ = (take_wish_reads(), take_wish_stats(), take_wish_opens(), take_wish_listings());
+    rig
+}
+
+/// A log is measured on a tick only while a writer may hold it: wishes written just now (not an
+/// hour ago) whose writers are gone, open or not, cost no look at their logs (AM-2026-12-02-256 (2)).
+#[test]
+fn idle_ticks_measure_no_log_whose_writer_is_gone_however_fresh() {
+    let mut rig = settled_rig(idle_home);
+    for _ in 0..3 {
+        rig.engine.tick();
+    }
+    let stats = take_wish_stats();
+    assert_eq!(
+        stats,
+        0,
+        "three idle ticks measured the fresh logs of {} wishes whose writers are gone {stats} times",
+        WISHES.len()
+    );
+}
+
+/// An archived run log is told from the logs listing: the feed does not try to open its plain
+/// path on every tick (AM-2026-12-02-256 (4)).
+#[test]
+fn idle_ticks_try_to_open_no_archived_log() {
+    let mut rig = settled_rig(idle_home);
+    for _ in 0..3 {
+        rig.engine.tick();
+    }
+    let opens = take_wish_opens();
+    assert_eq!(opens, 0, "three idle ticks tried to open the logs of unchanged wishes {opens} times");
+}
+
 /// The length the poll gives the first log of `session`.
 fn log_bytes(rig: &mut Rig, session: &str) -> u64 {
     let snapshot = rig.engine.poller.poll();

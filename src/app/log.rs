@@ -5,15 +5,10 @@ use std::{
     collections::{BTreeMap, HashMap, HashSet},
     io::{Read, Seek, SeekFrom},
     path::{Path, PathBuf},
-    time::{Duration, Instant, SystemTime},
+    time::SystemTime,
 };
 
 pub(crate) const BUDGET: u64 = 4 << 20;
-/// A log unchanged for this long, whose listing shows it as measured, has no writer that wrote to
-/// it since opening it; the desktop shows its run interrupted by then unless a call is open.
-pub(crate) const QUIET: Duration = Duration::from_secs(30 * 60);
-/// How often such a log is measured itself all the same, should a writer still hold it.
-pub(crate) const RECHECK: Duration = Duration::from_secs(60);
 const HEAD: u64 = 64 << 10;
 const TAIL: u64 = 512 << 10;
 const BRIDGE: &str = crate::session::BRIDGE;
@@ -21,6 +16,9 @@ const BRIDGE: &str = crate::session::BRIDGE;
 #[derive(Debug, Clone, Serialize)]
 pub struct Run {
     pub log: PathBuf,
+    /// Only the archived form of the log is listed: its process closed it before it was packed.
+    #[serde(skip)]
+    pub archived: bool,
     pub skill: String,
     /// Local-time stamp from the file name, `YYYYMMDD-HHMMSS`.
     pub started: Option<String>,
@@ -102,24 +100,35 @@ pub(crate) struct State {
     head: Option<Head>,
     summary: Option<Summary>,
     scan: Option<ScanState>,
-    measured: Option<Measured>,
+    /// What the log's listing showed when it was last asked whether a writer holds it, and the
+    /// answer.
+    writer: Option<(Size, bool)>,
 }
 /// A log's length and modification time.
 type Size = (u64, Option<SystemTime>);
-/// When a log that a writer may hold was last measured itself, what its listing showed then, and
-/// whether it was quiet: unchanged for `QUIET`, with its listing showing it as measured.
-struct Measured {
-    at: Instant,
-    listed: Size,
-    quiet: bool,
-}
 impl State {
-    /// Whether to measure the log itself rather than trust its listing: it was never measured,
-    /// its listing changed since, it was not quiet, or it was last measured `RECHECK` ago.
-    fn measure_due(&self, listed: Size, now: Instant) -> bool {
-        self.measured.as_ref().is_none_or(|m| {
-            !m.quiet || m.listed != listed || now.saturating_duration_since(m.at) >= RECHECK
-        })
+    /// The log's length and time on this poll, given what its listing shows. A run's process holds
+    /// its log open while it writes, and NTFS lists a held file as a reader last saw it until the
+    /// writer closes it, so a log is measured itself while a writer holds it. Whether one does is
+    /// asked when the log is first seen, when its listing changes and on every poll while one did:
+    /// a log no writer holds changes only by being created, renamed, removed or closed, which its
+    /// listing shows (AM-2026-12-02-256 (2)). `None` when the log is gone.
+    fn size(&mut self, path: &Path, listed: Size) -> Option<Size> {
+        if self.writer.as_ref().is_some_and(|(at, held)| !held && *at == listed) {
+            return Some(listed);
+        }
+        let size = |meta: std::fs::Metadata| (meta.len(), meta.modified().ok());
+        crate::base::listing::note_stat();
+        let unheld = crate::storage::archive::metadata_unless_held(path);
+        self.writer = Some((listed, !matches!(unheld, Ok(Some(_)))));
+        match unheld {
+            Ok(Some(meta)) => Some(size(meta)),
+            // Held, or it could not be told: the log is measured itself.
+            _ => {
+                crate::base::listing::note_stat();
+                std::fs::metadata(path).ok().map(size)
+            }
+        }
     }
 }
 #[derive(Default)]
@@ -551,22 +560,15 @@ impl ScanState {
     }
 }
 /// Brings each log in `dir` up to date and returns them as runs. A log is read only when its
-/// stamp changed, and then only what is new; an archived log is unpacked only then.
-///
-/// Stamps come from the directory listing, except for logs that a live process may be writing:
-/// every log of a session that `open` names, and every log whose session is not known yet. NTFS
-/// shows a file in its directory listing as it was when a writer opened it until the writer
-/// closes it, and a run's process holds its log open until it ends, so those logs are measured
-/// themselves: on every poll while they change or their listing lags behind them, and every
-/// `RECHECK` once they have been quiet for `QUIET` (`now` is when the poll began).
+/// stamp changed, and then only what is new; an archived log is unpacked only then. Stamps come
+/// from the directory listing, except for a log a writer holds open, which is measured itself
+/// (`State::size`).
 pub(crate) fn refresh(
     states: &mut HashMap<PathBuf, State>,
     dir: &Path,
     deep: &dyn Fn(&str) -> bool,
-    open: &dyn Fn(&str) -> bool,
     budget: u64,
     warnings: &mut Vec<String>,
-    now: Instant,
 ) -> Vec<Run> {
     let entries = match crate::storage::archive::list_listed(dir, ".jsonl") {
         Ok(e) => e,
@@ -582,25 +584,17 @@ pub(crate) fn refresh(
         let path = entry.path;
         let listed: Size = (entry.metadata.len(), entry.metadata.modified().ok());
         let state = states.entry(path.clone()).or_default();
-        let known = state.head.as_ref().and_then(|head| head.session.as_deref());
-        let (len, modified) = if known.is_none_or(open) && state.measure_due(listed, now) {
-            crate::base::listing::note_stat();
-            let physical = if entry.archived { crate::storage::archive::archived_path(&path) } else { path.clone() };
-            let Ok(meta) = std::fs::metadata(&physical) else { continue };
-            let measured: Size = (meta.len(), meta.modified().ok());
-            let quiet = measured == listed
-                && measured.1.is_some_and(|at| SystemTime::now().duration_since(at).is_ok_and(|age| age >= QUIET));
-            state.measured = Some(Measured { at: now, listed, quiet });
-            measured
-        } else {
+        // An archived log was closed before it was packed, and its listing shows the archive.
+        let (len, modified) = if entry.archived {
             listed
+        } else {
+            let Some(size) = state.size(&path, listed) else { continue };
+            size
         };
         let fingerprint = (len, modified, entry.archived);
         let changed = state.seen != Some(fingerprint);
         if entry.archived && changed {
-            let measured = state.measured.take();
             *state = State::default();
-            state.measured = measured;
         }
         let reread_head = state.head.is_none() || (changed && state.head.as_ref().is_some_and(|h| h.session.is_none()));
         let session = state.head.as_ref().and_then(|h| h.session.clone());
@@ -661,6 +655,7 @@ pub(crate) fn refresh(
         state.seen = Some(fingerprint);
         runs.push(Run {
             log: path,
+            archived: entry.archived,
             skill,
             started_unix,
             started,

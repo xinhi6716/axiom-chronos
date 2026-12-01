@@ -106,14 +106,17 @@ fn a_log_that_could_not_be_read_is_identified_by_the_next_ledger() {
 /// Keeps others from reading `path` until it drops, as a virus scan or a sync client may; `None`
 /// where reads cannot be denied (a unix test run as root).
 fn deny_reads(path: &Path) -> Option<impl Drop> {
-    struct Denied(Option<std::fs::File>, PathBuf);
+    struct Denied {
+        _held: Option<std::fs::File>,
+        #[cfg(unix)]
+        path: PathBuf,
+    }
     impl Drop for Denied {
         fn drop(&mut self) {
-            self.0.take();
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
-                let _ = std::fs::set_permissions(&self.1, std::fs::Permissions::from_mode(0o644));
+                let _ = std::fs::set_permissions(&self.path, std::fs::Permissions::from_mode(0o644));
             }
         }
     }
@@ -122,13 +125,13 @@ fn deny_reads(path: &Path) -> Option<impl Drop> {
         use std::os::windows::fs::OpenOptionsExt;
         // Shares writing and deleting (FILE_SHARE_WRITE | FILE_SHARE_DELETE), not reading.
         let held = std::fs::OpenOptions::new().read(true).share_mode(2 | 4).open(path).unwrap();
-        Denied(Some(held), path.to_path_buf())
+        Denied { _held: Some(held) }
     };
     #[cfg(unix)]
     let denied = {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0)).unwrap();
-        Denied(None, path.to_path_buf())
+        Denied { _held: None, path: path.to_path_buf() }
     };
     std::fs::read(path).is_err().then_some(denied)
 }

@@ -109,6 +109,11 @@ pub(super) fn take_wish_stats() -> usize {
     crate::base::listing::take_test_stats()
 }
 
+/// The attempts to open wish files counted on this thread since the last call.
+pub(super) fn take_wish_opens() -> usize {
+    crate::base::listing::take_test_opens()
+}
+
 /// How long after a file's last change what was read from it is trusted.
 pub(super) fn settle() -> Duration {
     crate::base::read_view::SETTLE

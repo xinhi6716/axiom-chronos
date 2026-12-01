@@ -11,7 +11,18 @@ use super::read_view::Stamp;
 thread_local! {
     static READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static STATS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static OPENS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static LISTED: std::cell::RefCell<Vec<std::path::PathBuf>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+/// Counts one attempt to open a wish file to read it on this thread, whether or not it opens.
+pub(crate) fn note_open() {
+    #[cfg(test)]
+    OPENS.set(OPENS.get() + 1);
+}
+/// The attempts to open wish files counted on this thread since the last call.
+#[cfg(test)]
+pub(crate) fn take_test_opens() -> usize {
+    OPENS.replace(0)
 }
 /// The directories listed for wishes on this thread since the last call, in order.
 #[cfg(test)]

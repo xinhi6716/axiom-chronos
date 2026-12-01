@@ -138,21 +138,12 @@ impl Poller {
             .map(|g| g.session.clone())
             .chain(self.follow.iter().cloned())
             .collect();
-        // A wish not done may still have its process writing its log.
-        let open: BTreeSet<String> = goals
-            .iter()
-            .filter(|g| g.goal.status != "done")
-            .map(|g| g.session.clone())
-            .chain(self.follow.iter().cloned())
-            .collect();
         let runs = log::refresh(
             &mut self.logs,
             &self.home.join("logs"),
             &|s| deep.contains(s),
-            &|s| open.contains(s),
             self.budget,
             &mut warnings,
-            std::time::Instant::now(),
         );
         let mut by_session: HashMap<String, Vec<Run>> = HashMap::new();
         for run in runs {

@@ -103,7 +103,7 @@ fn identify(log: &Path, archived: bool) -> (Option<Identity>, bool) {
     let last = bytes.is_some()
         && (identity.is_some()
             || archived
-            || matches!(crate::storage::archive::held_by_writer(log), Ok(false)));
+            || matches!(crate::storage::archive::metadata_unless_held(log), Ok(Some(_))));
     (identity, last)
 }
 

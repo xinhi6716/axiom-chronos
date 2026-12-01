@@ -122,10 +122,15 @@ fn merge_notices(to: &mut Vec<Notice>, from: impl IntoIterator<Item = Notice>) {
 
 impl Log {
     /// Reads what the run's log gained, only when the poll shows its length or time changed, the
-    /// last read stopped at its budget, or the last read failed (AM-2026-12-02-252).
-    fn follow(&mut self, path: &Path, bytes: u64, modified: Option<&str>) {
+    /// last read stopped at its budget, or the last read failed (AM-2026-12-02-252). An archived
+    /// log, as the logs listing shows it, is not there to open; what was read from it stays.
+    fn follow(&mut self, path: &Path, bytes: u64, modified: Option<&str>, archived: bool) {
         let seen = (bytes, modified.map(str::to_owned));
         if self.seen.as_ref() == Some(&seen) && !self.more {
+            return;
+        }
+        if archived {
+            (self.seen, self.more) = (Some(seen), false);
             return;
         }
         let read = self.read(path);
@@ -136,6 +141,7 @@ impl Log {
     /// Reads up to the budget from where the last read stopped; returns the bytes read, or `None`
     /// when the log could not be read.
     fn read(&mut self, path: &Path) -> Option<u64> {
+        files::note_open();
         let mut file = std::fs::File::open(path).ok()?;
         files::note_read();
         let meta = file.metadata().ok()?;
@@ -286,7 +292,7 @@ impl Feed {
             for run in &wish.runs {
                 paths.insert(run.log.clone());
                 let log = self.logs.entry(run.log.clone()).or_default();
-                log.follow(&run.log, run.bytes, run.modified.as_deref());
+                log.follow(&run.log, run.bytes, run.modified.as_deref(), run.archived);
                 merge_notices(&mut notices, log.notices.clone());
             }
             if let Some(h) = hosted.get(session) {
@@ -419,9 +425,9 @@ mod tests {
         let bytes = std::fs::metadata(&path).unwrap().len();
         let mut log = Log::default();
         let held = super::super::tests::deny_reads(&path);
-        log.follow(&path, bytes, Some("t"));
+        log.follow(&path, bytes, Some("t"), false);
         drop(held);
-        log.follow(&path, bytes, Some("t"));
+        log.follow(&path, bytes, Some("t"), false);
         assert_eq!(log.notices.len(), 1, "the notice in the log unreadable on the last poll is shown once it can be read");
     }
 
