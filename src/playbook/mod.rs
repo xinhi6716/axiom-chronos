@@ -5,6 +5,7 @@ mod gates;
 pub use arena::install_arena_reader;
 mod hillclimb;
 mod intake;
+pub mod journal;
 mod records;
 mod reply;
 mod skills;
@@ -183,6 +184,11 @@ pub fn intake(wish: &str) -> Intake {
 
 pub fn classify(wish: &str, mode: &str) -> Option<Playbook> {
     intake::classify(wish, mode)
+}
+
+/// The catalog mode a playbook runs in unless the wish or the declared mode narrows it.
+pub fn default_mode(p: Playbook) -> Res<&'static str> {
+    catalog::entry(p).map(|e| e.mode)
 }
 
 pub fn reply_fields(p: Playbook) -> Vec<&'static str> {

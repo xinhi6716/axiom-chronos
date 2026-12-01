@@ -496,6 +496,20 @@ fn a_handoff_stays_pending_until_a_dispatcher_runs_with_it() {
 }
 
 #[test]
+fn the_stop_reason_names_unrecorded_playbook_steps_beside_a_pending_handoff() {
+    let r = run();
+    let wish = json!({"hook_event_name":"UserPromptSubmit","session_id":"s","prompt":"/chronos:wish wish","cwd":r.project});
+    hook::handle(&wish, Some(&r.home), false).expect("the open goal shows its notice");
+    handoff(&r, "m2", "start b1");
+    let reason = hook::stop_reason_in(&r.home, "s", &goal::load(&r.home, "s").unwrap().unwrap());
+    assert!(
+        reason.contains("names module m2")
+            && reason.contains("Unrecorded playbook steps (figure-it-out): principles_read"),
+        "the handoff branch keeps the playbook-steps advice: {reason}"
+    );
+}
+
+#[test]
 fn the_goal_cannot_close_blocked_while_a_handoff_waits() {
     let r = run();
     handoff(&r, "m2", "start b1");

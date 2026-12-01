@@ -300,6 +300,36 @@ mod tests {
     }
 
     #[test]
+    fn goal_close_propagates_a_broken_entry_and_skips_only_unknown_ids() {
+        let text: &'static str = Box::leak(
+            CATALOG
+                .replacen("steps = [\"reproduce:red\"", "steps = [\"extra:journal\", \"reproduce:red\"", 1)
+                .into_boxed_str(),
+        );
+        let broken = load_catalog(text).map(|catalog| &*Box::leak(Box::new(catalog)));
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(home.path().join("goals")).unwrap();
+        let goal = |playbook: &str| {
+            serde_json::json!({"wish":"fix the counter","cwd":home.path(),"status":"active","amendments":[],
+                "project":"repo","wish_id":"w-0000000000001-00000a","playbook":playbook,"playbook_steps":1})
+                .to_string()
+        };
+        std::fs::write(home.path().join("goals/broken.json"), goal("bug-fix")).unwrap();
+        std::fs::write(home.path().join("goals/removed.json"), goal("orchestrate")).unwrap();
+        INSTALLED.with(|slot| *slot.borrow_mut() = Some(broken));
+        let refused = crate::goal::set_status(home.path(), "broken", "done", None);
+        let removed = crate::goal::set_status(home.path(), "removed", "done", None);
+        INSTALLED.with(|slot| *slot.borrow_mut() = None);
+        assert_eq!(
+            refused.err().map(|e| e.kind).as_deref(),
+            Some("invalid_playbook_catalog"),
+            "a known playbook whose entry is broken fails the close explicitly instead of skipping the gate"
+        );
+        assert_eq!(crate::goal::load(home.path(), "broken").unwrap().unwrap().status, "active");
+        assert!(removed.is_ok(), "an unknown playbook id closes as before: {removed:?}");
+    }
+
+    #[test]
     fn corrupt_catalog_is_an_explicit_failure_for_reply_fields_and_mode() {
         let store = tempfile::tempdir().unwrap();
         std::fs::write(store.path().join("goal.json"), r#"{"playbook":"babysit"}"#).unwrap();

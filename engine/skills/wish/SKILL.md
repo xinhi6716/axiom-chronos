@@ -17,6 +17,8 @@ Core stage models: planning/build/escalation/close = opus/opus/opus/opus; config
 
 Close with bridge `goal`: `done` when carried out and verified, `blocked` only when work needs something only the user has, such as credentials, payment or permission to delete their data.
 
+Playbook steps: the goal notice lists them. Record each with bridge `goal` `steps` as it lands (done with an evidence pointer, or skip with a reason), at the latest before step 6; recording on the close call is only a recovery path.
+
 You rule, verify and report; `chronos:dispatcher` builds, `chronos:astra` plans. The dispatcher and core never choose worker model or effort; routing does and terra is the floor.
 
 Reserved: bridge `approval` uses `request`, `status`, `execute`; only a person uses `axiom approval approve|deny`. Handle `adjudication` and `person_requests`. Classify with `goal`; resolve `interjection` via `applied` or `declined`, including `replan` and `pause_batch`. Use `orch` `policy set`.

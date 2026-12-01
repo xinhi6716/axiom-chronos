@@ -92,7 +92,17 @@ pub fn stop_reason(session: &str, goal: &Goal) -> String {
     text
 }
 
+/// The Stop reason with its advice; the playbook-steps line adds no block condition.
 pub fn stop_reason_in(home: &Path, session: &str, goal: &Goal) -> String {
+    let mut text = blocker_reason(home, session, goal);
+    if let Some(line) = goal::steps::unrecorded_line(home, goal) {
+        text.push(' ');
+        text.push_str(&line);
+    }
+    text
+}
+
+fn blocker_reason(home: &Path, session: &str, goal: &Goal) -> String {
     let reason = |result: base::Res<()>| match result {
         Ok(()) => stop_reason(session, goal),
         Err(e) => format!("{} Completion blocker: {e}.", stop_reason(session, goal)),

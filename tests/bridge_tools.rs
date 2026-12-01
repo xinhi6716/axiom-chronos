@@ -2,6 +2,8 @@ mod common;
 #[allow(dead_code)]
 #[path = "../src/orch/lifecycle/core/completion_fixture.rs"]
 mod proof_fixture;
+#[path = "bridge_tools/playbook_steps.rs"]
+mod playbook_steps;
 
 use axiom::{
     bridge::{call, tools, Bridge, Config},

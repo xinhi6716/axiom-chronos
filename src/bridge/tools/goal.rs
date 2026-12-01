@@ -5,7 +5,8 @@ use crate::{
         adjudicator::{Case, Outcome},
         dual_core, interjections, policy,
     },
-    goal, orch,
+    goal::{self, steps::StepOutcome},
+    orch,
 };
 use serde_json::{json, Value};
 use std::path::Path;
@@ -35,23 +36,53 @@ fn batch(a: &Value) -> Res<Option<goal::Batch>> {
     }
 }
 
-/// The bridge `goal` tool: close a session goal, classify an interjection, set the mode.
+fn step_items(v: &Value) -> Res<Vec<(String, StepOutcome)>> {
+    let invalid = |m: &str| Failure::new("invalid_argument", m);
+    let items = v
+        .as_array()
+        .ok_or_else(|| invalid("steps must be an array of {id, done} or {id, skip}"))?;
+    items
+        .iter()
+        .map(|item| {
+            let id = match &item["id"] {
+                Value::String(id) => id.clone(),
+                Value::Number(n) => n.to_string(),
+                _ => return Err(invalid("each step needs an id: its name or its 1-based number")),
+            };
+            let given = |k: &str| item.get(k).filter(|v| !v.is_null());
+            match (given("done"), given("skip")) {
+                (Some(Value::String(pointer)), None) => Ok((id, StepOutcome::Done(pointer.clone()))),
+                (None, Some(Value::String(reason))) => Ok((id, StepOutcome::Skip(reason.clone()))),
+                _ => Err(invalid("each step takes exactly one of done (an evidence pointer) or skip (a reason)")),
+            }
+        })
+        .collect()
+}
+
+/// The bridge `goal` tool: record playbook steps, close a session goal, classify an
+/// interjection, set the mode.
 pub(super) fn call(b: &Bridge, a: &Value) -> Res<Value> {
     let keys = ["status", "classify", "mode", "interjection"];
-    if keys
+    let ops = keys
         .iter()
         .filter(|k| a.get(**k).is_some_and(|v| !v.is_null()))
-        .count()
-        != 1
-    {
+        .count();
+    let given_steps = a.get("steps").filter(|v| !v.is_null());
+    let closing = opt(a, "status").is_some();
+    if !((ops == 1 && (given_steps.is_none() || closing)) || (ops == 0 && given_steps.is_some())) {
         return Err(Failure::new(
             "invalid_argument",
-            "exactly one of status, classify, mode, interjection is required",
+            "exactly one of status, classify, mode, interjection is required; steps may come alone or with status",
         ));
     }
+    let steps = given_steps.map(step_items).transpose()?;
     let home = b.home()?;
     let session = s(a, "session");
     b.record_provenance(home, session)?;
+    let recorded = match &steps {
+        Some(items) => Some(goal::steps::record(home, session, items)?),
+        None => None,
+    };
     let mut adjudications = Vec::new();
     let mut person_requests = Vec::new();
     let mut dual_result = None;
@@ -220,8 +251,18 @@ pub(super) fn call(b: &Bridge, a: &Value) -> Res<Value> {
         }
         json!(goal::load(home, session)?
             .ok_or_else(|| Failure::new("not_found", "goal not found"))?)
+    } else if steps.is_some() {
+        json!(goal::load(home, session)?
+            .ok_or_else(|| Failure::new("not_found", "goal not found"))?)
     } else {
         return Err(Failure::new("invalid_argument", "invalid goal operation"));
+    };
+    let playbook = if opt(a, "mode").is_some() || (steps.is_some() && !closing) {
+        let current = goal::load(home, session)?
+            .ok_or_else(|| Failure::new("not_found", "goal not found"))?;
+        goal::steps::playbook_reply(home, &current)?
+    } else {
+        None
     };
     let mut reply = json!({"status":g["status"],"mode":g["mode"],"reason":g["reason"]});
     for key in ["batch", "provenance"] {
@@ -242,6 +283,12 @@ pub(super) fn call(b: &Bridge, a: &Value) -> Res<Value> {
     }
     if let Some(v) = dual_result {
         result["dual_core"] = v;
+    }
+    if let Some(v) = recorded {
+        result["steps"] = v;
+    }
+    if let Some(v) = playbook {
+        result["playbook"] = v;
     }
     Ok(result)
 }

@@ -348,6 +348,36 @@ pub(super) fn reply(store: &Path, s: &mut String) -> Res<()> {
     Ok(())
 }
 
+/// The step journal the goal tool writes as each playbook step lands (AM-2026-12-01-250), in
+/// catalog order: done with the coordinator's self-reported pointer, or skipped with its reason.
+pub(super) fn playbook_steps(store: &Path, s: &mut String) -> Res<()> {
+    s.push_str("\n## Playbook steps\n");
+    let path = store.join("step-journal.json");
+    let rows = match read(&path)?.map(|text| serde_json::from_str::<Vec<Value>>(&text)) {
+        None => vec![],
+        Some(Ok(rows)) => rows,
+        Some(Err(e)) => {
+            s.push_str(&format!("unreadable: {} ({e})\n", path.display()));
+            return Ok(());
+        }
+    };
+    if rows.is_empty() {
+        s.push_str("none recorded\n");
+    }
+    let text = |row: &Value, key: &str| {
+        row[key].as_str().unwrap_or("").split_whitespace().collect::<Vec<_>>().join(" ")
+    };
+    for (i, row) in rows.iter().enumerate() {
+        if i == 0 || text(row, "playbook") != text(&rows[i - 1], "playbook") {
+            s.push_str(&format!("Playbook: {}\n", text(row, "playbook")));
+        }
+        let state = text(row, "state");
+        let outcome = if state == "done" { format!("done: {}", text(row, "evidence")) } else { state };
+        s.push_str(&format!("- {}: {outcome} ({})\n", text(row, "step"), text(row, "ts")));
+    }
+    Ok(())
+}
+
 pub type ReviewMaterial = fn(&Path, &str, &Brief) -> Res<String>;
 pub static REVIEW_MATERIAL: OnceLock<ReviewMaterial> = OnceLock::new();
 

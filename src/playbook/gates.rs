@@ -1,6 +1,6 @@
 use super::hillclimb::Stage;
 use super::{
-    answers, catalog::Entry, check_reply, hillclimb, intake, records::*, skills, Playbook,
+    answers, catalog::Entry, check_reply, hillclimb, intake, journal, records::*, skills, Playbook,
 };
 use crate::base::{Failure, Res};
 use serde::Deserialize;
@@ -368,7 +368,7 @@ impl<'a> Context<'a> {
     }
 
     fn audit_journal(&self) -> Res<()> {
-        let rows: Vec<JournalRow> = record(self.store, "step-journal.json")?.unwrap_or_default();
+        let rows: Vec<journal::Row> = record(self.store, journal::FILE)?.unwrap_or_default();
         let mut relevant = rows
             .iter()
             .filter(|r| self.entry.steps.iter().any(|s| s.id == r.step));
@@ -386,19 +386,8 @@ impl<'a> Context<'a> {
                         ),
                     )
                 })?;
-            if row.state == "done" {
+            if let journal::Resolution::Done = journal::resolution(self.entry, step, row)? {
                 self.gate(step.gate)?;
-            } else {
-                ensure(
-                    self.entry.playbook != Playbook::Feature || step.id != "implement",
-                    "unresolved_step",
-                    "feature implementation cannot be skipped",
-                )?;
-                ensure(
-                    row.state.strip_prefix("skip:").is_some_and(nonempty),
-                    "unresolved_step",
-                    format!("{} must be done or skip: <reason>", step.id),
-                )?;
             }
         }
         ensure(
@@ -407,12 +396,6 @@ impl<'a> Context<'a> {
             "duplicated or out-of-order mandatory playbook step",
         )
     }
-}
-
-#[derive(Deserialize)]
-struct JournalRow {
-    step: String,
-    state: String,
 }
 
 #[derive(Deserialize)]
