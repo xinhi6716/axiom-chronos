@@ -363,6 +363,13 @@ fn finish_body(
                     super::evidence::update_unit_state_with_writer_locked(store, unit, Some(writer))
                 })?;
             }
+            if check.exit_code == 0 {
+                // A finish cut after its VERIFY row ran only part of that VERIFY's quality runs.
+                super::evidence::record_quality(store, unit, repo, &check.commit, &|rows| with_lock(store, false, || {
+                    check_owner(store, unit, attempt_id)?;
+                    rows.iter().try_for_each(|row| super::evidence::append_evidence_locked(store, unit, row))
+                }))?;
+            }
             verify_exit = Some(check.exit_code);
             verify_tail = std::fs::read_to_string(&output_path).unwrap_or_default();
             verify_output = Some(output_path);
@@ -416,11 +423,17 @@ fn finish_body(
                         .chars()
                         .rev()
                         .collect();
-                    super::evidence::append_check(
+                    let produced = if result.exit_code == 0 && !result.timed_out {
+                        super::evidence::quality_rows(store, unit, repo, &post_verify_tree)?
+                    } else {
+                        Vec::new()
+                    };
+                    super::evidence::append_check_with(
                         store,
                         unit,
                         repo,
                         &mk("verify", &brief.verify, result.exit_code, post_verify_tree.clone()),
+                        &produced,
                     )?;
                     verify_tree = Some(post_verify_tree);
                 }
@@ -429,12 +442,6 @@ fn finish_body(
         }
     }
     if let (Some(code), Some(tree), Some(output)) = (verify_exit, verify_tree, verify_output.as_deref()) {
-        if code == 0 {
-            super::evidence::record_quality(store, unit, repo, &tree, &|rows| with_lock(store, false, || {
-                check_owner(store, unit, attempt_id)?;
-                rows.iter().try_for_each(|row| super::evidence::append_evidence_locked(store, unit, row))
-            }))?;
-        }
         proof_inputs::observe(store, &cp, repo, &brief.verify, code, tree, output)?;
         if code == 0 { matrix::pins_after_verify(store, unit, repo, Some(attempt_id))?; }
         proof_inputs::record(store, unit)?;

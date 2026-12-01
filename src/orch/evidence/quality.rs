@@ -52,10 +52,15 @@ fn code_lint(repo: &Path, rows: &[Evidence], tree: &str) -> Res<Option<(i32, Str
     }))
 }
 
-/// After a passing VERIFY of `unit` on `tree`, runs the checks the proof gate reads that the
-/// latest such VERIFY row still lacks: the project's build or type check (`types`, in the
-/// module's build lane) and `axiom lint --code` (`lint`). Each output is kept in the unit's
-/// reports, and `append` stores the rows, all on `tree`.
+/// The rows a passing VERIFY of `unit` on `tree` records with its own row: the checks the
+/// proof gate reads, run now (see `quality_runs`).
+pub(in crate::orch) fn quality_rows(store: &Path, unit: &str, repo: &Path, tree: &str) -> Res<Vec<Evidence>> {
+    quality_runs(store, unit, repo, tree, &evidence(store, unit)?, &|_| false)
+}
+
+/// Recovery for a VERIFY row recorded without its quality rows (a finish cut between the two):
+/// runs the checks the latest passing VERIFY row on `tree` still lacks and lets `append` store
+/// them. Runs already recorded after that row are not repeated.
 pub(in crate::orch) fn record_quality(
     store: &Path,
     unit: &str,
@@ -70,6 +75,24 @@ pub(in crate::orch) fn record_quality(
         .ok_or_else(|| invalid(format!("unit {unit} has no passing VERIFY on {tree}")))?;
     let (before, after) = rows.split_at(since + 1);
     let done = |kind: &str| after.iter().any(|r| r.kind == kind && r.commit == tree);
+    let found = quality_runs(store, unit, repo, tree, before, &done)?;
+    if found.is_empty() {
+        return Ok(());
+    }
+    append(&found)
+}
+
+/// The project's build or type check (`types`, in the module's build lane) and `axiom lint
+/// --code` from the latest run tree in `before` (`lint`), each skipped when `done`, as rows on
+/// `tree`. Each output is kept in the unit's reports; the scope must still be `tree` after a build.
+fn quality_runs(
+    store: &Path,
+    unit: &str,
+    repo: &Path,
+    tree: &str,
+    before: &[Evidence],
+    done: &dyn Fn(&str) -> bool,
+) -> Res<Vec<Evidence>> {
     let reports = store.join("reports");
     let mut found = Vec::new();
     if !done("types") {
@@ -87,13 +110,12 @@ pub(in crate::orch) fn record_quality(
             found.push(row("lint", CODE_LINT, exit, tree.to_owned()));
         }
     }
-    if required_snapshot(repo, &unit_brief(store, unit)?.scope)? != tree {
+    // The lint reads stored trees; only the build reads the working tree, so only it can see a
+    // candidate that moved on.
+    if found.iter().any(|r| r.kind == "types") && required_snapshot(repo, &unit_brief(store, unit)?.scope)? != tree {
         return Err(Failure::new("validation_key_stale", "candidate changed during the quality runs"));
     }
-    if found.is_empty() {
-        return Ok(());
-    }
-    append(&found)
+    Ok(found)
 }
 
 #[cfg(test)]

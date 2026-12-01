@@ -333,6 +333,7 @@ fn row(kind: &str, command: &str, exit_code: i32, commit: String) -> Evidence {
 mod carry;
 pub use carry::append_check;
 use carry::append_check_with_requirements;
+pub(in crate::orch) use carry::append_check_with;
 /// Derives and saves under one lock, so a state derived from older evidence cannot land last.
 pub(crate) fn update_unit_state(store: &Path, unit: &str) -> Res<String> {
     with_lock(store, false, || update_unit_state_locked(store, unit))
@@ -396,7 +397,7 @@ pub use runner::{
 };
 use runner::{run_scratch, unit_module, Build};
 mod quality;
-pub(in crate::orch) use quality::record_quality;
+pub(in crate::orch) use quality::{quality_rows, record_quality};
 pub fn record_full(store: &Path, repo: &Path, command: Option<&str>) -> Res<ShellRun> {
     let command = match command {
         Some(c) if !c.trim().is_empty() => c.to_string(),

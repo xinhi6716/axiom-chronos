@@ -451,6 +451,11 @@ pub(crate) fn record_verify_tree(store: &Path, unit: &str, repo: &Path) -> Res<(
             crate::orch::validation::append_row(&store.join("evidence/mutations.jsonl"), &outcome)?;
         }
     }
+    let produced = if result.exit_code == 0 && !result.timed_out {
+        quality_rows(store, unit, repo, &tree)?
+    } else {
+        Vec::new()
+    };
     if required_snapshot(repo, &brief.scope)? != tree {
         return Err(Failure::new(
             "validation_key_stale",
@@ -476,13 +481,9 @@ pub(crate) fn record_verify_tree(store: &Path, unit: &str, repo: &Path) -> Res<(
         unit,
         repo,
         &row("verify", &brief.verify, result.exit_code, tree.clone()),
+        &produced,
         &required,
     )?;
-    if result.exit_code == 0 && !result.timed_out {
-        record_quality(store, unit, repo, &tree, &|rows| with_lock(store, false, || {
-            rows.iter().try_for_each(|row| append_evidence_locked(store, unit, row))
-        }))?;
-    }
     if journey {
         proof_inputs::record_journey(store, unit, repo, &brief.verify, result.exit_code,
             tree.clone(), &dir.join(format!("{unit}.verify.txt")))?;

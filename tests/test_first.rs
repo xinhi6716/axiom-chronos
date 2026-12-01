@@ -364,9 +364,12 @@ fn matrix_runs_after_verify() {
 #[test]
 fn writing_turns_build_in_the_module_lane_and_selfcheck_is_read_only() {
     let f = RunFixture::matrix("normal");
-    std::fs::write(f.repo.join("Cargo.toml"), "[package]\nname='fixture'\nversion='0.1.0'\n").unwrap();
+    std::fs::write(f.repo.join("Cargo.toml"), "[package]\nname='fixture'\nversion='0.1.0'\n\n[lib]\npath='lib.rs'\n").unwrap();
+    // A project that builds: the engine's VERIFY runner type-checks a Cargo project for the proof gate.
+    std::fs::write(f.repo.join("lib.rs"), "").unwrap();
+    std::fs::write(f.repo.join("Cargo.lock"), "version = 4\n\n[[package]]\nname = 'fixture'\nversion = '0.1.0'\n").unwrap();
     for args in [
-        vec!["add", "Cargo.toml"],
+        vec!["add", "Cargo.toml", "lib.rs", "Cargo.lock"],
         vec!["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "cargo"],
     ] {
         assert!(std::process::Command::new("git").args(args).current_dir(&f.repo).status().unwrap().success());

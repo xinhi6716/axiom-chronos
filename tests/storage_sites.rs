@@ -498,7 +498,8 @@ fn verify_and_accept_cargo_env_and_cleanup() {
             .iter()
             .filter(|v| v["reason"] == "unit_ended" && v["outcome"] == "done")
             .count(),
-        2
+        3,
+        "VERIFY, its types run and ACCEPT each recycle their own scratch"
     );
     for record in records {
         let scratch = Path::new(record["path"].as_str().unwrap());
