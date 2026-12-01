@@ -268,6 +268,17 @@ fn a_rerouted_wish_needs_the_new_playbooks_steps() {
     );
     completed(&w.goal(json!({"steps":all_done(&["trace", "checkpoint", "answer", "unslop"]), "status":"done"})));
     assert_eq!(w.current().status, "done", "steps may ride on the close call as a recovery path");
+    let kept: Vec<_> = w
+        .journal()
+        .iter()
+        .map(|r| format!("{}/{}", r["playbook"].as_str().unwrap(), r["step"].as_str().unwrap()))
+        .collect();
+    let expected: Vec<_> = FIGURE_IT_OUT
+        .iter()
+        .map(|id| format!("figure-it-out/{id}"))
+        .chain(["trace", "checkpoint", "answer", "unslop"].map(|id| format!("investigation/{id}")))
+        .collect();
+    assert_eq!(kept, expected, "the new playbook's records keep the earlier playbook's rows for the report");
 }
 
 #[test]

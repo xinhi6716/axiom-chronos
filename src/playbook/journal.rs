@@ -158,7 +158,8 @@ pub struct Recorded {
 }
 
 /// Validates every item first, then merges by step (last write wins) and writes the journal
-/// atomically, one row per recorded step of this playbook in catalog order.
+/// atomically, one row per recorded step of this playbook in catalog order, after the rows
+/// of any playbook the wish was routed to before.
 pub fn record(store: &Path, entry: &'static Entry, items: &[(String, Outcome)]) -> Res<Recorded> {
     if items.is_empty() {
         return Err(Failure::new("invalid_argument", "steps needs at least one {id, done|skip} item"));
@@ -192,17 +193,16 @@ pub fn record(store: &Path, entry: &'static Entry, items: &[(String, Outcome)]) 
         }
         Err(e) => return Err(e),
     };
-    let journal: Vec<Row> = entry
-        .steps
-        .iter()
-        .filter_map(|step| {
-            fresh
-                .iter()
-                .find(|(s, _)| s.id == step.id)
-                .map(|(_, row)| row.clone())
-                .or_else(|| rows.iter().find(|r| r.playbook == id && r.step == step.id).cloned())
-        })
-        .collect();
+    // Another playbook's rows stay, ahead of this one's, so a re-routed wish keeps its record.
+    let earlier = rows.iter().filter(|r| r.playbook != id).cloned();
+    let current = entry.steps.iter().filter_map(|step| {
+        fresh
+            .iter()
+            .find(|(s, _)| s.id == step.id)
+            .map(|(_, row)| row.clone())
+            .or_else(|| rows.iter().find(|r| r.playbook == id && r.step == step.id).cloned())
+    });
+    let journal: Vec<Row> = earlier.chain(current).collect();
     let bytes = serde_json::to_vec_pretty(&journal)
         .map_err(|e| Failure::new("invalid_playbook_record", e.to_string()))?;
     fs::create_dir_all(store).map_err(|e| Failure::new("playbook_io", e.to_string()))?;
