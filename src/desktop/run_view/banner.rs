@@ -82,7 +82,7 @@ pub(super) fn wish_decision_with(state: &AppState, run: &Run, lang: Lang, show: 
 }
 
 fn approval_decision(card: &ApprovalCard, lang: Lang) -> String {
-    let action = card.action_target(lang);
+    let action = work::action_target(card, lang);
     match lang {
         Lang::En => format!("Approve or reject {action}"),
         Lang::ZhTw => format!("核准或拒絕{action}"),
@@ -133,7 +133,7 @@ impl BannerAttention<'_> {
                 Lang::En => format!("{count} pending approvals"),
                 Lang::ZhTw => format!("{count} 筆待核准"),
             });
-            parts.extend(self.requests.iter().map(|card| card.action_target(lang)));
+            parts.extend(self.requests.iter().map(|card| work::action_target(card, lang)));
         }
         if let Some(need) = decision.filter(|need| !need.is_empty() && !progress.contains(need)) {
             parts.push(need.to_owned());
