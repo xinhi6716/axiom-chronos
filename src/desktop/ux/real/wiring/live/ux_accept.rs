@@ -408,6 +408,40 @@ fn an_idle_tick_with_nothing_new_does_not_wake_the_ui() {
     assert_eq!(rig.inbox.lock().pushed, pushed, "an idle tick with nothing new woke the UI");
 }
 
+/// A finished wish reads the same on every idle tick. A batch with no new events that equals the
+/// last one pushed changes nothing on screen, so it must not wake the UI either; a change to what
+/// the wish shows still reaches the UI on its tick (review of r14/idle-d).
+#[test]
+fn an_idle_tick_over_an_unchanged_wish_does_not_wake_the_ui() {
+    let (mut rig, mut state) = setup();
+    let home = rig._dir.path().to_path_buf();
+    let finished = |amendments: &[&str]| {
+        write(&home.join("goals/s1.json"), &json!({
+            "wish":"Build it", "wish_id":WISH, "project":"proj", "status":"done", "amendments":amendments
+        }).to_string());
+    };
+    finished(&["Keep it small"]);
+    log(&home, "s1", "100000", true, &[]);
+    write(
+        &home.join("orchestrate/proj").join(WISH).join("events.jsonl"),
+        &format!("{}\n", json!({"seq":1,"ts":"","ts_ms":1,"kind":"heartbeat","wish":WISH,"module":null,"unit":null,"data":{}})),
+    );
+    poll(&mut rig, &mut state);
+    assert!(state.ux.activity.contains_key("s1"), "the wish and its events must reach the UI");
+    rig.engine.tick();
+    assert!(
+        !rig.updates().iter().any(|update| matches!(update, Update::Ux(_))),
+        "a second tick over an unchanged wish woke the UI"
+    );
+    finished(&["Keep it small", "Add a test"]);
+    poll(&mut rig, &mut state);
+    assert_eq!(
+        state.ux.amendments.get("s1").map(Vec::len),
+        Some(2),
+        "a change to what the wish shows must still reach the UI on its tick"
+    );
+}
+
 #[test]
 fn a_wish_found_or_gone_after_idle_ticks_still_reaches_the_ui() {
     let (mut rig, mut state) = setup();

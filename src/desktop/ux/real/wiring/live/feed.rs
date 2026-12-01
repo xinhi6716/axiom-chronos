@@ -39,6 +39,52 @@ pub(super) struct Row {
     launch: Option<ux::seams::launch::Seen>,
 }
 
+/// What applying a row leaves on screen besides its new events. `apply` merges the notices by key
+/// and replaces the rest, and a launch seen with no new events only records its facts (a launch is
+/// due only on a module claim among the events), so rows with no new events that show the same as
+/// the last batch pushed change nothing.
+#[derive(PartialEq)]
+struct Shown {
+    session: String,
+    notices: Vec<Notice>,
+    council: Option<CouncilView>,
+    usage: Option<UsageSession>,
+    wish_id: Option<String>,
+    amendments: Option<Vec<String>>,
+    facts: Option<ux::seams::launch::LaunchFacts>,
+}
+
+impl Shown {
+    fn of(row: &Row) -> Self {
+        Self {
+            session: row.session.clone(),
+            notices: row.notices.clone(),
+            council: row.council.clone(),
+            usage: row.usage.clone(),
+            wish_id: row.wish_id.clone(),
+            amendments: row.amendments.clone(),
+            facts: row.launch.as_ref().map(|seen| seen.facts.clone()),
+        }
+    }
+}
+
+/// What the last pushed batch of rows left on screen.
+#[derive(Default)]
+pub(super) struct Pushed(Option<Vec<Shown>>);
+
+impl Pushed {
+    /// Whether pushing `rows` would change anything on screen; if it would, they are now the last
+    /// batch pushed.
+    pub(super) fn changes(&mut self, rows: &[Row]) -> bool {
+        let shown: Vec<Shown> = rows.iter().map(Shown::of).collect();
+        if rows.iter().all(|row| row.activity.is_empty()) && self.0.as_ref() == Some(&shown) {
+            return false;
+        }
+        self.0 = Some(shown);
+        true
+    }
+}
+
 #[derive(Default)]
 struct Log {
     offset: u64,

@@ -705,8 +705,8 @@ type EvolveJob = dyn Fn(&evolve::Inputs, &Path, &Config) -> Res<evolve::StartOut
 /// Everything that is owned by the worker thread.
 struct Engine {
     ux_feed: feed::Feed,
-    /// The last `Update::Ux` held no rows; another empty one would change nothing on screen.
-    ux_last_empty: bool,
+    /// What the last `Update::Ux` left on screen; a batch that would change nothing is not pushed.
+    ux_pushed: feed::Pushed,
     /// Wakes the UI when the strip's low-disk notice would read differently.
     disk: disk::DiskWatch,
     board_scheduler: crate::board::Scheduler,
