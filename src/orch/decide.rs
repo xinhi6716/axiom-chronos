@@ -85,6 +85,12 @@ pub fn decide_once(store: &Path, row: &Value) -> Res<bool> {
     decide_row(store, row, Dedupe::Key)
 }
 
+/// Writes the row unless the newest row of its phase already says the same, so a phase's last
+/// row always carries its latest decision, reason and evidence.
+pub fn decide_changed(store: &Path, row: &Value) -> Res<bool> {
+    decide_row(store, row, Dedupe::Latest)
+}
+
 fn decide_row(store: &Path, row: &Value, dedupe: Dedupe) -> Res<bool> {
     let row: Row<'_> = Row::deserialize(row)
         .map_err(|e| Failure::new("invalid_argument", format!("invalid decision row: {e}")))?;
@@ -201,6 +207,7 @@ enum Dedupe {
     None,
     Exact,
     Key,
+    Latest,
 }
 
 fn write_row(
@@ -235,6 +242,18 @@ fn write_row(
                 row.nth(1) == Some(key[0].as_str())
                     && row.next() == Some(key[1].as_str())
                     && row.nth(1) == Some(key[2].as_str())
+            })
+        }
+        Dedupe::Latest => {
+            let phase = super::store::clean(fields[0]);
+            let newest = log
+                .lines()
+                .skip(1)
+                .filter(|existing| existing.split('\t').nth(1) == Some(phase.as_str()))
+                .last();
+            newest.is_some_and(|newest| {
+                let said = fields[1..4].iter().map(|field| super::store::clean(field));
+                newest.split('\t').skip(2).take(3).eq(said)
             })
         }
     };

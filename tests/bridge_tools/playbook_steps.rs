@@ -282,6 +282,32 @@ fn a_rerouted_wish_needs_the_new_playbooks_steps() {
 }
 
 #[test]
+fn the_trail_follows_each_change_of_a_step() {
+    let w = wish("整理 README 的安裝段落");
+    for step in [
+        json!({"id":"phase_b_design","skip":"mechanical edit"}),
+        json!({"id":"phase_b_design","skip":"one-line change"}),
+        json!({"id":"phase_b_design","done":"astra/plan-final.md"}),
+        json!({"id":"phase_b_design","skip":"mechanical edit"}),
+        json!({"id":"phase_b_design","skip":"mechanical edit"}),
+    ] {
+        completed(&w.goal(json!({"steps":[step]})));
+    }
+    let design: Vec<_> = w
+        .trail()
+        .into_iter()
+        .filter(|r| r[1] == "playbook:figure-it-out/phase_b_design")
+        .map(|r| format!("{}: {}", r[2], if r[2] == "skip" { &r[3] } else { &r[4] }))
+        .collect();
+    assert_eq!(
+        design,
+        ["skip: mechanical edit", "skip: one-line change", "done: astra/plan-final.md", "skip: mechanical edit"],
+        "decisions.tsv gets a row for each changed record and drops only a repeat of the latest, so its last row agrees with the journal"
+    );
+    assert_eq!(w.journal()[0]["state"], "skip: mechanical edit");
+}
+
+#[test]
 fn a_resumed_wish_keeps_its_journal() {
     let w = wish("整理 README 的安裝段落");
     completed(&w.goal(json!({"steps":all_done(&FIGURE_IT_OUT[..3])})));

@@ -146,7 +146,7 @@ pub fn record(home: &Path, session: &str, items: &[(String, StepOutcome)]) -> Re
             Some(reason) => ("skip", reason.trim().to_owned(), journal::FILE.to_owned()),
             None => ("done", cut(step.text, 200), row.evidence.clone()),
         };
-        crate::orch::decide::decide_once(
+        crate::orch::decide::decide_changed(
             &store,
             &json!({"phase": format!("playbook:{id}/{}", step.id), "decision": decision,
                 "why": why, "evidence": evidence, "result": "recorded"}),
