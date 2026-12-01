@@ -43,7 +43,6 @@ pub(super) struct Row {
 /// and replaces the rest, and a launch seen with no new events only records its facts (a launch is
 /// due only on a module claim among the events), so rows with no new events that show the same as
 /// the last batch pushed change nothing.
-#[derive(PartialEq)]
 struct Shown {
     session: String,
     notices: Vec<Notice>,
@@ -66,6 +65,19 @@ impl Shown {
             facts: row.launch.as_ref().map(|seen| seen.facts.clone()),
         }
     }
+
+    /// Whether `row` shows the same as this, compared in place. Every field is named, so a field
+    /// added to `Shown` is compared too.
+    fn shows(&self, row: &Row) -> bool {
+        let Self { session, notices, council, usage, wish_id, amendments, facts } = self;
+        *session == row.session
+            && *notices == row.notices
+            && *council == row.council
+            && *usage == row.usage
+            && *wish_id == row.wish_id
+            && *amendments == row.amendments
+            && facts.as_ref() == row.launch.as_ref().map(|seen| &seen.facts)
+    }
 }
 
 /// What the last pushed batch of rows left on screen.
@@ -74,13 +86,13 @@ pub(super) struct Pushed(Option<Vec<Shown>>);
 
 impl Pushed {
     /// Whether pushing `rows` would change anything on screen; if it would, they are now the last
-    /// batch pushed.
+    /// batch pushed. An idle tick compares its rows in place and copies them only when they change.
     pub(super) fn changes(&mut self, rows: &[Row]) -> bool {
-        let shown: Vec<Shown> = rows.iter().map(Shown::of).collect();
-        if rows.iter().all(|row| row.activity.is_empty()) && self.0.as_ref() == Some(&shown) {
+        let same = |shown: &Vec<Shown>| shown.len() == rows.len() && shown.iter().zip(rows).all(|(shown, row)| shown.shows(row));
+        if rows.iter().all(|row| row.activity.is_empty()) && self.0.as_ref().is_some_and(same) {
             return false;
         }
-        self.0 = Some(shown);
+        self.0 = Some(rows.iter().map(Shown::of).collect());
         true
     }
 }
