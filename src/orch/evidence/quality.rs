@@ -3,6 +3,9 @@ use super::*;
 /// The command a `lint` row records: the engine runs the rules of `axiom lint --code` in process.
 const CODE_LINT: &str = "axiom lint --code";
 
+/// The installed rules of `axiom lint --code` (brief_gate::code_lint).
+type Lint = fn(&Path, &str, &str, Option<&serde_json::Value>, Option<&std::collections::BTreeSet<String>>) -> Res<Vec<serde_json::Value>>;
+
 /// The project's own build or type check, chosen by the toolchain manifest at the repository
 /// root; None when no known toolchain marks the repository.
 fn type_check(repo: &Path) -> Res<Option<&'static str>> {
@@ -22,8 +25,8 @@ fn lint_tree(snapshot: &str) -> Option<&str> {
 /// `axiom lint --code` from the attempt's run tree to the VERIFY tree: exit 0 when clean, 1 with
 /// findings, 2 when the lint could not run. Comment findings are left to the CommentSicko lane,
 /// which the pre-review lint runs before the proof gate. None before the lint is installed.
-fn code_lint(repo: &Path, rows: &[Evidence], tree: &str) -> Res<Option<(i32, String)>> {
-    let Some(lint) = crate::orch::brief_gate::code_lint() else {
+fn code_lint(repo: &Path, rows: &[Evidence], tree: &str, lint: Option<Lint>) -> Res<Option<(i32, String)>> {
+    let Some(lint) = lint else {
         return Ok(None);
     };
     let base = rows.iter().rfind(|r| r.kind == "run").and_then(|r| lint_tree(&r.commit));
@@ -55,7 +58,7 @@ fn code_lint(repo: &Path, rows: &[Evidence], tree: &str) -> Res<Option<(i32, Str
 /// The rows a passing VERIFY of `unit` on `tree` records with its own row: the checks the
 /// proof gate reads, run now (see `quality_runs`).
 pub(in crate::orch) fn quality_rows(store: &Path, unit: &str, repo: &Path, tree: &str) -> Res<Vec<Evidence>> {
-    quality_runs(store, unit, repo, tree, &evidence(store, unit)?, &|_| false)
+    quality_runs(store, unit, repo, tree, &evidence(store, unit)?, &|_| false, crate::orch::brief_gate::code_lint())
 }
 
 /// Recovery for a VERIFY row recorded without its quality rows (a finish cut between the two):
@@ -68,6 +71,17 @@ pub(in crate::orch) fn record_quality(
     tree: &str,
     append: &dyn Fn(&[Evidence]) -> Res<()>,
 ) -> Res<()> {
+    record_quality_with(store, unit, repo, tree, append, crate::orch::brief_gate::code_lint())
+}
+
+fn record_quality_with(
+    store: &Path,
+    unit: &str,
+    repo: &Path,
+    tree: &str,
+    append: &dyn Fn(&[Evidence]) -> Res<()>,
+    lint: Option<Lint>,
+) -> Res<()> {
     let rows = evidence(store, unit)?;
     let since = rows
         .iter()
@@ -75,7 +89,7 @@ pub(in crate::orch) fn record_quality(
         .ok_or_else(|| invalid(format!("unit {unit} has no passing VERIFY on {tree}")))?;
     let (before, after) = rows.split_at(since + 1);
     let done = |kind: &str| after.iter().any(|r| r.kind == kind && r.commit == tree);
-    let found = quality_runs(store, unit, repo, tree, before, &done)?;
+    let found = quality_runs(store, unit, repo, tree, before, &done, lint)?;
     if found.is_empty() {
         return Ok(());
     }
@@ -92,6 +106,7 @@ fn quality_runs(
     tree: &str,
     before: &[Evidence],
     done: &dyn Fn(&str) -> bool,
+    lint: Option<Lint>,
 ) -> Res<Vec<Evidence>> {
     let reports = store.join("reports");
     let mut found = Vec::new();
@@ -105,7 +120,7 @@ fn quality_runs(
         }
     }
     if !done("lint") {
-        if let Some((exit, text)) = code_lint(repo, before, tree)? {
+        if let Some((exit, text)) = code_lint(repo, before, tree, lint)? {
             base::atomic_write(&reports.join(format!("{unit}.lint.txt")), text.as_bytes()).map_err(io)?;
             found.push(row("lint", CODE_LINT, exit, tree.to_owned()));
         }
@@ -121,15 +136,29 @@ fn quality_runs(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::{json, Value};
+    use std::collections::BTreeSet;
 
     fn git(repo: &Path, args: &[&str]) {
         let out = base::proc::cmd("git").args(args).current_dir(repo).output().unwrap();
         assert!(out.status.success(), "{args:?}: {out:?}");
     }
 
+    fn clean(_: &Path, base: &str, head: &str, _: Option<&Value>, _: Option<&BTreeSet<String>>) -> Res<Vec<Value>> {
+        assert_ne!(base, head, "the lint runs from the run tree to the VERIFY tree");
+        Ok(Vec::new())
+    }
+
+    fn comment_only(_: &Path, _: &str, _: &str, _: Option<&Value>, _: Option<&BTreeSet<String>>) -> Res<Vec<Value>> {
+        Ok(vec![json!({"lane":"comment-sicko","for_worker":"comment"})])
+    }
+
+    fn slop(_: &Path, _: &str, _: &str, _: Option<&Value>, _: Option<&BTreeSet<String>>) -> Res<Vec<Value>> {
+        Ok(vec![json!({"kind":"slop","for_worker":"[RULE S01] at in.txt:1\n"}), json!({"lane":"comment-sicko","for_worker":"comment"})])
+    }
+
     #[test]
     fn quality_runs_once_per_passing_verify_and_again_after_the_next() {
-        crate::cli::compose::compose();
         let temp = tempfile::tempdir().unwrap();
         let repo = temp.path().join("repo");
         std::fs::create_dir_all(&repo).unwrap();
@@ -155,23 +184,35 @@ mod tests {
         };
         let appended = std::cell::RefCell::new(Vec::new());
         let append = |rows: &[Evidence]| {
-            appended.borrow_mut().extend(rows.iter().map(|r| (r.kind.clone(), r.command.clone(), r.exit_code)));
+            appended.borrow_mut().extend(rows.iter().map(|r| (r.kind.clone(), r.command.clone(), r.exit_code, r.commit.clone())));
             rows.iter().try_for_each(|r| crate::orch::append_evidence(&store, "one", r))
         };
+        let record = |lint: Lint| record_quality_with(&store, "one", &repo, &tree, &append, Some(lint));
         add("run", &run_tree);
         assert_eq!(
-            record_quality(&store, "one", &repo, &tree, &append).map_err(|e| e.kind),
+            record(clean).map_err(|e| e.kind),
             Err("invalid_argument".into()),
             "quality runs belong to a passing VERIFY on the tree"
         );
         add("verify", &tree);
-        record_quality(&store, "one", &repo, &tree, &append).unwrap();
-        let lint = ("lint".to_owned(), CODE_LINT.to_owned(), 0);
-        assert_eq!(*appended.borrow(), vec![lint.clone()], "a repository with no known build gets the lint run only");
-        record_quality(&store, "one", &repo, &tree, &append).unwrap();
+        record(clean).unwrap();
+        let lint = |exit| ("lint".to_owned(), CODE_LINT.to_owned(), exit, tree.clone());
+        assert_eq!(*appended.borrow(), vec![lint(0)], "a repository with no known build gets the lint run only, on the VERIFY tree");
+        record(slop).unwrap();
         assert_eq!(appended.borrow().len(), 1, "a recovered finish must not repeat recorded runs");
         add("verify", &tree);
-        record_quality(&store, "one", &repo, &tree, &append).unwrap();
-        assert_eq!(*appended.borrow(), vec![lint.clone(), lint], "a new VERIFY gets its own runs");
+        record(comment_only).unwrap();
+        assert_eq!(appended.borrow()[1], lint(0), "comment findings are the CommentSicko lane's, not a lint failure");
+        add("verify", &tree);
+        record(slop).unwrap();
+        assert_eq!(appended.borrow()[2], lint(1), "a slop finding fails the lint row of the new VERIFY");
+        let text = std::fs::read_to_string(store.join("reports/one.lint.txt")).unwrap();
+        assert_eq!(text, "[RULE S01] at in.txt:1\n", "the worker reads the blocking findings only");
+        add("verify", &tree);
+        assert_eq!(
+            record_quality_with(&store, "one", &repo, &tree, &append, None).map(|()| appended.borrow().len()),
+            Ok(3),
+            "before the lint is installed no lint row is recorded, so the gate keeps refusing"
+        );
     }
 }
