@@ -2,7 +2,6 @@
 //! disk and nothing changing, idle CPU grew with the number of wishes because every tick read
 //! each wish's goal, log, store and memory again.
 use super::*;
-use crate::desktop::ux::real::wiring::live::quota::RateSource;
 use std::io::Write as _;
 
 const WISHES: [&str; 6] = [
@@ -14,20 +13,6 @@ const WISHES: [&str; 6] = [
     "w-1762682400000-a00005",
 ];
 const STATUSES: [&str; 6] = ["active", "active", "active", "active", "done", "blocked"];
-
-/// No rate limits to read: the quota helper answers at once and starts nothing.
-struct NoRates;
-impl RateSource for NoRates {
-    fn read(&self) -> Res<Value> {
-        Err(Failure::new("not_installed", "no codex in tests"))
-    }
-    fn generation(&self) -> u64 {
-        0
-    }
-    fn events(&self) -> Res<mpsc::Receiver<Value>> {
-        Err(Failure::new("not_installed", "no codex in tests"))
-    }
-}
 
 fn log_text(session: &str) -> String {
     [
@@ -70,14 +55,11 @@ fn idle_home(home: &Path) {
         );
         write(&store.join("decisions.md"), "Chose the smaller cache\n");
         write(&store.join("astra/council.json"), "{}");
-        crate::base::events::append_event(
-            &store,
-            "activity_start",
-            Some("m1"),
-            None,
-            json!({"activity":"a","actor":"core","phase":"brief"}),
-        )
-        .unwrap();
+        let event = json!({"seq":1,"ts":"2026-11-09T10:00:00.000Z","ts_ms":1_762_682_400_000_i64,
+            "kind":"activity_start","wish":wish,"module":"m1","unit":null,
+            "data":{"activity":"a","actor":"core","phase":"brief"}});
+        write(&store.join("events.jsonl"), &format!("{event}
+"));
     }
     memory_entries(home);
 }
@@ -101,23 +83,25 @@ fn an_idle_tick_reads_none_of_the_files_of_unchanged_wishes() {
     let home = rig.engine.home.clone();
     idle_home(&home);
     backdate(&home, SystemTime::now() - Duration::from_secs(3600));
-    rig.engine.rate_source = Arc::new(NoRates);
+    // No rate limits to read: the quota helper fails at once and starts nothing.
+    let no_codex = Err(Failure::new("not_installed", "no codex in tests"));
+    *rig.engine.codex.resolve_override.lock().unwrap() = Some(no_codex);
     // The memory list opens the database on its own thread and on its own cadence.
     rig.engine.memory_busy = true;
     rig.engine.tick();
-    assert!(crate::base::listing::take_test_reads() > 0, "the first tick reads the wishes");
+    assert!(take_wish_reads() > 0, "the first tick reads the wishes");
     let shown = rig.engine.snapshot.as_ref().map(|s| s.wishes.len());
     assert_eq!(shown, Some(WISHES.len()), "every wish is shown");
     // The first tick writes to the home itself (the graph is read through a read-write
     // connection to memory.db), and a file read within the file-time resolution of its last
     // change is read again until that change has settled. The home is idle once it has.
-    std::thread::sleep(crate::base::read_view::SETTLE + Duration::from_millis(500));
+    std::thread::sleep(settle() + Duration::from_millis(500));
     rig.engine.tick();
-    crate::base::listing::take_test_reads();
+    take_wish_reads();
     for _ in 0..3 {
         rig.engine.tick();
     }
-    let reads = crate::base::listing::take_test_reads();
+    let reads = take_wish_reads();
     let snapshot = rig.engine.snapshot.as_ref().unwrap();
     assert_eq!(snapshot.wishes.len(), WISHES.len(), "every wish is still shown");
     let done = snapshot.wishes.iter().find(|w| w.session == "s4").unwrap();

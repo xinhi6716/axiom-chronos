@@ -94,6 +94,16 @@ pub(super) fn wait_until(mut ready: impl FnMut() -> bool) -> bool {
     }
 }
 
+/// The reads of wish files counted on this thread since the last call.
+pub(super) fn take_wish_reads() -> usize {
+    crate::base::listing::take_test_reads()
+}
+
+/// How long after a file's last change what was read from it is trusted.
+pub(super) fn settle() -> Duration {
+    crate::base::read_view::SETTLE
+}
+
 pub(super) fn allow_test_wish_storage(home: &Path) {
     fs::create_dir_all(home.join("storage")).unwrap();
     fs::write(
