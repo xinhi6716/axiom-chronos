@@ -78,20 +78,33 @@ struct Identity {
 }
 
 /// Each log's identity, or that it has none, with the log's stamp when it was read. Only logs
-/// that had settled when read are kept, so any later change to one shows in its stamp; logs gone
-/// from their directory are dropped when that directory is listed.
+/// that had settled when read, and whose reading was final, are kept, so any later change to one
+/// shows in its stamp; logs gone from their directory are dropped when that directory is listed.
 static KNOWN: Mutex<BTreeMap<PathBuf, (Stamp, Option<Identity>)>> = Mutex::new(BTreeMap::new());
 
-fn identify(log: &Path) -> Option<Identity> {
+/// What reading the log told, and whether that is final while its stamp stays: the log could be
+/// read, and it named its session, or it is archived, or no writer holds it. A writer that holds a
+/// log may still add the init line, and NTFS lists a held log as a reader last saw it, so its
+/// stamp would not show the line (AM-2026-12-02-256 (1)). A failed read says nothing of the log.
+fn identify(log: &Path, archived: bool) -> (Option<Identity>, bool) {
     note_identity_read();
-    let gemini = gemini::identity(log);
+    let bytes = crate::storage::archive::read(log).ok();
+    let gemini = gemini::identity_in(log, bytes.as_deref());
     let is_gemini = gemini.is_some();
-    let (session, cwd) = scan::log_identity(log).or(gemini)?;
-    Some(Identity {
-        session,
-        cwd,
-        gemini: is_gemini,
-    })
+    let identity = bytes
+        .as_deref()
+        .and_then(scan::log_identity_in)
+        .or(gemini)
+        .map(|(session, cwd)| Identity {
+            session,
+            cwd,
+            gemini: is_gemini,
+        });
+    let last = bytes.is_some()
+        && (identity.is_some()
+            || archived
+            || matches!(crate::storage::archive::held_by_writer(log), Ok(false)));
+    (identity, last)
 }
 
 /// Every log in `dir`, in `list` order, with its identity when it has one.
@@ -125,16 +138,16 @@ fn identities(dir: &Path) -> Res<Vec<(PathBuf, Option<Identity>)>> {
         .zip(kept)
         .map(|((entry, stamp), kept)| {
             let identity = kept.unwrap_or_else(|| {
-                let identity = identify(&entry.path);
-                read.push((entry.path.clone(), stamp, identity.clone()));
+                let (identity, last) = identify(&entry.path, entry.archived);
+                read.push((entry.path.clone(), stamp, identity.clone(), last));
                 identity
             });
             (entry.path.clone(), identity)
         })
         .collect();
     let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
-    for (path, stamp, identity) in read {
-        if stamp.settled_at(read_at) {
+    for (path, stamp, identity, last) in read {
+        if last && stamp.settled_at(read_at) {
             known.insert(path, (stamp, identity));
         } else {
             known.remove(&path);

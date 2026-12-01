@@ -130,6 +130,34 @@ pub fn list_listed(dir: &Path, suffix: &str) -> io::Result<Vec<Listed>> {
     Ok(listed.into_values().collect())
 }
 
+/// Whether a writer holds the file open. A run's process holds its log for the whole run, and
+/// NTFS keeps a held file's listing as a reader last saw it, so the listing does not show it grow.
+/// On Windows, opening the file shared for reading and deleting but not for writing fails with a
+/// sharing violation while any handle can write to it; the open is closed at once. Elsewhere a
+/// file's listing shows every write, so no writer needs telling apart and this is `false`.
+pub fn held_by_writer(path: &Path) -> io::Result<bool> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_DELETE, FILE_SHARE_READ};
+        const ERROR_SHARING_VIOLATION: i32 = 32;
+        match File::options()
+            .read(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE)
+            .open(path)
+        {
+            Ok(_) => Ok(false),
+            Err(e) if e.raw_os_error() == Some(ERROR_SHARING_VIOLATION) => Ok(true),
+            Err(e) => Err(e),
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        Ok(false)
+    }
+}
+
 #[derive(Debug)]
 pub struct Compressed {
     pub original_bytes: u64,

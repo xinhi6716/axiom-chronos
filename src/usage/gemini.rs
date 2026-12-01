@@ -116,18 +116,21 @@ fn extract_json_string(bytes: &[u8], key: &str) -> Option<String> {
 }
 
 pub(super) fn identity(path: &Path) -> Option<(String, Option<String>)> {
+    identity_in(path, crate::storage::archive::read(path).ok().as_deref())
+}
+
+/// `identity` of a log already read; `bytes` is `None` when it could not be read.
+pub(super) fn identity_in(path: &Path, bytes: Option<&[u8]>) -> Option<(String, Option<String>)> {
     let (kind, candidate) = log_name(path.file_stem()?.to_str()?);
     let named = matches!(kind, Some("gemini" | "agy"));
     let filename_session = || {
         crate::base::require_slug("session", candidate).ok()?;
         Some(candidate.to_owned())
     };
-    let bytes = match crate::storage::archive::read(path) {
-        Ok(bytes) => bytes,
-        Err(_) if named => return Some((filename_session()?, None)),
-        Err(_) => return None,
+    let Some(bytes) = bytes else {
+        return if named { Some((filename_session()?, None)) } else { None };
     };
-    if let Ok(doc) = serde_json::from_slice::<Value>(&bytes) {
+    if let Ok(doc) = serde_json::from_slice::<Value>(bytes) {
         if let Some(session) = doc["sessionId"].as_str() {
             let gemini_messages = doc["messages"]
                 .as_array()
@@ -145,7 +148,7 @@ pub(super) fn identity(path: &Path) -> Option<(String, Option<String>)> {
             return Some((session.to_owned(), doc["cwd"].as_str().map(str::to_owned)));
         }
     }
-    let found = lines(&bytes).find_map(|line| {
+    let found = lines(bytes).find_map(|line| {
         if line["type"] == "init" && model(&line["model"]).is_some() {
             return Some((
                 line["session_id"].as_str()?.to_owned(),
@@ -163,9 +166,9 @@ pub(super) fn identity(path: &Path) -> Option<(String, Option<String>)> {
     if found.is_some() {
         return found;
     }
-    if named || has_gemini_hint(&bytes) {
-        let session = extract_json_string(&bytes, "session_id")
-            .or_else(|| extract_json_string(&bytes, "sessionId"))
+    if named || has_gemini_hint(bytes) {
+        let session = extract_json_string(bytes, "session_id")
+            .or_else(|| extract_json_string(bytes, "sessionId"))
             .or_else(filename_session)?;
         return Some((session, None));
     }
