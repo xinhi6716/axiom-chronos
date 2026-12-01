@@ -518,7 +518,9 @@ fn transition(
         }
         batch.validate()?;
     }
-    if status == "blocked" {
+    // An inconclusive close ends the wish like a blocked one, so it passes the same evidence
+    // checks except the blocked reason.
+    if matches!(status, "blocked" | "inconclusive") {
         let current = required(home, session)?;
         if current.project.is_some() {
             let store = crate::orch::store_for_goal(home, &current)?;
@@ -557,10 +559,10 @@ fn transition_locked(
         }
     }
     let mut note = note.unwrap_or("").to_string();
-    if status == "blocked" {
+    if matches!(status, "blocked" | "inconclusive") {
         let current_store = goal.project.as_ref().map(|_| crate::orch::store_for_goal(home, &goal)).transpose()?;
         if current_store.as_deref() != blocked.map(|(store, _)| store) {
-            return Err(Failure::new("held", "wish changed during blocked close"));
+            return Err(Failure::new("held", format!("wish changed during {status} close")));
         }
         if let Some((store, check_premise)) = blocked {
             let pending = crate::orch::pending_handoffs(store)?;
@@ -573,7 +575,9 @@ fn transition_locked(
                     crate::orch::handoff_blocker(store, h),
                 ));
             }
-            close::check_blocked(store, &note)?;
+            if status == "blocked" {
+                close::check_blocked(store, &note)?;
+            }
             for h in pending {
                 note.push_str(&format!(
                     "\nPending handoff: {} (next: {})",
@@ -582,13 +586,17 @@ fn transition_locked(
                 ));
             }
             check_premise()?;
-        } else if tool {
+        } else if tool && status == "blocked" {
             return Err(Failure::new(
                 "invalid_argument",
                 "a blocked close needs a wish store for its evidence",
             ));
         }
-        leave_waiting(&mut goal, None);
+        if status == "blocked" {
+            leave_waiting(&mut goal, None);
+        } else {
+            goal.waited = None;
+        }
     } else {
         goal.waited = None;
     }

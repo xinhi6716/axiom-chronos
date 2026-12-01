@@ -735,6 +735,31 @@ fn tool_dual_core_goal_and_map_hooks() {
 }
 
 #[test]
+fn tool_inconclusive_close_of_a_project_wish_is_countersigned() {
+    let f = ToolFixture::new(json!({"severity":"minor","check":"style"}), "verified");
+    axiom::engine::policy::set(&f.store, "dual_core", "on").unwrap();
+    fs::write(f._temp.path().join("codex.json"), json!([
+        {"match":"AXIOM-ENGINE co_core goal_close","reply":{"choice":"inconclusive","reason":"agreed"}}
+    ]).to_string()).unwrap();
+    let closed = f.invoke(
+        "goal",
+        json!({"session":"s","status":"inconclusive","note":"two runs disagree; the effect is within noise"}),
+    );
+    assert_eq!(
+        closed["dual_core"], "Agree",
+        "a project wish's inconclusive close must pass the dual-core goal close, as done and blocked do: {closed}"
+    );
+    assert_eq!(closed["goal"]["status"], "inconclusive", "{closed}");
+    let kinds: Vec<_> = events::read_events(&f.store, 0)
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.kind == kinds::DUAL_CORE)
+        .map(|e| e.data["kind"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(kinds, ["goal_close"]);
+}
+
+#[test]
 fn tool_fix_rounds_failure_is_adjudicated_and_applied() {
     let f = ToolFixture::new(
         json!({"severity":"major","check":"contract","evidence":"evidence.txt"}),

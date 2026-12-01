@@ -593,7 +593,7 @@ pub fn dispatch(b: &Bridge, n: &str, a: &Value) -> Res<Value> {
                 let mut status = v.to_owned();
                 let mut note = opt(a, "note").map(str::to_owned);
                 let mut keep_active = false;
-                if matches!(v, "done" | "blocked") && current.project.is_some() {
+                if matches!(v, "done" | "blocked" | "inconclusive") && current.project.is_some() {
                     let path = orch::store_for_goal(home, &current)?;
                     let cwd = Path::new(current.cwd.as_deref().unwrap_or("."));
                     dual_result = dual(
