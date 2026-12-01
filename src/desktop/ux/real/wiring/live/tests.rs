@@ -104,6 +104,42 @@ pub(super) fn settle() -> Duration {
     crate::base::read_view::SETTLE
 }
 
+/// Keeps others from reading a file until it drops, as a virus scan or a sync client holding the
+/// file may; the file's directory listing still shows it as it was.
+pub(super) struct ReadsDenied {
+    _held: Option<fs::File>,
+    #[cfg(unix)]
+    path: PathBuf,
+}
+
+pub(super) fn deny_reads(path: &Path) -> ReadsDenied {
+    #[cfg(windows)]
+    let denied = {
+        use std::os::windows::fs::OpenOptionsExt;
+        // Shares writing and deleting (FILE_SHARE_WRITE | FILE_SHARE_DELETE), not reading.
+        let held = fs::OpenOptions::new().read(true).share_mode(2 | 4).open(path).unwrap();
+        ReadsDenied { _held: Some(held) }
+    };
+    #[cfg(unix)]
+    let denied = {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0)).unwrap();
+        ReadsDenied { _held: None, path: path.to_path_buf() }
+    };
+    assert!(fs::read(path).is_err(), "the fixture must deny reads of {}", path.display());
+    denied
+}
+
+impl Drop for ReadsDenied {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&self.path, fs::Permissions::from_mode(0o644));
+        }
+    }
+}
+
 pub(super) fn allow_test_wish_storage(home: &Path) {
     fs::create_dir_all(home.join("storage")).unwrap();
     fs::write(

@@ -121,39 +121,33 @@ fn merge_notices(to: &mut Vec<Notice>, from: impl IntoIterator<Item = Notice>) {
 }
 
 impl Log {
-    /// Reads what the run's log gained, only when the poll shows its length or time changed or
-    /// the last read stopped at its budget (AM-2026-12-02-252).
+    /// Reads what the run's log gained, only when the poll shows its length or time changed, the
+    /// last read stopped at its budget, or the last read failed (AM-2026-12-02-252).
     fn follow(&mut self, path: &Path, bytes: u64, modified: Option<&str>) {
         let seen = (bytes, modified.map(str::to_owned));
         if self.seen.as_ref() == Some(&seen) && !self.more {
             return;
         }
         let read = self.read(path);
-        self.more = read > 0 && self.offset < bytes;
-        self.seen = Some(seen);
+        self.more = read.is_some_and(|read| read > 0) && self.offset < bytes;
+        self.seen = read.map(|_| seen);
     }
 
-    /// Reads up to the budget from where the last read stopped; returns the bytes read.
-    fn read(&mut self, path: &Path) -> u64 {
-        let Ok(mut file) = std::fs::File::open(path) else {
-            return 0;
-        };
+    /// Reads up to the budget from where the last read stopped; returns the bytes read, or `None`
+    /// when the log could not be read.
+    fn read(&mut self, path: &Path) -> Option<u64> {
+        let mut file = std::fs::File::open(path).ok()?;
         files::note_read();
-        let Ok(meta) = file.metadata() else { return 0 };
+        let meta = file.metadata().ok()?;
         if meta.len() < self.offset {
             *self = Self::default();
         }
-        if file.seek(SeekFrom::Start(self.offset)).is_err() {
-            return 0;
-        }
+        file.seek(SeekFrom::Start(self.offset)).ok()?;
         let mut bytes = Vec::new();
-        if (&mut file)
+        (&mut file)
             .take(READ_BUDGET)
             .read_to_end(&mut bytes)
-            .is_err()
-        {
-            return 0;
-        }
+            .ok()?;
         let read = bytes.len() as u64;
         self.offset += read;
         for byte in bytes {
@@ -180,7 +174,7 @@ impl Log {
                 }
             }
         }
-        read
+        Some(read)
     }
 }
 
@@ -252,7 +246,7 @@ impl Feed {
                             note_received(&events, projection.last_seq);
                             projection.apply(&events);
                             activity = events;
-                            seen.read(shown, read_at);
+                            seen.read(shown, read_at, true);
                         }
                     }
                 }
@@ -264,8 +258,9 @@ impl Feed {
                 if seen.due(&shown) {
                     let read_at = SystemTime::now();
                     files::note_read();
-                    *facts = self.maps.facts(store);
-                    seen.read(shown, read_at);
+                    let (read, whole) = self.maps.facts(store);
+                    *facts = read;
+                    seen.read(shown, read_at, whole);
                 }
                 launch = Some(ux::seams::launch::Seen {
                     facts: facts.clone(),
@@ -281,8 +276,9 @@ impl Feed {
                 if seen.due(&shown) {
                     let read_at = SystemTime::now();
                     files::note_read();
-                    *view = council::read_council(&astra);
-                    seen.read(shown, read_at);
+                    let (read, whole) = council::council_read(&astra);
+                    *view = read;
+                    seen.read(shown, read_at, whole);
                 }
                 council_view = view.clone();
             }
@@ -411,6 +407,72 @@ mod tests {
         assert_eq!(log.offset, std::fs::metadata(&path).unwrap().len());
         assert_eq!(log.notices.len(), 1);
         assert!(log.notices[0].key.starts_with("degraded:fable:"));
+    }
+
+    /// A log that could not be opened, as when another program holds it, is read again on the
+    /// next poll although the run's length and time show no change.
+    #[test]
+    fn a_log_that_could_not_be_opened_is_read_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("log.jsonl");
+        std::fs::write(&path, b"{\"type\":\"chronos\",\"subtype\":\"max_turns\",\"turn_limit\":12}\n").unwrap();
+        let bytes = std::fs::metadata(&path).unwrap().len();
+        let mut log = Log::default();
+        let held = super::super::tests::deny_reads(&path);
+        log.follow(&path, bytes, Some("t"));
+        drop(held);
+        log.follow(&path, bytes, Some("t"));
+        assert_eq!(log.notices.len(), 1, "the notice in the log unreadable on the last poll is shown once it can be read");
+    }
+
+    /// A store file the feed could not read is read again on the next poll although the store's
+    /// listings show no change: the rows of a poll while `file` was held, and of the next one.
+    fn rows_held_then_free(file: &str) -> (Row, Row) {
+        crate::compose_graph();
+        let home = tempfile::tempdir().unwrap();
+        let goal = serde_json::json!({"wish":"w","wish_id":"w-1762682400000-a00000","project":"proj","status":"done","cwd":"E:\\codex\\proj"});
+        std::fs::create_dir_all(home.path().join("goals")).unwrap();
+        std::fs::write(home.path().join("goals/s0.json"), goal.to_string()).unwrap();
+        let store = home.path().join("orchestrate/proj/w-1762682400000-a00000");
+        std::fs::create_dir_all(store.join("astra")).unwrap();
+        let turn = serde_json::json!({"type":"council","subtype":"turn_start","member":"fable","phase":"A","round":1});
+        std::fs::write(store.join("astra/council-events.jsonl"), format!("{turn}\n")).unwrap();
+        std::fs::write(store.join("claims.tsv"), "unit\tattempt\tscope\tstarted\tmodule\twish\tpid\tpeers\nu1\ta1\tsrc\t1\tm\tw\t41\t\n").unwrap();
+        std::fs::write(store.join("modules.md"), "## m\nPURPOSE p\nKIND library\nPATHS src/\nDEPENDS none\nCONTRACT c\nACCEPT test, `cargo test`\n").unwrap();
+        let hour_ago = SystemTime::now() - Duration::from_secs(3600);
+        for file in [home.path().join("goals/s0.json"), store.join("astra/council-events.jsonl"), store.join("claims.tsv"), store.join("modules.md")] {
+            std::fs::File::options().write(true).open(file).unwrap().set_modified(hour_ago).unwrap();
+        }
+        let snapshot = Poller::new(home.path()).poll();
+        let mut feed = Feed::default();
+        let poll = |feed: &mut Feed| feed.poll(&snapshot, &HashMap::new(), &HashMap::new()).remove(0);
+        let held = super::super::tests::deny_reads(&store.join(file));
+        let unread = poll(&mut feed);
+        drop(held);
+        (unread, poll(&mut feed))
+    }
+
+    #[test]
+    fn a_council_that_could_not_be_read_is_read_again() {
+        let (unread, row) = rows_held_then_free("astra/council-events.jsonl");
+        assert_eq!(unread.council, None, "a council that cannot be read is not shown");
+        assert!(row.council.is_some(), "the council unreadable on the last poll is shown once it can be read");
+    }
+
+    #[test]
+    fn claims_that_could_not_be_read_are_read_again() {
+        let workers = |row: Row| row.launch.map(|seen| seen.facts.workers);
+        let (unread, row) = rows_held_then_free("claims.tsv");
+        assert_eq!(workers(unread), Some(None), "claims that cannot be read are not shown");
+        assert_eq!(workers(row), Some(Some(1)), "the claims unreadable on the last poll are shown once they can be read");
+    }
+
+    #[test]
+    fn a_map_that_could_not_be_read_is_read_again() {
+        let modules = |row: Row| row.launch.map(|seen| seen.facts.modules.map(|m| m.len()));
+        let (unread, row) = rows_held_then_free("modules.md");
+        assert_eq!(modules(unread), Some(None), "a map that cannot be read is not shown");
+        assert_eq!(modules(row), Some(Some(1)), "the map unreadable on the last poll is shown once it can be read");
     }
 
     #[test]

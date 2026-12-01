@@ -11,18 +11,23 @@ use std::{
 };
 
 const MAX_FILE_BYTES: u64 = 8 * 1024 * 1024;
-fn read(path: &Path) -> Result<Option<Vec<u8>>, ()> {
+/// Why a council file gives no view: it could not be read, or it is larger than any council.
+enum Unread {
+    Failed,
+    TooLarge,
+}
+fn read(path: &Path) -> Result<Option<Vec<u8>>, Unread> {
     let file = match File::open(path) {
         Ok(f) => f,
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
-        Err(_) => return Err(()),
+        Err(_) => return Err(Unread::Failed),
     };
     let mut bytes = Vec::new();
     file.take(MAX_FILE_BYTES + 1)
         .read_to_end(&mut bytes)
-        .map_err(|_| ())?;
+        .map_err(|_| Unread::Failed)?;
     if bytes.len() as u64 > MAX_FILE_BYTES {
-        return Err(());
+        return Err(Unread::TooLarge);
     }
     Ok(Some(bytes))
 }
@@ -42,8 +47,20 @@ fn seat(view: &mut CouncilView, m: Member, value: Seat) {
     }
 }
 pub fn read_council(astra_dir: &Path) -> Option<CouncilView> {
-    let data = read(&astra_dir.join("council.json")).ok()?;
-    let events = read(&astra_dir.join("council-events.jsonl")).ok()?;
+    council_read(astra_dir).0
+}
+/// The council, and whether its files could be read: a reader that keeps the view reads it
+/// again after a failed read, while a missing, oversized or malformed file gives the same view
+/// until it changes.
+pub fn council_read(astra_dir: &Path) -> (Option<CouncilView>, bool) {
+    let files = read(&astra_dir.join("council.json"))
+        .and_then(|data| Ok((data, read(&astra_dir.join("council-events.jsonl"))?)));
+    match files {
+        Ok((data, events)) => (council_of(data, events), true),
+        Err(unread) => (None, matches!(unread, Unread::TooLarge)),
+    }
+}
+fn council_of(data: Option<Vec<u8>>, events: Option<Vec<u8>>) -> Option<CouncilView> {
     if data.is_none() && events.is_none() {
         return None;
     }

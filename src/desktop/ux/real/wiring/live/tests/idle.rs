@@ -138,6 +138,44 @@ fn a_kept_goal_that_changes_is_read_again() {
     assert_eq!(status, "done", "the goal's new status is shown");
 }
 
+/// A goal that could not be read, as when another program holds it, is read again on the next
+/// poll although its listing shows no change: a done goal is never written again.
+#[test]
+fn a_goal_that_could_not_be_read_is_read_again() {
+    let mut rig = rig();
+    let home = rig.engine.home.clone();
+    goal_file(&home, "s0", json!({"wish":"w","project":"proj","status":"done"}));
+    backdate(&home, SystemTime::now() - Duration::from_secs(3600));
+    let held = deny_reads(&home.join("goals").join("s0.json"));
+    let unread = rig.engine.poller.poll();
+    assert!(unread.wishes.is_empty(), "a goal that cannot be read is not shown");
+    drop(held);
+    let shown = rig.engine.poller.poll().wishes.len();
+    assert_eq!(shown, 1, "the goal unreadable on the last poll is shown once it can be read");
+}
+
+/// A store file that could not be read is read again on the next poll although no listing
+/// shows a change.
+#[test]
+fn a_store_file_that_could_not_be_read_is_read_again() {
+    let mut rig = rig();
+    let home = rig.engine.home.clone();
+    goal_file(
+        &home,
+        "s0",
+        json!({"wish":"w","wish_id":WISHES[0],"project":"proj","status":"done","cwd":"E:\\codex\\proj"}),
+    );
+    let store = home.join("orchestrate").join("proj").join(WISHES[0]);
+    write(&store.join("modules.md"), MAP);
+    write(&store.join("units.tsv"), &format!("{UNITS}a1\tm1\tbuilt\t\t\t\t\n"));
+    backdate(&home, SystemTime::now() - Duration::from_secs(3600));
+    let held = deny_reads(&store.join("units.tsv"));
+    let units = |rig: &mut Rig| rig.engine.poller.poll().wishes[0].units.len();
+    assert_eq!(units(&mut rig), 0, "units that cannot be read are not shown");
+    drop(held);
+    assert_eq!(units(&mut rig), 1, "the units unreadable on the last poll are shown once they can be read");
+}
+
 /// A run's process holds its log open while it writes, and NTFS lists such a file as it was
 /// when the writer opened it until the writer closes it. The log of a wish that is not done is
 /// measured itself, so it is seen to grow; a done wish's log is seen once its writer closes it.

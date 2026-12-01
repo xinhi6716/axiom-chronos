@@ -242,9 +242,9 @@ fn store_view(
     }
     let (view, said) = cache::reuse(kept, store.to_path_buf(), shown, || {
         note_read();
-        let mut said = Vec::new();
+        let mut said = store::Said::default();
         let view = store::view(store, &mut said);
-        (view, said)
+        ((view, said.warnings), !said.unreadable)
     });
     warnings.extend(said.iter().cloned());
     view.clone()
@@ -273,9 +273,12 @@ fn goals(
             return vec![];
         }
     };
+    // A goal that could not be read is read again next poll; one that does not parse is kept.
     let load = |session: &str| {
         note_read();
-        goal::load(home, session).map_err(|e| e.message)
+        let loaded = goal::load(home, session);
+        let whole = !matches!(&loaded, Err(e) if e.kind == "io");
+        (loaded.map_err(|e| e.message), whole)
     };
     let mut out = Vec::new();
     let mut present = BTreeSet::new();
@@ -295,7 +298,7 @@ fn goals(
                 present.insert(path.clone());
                 cache::reuse(kept, path.clone(), shown, || load(session)).clone()
             }
-            None => load(session),
+            None => load(session).0,
         };
         match loaded {
             Ok(Some(goal)) => out.push(Loaded {

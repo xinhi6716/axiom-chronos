@@ -121,12 +121,16 @@ pub(crate) struct Kept<T> {
 }
 
 impl<T> Kept<T> {
-    fn read(shown: Shown, read: impl FnOnce() -> T) -> Self {
+    /// `read` gives what it read and whether it could read every file it opened. What a failed
+    /// read gave is read again on the next poll: the failure (a file held by another program, a
+    /// share that did not answer) says nothing about the file, and the file may never change.
+    fn read(shown: Shown, read: impl FnOnce() -> (T, bool)) -> Self {
         let settled = shown.settled_at(SystemTime::now());
+        let (value, whole) = read();
         Self {
             shown,
-            settled,
-            value: read(),
+            settled: settled && whole,
+            value,
         }
     }
 
@@ -146,10 +150,11 @@ impl Seen {
         !self.0.as_ref().is_some_and(|kept| kept.current(shown))
     }
 
-    /// Records a read, begun at `read_at`, of the files showing `shown`.
-    pub(crate) fn read(&mut self, shown: Shown, read_at: SystemTime) {
+    /// Records a read, begun at `read_at`, of the files showing `shown`; `whole` is whether it
+    /// could read every file it opened. After a failed read, reading again is due.
+    pub(crate) fn read(&mut self, shown: Shown, read_at: SystemTime, whole: bool) {
         let settled = shown.settled_at(read_at);
-        self.0 = Some(Kept {
+        self.0 = whole.then_some(Kept {
             shown,
             settled,
             value: (),
@@ -157,13 +162,14 @@ impl Seen {
     }
 }
 
-/// The value kept under `key` while its files show `shown` as when it was read and had settled
-/// by then; otherwise `read` again and kept.
+/// The value kept under `key` while its files show `shown` as when it was read, had settled by
+/// then and the read was whole; otherwise `read` again and kept. `read` gives what it read and
+/// whether it could read every file it opened.
 pub(crate) fn reuse<'a, K: Eq + Hash, T>(
     kept: &'a mut HashMap<K, Kept<T>>,
     key: K,
     shown: Shown,
-    read: impl FnOnce() -> T,
+    read: impl FnOnce() -> (T, bool),
 ) -> &'a T {
     match kept.entry(key) {
         Entry::Occupied(mut entry) => {
