@@ -19,16 +19,23 @@ use std::{
 thread_local! {
     static IDENTITY_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static TRANSCRIPT_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static LISTINGS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 /// Counts reading a log to learn its session.
 fn note_identity_read() {
     #[cfg(test)]
     IDENTITY_READS.set(IDENTITY_READS.get() + 1);
 }
-/// The logs read for their session and the transcripts looked for since the last call.
+/// Counts listing a directory of the home.
+fn note_listing() {
+    #[cfg(test)]
+    LISTINGS.set(LISTINGS.get() + 1);
+}
+/// The logs read for their session, the transcripts looked for and the home's directories listed
+/// since the last call.
 #[cfg(test)]
-pub(super) fn take_test_reads() -> (usize, usize) {
-    (IDENTITY_READS.replace(0), TRANSCRIPT_LOOKUPS.replace(0))
+pub(super) fn take_test_reads() -> (usize, usize, usize) {
+    (IDENTITY_READS.replace(0), TRANSCRIPT_LOOKUPS.replace(0), LISTINGS.replace(0))
 }
 
 pub(super) fn find_transcript(
@@ -70,10 +77,10 @@ struct Identity {
     gemini: bool,
 }
 
-/// Each log's identity with the log's stamp when it was read. Only logs that had settled when
-/// read are kept, so any later change to one shows in its stamp; logs gone from their directory
-/// are dropped when that directory is listed.
-static KNOWN: Mutex<BTreeMap<PathBuf, (Stamp, Identity)>> = Mutex::new(BTreeMap::new());
+/// Each log's identity, or that it has none, with the log's stamp when it was read. Only logs
+/// that had settled when read are kept, so any later change to one shows in its stamp; logs gone
+/// from their directory are dropped when that directory is listed.
+static KNOWN: Mutex<BTreeMap<PathBuf, (Stamp, Option<Identity>)>> = Mutex::new(BTreeMap::new());
 
 fn identify(log: &Path) -> Option<Identity> {
     note_identity_read();
@@ -89,36 +96,51 @@ fn identify(log: &Path) -> Option<Identity> {
 
 /// Every log in `dir`, in `list` order, with its identity when it has one.
 fn identities(dir: &Path) -> Res<Vec<(PathBuf, Option<Identity>)>> {
+    note_listing();
     let listed = match crate::storage::archive::list_listed(dir, ".jsonl") {
         Ok(listed) => listed,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
         Err(e) => return Err(io_failure(dir, e)),
     };
     let read_at = SystemTime::now();
-    let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
-    let present: HashSet<&Path> = listed.iter().map(|entry| entry.path.as_path()).collect();
-    known.retain(|path, _| path.parent() != Some(dir) || present.contains(path.as_path()));
-    Ok(listed
+    let stamps: Vec<Stamp> = listed.iter().map(|entry| Stamp::of(&entry.metadata)).collect();
+    // What is known is taken under the lock; the logs not known are read without holding it.
+    let kept: Vec<Option<Option<Identity>>> = {
+        let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
+        let present: HashSet<&Path> = listed.iter().map(|entry| entry.path.as_path()).collect();
+        known.retain(|path, _| path.parent() != Some(dir) || present.contains(path.as_path()));
+        listed
+            .iter()
+            .zip(&stamps)
+            .map(|(entry, stamp)| {
+                let (seen, identity) = known.get(&entry.path)?;
+                (seen == stamp).then(|| identity.clone())
+            })
+            .collect()
+    };
+    let mut read = Vec::new();
+    let out = listed
         .iter()
-        .map(|entry| {
-            let stamp = Stamp::of(&entry.metadata);
-            if let Some((seen, identity)) = known.get(&entry.path) {
-                if *seen == stamp {
-                    return (entry.path.clone(), Some(identity.clone()));
-                }
-            }
-            let identity = identify(&entry.path);
-            match &identity {
-                Some(identity) if stamp.settled_at(read_at) => {
-                    known.insert(entry.path.clone(), (stamp, identity.clone()));
-                }
-                _ => {
-                    known.remove(&entry.path);
-                }
-            }
+        .zip(stamps)
+        .zip(kept)
+        .map(|((entry, stamp), kept)| {
+            let identity = kept.unwrap_or_else(|| {
+                let identity = identify(&entry.path);
+                read.push((entry.path.clone(), stamp, identity.clone()));
+                identity
+            });
             (entry.path.clone(), identity)
         })
-        .collect())
+        .collect();
+    let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
+    for (path, stamp, identity) in read {
+        if stamp.settled_at(read_at) {
+            known.insert(path, (stamp, identity));
+        } else {
+            known.remove(&path);
+        }
+    }
+    Ok(out)
 }
 
 fn goal_cwd(goal: &Path) -> Option<String> {
@@ -174,11 +196,9 @@ fn session_run(locations: &Locations, session: &str) -> Res<Run> {
         }
         run.logs.push(log);
     }
-    let goal = entries_with_suffix(&locations.home.join("goals"), ".json")?
-        .into_iter()
-        .find(|goal| goal.file_stem().and_then(|s| s.to_str()) == Some(session));
-    if let Some(goal) = goal {
-        run.cwd = run.cwd.take().or(goal_cwd(&goal));
+    // The session's goal is found by its name, plain or archived, without listing every goal.
+    if run.cwd.is_none() {
+        run.cwd = goal_cwd(&locations.home.join("goals").join(format!("{session}.json")));
     }
     run.transcript = find_transcript(&locations.projects, session, run.cwd.as_deref())?;
     Ok(run)
