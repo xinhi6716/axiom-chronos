@@ -524,7 +524,9 @@ fn the_goal_cannot_close_blocked_while_a_handoff_waits() {
 fn the_goal_cannot_close_inconclusive_while_a_handoff_waits() {
     let r = run();
     handoff(&r, "m2", "start b1");
-    let note = "Tried: two runs of the cache change; they disagree within noise\nEvidence: units.tsv";
+    fs::create_dir_all(r.store.join("reports")).unwrap();
+    fs::write(r.store.join("reports/runs.txt"), "run 1: 41 ms, run 2: 43 ms").unwrap();
+    let note = "Tried: two runs of the cache change; they disagree within noise\nEvidence: reports/runs.txt";
     assert_eq!(
         goal::set_status(&r.home, "s", "inconclusive", Some(note)).err().map(|e| e.kind),
         Some("handoff_pending".to_owned()),

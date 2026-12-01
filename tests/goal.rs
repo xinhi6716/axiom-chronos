@@ -121,6 +121,28 @@ fn inconclusive_close_of_a_project_wish_needs_the_write_up() {
 }
 
 #[test]
+fn inconclusive_evidence_is_an_attempt_artifact_not_the_stores_bookkeeping() {
+    let (home, store) = close_fixture();
+    let bookkeeping = ["units.tsv", "events.jsonl", "decisions.tsv", "claims.tsv", "step-journal.json"];
+    for file in bookkeeping {
+        fs::write(store.join(file), "written by the engine for every wish\n").unwrap();
+    }
+    let close = |evidence: &str| {
+        let note = format!("Tried: two runs of the cache change\nEvidence: {evidence}");
+        goal::set_status(home.path(), "s", "inconclusive", Some(&note))
+    };
+    for evidence in bookkeeping.into_iter().chain(["UNITS.TSV"]) {
+        assert_eq!(
+            close(evidence).err().map(|e| e.kind).as_deref(),
+            Some("blocked_write_up"),
+            "store bookkeeping exists whether or not anything was tried, so it is no attempt evidence: {evidence}"
+        );
+        assert_eq!(goal::load(home.path(), "s").unwrap().unwrap().status, "active");
+    }
+    assert!(close("reports/attempt.txt").is_ok(), "a file the attempt left in the store is evidence");
+}
+
+#[test]
 fn inconclusive_close_not_reported_done() {
     let (home, _) = close_fixture();
     let result = goal::set_status(

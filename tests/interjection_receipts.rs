@@ -199,7 +199,9 @@ fn new_task_replays_each_persisted_prefix_before_publishing() {
     assert_eq!(classify().unwrap().wish_id.as_deref(), Some(wish_id));
     assert_eq!(events::read_events(&old_store, 0).unwrap().len(), 4);
     assert_eq!(fs::read_dir(old_store.parent().unwrap()).unwrap().count(), 2);
-    let later = "Tried: after commit\nEvidence: events.jsonl";
+    fs::create_dir_all(old_store.join("reports")).unwrap();
+    fs::write(old_store.join("reports/attempt.txt"), "after commit").unwrap();
+    let later = "Tried: after commit\nEvidence: reports/attempt.txt";
     goal::set_status(home.path(), old.wish_id.as_deref().unwrap(), "inconclusive", Some(later)).unwrap();
     assert_eq!(classify().unwrap().wish_id.as_deref(), Some(wish_id));
     assert_eq!(

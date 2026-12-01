@@ -741,9 +741,11 @@ fn tool_inconclusive_close_of_a_project_wish_is_countersigned() {
     fs::write(f._temp.path().join("codex.json"), json!([
         {"match":"AXIOM-ENGINE co_core goal_close","reply":{"choice":"inconclusive","reason":"agreed"}}
     ]).to_string()).unwrap();
+    fs::create_dir_all(f.store.join("reports")).unwrap();
+    fs::write(f.store.join("reports/runs.txt"), "run 1: 41 ms, run 2: 43 ms").unwrap();
     let closed = f.invoke(
         "goal",
-        json!({"session":"s","status":"inconclusive","note":"Tried: two runs disagree; the effect is within noise\nEvidence: units.tsv"}),
+        json!({"session":"s","status":"inconclusive","note":"Tried: two runs disagree; the effect is within noise\nEvidence: reports/runs.txt"}),
     );
     assert_eq!(
         closed["dual_core"], "Agree",
