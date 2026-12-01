@@ -128,10 +128,11 @@ const COUNTDOWN_CHANGE_S: u64 = 20;
 
 fn quota_batch_probe(home: PathBuf) {
     let start = SystemTime::now();
-    let change = UNIX_EPOCH + Duration::from_secs(crate::app::unix(start).unwrap() + COUNTDOWN_CHANGE_S);
+    let started = start.duration_since(UNIX_EPOCH).unwrap();
+    let change = UNIX_EPOCH + Duration::from_secs(started.as_secs() + COUNTDOWN_CHANGE_S);
     // A finished wish whose log holds a Claude reading of a used-up week: "resets in 2 min"
     // until `change`, then "1 min".
-    let reset = crate::app::unix(change).unwrap() + 60;
+    let reset = started.as_secs() + COUNTDOWN_CHANGE_S + 60;
     let goal = home.join("goals/s1.json");
     goal_file(&home, "s1", json!({"wish": "x", "status": "done", "amendments": []}));
     write(
@@ -139,7 +140,7 @@ fn quota_batch_probe(home: PathBuf) {
         &format!(
             "{}\n{}\n{}\n",
             json!({"type": "system", "subtype": "init", "session_id": "s1"}),
-            json!({"type": "user", "timestamp": crate::app::iso(start)}),
+            json!({"type": "user", "timestamp": crate::base::iso_ms(started.as_millis() as i64)}),
             json!({"type": "rate_limit_event", "rate_limit_info": {"unifiedWindows": {
                 "seven_day": {"utilization": 1.0, "resetsAt": reset, "status": "rejected"}}}}),
         ),
