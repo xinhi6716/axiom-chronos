@@ -2,7 +2,7 @@ use super::{
     activity::{ActivitySource, OrchActivitySource},
     council, events, *,
 };
-use crate::app::cache as files;
+use crate::base::listing as files;
 use crate::base::events::Event as OrchEvent;
 use crate::desktop::ux::{
     self, activity::Projection, celestial::CouncilView, events::Notice, usage::UsageSession,
@@ -123,13 +123,13 @@ fn merge_notices(to: &mut Vec<Notice>, from: impl IntoIterator<Item = Notice>) {
 impl Log {
     /// Reads what the run's log gained, only when the poll shows its length or time changed or
     /// the last read stopped at its budget (AM-2026-12-02-252).
-    fn follow(&mut self, run: &app::Run) {
-        let seen = (run.bytes, run.modified.clone());
+    fn follow(&mut self, path: &Path, bytes: u64, modified: Option<&str>) {
+        let seen = (bytes, modified.map(str::to_owned));
         if self.seen.as_ref() == Some(&seen) && !self.more {
             return;
         }
-        let read = self.read(&run.log);
-        self.more = read > 0 && self.offset < run.bytes;
+        let read = self.read(path);
+        self.more = read > 0 && self.offset < bytes;
         self.seen = Some(seen);
     }
 
@@ -138,7 +138,7 @@ impl Log {
         let Ok(mut file) = std::fs::File::open(path) else {
             return 0;
         };
-        crate::app::note_read();
+        files::note_read();
         let Ok(meta) = file.metadata() else { return 0 };
         if meta.len() < self.offset {
             *self = Self::default();
@@ -247,7 +247,7 @@ impl Feed {
                     let seen = self.events.entry(session.clone()).or_default();
                     if seen.due(&shown) {
                         let read_at = SystemTime::now();
-                        crate::app::note_read();
+                        files::note_read();
                         if let Ok(events) = source.events(store, projection.last_seq) {
                             note_received(&events, projection.last_seq);
                             projection.apply(&events);
@@ -263,7 +263,7 @@ impl Feed {
                 let (seen, facts) = self.facts.entry(store.clone()).or_default();
                 if seen.due(&shown) {
                     let read_at = SystemTime::now();
-                    crate::app::note_read();
+                    files::note_read();
                     *facts = self.maps.facts(store);
                     seen.read(shown, read_at);
                 }
@@ -280,7 +280,7 @@ impl Feed {
                 let (seen, view) = self.councils.entry(store.clone()).or_default();
                 if seen.due(&shown) {
                     let read_at = SystemTime::now();
-                    crate::app::note_read();
+                    files::note_read();
                     *view = council::read_council(&astra);
                     seen.read(shown, read_at);
                 }
@@ -290,7 +290,7 @@ impl Feed {
             for run in &wish.runs {
                 paths.insert(run.log.clone());
                 let log = self.logs.entry(run.log.clone()).or_default();
-                log.follow(run);
+                log.follow(&run.log, run.bytes, run.modified.as_deref());
                 merge_notices(&mut notices, log.notices.clone());
             }
             if let Some(h) = hosted.get(session) {

@@ -146,7 +146,7 @@ fn s(v: &Value) -> Option<String> {
     v.as_str().filter(|x| !x.is_empty()).map(str::to_owned)
 }
 fn read_range(path: &Path, archived: Option<&[u8]>, start: u64, len: u64) -> std::io::Result<Vec<u8>> {
-    super::note_read();
+    crate::base::listing::note_read();
     if let Some(bytes) = archived {
         let start = (start as usize).min(bytes.len());
         let end = start.saturating_add(len as usize).min(bytes.len());
@@ -578,7 +578,7 @@ pub(crate) fn refresh(
         let archived = if entry.archived
             && (reread_head || state.size.is_none_or(|size| session.as_deref().is_some_and(deep) && scan_due(size)))
         {
-            super::note_read();
+            crate::base::listing::note_read();
             match crate::storage::archive::read(&path) {
                 Ok(bytes) => Some(bytes),
                 Err(e) => {

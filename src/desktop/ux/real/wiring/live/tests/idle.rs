@@ -52,7 +52,7 @@ fn idle_home(home: &Path) {
         let log = home.join("logs").join(format!("20261109-10000{i}-wish.jsonl"));
         if status == "done" {
             fs::create_dir_all(log.parent().unwrap()).unwrap();
-            let file = fs::File::create(crate::storage::archive::archived_path(&log)).unwrap();
+            let file = fs::File::create(log.with_extension("jsonl.gz")).unwrap();
             let mut gz = flate2::write::GzEncoder::new(file, flate2::Compression::default());
             gz.write_all(log_text(&session).as_bytes()).unwrap();
             gz.finish().unwrap();
@@ -105,7 +105,7 @@ fn an_idle_tick_reads_none_of_the_files_of_unchanged_wishes() {
     // The memory list opens the database on its own thread and on its own cadence.
     rig.engine.memory_busy = true;
     rig.engine.tick();
-    assert!(crate::app::take_test_reads() > 0, "the first tick reads the wishes");
+    assert!(crate::base::listing::take_test_reads() > 0, "the first tick reads the wishes");
     let shown = rig.engine.snapshot.as_ref().map(|s| s.wishes.len());
     assert_eq!(shown, Some(WISHES.len()), "every wish is shown");
     // The first tick writes to the home itself (the graph is read through a read-write
@@ -113,11 +113,11 @@ fn an_idle_tick_reads_none_of_the_files_of_unchanged_wishes() {
     // change is read again until that change has settled. The home is idle once it has.
     std::thread::sleep(crate::base::read_view::SETTLE + Duration::from_millis(500));
     rig.engine.tick();
-    crate::app::take_test_reads();
+    crate::base::listing::take_test_reads();
     for _ in 0..3 {
         rig.engine.tick();
     }
-    let reads = crate::app::take_test_reads();
+    let reads = crate::base::listing::take_test_reads();
     let snapshot = rig.engine.snapshot.as_ref().unwrap();
     assert_eq!(snapshot.wishes.len(), WISHES.len(), "every wish is still shown");
     let done = snapshot.wishes.iter().find(|w| w.session == "s4").unwrap();
@@ -134,17 +134,24 @@ fn an_idle_tick_reads_none_of_the_files_of_unchanged_wishes() {
     );
 }
 
+/// The length the poll gives the first log of `session`.
+fn log_bytes(rig: &mut Rig, session: &str) -> u64 {
+    let snapshot = rig.engine.poller.poll();
+    let wish = snapshot.wishes.iter().find(|w| w.session == session).unwrap();
+    wish.runs[0].bytes
+}
+
 /// A goal that changes after it was kept is read again.
 #[test]
 fn a_kept_goal_that_changes_is_read_again() {
-    let dir = tempfile::tempdir().unwrap();
-    let home = dir.path();
-    goal_file(home, "s0", json!({"wish":"w","project":"proj","status":"active"}));
-    backdate(home, SystemTime::now() - Duration::from_secs(3600));
-    let mut poller = Poller::new(home);
-    assert_eq!(poller.poll().wishes[0].goal.status, "active");
-    goal_file(home, "s0", json!({"wish":"w","project":"proj","status":"done"}));
-    assert_eq!(poller.poll().wishes[0].goal.status, "done", "the goal's new status is shown");
+    let mut rig = rig();
+    let home = rig.engine.home.clone();
+    goal_file(&home, "s0", json!({"wish":"w","project":"proj","status":"active"}));
+    backdate(&home, SystemTime::now() - Duration::from_secs(3600));
+    assert_eq!(rig.engine.poller.poll().wishes[0].goal.status, "active");
+    goal_file(&home, "s0", json!({"wish":"w","project":"proj","status":"done"}));
+    let status = rig.engine.poller.poll().wishes[0].goal.status.clone();
+    assert_eq!(status, "done", "the goal's new status is shown");
 }
 
 /// A run's process holds its log open while it writes, and NTFS lists such a file as it was
@@ -152,32 +159,27 @@ fn a_kept_goal_that_changes_is_read_again() {
 /// measured itself, so it is seen to grow; a done wish's log is seen once its writer closes it.
 #[test]
 fn a_log_growing_under_its_open_writer_is_seen() {
-    let dir = tempfile::tempdir().unwrap();
-    let home = dir.path();
-    let line = |value: Value| format!("{value}\n");
+    let mut rig = rig();
+    let home = rig.engine.home.clone();
+    let line = |value: Value| format!("{value}
+");
     let assistant = json!({"type":"assistant","message":{"model":"claude-opus-5-5","content":[]}});
-    let mut poller = Poller::new(home);
     for (session, status) in [("s0", "active"), ("s1", "done")] {
-        goal_file(home, session, json!({"wish":"w","project":"proj","status":status}));
+        goal_file(&home, session, json!({"wish":"w","project":"proj","status":status}));
         let path = home.join("logs").join(format!("20261109-10000{}-wish.jsonl", &session[1..]));
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         let mut writer = fs::File::create(&path).unwrap();
         writer
             .write_all(line(json!({"type":"system","subtype":"init","session_id":session})).as_bytes())
             .unwrap();
-        let bytes = |poller: &mut Poller| {
-            let snapshot = poller.poll();
-            let wish = snapshot.wishes.iter().find(|w| w.session == session).unwrap();
-            wish.runs[0].bytes
-        };
-        let before = bytes(&mut poller);
+        let before = log_bytes(&mut rig, session);
         writer.write_all(line(assistant.clone()).as_bytes()).unwrap();
         if status == "active" {
-            let after = bytes(&mut poller);
+            let after = log_bytes(&mut rig, session);
             assert!(after > before, "the open wish's log grew from {before} to {after} bytes under its writer");
         }
         drop(writer);
-        let after = bytes(&mut poller);
+        let after = log_bytes(&mut rig, session);
         assert!(after > before, "the {status} wish's log grew from {before} to {after} bytes once written");
     }
 }

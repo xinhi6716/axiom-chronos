@@ -1,5 +1,6 @@
 //! The memory entries shown with each wish, read from memory.db.
-use super::{cache::Shown, iso, note_read, unmarked, MemoryEntry};
+use super::{iso, unmarked, MemoryEntry};
+use crate::base::listing::{note_read, Shown};
 use crate::base::read_view::Stamp;
 use std::{
     collections::{HashMap, HashSet},

@@ -10,24 +10,13 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-pub(crate) mod cache;
 mod log;
 mod memory;
 mod store;
 pub use log::{AgentView, ModelUsage, OpenCall, Run, Scan, Summary, Tokens};
 pub use store::{AstraFiles, Claim, Counts, GoalView, ModuleView, UnitView};
 
-#[cfg(test)]
-thread_local! { static READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
-/// Counts one read of a wish's files on this thread, so a test can see what an idle poll reads.
-pub(crate) fn note_read() {
-    #[cfg(test)]
-    READS.set(READS.get() + 1);
-}
-#[cfg(test)]
-pub(crate) fn take_test_reads() -> usize {
-    READS.replace(0)
-}
+use crate::base::listing::{self as cache, note_read};
 
 pub const STAGES: [&str; 7] = [
     "astra",

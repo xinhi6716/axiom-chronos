@@ -1,11 +1,24 @@
-//! What the poller read from files, kept while the files' stamps show them unchanged
-//! (AM-2026-12-02-252: each idle poll read every wish's files again).
+//! What a poller read from files, kept while the files' stamps show them unchanged
+//! (AM-2026-12-02-252: each idle engine tick read every wish's files again).
 //!
 //! Stamps come from directory listings, which on Windows carry each entry's length and times at
 //! no cost beyond the listing, and each directory is listed at most once per poll. What was read
 //! from a file that had changed too recently for its stamp to be sure to change again is read
 //! again on the next poll.
-use crate::base::read_view::Stamp;
+use super::read_view::Stamp;
+
+#[cfg(test)]
+thread_local! { static READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+/// Counts one read of a wish's files on this thread, so a test can see what an idle poll reads.
+pub(crate) fn note_read() {
+    #[cfg(test)]
+    READS.set(READS.get() + 1);
+}
+/// The reads counted on this thread since the last call.
+#[cfg(test)]
+pub(crate) fn take_test_reads() -> usize {
+    READS.replace(0)
+}
 use std::{
     collections::{hash_map::Entry, BTreeMap, BTreeSet, HashMap},
     ffi::{OsStr, OsString},
