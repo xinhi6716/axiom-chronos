@@ -179,6 +179,16 @@ fn class(store: &Path, module: &str, scope: &[String]) -> Res<Class> {
     }
 }
 
+/// Whether the gate holds `unit` to the Quality class's runs (types, lint and matrix tests).
+pub(super) fn quality_class(store: &Path, unit: &str) -> Res<bool> {
+    let track = read_units(store)?
+        .into_iter()
+        .find(|u| u.id == unit)
+        .map(|u| u.track)
+        .ok_or_else(|| Failure::new("not_found", format!("unit {unit} not found")))?;
+    Ok(matches!(class(store, &track, &unit_brief(store, unit)?.scope)?, Class::Quality))
+}
+
 fn read_json(path: &Path) -> Res<Option<Value>> {
     match fs::read(path) {
         Ok(bytes) => serde_json::from_slice(&bytes)
@@ -412,15 +422,28 @@ pub fn gate(store: &Path, unit: &str) -> Res<()> {
     required(r["e02_repro"]["status"] != "FAIL", "E02 REPRO")?;
     required(r["e05_limits"]["status"] != "FAIL", "E05 LIMITS")?;
     required(meets_class(class, &r["e04_proof"]), "passing E04 PROOF")?;
+    let failed: Vec<&str> = runs(&r["e03_run"])
+        .iter()
+        .filter(|r| r["status"] == "FAIL")
+        .filter_map(|r| r["kind"].as_str())
+        .collect();
+    let outputs: Vec<String> = failed
+        .iter()
+        .filter(|kind| matches!(**kind, "types" | "lint"))
+        .map(|kind| format!("reports/{unit}.{kind}.txt"))
+        .collect();
     required(
-        runs(&r["e03_run"]).iter().any(|r| r["status"] == "PASS")
-            && runs(&r["e03_run"]).iter().all(|r| r["status"] != "FAIL"),
-        "passing E03 RUN",
+        runs(&r["e03_run"]).iter().any(|r| r["status"] == "PASS") && failed.is_empty(),
+        &if outputs.is_empty() {
+            "passing E03 RUN".to_owned()
+        } else {
+            format!("passing E03 RUN (failed: {}; see {})", failed.join(", "), outputs.join(", "))
+        },
     )?;
     if matches!(class, Class::Quality) {
         required(
             quality_runs(r, &brief),
-            "E03 types, axiom lint --code, and matrix tests",
+            &format!("E03 types, axiom lint --code, and matrix tests (see reports/{unit}.types.txt and reports/{unit}.lint.txt)"),
         )?;
     }
     Ok(())

@@ -53,6 +53,18 @@ pub(super) fn run_scratch(
     dir: &Path,
     build: Build,
 ) -> Res<(ShellRun, Option<usize>)> {
+    run_scratch_with(store, command, repo, dir, build, &[])
+}
+
+/// `run_scratch` with `extra` variables, each a name and a directory under the scratch `dir`.
+pub(super) fn run_scratch_with(
+    store: &Path,
+    command: &str,
+    repo: &Path,
+    dir: &Path,
+    build: Build,
+    extra: &[(&str, &str)],
+) -> Res<(ShellRun, Option<usize>)> {
     let (home, owner) = crate::orch::store::storage_context(store)?;
     std::fs::create_dir_all(dir).map_err(io)?;
     let lease = crate::storage::Ledger::open(&home)?.register_scratch_and_lease(dir, &owner)?;
@@ -81,6 +93,9 @@ pub(super) fn run_scratch(
                 lane
             }
         };
+        for (name, sub) in extra {
+            env.push(((*name).to_owned(), dir.join(sub).to_string_lossy().into_owned()));
+        }
         if matches!(build, Build::Accept(_)) {
             env.push(("ORCH_STORE".into(), store.canonicalize().map_err(io)?.to_string_lossy().into_owned()));
         }
@@ -456,7 +471,7 @@ pub(crate) fn record_verify_tree(store: &Path, unit: &str, repo: &Path) -> Res<(
         }
     }
     let produced = if result.exit_code == 0 && !result.timed_out {
-        quality_rows(store, unit, repo, &tree)?
+        quality_rows(store, unit, repo, &tree, &|command| super::pool_types(store, unit, repo, command))?
     } else {
         Vec::new()
     };

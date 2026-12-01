@@ -395,9 +395,9 @@ pub use runner::{
     accept_output_path, module_lane, record_accept, record_verify, scratch_dir, unit_lane,
     REQUIRED_REVIEWS,
 };
-use runner::{run_scratch, unit_module, Build};
+use runner::{run_scratch, run_scratch_with, unit_module, Build};
 mod quality;
-pub(in crate::orch) use quality::{quality_rows, record_quality};
+pub(in crate::orch) use quality::{pool_types, quality_rows, record_quality, CACHE_ENV};
 pub fn record_full(store: &Path, repo: &Path, command: Option<&str>) -> Res<ShellRun> {
     let command = match command {
         Some(c) if !c.trim().is_empty() => c.to_string(),
