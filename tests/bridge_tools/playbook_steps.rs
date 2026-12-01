@@ -410,6 +410,10 @@ fn stop_reason_names_unrecorded_steps_and_adds_no_block_condition() {
     );
     let stop = json!({"hook_event_name":"Stop","session_id":"s"});
     assert_eq!(hook::handle(&stop, Some(&w.home), false).unwrap()["decision"], "block");
+    assert!(
+        hook::handle(&stop, Some(&w.home), false).is_none(),
+        "unrecorded steps add no block condition: a second Stop on the same work state is allowed while they stay unrecorded"
+    );
     completed(&w.goal(json!({"steps":all_done(&FIGURE_IT_OUT[1..])})));
     assert!(
         !hook::stop_reason_in(&w.home, "s", &w.current()).contains("Unrecorded playbook steps"),
