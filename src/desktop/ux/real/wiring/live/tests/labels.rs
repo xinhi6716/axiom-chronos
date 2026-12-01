@@ -133,6 +133,9 @@ fn quota_batch_probe(home: PathBuf) {
     // A finished wish whose log holds a Claude reading of a used-up week: "resets in 2 min"
     // until `change`, then "1 min".
     let reset = started.as_secs() + COUNTDOWN_CHANGE_S + 60;
+    // The reading is seen now: an RFC 3339 UTC time from the `YYYYMMDD-HHMMSS` log stamp.
+    let stamp = crate::desktop::model::facade::usage::log_stamp(started.as_secs() as i64, 0);
+    let seen_at = format!("{}-{}-{}T{}:{}:{}Z", &stamp[..4], &stamp[4..6], &stamp[6..8], &stamp[9..11], &stamp[11..13], &stamp[13..15]);
     let goal = home.join("goals/s1.json");
     goal_file(&home, "s1", json!({"wish": "x", "status": "done", "amendments": []}));
     write(
@@ -140,7 +143,7 @@ fn quota_batch_probe(home: PathBuf) {
         &format!(
             "{}\n{}\n{}\n",
             json!({"type": "system", "subtype": "init", "session_id": "s1"}),
-            json!({"type": "user", "timestamp": crate::base::iso_ms(started.as_millis() as i64)}),
+            json!({"type": "user", "timestamp": seen_at}),
             json!({"type": "rate_limit_event", "rate_limit_info": {"unifiedWindows": {
                 "seven_day": {"utilization": 1.0, "resetsAt": reset, "status": "rejected"}}}}),
         ),
