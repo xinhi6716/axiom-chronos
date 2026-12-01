@@ -61,7 +61,7 @@ pub fn notice(home: &Path, session: &str, goal: &Goal) -> Res<Option<String>> {
     let id = crate::playbook::id(entry.playbook);
     let steps: Vec<_> = entry.steps.iter().collect();
     Ok(Some(format!(
-        "Playbook {id}. Record each step with the bridge goal tool as it lands, and at the latest before the close step: {{\"session\":\"{session}\",\"steps\":[{{\"id\":\"<step id or number>\",\"done\":\"<evidence pointer>\"}}]}}, or {{\"id\":..., \"skip\":\"<reason>\"}} for a step that does not apply. Goal close refuses done until every step is recorded. If the goal tool's mode reply names another playbook, record its steps instead. The steps, verbatim:{}",
+        "Playbook {id}. Record each step with the bridge goal tool as it lands, and at the latest before the close step: {{\"session\":\"{session}\",\"steps\":[{{\"id\":\"<step id or number>\",\"done\":\"<evidence pointer>\"}}]}}, or {{\"id\":..., \"skip\":\"<reason>\"}} for a step that does not apply. Recording on the close call is only a recovery path. Goal close refuses done until every step is recorded. If the goal tool's mode reply names another playbook, record its steps instead. The steps, verbatim:{}",
         listing(entry, &steps)
     )))
 }

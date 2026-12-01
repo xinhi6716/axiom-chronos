@@ -164,7 +164,8 @@ fn refusal_message_is_actionable() {
 fn goal_notice_carries_the_playbook_steps_verbatim() {
     let w = wish("整理 README 的安裝段落");
     assert!(
-        w.notice.contains("Record each step with the bridge goal tool as it lands, and at the latest before the close step"),
+        w.notice.contains("Record each step with the bridge goal tool as it lands, and at the latest before the close step")
+            && w.notice.contains("Recording on the close call is only a recovery path."),
         "the notice carries the recording instruction: {}",
         w.notice
     );
