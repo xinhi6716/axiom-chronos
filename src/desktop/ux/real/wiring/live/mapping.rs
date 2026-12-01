@@ -3,6 +3,45 @@ use super::*;
 use super::{run_usage::*, structure::*};
 use std::time::UNIX_EPOCH;
 
+/// Each unit brief's title, kept with the brief's stamp as the store showed it when last read
+/// (AM-2026-12-02-252).
+#[derive(Default)]
+pub(super) struct Titles(HashMap<PathBuf, (Option<crate::base::read_view::Stamp>, SharedString)>);
+
+impl Titles {
+    /// The title kept for the brief at `path` while the store shows it with `stamp`; otherwise
+    /// `title` makes one from the start of the brief, given `None` when the brief is not there,
+    /// and it is kept. A brief that could not be read gives `None` and is tried again next time.
+    pub(super) fn of(
+        &mut self,
+        path: &Path,
+        stamp: &Option<crate::base::read_view::Stamp>,
+        title: impl FnOnce(Option<&str>) -> SharedString,
+    ) -> Option<SharedString> {
+        if let Some((kept, title)) = self.0.get(path) {
+            if kept == stamp {
+                return Some(title.clone());
+            }
+        }
+        let text = match read_start(path, TITLE_BYTES) {
+            Ok(text) => Some(text),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(_) => return None,
+        };
+        let title = title(text.as_deref());
+        self.0.insert(path.to_path_buf(), (stamp.clone(), title.clone()));
+        Some(title)
+    }
+}
+
+fn read_start(path: &Path, bytes: u64) -> std::io::Result<String> {
+    use std::io::Read;
+    crate::base::listing::note_read();
+    let mut text = Vec::new();
+    std::fs::File::open(path)?.take(bytes).read_to_end(&mut text)?;
+    Ok(String::from_utf8_lossy(&text).into_owned())
+}
+
 pub(super) fn unix_now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -179,7 +218,7 @@ pub(super) fn note_of(warning: &Warning) -> Note {
 pub(super) fn map_wish(
     wish: &app::Wish,
     sources: &Sources<'_>,
-    titles: &mut structure::Titles,
+    titles: &mut Titles,
 ) -> Run {
     let (status, hosted) = status_of(wish, sources.hosted, sources.now);
     let mut warnings: Vec<SharedString> = vec![];

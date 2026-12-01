@@ -71,7 +71,7 @@ impl Engine {
             memory_dirty: true,
             memory: vec![],
             followed: None,
-            titles: HashMap::new(),
+            titles: Default::default(),
             reported: HashSet::new(),
             feed_sent: vec![],
             sent: None,

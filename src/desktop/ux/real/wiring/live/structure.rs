@@ -1,4 +1,5 @@
 use super::*;
+use super::mapping::Titles;
 
 pub(super) fn store_prefix(wish: &app::Wish) -> Option<String> {
     let name = wish
@@ -74,17 +75,6 @@ pub(super) fn goal_line(text: &str) -> Option<String> {
     None
 }
 
-fn read_start(path: &Path, bytes: u64) -> std::io::Result<String> {
-    use std::io::Read;
-    crate::base::listing::note_read();
-    let mut text = Vec::new();
-    std::fs::File::open(path)?.take(bytes).read_to_end(&mut text)?;
-    Ok(String::from_utf8_lossy(&text).into_owned())
-}
-
-/// Each brief's title with the brief's stamp when it was read.
-pub(super) type Titles = HashMap<PathBuf, (Option<crate::base::read_view::Stamp>, SharedString)>;
-
 /// The title from the brief's GOAL, or the unit's id when the brief has none or is not there. It
 /// is read again only when the store, read again, shows the brief changed; a brief that could
 /// not be read is tried again next time (AM-2026-12-02-252).
@@ -92,19 +82,13 @@ fn unit_title(unit: &app::UnitView, titles: &mut Titles) -> SharedString {
     let Some(path) = &unit.brief else {
         return unit.id.clone().into();
     };
-    if let Some((stamp, title)) = titles.get(path) {
-        if *stamp == unit.brief_stamp {
-            return title.clone();
-        }
-    }
-    let goal = match read_start(path, TITLE_BYTES) {
-        Ok(text) => goal_line(&text),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        Err(_) => return unit.id.clone().into(),
+    let title = |text: Option<&str>| -> SharedString {
+        let goal = text.and_then(goal_line);
+        goal.map_or_else(|| unit.id.clone(), |goal| clipped(&goal, 200)).into()
     };
-    let title: SharedString = goal.map_or_else(|| unit.id.clone(), |goal| clipped(&goal, 200)).into();
-    titles.insert(path.clone(), (unit.brief_stamp.clone(), title.clone()));
-    title
+    titles
+        .of(path, &unit.brief_stamp, title)
+        .unwrap_or_else(|| unit.id.clone().into())
 }
 
 fn contract_text(module: &app::ModuleView) -> Option<TextSource> {

@@ -215,7 +215,7 @@ pub(super) fn map_one(home: &Path, hosted: Option<HostedView<'_>>, now: SystemTi
         ledger: None,
         now,
     };
-    map_wish(wish, &sources, &mut HashMap::new())
+    map_wish(wish, &sources, &mut Default::default())
 }
 
 pub(super) fn sample(session: &'static str, units: &[&'static str]) -> Run {

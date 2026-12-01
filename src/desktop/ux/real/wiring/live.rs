@@ -758,7 +758,7 @@ struct Engine {
     memory_dirty: bool,
     memory: Vec<MemoryEntry>,
     followed: Option<String>,
-    titles: structure::Titles,
+    titles: mapping::Titles,
     reported: HashSet<String>,
     feed_sent: Vec<(FeedKind, Option<String>)>,
     sent: Option<Vec<Run>>,
