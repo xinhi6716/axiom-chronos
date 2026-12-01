@@ -489,9 +489,17 @@ pub fn connect_service(
     state.update(cx, |s, _| {
         install_service_background(s, Box::new(backend), background);
     });
+    // The engine pushes a wish only when it changes; any redraw may change the run labels that read
+    // the clock (a batch, another open wish), so each one arms their next redraw again. The observer
+    // holds the armed clock; replacing it cancels the one before.
+    let mut _armed = None;
+    let relabel = cx.observe(&state, move |state, cx| {
+        _armed = Some(run_clock(state.downgrade(), crate::desktop::quota::wall_clock, cx));
+    });
     let state = state.downgrade();
     cx.spawn(async move |cx| {
         let _observer = observer;
+        let _relabel = relabel;
         let mut followed: Option<SharedString> = None;
         let mut labels = None;
         while let Some(updates) = inbox.next().await {
@@ -543,6 +551,20 @@ fn quota_clock(state: gpui_kit::WeakEntity<AppState>, now: impl Fn() -> Duration
         if state.update(cx, |_, cx| cx.notify()).is_err() {
             return;
         }
+    })
+}
+
+/// One redraw when the run labels that read the clock next change (`run_view::clock`); the
+/// AppState observer in `connect_service` arms the next one from that redraw.
+fn run_clock(state: gpui_kit::WeakEntity<AppState>, now: impl Fn() -> Duration + 'static, cx: &mut App) -> gpui_kit::Task<()> {
+    cx.spawn(async move |cx| {
+        let wait = cx.update(|cx| {
+            let lang = cx.try_global::<crate::desktop::i18n::Lang>().copied().unwrap_or(crate::desktop::i18n::Lang::En);
+            state.upgrade().and_then(|state| crate::desktop::run_view::clock::next_repaint(state.read(cx), lang, now()))
+        });
+        let Some(wait) = wait else { return };
+        cx.background_executor().timer(wait).await;
+        let _ = state.update(cx, |_, cx| cx.notify());
     })
 }
 
