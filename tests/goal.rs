@@ -209,6 +209,54 @@ fn inconclusive_evidence_under_astra_or_receipts_closes() {
     }
 }
 
+/// A directory link: a symlink, or on Windows without Developer Mode a junction.
+fn dir_link(link: &std::path::Path, target: &std::path::Path) -> bool {
+    #[cfg(unix)]
+    return std::os::unix::fs::symlink(target, link).is_ok();
+    #[cfg(windows)]
+    return std::os::windows::fs::symlink_dir(target, link).is_ok()
+        || std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .output()
+            .is_ok_and(|o| o.status.success() && link.is_dir());
+}
+
+/// The cited path is judged where it lands: climbing out of reports/, an absolute path, the
+/// bare directory and a directory link under reports/ back into the store are all refused.
+#[test]
+fn inconclusive_evidence_is_judged_where_the_cited_path_lands() {
+    let (home, store) = close_fixture();
+    assert_eq!(orch::run(&store, &["init".to_string()], false, false).exit_code, 0);
+    orch::events::append_event(&store, "person_request", None, None, serde_json::json!({})).unwrap();
+    assert!(store.join("timestamp.ms").is_file(), "the store has its clock");
+    let close = |evidence: &str| {
+        let note = format!("Tried: two runs of the cache change\nEvidence: {evidence}");
+        goal::set_status(home.path(), "s", "inconclusive", Some(&note))
+    };
+    let mut refused = vec![
+        "reports/../timestamp.ms".to_string(),
+        store.join("reports/attempt.txt").display().to_string(),
+        "reports".to_string(),
+        "reports/.".to_string(),
+    ];
+    if dir_link(&store.join("reports").join("store"), &store) {
+        refused.push("reports/store/timestamp.ms".to_string());
+    } else {
+        eprintln!("SKIPPED the link case of inconclusive_evidence_is_judged_where_the_cited_path_lands: neither a symlink nor a junction can be created here");
+    }
+    for evidence in &refused {
+        assert_eq!(
+            close(evidence).err().map(|e| e.kind).as_deref(),
+            Some("blocked_write_up"),
+            "the cited path does not land on a file under reports/, astra/ or receipts/: {evidence}"
+        );
+        assert_eq!(goal::load(home.path(), "s").unwrap().unwrap().status, "active");
+    }
+    assert!(close("reports/attempt.txt").is_ok(), "the file itself, cited relative to the store, is evidence");
+}
+
 /// Every reader and writer of the receipts journals takes their lock and leaves a holder record
 /// while it holds it; a holder that crashes leaves the record behind. It names a lock holder,
 /// not an attempt.
