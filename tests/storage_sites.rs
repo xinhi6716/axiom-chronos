@@ -439,6 +439,10 @@ fn setup_cargo_env_lease_and_cancel() {
 
 #[test]
 fn verify_and_accept_cargo_env_and_cleanup() {
+    // The evidence runs clean and mark a numbered build lane: keep them out of the user's.
+    if !common::in_isolated_member_home() {
+        return;
+    }
     let t = common::temp();
     let home = t.path();
     let store = init(home);

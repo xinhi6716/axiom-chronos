@@ -91,6 +91,20 @@ pub(super) struct BuildLaneLease {
     _slot: File,
 }
 
+/// Waits for the slot lock of the numbered lane `target` that `lease_build_lane` takes, for
+/// a build there that is not an evidence run (the merge queue's check).
+pub(super) fn hold_lane_slot(target: &Path) -> Res<File> {
+    let slot = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(target.with_extension("lock"))
+        .map_err(io)?;
+    slot.lock().map_err(io)?;
+    Ok(slot)
+}
+
 pub(super) fn lease_build_lane(
     repo: &Path,
     module: &str,

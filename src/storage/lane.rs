@@ -14,6 +14,7 @@ use crate::base::{self, Failure, Res};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::{
+    collections::BTreeSet,
     fs::{self, OpenOptions},
     path::{Path, PathBuf},
     process::Stdio,
@@ -108,6 +109,12 @@ pub fn acquire_with_probe(
         if dir.is_dir() {
             false
         } else {
+            // A new lane holds the shared target's artifacts, not those of the checkout the
+            // marker names (see `clean_for`).
+            match fs::remove_file(dir.with_extension("checkout")) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(io(e)),
+                _ => {}
+            }
             seed(home, probe, &shared, &lanes, &name)?
         }
     };
@@ -347,17 +354,20 @@ fn copy_file(from: &Path, to: &Path) -> Res<()> {
         .map_err(io)
 }
 
-
-/// Removes the artifacts of `repo`'s own packages (workspace members and other path packages)
-/// from the Cargo target `target` before an evidence build there. Cargo names those artifacts
-/// by the package path relative to the workspace and trusts them by modification time, so a
-/// lane another checkout of the same workspace built in could otherwise run that checkout's
-/// code. Dependency artifacts stay warm. When Cargo cannot list or clean the packages (a
-/// manifest it cannot read, a missing lockfile), everything in the target is removed instead;
-/// a repository without Cargo.toml is left alone.
-pub fn clean_local_packages(repo: &Path, target: &Path) -> Res<()> {
+/// Makes Cargo rebuild `repo`'s own workspace packages in the target `target` before an
+/// evidence build there. Cargo names their artifacts by the package path relative to the
+/// workspace and trusts them by modification time, so a target another checkout of the same
+/// workspace (or another workspace with a same-named package) built in could otherwise run
+/// that checkout's code. Dependency artifacts stay warm. The packages are listed without a
+/// resolve (`cargo metadata --no-deps`) and cleaned with `cargo clean -p`; when Cargo cannot
+/// clean by package (no current lockfile, an index it lacks offline), their fingerprints are
+/// removed instead, which makes Cargo rebuild them the same way. Nothing else in the target is
+/// removed. A repository without Cargo.toml is left alone. False, cleaning nothing, when Cargo
+/// cannot list the packages (a manifest it cannot load): no build of that workspace runs there
+/// either, but the target is not clean for this checkout once the manifest loads again.
+pub fn clean_local_packages(repo: &Path, target: &Path) -> Res<bool> {
     if !repo.join("Cargo.toml").try_exists().map_err(io)? {
-        return Ok(());
+        return Ok(true);
     }
     let cargo = |args: &[&str]| {
         base::proc::checked_cmd("cargo")?
@@ -368,45 +378,134 @@ pub fn clean_local_packages(repo: &Path, target: &Path) -> Res<()> {
             .output()
             .map_err(io)
     };
-    let metadata = cargo(&["metadata", "--format-version", "1", "--all-features", "--locked", "--offline"])?;
-    let names = metadata
+    let metadata = cargo(&["metadata", "--no-deps", "--format-version", "1", "--offline"])?;
+    let packages = metadata
         .status
         .success()
         .then(|| serde_json::from_slice::<serde_json::Value>(&metadata.stdout).ok())
         .flatten()
         .and_then(|value| {
-            value["packages"].as_array().map(|packages| {
-                packages
-                    .iter()
-                    .filter(|p| p["source"].is_null())
-                    .filter_map(|p| Some(format!("{}@{}", p["name"].as_str()?, p["version"].as_str()?)))
-                    .collect::<std::collections::BTreeSet<_>>()
-            })
-        })
-        .filter(|names| !names.is_empty());
-    if let Some(names) = names {
-        let mut args = vec!["clean", "--locked", "--offline"];
-        for name in &names {
-            args.extend(["-p", name.as_str()]);
-        }
-        if cargo(&args)?.status.success() {
-            return Ok(());
-        }
+            value["packages"]
+                .as_array()?
+                .iter()
+                .map(|p| Some((p["name"].as_str()?.to_owned(), p["version"].as_str()?.to_owned())))
+                .collect::<Option<BTreeSet<_>>>()
+        });
+    let Some(packages) = packages else {
+        return Ok(false);
+    };
+    if packages.is_empty() {
+        return Ok(true);
     }
-    let entries = match fs::read_dir(target) {
+    let specs: Vec<String> = packages.iter().map(|(name, version)| format!("{name}@{version}")).collect();
+    let mut args = vec!["clean", "--locked", "--offline"];
+    for spec in &specs {
+        args.extend(["-p", spec.as_str()]);
+    }
+    if !cargo(&args)?.status.success() {
+        forget_fingerprints(target, &packages.into_iter().map(|(name, _)| name).collect())?;
+    }
+    Ok(true)
+}
+
+/// The subdirectories of `path`; none when it does not exist.
+fn subdirs(path: &Path) -> Res<Vec<PathBuf>> {
+    let entries = match fs::read_dir(path) {
         Ok(entries) => entries,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(io(e)),
     };
+    let mut dirs = Vec::new();
     for entry in entries {
         let entry = entry.map_err(io)?;
         if entry.file_type().map_err(io)?.is_dir() {
-            fs::remove_dir_all(entry.path()).map_err(io)?;
-        } else {
-            fs::remove_file(entry.path()).map_err(io)?;
+            dirs.push(entry.path());
+        }
+    }
+    Ok(dirs)
+}
+
+/// Removes the fingerprint directories `<profile>/.fingerprint/<package>-<hash>` (also under a
+/// target triple) of `packages` in `target`.
+fn forget_fingerprints(target: &Path, packages: &BTreeSet<String>) -> Res<()> {
+    let mut profiles = Vec::new();
+    for top in subdirs(target)? {
+        profiles.extend(subdirs(&top)?);
+        profiles.push(top);
+    }
+    for profile in profiles {
+        for unit in subdirs(&profile.join(FINGERPRINT))? {
+            let name = unit.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            let package = name
+                .rsplit_once('-')
+                .filter(|(_, hash)| hash.len() == 16 && hash.bytes().all(|b| b.is_ascii_hexdigit()))
+                .map(|(package, _)| package);
+            if package.is_some_and(|package| packages.contains(package)) {
+                fs::remove_dir_all(&unit).map_err(io)?;
+            }
         }
     }
     Ok(())
+}
+
+/// Cleans `repo`'s packages in `target` (see `clean_local_packages`) unless `repo` is the
+/// checkout `marker` records as the last evidence run's there; `always` cleans regardless.
+/// Then records `repo`, or nothing when its packages could not be listed. The caller holds
+/// `target` for its run.
+fn clean_for(repo: &Path, target: &Path, marker: &Path, always: bool) -> Res<()> {
+    let checkout = fs::canonicalize(repo).map_err(io)?.to_string_lossy().into_owned();
+    let last = match fs::read_to_string(marker) {
+        Ok(last) => Some(last),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(io(e)),
+    };
+    if always || last.as_deref() != Some(checkout.as_str()) {
+        if clean_local_packages(repo, target)? {
+            base::atomic_write(marker, checkout.as_bytes()).map_err(io)?;
+        } else if last.is_some() {
+            fs::remove_file(marker).map_err(io)?;
+        }
+    }
+    Ok(())
+}
+
+/// `clean_local_packages` for a target that only evidence runs build in, one at a time under
+/// its slot lock (a numbered pool lane): it cleans only when another checkout built there
+/// since `repo`'s last run, so one checkout's repeated evidence builds stay warm.
+pub fn clean_for_checkout(repo: &Path, target: &Path) -> Res<()> {
+    clean_for(repo, target, &target.with_extension("checkout"), false)
+}
+
+/// When an evidence run cleans the module lane it holds.
+#[derive(Clone, Copy)]
+pub enum Clean {
+    /// Every time: Codex workers of any checkout build in a module lane without a hold, so a
+    /// VERIFY cannot know who built there since.
+    Always,
+    /// Only when another checkout's evidence run held the lane since this checkout's last one.
+    AfterAnotherCheckout,
+}
+
+/// One evidence run's hold on a module lane, from its clean through its last build: no other
+/// evidence run cleans or builds in the lane meanwhile. Worker builds take no part.
+pub struct Hold {
+    _lock: fs::File,
+}
+
+impl Lane {
+    /// Waits for the lane's evidence lock, then cleans for the checkout `repo` as `clean` says.
+    pub fn hold(&self, repo: &Path, clean: Clean) -> Res<Hold> {
+        let lock = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(self.dir.with_extension("evidence.lock"))
+            .map_err(io)?;
+        lock.lock().map_err(io)?;
+        let marker = self.dir.with_extension("checkout");
+        clean_for(repo, &self.dir, &marker, matches!(clean, Clean::Always))?;
+        Ok(Hold { _lock: lock })
+    }
 }
 
 #[cfg(test)]

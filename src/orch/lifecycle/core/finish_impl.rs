@@ -389,20 +389,19 @@ fn finish_body(
             let mut verify_env = base::proc::scratch_env(&verify_scratch)
                 .map_err(|e| Failure::new("io", e.to_string()))?;
             let lane = super::evidence::unit_lane(store, unit, repo)?;
-            if let Some(lane) = &lane {
-                crate::storage::lane::clean_local_packages(repo, &lane.dir)?;
-            }
-            verify_env.extend(lane.iter().flat_map(|l| l.env()));
-            let verify_result = if proof_inputs::surface_required(&brief) {
-                proof_inputs::run_journey(store, unit, repo, &brief)
-            } else {
-                base::proc::run_shell_env(
-                &brief.verify,
-                repo,
-                Duration::from_secs(1800),
-                &verify_env,
-                )
-            };
+            // The hold keeps other evidence runs out of the lane from its clean through VERIFY.
+            let verify_result = (|| {
+                let _hold = lane
+                    .as_ref()
+                    .map(|lane| lane.hold(repo, crate::storage::lane::Clean::Always))
+                    .transpose()?;
+                verify_env.extend(lane.iter().flat_map(|l| l.env()));
+                if proof_inputs::surface_required(&brief) {
+                    proof_inputs::run_journey(store, unit, repo, &brief)
+                } else {
+                    base::proc::run_shell_env(&brief.verify, repo, Duration::from_secs(1800), &verify_env)
+                }
+            })();
             drop(lane);
             drop(lease);
             drop(verify_cleanup);

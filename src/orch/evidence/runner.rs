@@ -76,7 +76,7 @@ pub(super) fn run_scratch(
             Build::Lane(module) | Build::Accept(module) => {
                 let lane = crate::orch::validation::lease_build_lane(repo, module, &mut env)?;
                 if let Some((_, target)) = lane.as_ref().and(env.iter().rfind(|(key, _)| key == "CARGO_TARGET_DIR")) {
-                    crate::storage::lane::clean_local_packages(repo, Path::new(target))?;
+                    crate::storage::lane::clean_for_checkout(repo, Path::new(target))?;
                 }
                 lane
             }

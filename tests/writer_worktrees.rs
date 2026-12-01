@@ -864,6 +864,55 @@ fn failed_candidate_review_cannot_be_rerolled() {
 }
 
 #[test]
+fn an_evidence_run_after_a_merge_check_in_its_pool_lane_builds_its_own_checkout() {
+    let (_lane, _) = real_lane();
+    let f = cargo_fixture();
+    let tip = f.queue("good", "note.txt", "note");
+    record_candidate_full_passes(&f, &tip);
+    fake_candidate_reviewer(&f, "fail");
+    // Another wish's unit of module m, whose preferred pool lane is lane 0, where the merge
+    // queue checks its candidates; its VERIFY is the project's type check.
+    let other = f.home.join("orchestrate/project/w-2234567890123-abcdef");
+    assert_eq!(axiom::orch::run(&other, &["init".into()], true, false).exit_code, 0);
+    fs::write(other.join("modules.md"), "## m\nPURPOSE x\nPATHS src/\nDEPENDS none\nCONTRACT x\nACCEPT test `echo ok`\n")
+        .unwrap();
+    let brief = other.join("t.brief");
+    fs::write(&brief, "GOAL x\nSCOPE src/lib.rs\nVERIFY cargo check --locked --offline\n").unwrap();
+    fs::write(
+        other.join("units.tsv"),
+        format!("id\ttrack\tstate\tbranch\tpr\tsha\tbrief\nt\tm\tpending\t\t\t\t{}\n", brief.display()),
+    )
+    .unwrap();
+    let verify = || {
+        let run = axiom::orch::Evidence {
+            kind: "run".into(),
+            command: "worker".into(),
+            exit_code: 0,
+            commit: String::new(),
+            ts: "now".into(),
+        };
+        axiom::orch::append_evidence(&other, "t", &run).unwrap();
+        axiom::orch::record_verify(&other, "t", &f.repo).unwrap()
+    };
+    let first = verify();
+    assert_eq!(first.exit_code, 0, "{}", first.output);
+    let checked = wt::merge_next(&f.store, &f.repo);
+    assert!(matches!(&checked, Ok(Some(row)) if row["candidate_tree"].is_string()), "{checked:?}");
+    // The checkout gains a type error in a file older than the merge check's artifacts.
+    let lib = f.repo.join("src/lib.rs");
+    fs::write(&lib, "pub fn one() -> u8 {\n    \"one\"\n}\n").unwrap();
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(86_400);
+    fs::File::options().write(true).open(&lib).unwrap().set_modified(old).unwrap();
+    let second = verify();
+    assert_ne!(
+        second.exit_code,
+        0,
+        "an evidence run in a pool lane must check its own checkout after the merge queue's check built another checkout there: {}",
+        second.output
+    );
+}
+
+#[test]
 fn real_merge_lands_a_building_candidate_and_rejects_a_broken_one() {
     let (_lane, _) = real_lane();
     let f = cargo_fixture();
