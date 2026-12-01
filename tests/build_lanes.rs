@@ -448,3 +448,124 @@ fn retention_reclaims_idle_lanes_and_never_a_lane_in_use() {
         EntryState::Present
     );
 }
+
+/// A Cargo checkout whose `probe` test prints `body`, every file dated `age_s` seconds ago.
+fn probe_checkout(dir: &Path, body: &str, age_s: u64) {
+    fs::create_dir_all(dir.join("src")).unwrap();
+    fs::create_dir_all(dir.join("tests")).unwrap();
+    fs::write(
+        dir.join("Cargo.toml"),
+        "[package]\nname = \"lane-probe\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )
+    .unwrap();
+    fs::write(dir.join("src/lib.rs"), "pub fn probe() -> u32 {\n    1\n}\n").unwrap();
+    fs::write(
+        dir.join("tests/probe.rs"),
+        format!("#[test]\nfn probe() {{\n    assert_eq!(lane_probe::probe(), 1);\n    println!(\"{body}\");\n}}\n"),
+    )
+    .unwrap();
+    fs::write(dir.join(".gitignore"), "/target/\n").unwrap();
+    let lock = Command::new("cargo")
+        .args(["generate-lockfile", "--offline"])
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(lock.status.success(), "{}", String::from_utf8_lossy(&lock.stderr));
+    let when = SystemTime::now() - std::time::Duration::from_secs(age_s);
+    for file in ["Cargo.toml", "Cargo.lock", "src/lib.rs", "tests/probe.rs"] {
+        fs::File::options().write(true).open(dir.join(file)).unwrap().set_modified(when).unwrap();
+    }
+}
+
+fn verify_unit(store: &Path, unit: &str, checkout: &Path, worker_run: bool) {
+    let brief = store.join(format!("{unit}.brief"));
+    fs::write(
+        &brief,
+        "GOAL x\nSCOPE tests/probe.rs\nVERIFY cargo test --locked --offline --test probe -- --nocapture\n",
+    )
+    .unwrap();
+    let mut rows = fs::read_to_string(store.join("units.tsv"))
+        .unwrap_or_else(|_| "id\ttrack\tstate\tbranch\tpr\tsha\tbrief\n".into());
+    rows.push_str(&format!("{unit}\tprobe\tpending\t\t\t\t{}\n", brief.display()));
+    fs::write(store.join("units.tsv"), rows).unwrap();
+    if !worker_run {
+        return;
+    }
+    let tree = orch::snapshot(checkout, &["tests/probe.rs".into()]);
+    orch::append_evidence(
+        store,
+        unit,
+        &orch::Evidence { kind: "run".into(), command: "worker".into(), exit_code: 0, commit: tree, ts: "now".into() },
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_lane_shared_by_two_checkouts_runs_the_second_checkouts_code() {
+    if !common::in_isolated_member_home() {
+        return;
+    }
+    let f = Fixture::new();
+    let (first, second) = (f.home.join("checkout-a"), f.home.join("checkout-b"));
+    probe_checkout(&first, "BODY-FIRST", 0);
+    probe_checkout(&second, "BODY-SECOND", 86_400);
+    for checkout in [&first, &second] {
+        git(checkout, &["init", "-q"]);
+        git(checkout, &["add", "."]);
+        git(checkout, &["commit", "-qm", "init"]);
+    }
+    let lanes = axiom::base::data_home().unwrap().join("build-lanes");
+    for (unit, checkout, body) in [("a", &first, "BODY-FIRST"), ("b", &second, "BODY-SECOND")] {
+        verify_unit(&f.store, unit, checkout, true);
+        let run = orch::record_verify(&f.store, unit, checkout).unwrap();
+        assert_eq!(run.exit_code, 0, "{}", run.output);
+        assert!(
+            run.output.contains(body),
+            "the VERIFY evidence run for checkout {unit} must execute that checkout's test body {body}: {}",
+            run.output
+        );
+    }
+    assert!(
+        lanes.read_dir().unwrap().count() >= 1,
+        "both checkouts built in the numbered lane pool"
+    );
+}
+
+#[test]
+fn a_module_lane_shared_by_two_worktrees_runs_the_second_worktrees_code() {
+    if !common::in_isolated_member_home() {
+        return;
+    }
+    let f = Fixture::new();
+    let (main, second) = (f.home.join("main"), f.home.join("second"));
+    probe_checkout(&main, "BODY-FIRST", 0);
+    git(&main, &["init", "-q"]);
+    git(&main, &["add", "."]);
+    git(&main, &["commit", "-qm", "init"]);
+    git(&main, &["worktree", "add", "-q", second.to_str().unwrap()]);
+    probe_checkout(&second, "BODY-SECOND", 86_400);
+    fs::write(
+        f.store.join("modules.md"),
+        "## probe\nPURPOSE x\nPATHS tests/\nDEPENDS none\nCONTRACT x\nACCEPT test `echo ok`\n",
+    )
+    .unwrap();
+    for (unit, checkout, body) in [("a", &main, "BODY-FIRST"), ("b", &second, "BODY-SECOND")] {
+        verify_unit(&f.store, unit, checkout, false);
+        let orch::Begin::Run { attempt_id, .. } =
+            orch::begin_unit(&f.store, unit, "terra", checkout, false).unwrap()
+        else {
+            panic!("unit {unit} needs a real attempt");
+        };
+        let finished = orch::finish_unit(
+            &f.store, unit, &attempt_id, checkout, "terra", "model",
+            &serde_json::json!({"status":"completed","file_changes":[]}),
+        )
+        .unwrap();
+        let output = fs::read_to_string(finished.verify_output.as_ref().unwrap()).unwrap();
+        assert_eq!(finished.verify_exit, Some(0), "{output}");
+        assert!(
+            output.contains(body),
+            "the engine VERIFY for worktree {unit} must execute that worktree's test body {body}: {output}"
+        );
+    }
+}

@@ -389,6 +389,9 @@ fn finish_body(
             let mut verify_env = base::proc::scratch_env(&verify_scratch)
                 .map_err(|e| Failure::new("io", e.to_string()))?;
             let lane = super::evidence::unit_lane(store, unit, repo)?;
+            if let Some(lane) = &lane {
+                crate::storage::lane::clean_local_packages(repo, &lane.dir)?;
+            }
             verify_env.extend(lane.iter().flat_map(|l| l.env()));
             let verify_result = if proof_inputs::surface_required(&brief) {
                 proof_inputs::run_journey(store, unit, repo, &brief)

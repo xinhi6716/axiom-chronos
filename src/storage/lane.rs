@@ -347,6 +347,68 @@ fn copy_file(from: &Path, to: &Path) -> Res<()> {
         .map_err(io)
 }
 
+
+/// Removes the artifacts of `repo`'s own packages (workspace members and other path packages)
+/// from the Cargo target `target` before an evidence build there. Cargo names those artifacts
+/// by the package path relative to the workspace and trusts them by modification time, so a
+/// lane another checkout of the same workspace built in could otherwise run that checkout's
+/// code. Dependency artifacts stay warm. When Cargo cannot list or clean the packages (a
+/// manifest it cannot read, a missing lockfile), everything in the target is removed instead;
+/// a repository without Cargo.toml is left alone.
+pub fn clean_local_packages(repo: &Path, target: &Path) -> Res<()> {
+    if !repo.join("Cargo.toml").try_exists().map_err(io)? {
+        return Ok(());
+    }
+    let cargo = |args: &[&str]| {
+        base::proc::checked_cmd("cargo")?
+            .args(args)
+            .current_dir(repo)
+            .env("CARGO_TARGET_DIR", target)
+            .stdin(Stdio::null())
+            .output()
+            .map_err(io)
+    };
+    let metadata = cargo(&["metadata", "--format-version", "1", "--all-features", "--locked", "--offline"])?;
+    let names = metadata
+        .status
+        .success()
+        .then(|| serde_json::from_slice::<serde_json::Value>(&metadata.stdout).ok())
+        .flatten()
+        .and_then(|value| {
+            value["packages"].as_array().map(|packages| {
+                packages
+                    .iter()
+                    .filter(|p| p["source"].is_null())
+                    .filter_map(|p| Some(format!("{}@{}", p["name"].as_str()?, p["version"].as_str()?)))
+                    .collect::<std::collections::BTreeSet<_>>()
+            })
+        })
+        .filter(|names| !names.is_empty());
+    if let Some(names) = names {
+        let mut args = vec!["clean", "--locked", "--offline"];
+        for name in &names {
+            args.extend(["-p", name.as_str()]);
+        }
+        if cargo(&args)?.status.success() {
+            return Ok(());
+        }
+    }
+    let entries = match fs::read_dir(target) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(io(e)),
+    };
+    for entry in entries {
+        let entry = entry.map_err(io)?;
+        if entry.file_type().map_err(io)?.is_dir() {
+            fs::remove_dir_all(entry.path()).map_err(io)?;
+        } else {
+            fs::remove_file(entry.path()).map_err(io)?;
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
