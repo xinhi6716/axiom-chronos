@@ -584,6 +584,8 @@ fn transition_locked(
             }
             if status == "blocked" {
                 close::check_blocked(store, &note)?;
+            } else {
+                close::check_inconclusive(store, &note)?;
             }
             for h in pending {
                 note.push_str(&format!(

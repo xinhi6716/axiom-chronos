@@ -1,16 +1,17 @@
 use crate::base::{Failure, Res};
 use std::path::{Component, Path};
 
+fn field<'a>(note: &'a str, key: &str) -> &'a str {
+    note.lines()
+        .find_map(|l| l.strip_prefix(key))
+        .map(str::trim)
+        .unwrap_or("")
+}
+
 pub(super) fn check_blocked(store: &Path, note: &str) -> Res<()> {
-    let field = |key| {
-        note.lines()
-            .find_map(|l| l.strip_prefix(key))
-            .map(str::trim)
-            .unwrap_or("")
-    };
-    let evidence = field("Evidence:");
+    let evidence = field(note, "Evidence:");
     let event_ref = evidence.strip_prefix("events.jsonl#");
-    let (authority, lane_evidence) = match field("Reason:").split_once(':') {
+    let (authority, lane_evidence) = match field(note, "Reason:").split_once(':') {
         Some((kind @ ("approval_denied" | "person_request"), number)) => {
             let seq = number.trim().parse::<u64>().ok();
             let wish = crate::base::wish_of_store(store);
@@ -40,12 +41,39 @@ pub(super) fn check_blocked(store: &Path, note: &str) -> Res<()> {
             });
             (authority.is_some(), lane_evidence)
         }
-        _ => (crate::base::goal::is_reserved(field("Reason:")), false),
+        _ => (crate::base::goal::is_reserved(field(note, "Reason:")), false),
     };
     if !authority {
         return Err(Failure::new("blocked_authority", "Reason: must name a reserved action, approval_denied:<event seq> or person_request:<event seq>"));
     }
-    let valid = if event_ref.is_some() {
+    write_up(
+        store,
+        note,
+        lane_evidence,
+        Failure::new(
+            "blocked_write_up",
+            "provide Tried: <attempt> and Evidence: <nonempty file in this wish store or its linked close-audit failure>",
+        ),
+    )
+}
+
+/// The write-up half of a blocked close, without its authority reason: an inconclusive close
+/// of a project wish ends it like a blocked one (AM-2026-12-02-251 (1)).
+pub(super) fn check_inconclusive(store: &Path, note: &str) -> Res<()> {
+    write_up(
+        store,
+        note,
+        false,
+        Failure::new(
+            "blocked_write_up",
+            "an inconclusive close of a project wish needs Tried: <attempt> and Evidence: <nonempty file in this wish store>",
+        ),
+    )
+}
+
+fn write_up(store: &Path, note: &str, lane_evidence: bool, refused: Failure) -> Res<()> {
+    let evidence = field(note, "Evidence:");
+    let valid = if evidence.starts_with("events.jsonl#") {
         lane_evidence
     } else {
         let evidence = Path::new(evidence);
@@ -61,11 +89,8 @@ pub(super) fn check_blocked(store: &Path, note: &str) -> Res<()> {
                         && path.metadata().is_ok_and(|m| m.is_file() && m.len() > 0)
                 })
     };
-    if field("Tried:").is_empty() || !valid {
-        return Err(Failure::new(
-            "blocked_write_up",
-            "provide Tried: <attempt> and Evidence: <nonempty file in this wish store or its linked close-audit failure>",
-        ));
+    if field(note, "Tried:").is_empty() || !valid {
+        return Err(refused);
     }
     Ok(())
 }

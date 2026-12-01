@@ -98,13 +98,36 @@ fn blocked_close_without_write_up_refused() {
 }
 
 #[test]
+fn inconclusive_close_of_a_project_wish_needs_the_write_up() {
+    let (home, store) = close_fixture();
+    assert!(!store.join("policy.json").exists(), "the default policy: dual-core is off");
+    let close = |note| goal::set_status(home.path(), "s", "inconclusive", Some(note));
+    for note in [
+        "insufficient evidence",
+        "Tried: two runs of the cache change",
+        "Tried: two runs of the cache change\nEvidence: reports/absent.txt",
+        "Evidence: reports/attempt.txt",
+    ] {
+        assert_eq!(
+            close(note).err().map(|e| e.kind).as_deref(),
+            Some("blocked_write_up"),
+            "an inconclusive close of a project wish needs Tried: and an Evidence: file in the wish store: {note:?}"
+        );
+        assert_eq!(goal::load(home.path(), "s").unwrap().unwrap().status, "active");
+    }
+    let note = "Tried: two runs of the cache change\nEvidence: reports/attempt.txt";
+    assert!(close(note).is_ok(), "the write-up needs no person or reserved authority reason");
+    assert_eq!(goal::load(home.path(), "s").unwrap().unwrap().status, "inconclusive");
+}
+
+#[test]
 fn inconclusive_close_not_reported_done() {
     let (home, _) = close_fixture();
     let result = goal::set_status(
         home.path(),
         "s",
         "inconclusive",
-        Some("insufficient evidence"),
+        Some("Tried: two runs of the change\nEvidence: reports/attempt.txt"),
     );
     assert!(
         result.is_ok(),

@@ -524,7 +524,7 @@ fn the_goal_cannot_close_blocked_while_a_handoff_waits() {
 fn the_goal_cannot_close_inconclusive_while_a_handoff_waits() {
     let r = run();
     handoff(&r, "m2", "start b1");
-    let note = "Tried: two runs of the cache change; they disagree within noise";
+    let note = "Tried: two runs of the cache change; they disagree within noise\nEvidence: units.tsv";
     assert_eq!(
         goal::set_status(&r.home, "s", "inconclusive", Some(note)).err().map(|e| e.kind),
         Some("handoff_pending".to_owned()),

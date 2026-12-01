@@ -31,6 +31,12 @@ fn output_fixture() -> (tempfile::TempDir, PathBuf, PathBuf) {
     (tmp, home, store)
 }
 
+/// Ends a fixture wish inconclusive with the write-up a project wish's inconclusive close needs.
+fn end_inconclusive(home: &Path, store: &Path) {
+    fs::write(store.join("attempt.txt"), "fixture ended").unwrap();
+    goal::set_status(home, CORE_ID, "inconclusive", Some("Tried: fixture ended\nEvidence: attempt.txt")).unwrap();
+}
+
 fn emit_wish(home: &Path, repo: &Path, events: &[serde_json::Value]) -> std::process::Output {
     let fake = r#"
 import json, os, sys
@@ -68,7 +74,7 @@ fn applied_unslop_lints_only_the_next_owner_output() {
         },
     )
     .unwrap();
-    goal::set_status(&home, CORE_ID, "inconclusive", Some("fixture ended")).unwrap();
+    end_inconclusive(&home, &store);
     let reply = "Great question! The deployment passed.";
     let events = [
         json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":"a","name":"Agent","input":{"subagent_type":"chronos:narrator"}}]}}),
@@ -110,7 +116,7 @@ fn applied_unslop_lints_only_the_next_owner_output() {
 fn session_receipt_preserves_missing_and_overflowing_usage() {
     use serde_json::json;
     let (tmp, home, store) = output_fixture();
-    goal::set_status(&home, CORE_ID, "inconclusive", Some("fixture ended")).unwrap();
+    end_inconclusive(&home, &store);
     let events = [
         json!({"type":"result","result":"unpriced","usage":{"output_tokens":7}}),
         json!({"type":"result","result":"overflow","total_cost_usd":0.5,"modelUsage":{

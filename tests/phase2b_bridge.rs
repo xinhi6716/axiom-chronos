@@ -743,7 +743,7 @@ fn tool_inconclusive_close_of_a_project_wish_is_countersigned() {
     ]).to_string()).unwrap();
     let closed = f.invoke(
         "goal",
-        json!({"session":"s","status":"inconclusive","note":"two runs disagree; the effect is within noise"}),
+        json!({"session":"s","status":"inconclusive","note":"Tried: two runs disagree; the effect is within noise\nEvidence: units.tsv"}),
     );
     assert_eq!(
         closed["dual_core"], "Agree",
