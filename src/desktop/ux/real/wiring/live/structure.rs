@@ -74,33 +74,37 @@ pub(super) fn goal_line(text: &str) -> Option<String> {
     None
 }
 
-fn read_start(path: &Path, bytes: u64) -> Option<String> {
+fn read_start(path: &Path, bytes: u64) -> std::io::Result<String> {
     use std::io::Read;
+    crate::base::listing::note_read();
     let mut text = Vec::new();
-    std::fs::File::open(path)
-        .ok()?
-        .take(bytes)
-        .read_to_end(&mut text)
-        .ok()?;
-    Some(String::from_utf8_lossy(&text).into_owned())
+    std::fs::File::open(path)?.take(bytes).read_to_end(&mut text)?;
+    Ok(String::from_utf8_lossy(&text).into_owned())
 }
 
-/// The title from the brief's GOAL. Briefs do not change once written, so one read is enough.
-fn unit_title(unit: &app::UnitView, titles: &mut HashMap<PathBuf, SharedString>) -> SharedString {
+/// Each brief's title with the brief's stamp when it was read.
+pub(super) type Titles = HashMap<PathBuf, (Option<crate::base::read_view::Stamp>, SharedString)>;
+
+/// The title from the brief's GOAL, or the unit's id when the brief has none or is not there. It
+/// is read again only when the store, read again, shows the brief changed; a brief that could
+/// not be read is tried again next time (AM-2026-12-02-252).
+fn unit_title(unit: &app::UnitView, titles: &mut Titles) -> SharedString {
     let Some(path) = &unit.brief else {
         return unit.id.clone().into();
     };
-    if let Some(title) = titles.get(path) {
-        return title.clone();
-    }
-    match read_start(path, TITLE_BYTES).as_deref().and_then(goal_line) {
-        Some(goal) => {
-            let title: SharedString = clipped(&goal, 200).into();
-            titles.insert(path.clone(), title.clone());
-            title
+    if let Some((stamp, title)) = titles.get(path) {
+        if *stamp == unit.brief_stamp {
+            return title.clone();
         }
-        None => unit.id.clone().into(),
     }
+    let goal = match read_start(path, TITLE_BYTES) {
+        Ok(text) => goal_line(&text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(_) => return unit.id.clone().into(),
+    };
+    let title: SharedString = goal.map_or_else(|| unit.id.clone(), |goal| clipped(&goal, 200)).into();
+    titles.insert(path.clone(), (unit.brief_stamp.clone(), title.clone()));
+    title
 }
 
 fn contract_text(module: &app::ModuleView) -> Option<TextSource> {
@@ -117,14 +121,9 @@ fn contract_text(module: &app::ModuleView) -> Option<TextSource> {
     (!parts.is_empty()).then(|| TextSource::Inline(parts.join("\n\n").into()))
 }
 
-fn review_text(wish: &app::Wish, unit: &app::UnitView) -> Option<TextSource> {
-    let verdict = wish.store.as_ref().map(|store| {
-        store
-            .join("reports")
-            .join(format!("{}.verdict.json", unit.id))
-    });
-    if let Some(path) = verdict.filter(|path| path.is_file()) {
-        return Some(TextSource::Path(path));
+fn review_text(unit: &app::UnitView) -> Option<TextSource> {
+    if let Some(path) = &unit.review_verdict {
+        return Some(TextSource::Path(path.clone()));
     }
     let review = unit.review.as_ref()?;
     Some(TextSource::Inline(
@@ -140,7 +139,7 @@ fn review_text(wish: &app::Wish, unit: &app::UnitView) -> Option<TextSource> {
 /// its track, because every screen expects a unit to belong to one.
 pub(super) fn structure(
     wish: &app::Wish,
-    titles: &mut HashMap<PathBuf, SharedString>,
+    titles: &mut Titles,
     warnings: &mut Vec<SharedString>,
 ) -> (Vec<Module>, Vec<Unit>) {
     let position = |id: &str| wish.modules.iter().position(|m| m.id == id);
@@ -198,7 +197,7 @@ pub(super) fn structure(
                 brief: unit.brief.clone().map(TextSource::Path),
                 report: unit.report.clone().map(TextSource::Path),
                 verify: unit.verify_output.clone().map(TextSource::Path),
-                review: review_text(wish, unit),
+                review: review_text(unit),
             },
         });
     }

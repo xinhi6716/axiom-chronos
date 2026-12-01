@@ -99,6 +99,11 @@ pub(super) fn take_wish_reads() -> usize {
     crate::base::listing::take_test_reads()
 }
 
+/// The looks at single wish files' metadata counted on this thread since the last call.
+pub(super) fn take_wish_stats() -> usize {
+    crate::base::listing::take_test_stats()
+}
+
 /// How long after a file's last change what was read from it is trusted.
 pub(super) fn settle() -> Duration {
     crate::base::read_view::SETTLE

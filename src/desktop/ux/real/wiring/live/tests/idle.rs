@@ -118,6 +118,48 @@ fn an_idle_tick_reads_none_of_the_files_of_unchanged_wishes() {
     );
 }
 
+/// Composing the runs reads no unit's brief again and looks for no verdict again while the store
+/// is unchanged: not a brief without a GOAL line, not a brief that is missing, not a verdict.
+#[test]
+fn an_idle_tick_reads_no_brief_and_looks_for_no_verdict_again() {
+    let mut rig = rig();
+    let home = rig.engine.home.clone();
+    goal_file(
+        &home,
+        "s0",
+        json!({"wish":"w","wish_id":WISHES[0],"project":"proj","status":"done","cwd":"E:\\codex\\proj"}),
+    );
+    let store = home.join("orchestrate").join("proj").join(WISHES[0]);
+    let missing = home.join("elsewhere").join("b1.md");
+    write(&store.join("modules.md"), MAP);
+    write(
+        &store.join("units.tsv"),
+        &format!("{UNITS}a1\tm1\tbuilt\t\t\t\t\nb1\tm1\tpending\t\t\t\t{}\n", missing.display()),
+    );
+    write(&store.join("briefs/a1.md"), "SCOPE   src/a/\n\nVERIFY  pytest\n");
+    write(&store.join("reports/a1.verdict.json"), "{\"verdict\":\"pass\"}");
+    backdate(&home, SystemTime::now() - Duration::from_secs(3600));
+    let no_codex = Err(Failure::new("not_installed", "no codex in tests"));
+    *rig.engine.codex.resolve_override.lock().unwrap() = Some(no_codex);
+    rig.engine.memory_busy = true;
+    rig.engine.tick();
+    std::thread::sleep(settle() + Duration::from_millis(500));
+    rig.engine.tick();
+    let (_, _) = (take_wish_reads(), take_wish_stats());
+    for _ in 0..3 {
+        rig.engine.tick();
+    }
+    let (reads, stats) = (take_wish_reads(), take_wish_stats());
+    let units = &rig.engine.sent.as_ref().unwrap()[0].units;
+    assert_eq!(units.len(), 2, "both units are shown");
+    assert!(units[0].files.review.is_some(), "the verdict is shown as the unit's review");
+    assert_eq!(
+        (reads, stats),
+        (0, 0),
+        "three idle ticks over an unchanged store read its briefs {reads} times and looked for its verdicts {stats} times"
+    );
+}
+
 /// The length the poll gives the first log of `session`.
 fn log_bytes(rig: &mut Rig, session: &str) -> u64 {
     let snapshot = rig.engine.poller.poll();

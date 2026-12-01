@@ -249,8 +249,8 @@ fn foreground_functions_do_not_read_pool_status() {
 
 // Audited connect, connect_service, apply_batch, apply, follow_current, replace_runs,
 // report, feed::apply, feed::rename and model render data: no foreground disk reads.
-// Engine::compose -> map_wish -> structure -> unit_title -> read_start and review_text
-// perform their reads on the engine worker, as do feed::Feed::poll and read_memory.
+// Engine::compose -> map_wish -> structure -> unit_title -> read_start
+// performs its reads on the engine worker, as do feed::Feed::poll and read_memory.
 #[test]
 fn pools_refresh_negative_control_apply_alone_does_not_publish() {
     with_app(|cx| {

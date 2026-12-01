@@ -8,16 +8,30 @@
 use super::read_view::Stamp;
 
 #[cfg(test)]
-thread_local! { static READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+thread_local! {
+    static READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static STATS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 /// Counts one read of a wish's files on this thread, so a test can see what an idle poll reads.
 pub(crate) fn note_read() {
     #[cfg(test)]
     READS.set(READS.get() + 1);
 }
+/// Counts one look at a single wish file's metadata on this thread (opening it to measure it, or
+/// asking whether it is there), apart from the directory listings that show many at once.
+pub(crate) fn note_stat() {
+    #[cfg(test)]
+    STATS.set(STATS.get() + 1);
+}
 /// The reads counted on this thread since the last call.
 #[cfg(test)]
 pub(crate) fn take_test_reads() -> usize {
     READS.replace(0)
+}
+/// The looks at single files' metadata counted on this thread since the last call.
+#[cfg(test)]
+pub(crate) fn take_test_stats() -> usize {
+    STATS.replace(0)
 }
 use std::{
     collections::{hash_map::Entry, BTreeMap, BTreeSet, HashMap},

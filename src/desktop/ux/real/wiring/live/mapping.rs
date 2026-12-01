@@ -179,7 +179,7 @@ pub(super) fn note_of(warning: &Warning) -> Note {
 pub(super) fn map_wish(
     wish: &app::Wish,
     sources: &Sources<'_>,
-    titles: &mut HashMap<PathBuf, SharedString>,
+    titles: &mut structure::Titles,
 ) -> Run {
     let (status, hosted) = status_of(wish, sources.hosted, sources.now);
     let mut warnings: Vec<SharedString> = vec![];
