@@ -428,11 +428,14 @@ fn an_idle_tick_over_an_unchanged_wish_does_not_wake_the_ui() {
     );
     poll(&mut rig, &mut state);
     assert!(state.ux.activity.contains_key("s1"), "the wish and its events must reach the UI");
+    let pushed = rig.inbox.lock().pushed;
     rig.engine.tick();
     assert!(
         !rig.updates().iter().any(|update| matches!(update, Update::Ux(_))),
         "a second tick over an unchanged wish woke the UI"
     );
+    // Any update wakes the UI and redraws the whole window, not only a feed batch.
+    assert_eq!(rig.inbox.lock().pushed, pushed, "a second tick over an unchanged wish woke the UI with another update");
     finished(&["Keep it small", "Add a test"]);
     poll(&mut rig, &mut state);
     assert_eq!(
