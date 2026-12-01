@@ -232,9 +232,10 @@ impl RunView {
         }
     }
 
-    pub(super) fn header(&self, run: &Run, cx: &Context<Self>) -> impl IntoElement {
+    /// `now` is the clock the screen is drawn at, in ms since the Unix epoch.
+    pub(super) fn header(&self, run: &Run, now: i64, cx: &Context<Self>) -> impl IntoElement {
         let t = cx.tokens();
-        let elapsed = run.elapsed.as_ref().map_or_else(|| UNKNOWN.into(), |e| crate::desktop::i18n::elapsed_label(e, *cx.global::<Lang>()));
+        let elapsed = run.elapsed_at(u64::try_from(now / 1000).unwrap_or(0)).map_or_else(|| UNKNOWN.into(), |e| crate::desktop::i18n::elapsed_label(&e, *cx.global::<Lang>()));
         let warnings = usage::warning_texts(run, *cx.global::<Lang>());
         let warning_count = warnings.len();
         h_flex()

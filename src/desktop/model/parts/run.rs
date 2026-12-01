@@ -255,7 +255,28 @@ pub struct Run {
     pub notes: Vec<Note>,
 }
 
+/// "4 h 36 m" for an elapsed time in seconds; "<1 m" under a minute.
+pub fn elapsed_text(seconds: u64) -> SharedString {
+    let minutes = seconds / 60;
+    match (minutes / 60, minutes % 60) {
+        (0, 0) => "<1 m".into(),
+        (0, m) => format!("{m} m").into(),
+        (h, m) => format!("{h} h {m} m").into(),
+    }
+}
+
 impl Run {
+    /// How long the run took, or has taken so far as drawn at `now` (Unix seconds). A live run's
+    /// time runs on with the clock from its start, so the engine leaves it unset for the screen
+    /// that draws it, and only a drawn run's clock asks for a redraw (AM-2026-12-02-256 (5)).
+    pub fn elapsed_at(&self, now: u64) -> Option<SharedString> {
+        let live = matches!(self.status, RunStatus::Active | RunStatus::LimitWait);
+        self.elapsed.clone().or_else(|| {
+            live.then_some(self.started_at?)
+                .map(|start| elapsed_text(now.saturating_sub(start)))
+        })
+    }
+
     /// Warnings that are not the text of a ledger note.
     pub fn other_warnings(&self) -> impl Iterator<Item = &SharedString> {
         let texts: Vec<String> = self.notes.iter().flat_map(|n| [n.text(Lang::En), n.text(Lang::ZhTw)]).collect();

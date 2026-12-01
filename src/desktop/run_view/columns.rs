@@ -279,7 +279,7 @@ impl Render for RunView {
             .when(!failures.is_empty(), |this| {
                 this.child(div().flex_none().w_full().px(theme::space(theme::density(cx), Step::Xl)).py(theme::space(theme::density(cx), Step::Md)).child(self.setup_card(&failures, cx)))
             })
-            .child(div().flex_none().h(heights.header).overflow_hidden().child(self.header(run, cx)))
+            .child(div().flex_none().h(heights.header).overflow_hidden().child(self.header(run, now, cx)))
             .child(div().flex_none().h(heights.rail).overflow_hidden().child(v_flex().w_full()
                 .child(stage_rail(run, animate, cx))
                 .when(heartbeat.is_some() || live_stage.is_some(), |this| this.child(h_flex().w_full().px(theme::space(d, Step::Xl)).gap(theme::space(d, Step::Lg))

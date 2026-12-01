@@ -304,40 +304,38 @@ impl Engine {
                 self.followed = Some(session);
                 true
             }
-            Command::Ledger {
-                session,
-                activity,
-                result,
-            } => {
+            Command::Ledger(read) => {
                 self.ledger_busy = false;
                 if self.ledger_reload_pending {
                     self.ledger_reload_pending = false;
                     self.schedule_ledger();
                     return false;
                 }
-                let ledger = match result {
-                    Ok(ledger) => {
-                        self.feed(FeedKind::Usage, None);
-                        Some(ledger)
-                    }
-                    Err(e) if e.kind == "not_found" => {
-                        self.feed(FeedKind::Usage, None);
-                        None
-                    }
-                    Err(e) => {
-                        self.feed(FeedKind::Usage, Some(e.message.clone()));
-                        self.warn_once(format!("usage for {session}: {}", e.message));
-                        None
-                    }
-                };
-                self.ledgers.insert(
-                    session,
-                    LedgerEntry {
-                        ledger,
-                        activity,
-                        at: Instant::now(),
-                    },
-                );
+                for LedgerReply { session, activity, result } in read {
+                    let ledger = match result {
+                        Ok(ledger) => {
+                            self.feed(FeedKind::Usage, None);
+                            Some(ledger)
+                        }
+                        Err(e) if e.kind == "not_found" => {
+                            self.feed(FeedKind::Usage, None);
+                            None
+                        }
+                        Err(e) => {
+                            self.feed(FeedKind::Usage, Some(e.message.clone()));
+                            self.warn_once(format!("usage for {session}: {}", e.message));
+                            None
+                        }
+                    };
+                    self.ledgers.insert(
+                        session,
+                        LedgerEntry {
+                            ledger,
+                            activity,
+                            at: Instant::now(),
+                        },
+                    );
+                }
                 false
             }
             Command::Memory(result) => {

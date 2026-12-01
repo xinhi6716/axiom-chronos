@@ -74,7 +74,7 @@ mod ux_accept;
 #[cfg(test)]
 use board_state::board_revision;
 #[cfg(test)]
-use mapping::{elapsed_text, started_text};
+use mapping::started_text;
 #[cfg(test)]
 use run_usage::claude_models;
 #[cfg(test)]
@@ -158,11 +158,8 @@ enum Command {
     Refresh,
     Recheck,
     Follow(String),
-    Ledger {
-        session: String,
-        activity: Option<String>,
-        result: Res<Ledger>,
-    },
+    /// Every ledger one helper run read.
+    Ledger(Vec<LedgerReply>),
     Memory(Res<Vec<MemoryEntry>>),
     Checks(Vec<Check>),
     CodexRead {
@@ -693,6 +690,9 @@ struct HostedView<'a> {
     ended_at: Option<&'a str>,
     log: &'a [LogLine],
 }
+
+/// One wish's ledger as a helper read it, with the wish's last activity when it was asked for.
+struct LedgerReply { session: String, activity: Option<String>, result: Res<Ledger> }
 
 struct LedgerEntry {
     ledger: Option<Ledger>,

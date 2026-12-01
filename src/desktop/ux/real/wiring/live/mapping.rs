@@ -163,15 +163,6 @@ pub(super) fn started_text(stamp: &str) -> String {
     }
 }
 
-pub(super) fn elapsed_text(seconds: u64) -> SharedString {
-    let minutes = seconds / 60;
-    match (minutes / 60, minutes % 60) {
-        (0, 0) => "<1 m".into(),
-        (0, m) => format!("{m} m").into(),
-        (h, m) => format!("{h} h {m} m").into(),
-    }
-}
-
 pub(super) fn note_of(warning: &Warning) -> Note {
     match warning {
         Warning::ContextHigh {
@@ -264,12 +255,10 @@ pub(super) fn map_wish(
     }
     let started_unix = wish.runs.iter().filter_map(|r| r.started_unix).min();
     let first_stamp = wish.runs.iter().filter_map(|r| r.started.as_deref()).min();
+    // A live run's time runs on with the clock: the screen that draws it reads it from its start
+    // (`Run::elapsed_at`), so a minute passing changes nothing the engine sends.
     let end = if matches!(status, RunStatus::Active | RunStatus::LimitWait) {
-        sources
-            .now
-            .duration_since(UNIX_EPOCH)
-            .ok()
-            .map(|elapsed| elapsed.as_secs())
+        None
     } else {
         wish.runs.iter().filter_map(|r| r.modified_unix).max()
     };

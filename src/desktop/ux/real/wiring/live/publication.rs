@@ -35,7 +35,11 @@ impl Engine {
         }
     }
 
-    /// The ledger reads whole transcripts, so it covers only live runs and the one on screen.
+    /// The ledger reads whole transcripts, so it covers only live runs and the one on screen. A
+    /// run is live while a writer holds one of its logs or this app hosts it running; an open goal
+    /// whose process is gone gets its ledger once it is on screen. Every ledger due is read in one
+    /// helper run and comes back in one batch, so the window is drawn once for all of them, not
+    /// twice for each (AM-2026-12-02-256 (5)).
     pub(super) fn schedule_ledger(&mut self) {
         if self.ledger_busy {
             return;
@@ -43,19 +47,23 @@ impl Engine {
         let Some(snapshot) = &self.snapshot else {
             return;
         };
-        let due = snapshot
+        let due: Vec<(String, Option<String>)> = snapshot
             .wishes
             .iter()
             .filter(|w| {
-                w.goal.status == "active" || self.followed.as_deref() == Some(w.session.as_str())
+                let hosted = self.hosted.get(&w.session).is_some_and(|h| h.view().running);
+                let live = w.goal.status == "active" && (hosted || w.runs.iter().any(|run| run.live));
+                live || self.followed.as_deref() == Some(w.session.as_str())
             })
-            .find(|w| match self.ledgers.get(&w.session) {
+            .filter(|w| match self.ledgers.get(&w.session) {
                 None => true,
                 Some(entry) => {
                     entry.activity != w.last_activity && entry.at.elapsed() >= LEDGER_EVERY
                 }
-            });
-        let Some(wish) = due else {
+            })
+            .map(|w| (w.session.clone(), w.last_activity.clone()))
+            .collect();
+        if due.is_empty() {
             if !self
                 .feed_sent
                 .iter()
@@ -64,8 +72,7 @@ impl Engine {
                 self.feed(FeedKind::Usage, None);
             }
             return;
-        };
-        let (session, activity) = (wish.session.clone(), wish.last_activity.clone());
+        }
         let locations = Locations {
             home: self.home.clone(),
             projects: self.projects.clone(),
@@ -73,12 +80,15 @@ impl Engine {
         let commands = self.commands.clone();
         self.ledger_busy = true;
         std::thread::spawn(move || {
-            let result = usage::ledger(&locations, Some(&session));
-            let _ = commands.send(Command::Ledger {
-                session,
-                activity,
-                result,
-            });
+            let read = due
+                .into_iter()
+                .map(|(session, activity)| LedgerReply {
+                    result: usage::ledger(&locations, Some(&session)),
+                    session,
+                    activity,
+                })
+                .collect();
+            let _ = commands.send(Command::Ledger(read));
         });
     }
 

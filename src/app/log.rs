@@ -19,6 +19,9 @@ pub struct Run {
     /// Only the archived form of the log is listed: its process closed it before it was packed.
     #[serde(skip)]
     pub archived: bool,
+    /// A writer held the log open when it was last asked: its process may still be writing.
+    #[serde(skip)]
+    pub live: bool,
     pub skill: String,
     /// Local-time stamp from the file name, `YYYYMMDD-HHMMSS`.
     pub started: Option<String>,
@@ -656,6 +659,7 @@ pub(crate) fn refresh(
         runs.push(Run {
             log: path,
             archived: entry.archived,
+            live: !entry.archived && state.writer.as_ref().is_some_and(|(_, held)| *held),
             skill,
             started_unix,
             started,
