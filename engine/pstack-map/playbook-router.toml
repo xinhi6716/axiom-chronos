@@ -106,7 +106,7 @@ state = "mechanism"
 adds_change = true
 code = ["engine/playbooks.toml", "src/playbook/reply.rs"]
 tests = [{ fn = "tests/playbook_reply.rs::bug_fix_reply_pastes_red_then_green_output_verbatim", first = "beta1-red", platforms = ["windows", "linux"] }]
-remaining = "The test shows the library reply check (playbook::resolved_reply) only. No production path calls it: goal close and the Stop hook do not run check_reply, and nothing writes the playbook store it reads. Wiring is pending amendment AM-2026-12-01-245 (a)."
+remaining = "The test shows the library reply check (playbook::resolved_reply) only. No production path calls it: goal close does not run check_reply, nothing writes the playbook store it reads, and the orch report marks each reply field inconclusive. Refusing a close on it needs engine-derived reply evidence, so it stays 3.1 (AM-2026-12-01-250)."
 
 [[entry]]
 id = "PL-155"
@@ -134,6 +134,7 @@ state = "mechanism"
 adds_change = true
 code = ["src/playbook/intake.rs", "src/playbook/gates.rs"]
 tests = [{ fn = "tests/wish_intake.rs::explicit_design_checkpoint_parsed_into_goal", first = "beta1-red", platforms = ["windows", "linux"] }, { fn = "tests/playbook_router.rs::design_checkpoint_blocks_implementation_until_approved", first = "beta1-red", platforms = ["windows", "linux"] }, { fn = "tests/wish_intake.rs::stored_design_checkpoint_holds_implementation_but_allows_the_scaffold", first = "beta1-red", platforms = ["windows", "linux"] }]
+remaining = "The tests show the library checkpoint hold on a hand-written store goal.json. Production writes no store goal.json and no checkpoint.json, so the scheduler's design-checkpoint hold never engages for a real wish; it stays 3.1 with the playbook store re-point (AM-2026-12-01-250)."
 
 [[entry]]
 id = "GD-01"
@@ -147,13 +148,13 @@ tests = [{ fn = "tests/wish_intake.rs::stated_done_check_mapped_to_plan_verify",
 [[entry]]
 id = "GD-06"
 module = "playbook-router"
-today = "mechanism"
+today = "partial"
 state = "mechanism"
 adds_change = true
-code = ["src/playbook/gates.rs"]
-tests = [{ fn = "tests/playbook_router.rs::unresolved_playbook_step_blocks_done", first = "beta1-red", platforms = ["windows", "linux"] }]
+code = ["src/playbook/gates.rs", "src/playbook/journal.rs", "src/goal/steps.rs"]
+tests = [{ fn = "tests/playbook_router.rs::unresolved_playbook_step_blocks_done", first = "beta1-red", platforms = ["windows", "linux"] }, { fn = "tests/bridge_tools.rs::playbook_steps::routed_wish_cannot_close_done_with_an_unrecorded_step", first = "beta1-red", platforms = ["windows", "linux"] }, { fn = "tests/bridge_tools.rs::playbook_steps::recorded_steps_close_done_without_playbook_store_artifacts", first = "beta1-red", platforms = ["windows", "linux"] }, { fn = "tests/bridge_tools.rs::playbook_steps::feature_implement_cannot_be_skipped", first = "beta1-red", platforms = ["windows", "linux"] }]
 deviation = { reason = "Upstream 0.15.43 dropped the skip: <reason> rule; Potato PO-86 still requires a skipped step to keep its reason, so the step-journal gate stays.", evidence = ["tests/playbook_router.rs::unresolved_playbook_step_blocks_done"], ruling = "AM-2026-11-25-193" }
-remaining = "The test shows the library step-journal gate (playbook::done_gate) only. No production path calls it or writes step-journal.json: goal close and the Stop hook do not consult it. Wiring is pending amendment AM-2026-12-01-245 (a)."
+remaining = "Goal close refuses done for coordinator-run wishes until each step of the routed playbook is recorded, and each record is self-attested: a done pointer is not resolved, the recording order is free, and the check runs only at close. The per-step artifact gates and the mid-run forced state machine stay library-only until 3.1 re-points them at the production store; the ordered wish journal and supervised wishes are PM-32 (3.1). Ruled in AM-2026-12-01-250."
 
 [[entry]]
 id = "GD-08"
