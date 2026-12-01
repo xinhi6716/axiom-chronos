@@ -3,9 +3,13 @@
 use super::*;
 use serde_json::json;
 
+/// Writes `text` to `path`, last changed an hour ago.
 fn write(path: &Path, text: &str) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(path, text).unwrap();
+    let hour_ago = SystemTime::now() - std::time::Duration::from_secs(3600);
+    let file = std::fs::File::options().write(true).open(path).unwrap();
+    file.set_modified(hour_ago).unwrap();
 }
 
 /// A home with `n` sessions, each with a stream log and a goal, and no transcripts.

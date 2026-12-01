@@ -64,6 +64,24 @@ pub fn restore(path: &Path) -> io::Result<bool> {
     Ok(true)
 }
 
+/// The path `list` gives for the file `name` in `dir`, and whether `name` is its archived form.
+fn logical(dir: &Path, name: &OsStr, suffix: &str) -> Option<(PathBuf, bool)> {
+    let bytes = name.as_encoded_bytes();
+    let archived = if bytes.ends_with(SUFFIX.as_bytes()) {
+        // Removing an ASCII suffix leaves a valid self-synchronizing encoded string.
+        Some(unsafe { OsStr::from_encoded_bytes_unchecked(&bytes[..bytes.len() - SUFFIX.len()]) })
+    } else {
+        None
+    };
+    if let Some(logical) = archived.filter(|s| s.as_encoded_bytes().ends_with(suffix.as_bytes())) {
+        Some((dir.join(logical), true))
+    } else if bytes.ends_with(suffix.as_bytes()) {
+        Some((dir.join(name), false))
+    } else {
+        None
+    }
+}
+
 pub fn list(dir: &Path, suffix: &str) -> io::Result<Vec<PathBuf>> {
     let mut paths = BTreeSet::new();
     for entry in fs::read_dir(dir)? {
@@ -71,25 +89,45 @@ pub fn list(dir: &Path, suffix: &str) -> io::Result<Vec<PathBuf>> {
         if !entry.file_type()?.is_file() {
             continue;
         }
-        let name = entry.file_name();
-        let bytes = name.as_encoded_bytes();
-        let archived = if bytes.ends_with(SUFFIX.as_bytes()) {
-            // Removing an ASCII suffix leaves a valid self-synchronizing encoded string.
-            Some(unsafe {
-                OsStr::from_encoded_bytes_unchecked(&bytes[..bytes.len() - SUFFIX.len()])
-            })
-        } else {
-            None
-        };
-        if let Some(logical) =
-            archived.filter(|s| s.as_encoded_bytes().ends_with(suffix.as_bytes()))
-        {
-            paths.insert(dir.join(logical));
-        } else if bytes.ends_with(suffix.as_bytes()) {
-            paths.insert(dir.join(&name));
+        if let Some((path, _)) = logical(dir, &entry.file_name(), suffix) {
+            paths.insert(path);
         }
     }
     Ok(paths.into_iter().collect())
+}
+
+/// A file `list` gives, with the metadata of the form `read` reads, as the directory listing has
+/// it: on Windows that comes with the listing at no further cost. While a writer holds a file
+/// open, NTFS shows its listing entry as it was when opened until the writer closes it; only
+/// `fs::metadata` on the file itself sees it grow.
+pub struct Listed {
+    pub path: PathBuf,
+    /// Only the archived form exists.
+    pub archived: bool,
+    pub metadata: fs::Metadata,
+}
+
+/// `list`, with each file's listing metadata; the plain form wins when both exist, as in `read`.
+pub fn list_listed(dir: &Path, suffix: &str) -> io::Result<Vec<Listed>> {
+    let mut listed = std::collections::BTreeMap::<PathBuf, Listed>::new();
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        if !entry.file_type()?.is_file() {
+            continue;
+        }
+        let Some((path, archived)) = logical(dir, &entry.file_name(), suffix) else {
+            continue;
+        };
+        if archived && listed.contains_key(&path) {
+            continue;
+        }
+        // A file removed since the listing is left out, as a later listing would.
+        let Ok(metadata) = entry.metadata() else {
+            continue;
+        };
+        listed.insert(path.clone(), Listed { path, archived, metadata });
+    }
+    Ok(listed.into_values().collect())
 }
 
 #[derive(Debug)]

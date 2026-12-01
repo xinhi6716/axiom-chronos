@@ -54,6 +54,10 @@ pub(crate) struct Stamp {
     created: Option<SystemTime>,
 }
 
+/// File times are only as fine as the file system keeps them (two seconds on FAT), so a file that
+/// had changed within this long when it was read may change again under the same stamp.
+pub(crate) const SETTLE: std::time::Duration = std::time::Duration::from_secs(2);
+
 impl Stamp {
     pub(crate) fn of(meta: &fs::Metadata) -> Self {
         Self {
@@ -61,6 +65,14 @@ impl Stamp {
             modified: meta.modified().ok(),
             created: meta.created().ok(),
         }
+    }
+
+    /// Whether any later change to the file gives a different stamp: when it was read at
+    /// `read_at`, it had not changed for longer than file times can be coarse.
+    pub(crate) fn settled_at(&self, read_at: SystemTime) -> bool {
+        self.modified
+            .and_then(|modified| read_at.duration_since(modified).ok())
+            .is_some_and(|age| age > SETTLE)
     }
 }
 
