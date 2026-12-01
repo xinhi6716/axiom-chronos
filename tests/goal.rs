@@ -209,6 +209,28 @@ fn inconclusive_evidence_under_astra_or_receipts_closes() {
     }
 }
 
+/// Every reader and writer of the receipts journals takes their lock and leaves a holder record
+/// while it holds it; a holder that crashes leaves the record behind. It names a lock holder,
+/// not an attempt.
+#[test]
+fn a_lock_holder_record_under_receipts_is_no_attempt_evidence() {
+    let (home, store) = close_fixture();
+    let holder = store.join("receipts/runs.holder");
+    let record = {
+        let _guard = axiom::base::locks::lock_runs(&store, "a holder that later crashes").unwrap();
+        fs::read_to_string(&holder).unwrap()
+    };
+    assert!(!record.is_empty() && !holder.exists(), "a held lock leaves a record and a released one removes it");
+    fs::write(&holder, &record).unwrap();
+    let note = "Tried: two runs of the cache change\nEvidence: receipts/runs.holder";
+    assert_eq!(
+        goal::set_status(home.path(), "s", "inconclusive", Some(note)).err().map(|e| e.kind).as_deref(),
+        Some("blocked_write_up"),
+        "a stale lock-holder record is no attempt evidence"
+    );
+    assert_eq!(goal::load(home.path(), "s").unwrap().unwrap().status, "active");
+}
+
 #[test]
 fn inconclusive_close_not_reported_done() {
     let (home, _) = close_fixture();

@@ -58,9 +58,14 @@ pub(super) fn check_blocked(store: &Path, note: &str) -> Res<()> {
 }
 
 /// The store directories an attempt leaves its artifacts in: reports, Astra's plans and
-/// reviews, and receipts. Everything else in a store is engine bookkeeping that exists whether
-/// or not anything was tried.
+/// reviews, and receipts. The rest of a store is engine bookkeeping. These directories are not
+/// pure attempt output either: astra/ holds the planning files every wish writes, which the
+/// ruling admits, and a store lock under them leaves a holder record, which LOCK_FILES refuses.
 const ATTEMPT_DIRS: [&str; 3] = ["reports", "astra", "receipts"];
+
+/// A store lock file and the record of who holds it. A crashed holder leaves its record behind,
+/// and the record names a lock holder, not an attempt.
+const LOCK_FILES: [&str; 2] = ["lock", "holder"];
 
 /// The report a review or answer wish writes, relative to its store: the coordinator may write
 /// it with Write while the goal is active, and cites it when the wish closes inconclusive
@@ -82,6 +87,9 @@ pub(super) fn check_inconclusive(store: &Path, note: &str) -> Res<()> {
         ATTEMPT_DIRS
             .iter()
             .any(|dir| cited.starts_with(root.join(dir)) && cited != root.join(dir))
+            && !cited
+                .extension()
+                .is_some_and(|ext| LOCK_FILES.iter().any(|lock| ext.eq_ignore_ascii_case(lock)))
     });
     if !attempt {
         return Err(refused);
