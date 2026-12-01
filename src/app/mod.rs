@@ -11,6 +11,8 @@ use std::{
 };
 
 mod log;
+#[cfg(test)]
+mod log_tests;
 mod memory;
 mod store;
 pub use log::{AgentView, ModelUsage, OpenCall, Run, Scan, Summary, Tokens};
@@ -150,6 +152,7 @@ impl Poller {
             &|s| open.contains(s),
             self.budget,
             &mut warnings,
+            std::time::Instant::now(),
         );
         let mut by_session: HashMap<String, Vec<Run>> = HashMap::new();
         for run in runs {

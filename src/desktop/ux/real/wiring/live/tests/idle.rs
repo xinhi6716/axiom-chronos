@@ -181,6 +181,32 @@ fn an_idle_tick_lists_no_directory_twice() {
     assert!(twice.is_empty(), "one idle tick listed {} directories, {} of them again: {twice:?}", listed.len(), twice.len());
 }
 
+/// The logs of wishes not done are measured themselves, as a live writer may hold them open, but
+/// not on every tick once they have been quiet for long and their listing shows them as measured:
+/// interrupted, blocked and failed launches stay open on disk for good.
+#[test]
+fn idle_ticks_measure_no_log_that_has_long_been_quiet() {
+    let mut rig = rig();
+    let home = rig.engine.home.clone();
+    idle_home(&home);
+    backdate(&home, SystemTime::now() - Duration::from_secs(3600));
+    let no_codex = Err(Failure::new("not_installed", "no codex in tests"));
+    *rig.engine.codex.resolve_override.lock().unwrap() = Some(no_codex);
+    rig.engine.memory_busy = true;
+    rig.engine.tick();
+    assert!(take_wish_stats() > 0, "the first tick measures the logs of the wishes not done");
+    for _ in 0..3 {
+        rig.engine.tick();
+    }
+    let stats = take_wish_stats();
+    assert_eq!(
+        stats,
+        0,
+        "three idle ticks measured the logs of {} wishes quiet for an hour {stats} times",
+        WISHES.len()
+    );
+}
+
 /// The length the poll gives the first log of `session`.
 fn log_bytes(rig: &mut Rig, session: &str) -> u64 {
     let snapshot = rig.engine.poller.poll();
