@@ -115,3 +115,43 @@ fn legacy_second_review_evidence_remains_readable() {
         .lines()
         .any(|line| line.starts_with("second_review\tclaude-critic\t0\t")));
 }
+
+#[test]
+fn goal_tool_closes_inconclusive_only_with_a_note() {
+    let temp = common::temp();
+    let bridge = Bridge::new(config(temp.path()));
+    let descriptors = tools();
+    let goal = descriptors.as_array().unwrap().iter().find(|t| t["name"] == "goal").unwrap();
+    assert_eq!(
+        goal["inputSchema"]["properties"]["status"]["enum"],
+        json!(["done", "blocked", "waiting", "inconclusive"]),
+        "the goal tool must offer the inconclusive close goal::transition accepts"
+    );
+    let description = goal["description"].as_str().unwrap();
+    assert!(
+        description.contains("inconclusive with a note"),
+        "the goal tool description names the inconclusive close and its note: {description}"
+    );
+    axiom::goal::open(temp.path(), "s", "find out whether the cache change helps", None).unwrap();
+    let close = |args: serde_json::Value| call(&bridge, "goal", &args)["structuredContent"].clone();
+    for note in [None, Some("  ")] {
+        let mut args = json!({"session":"s","status":"inconclusive"});
+        if let Some(note) = note {
+            args["note"] = json!(note);
+        }
+        let refused = close(args);
+        assert_eq!(
+            refused["error"]["kind"], "invalid_argument",
+            "an inconclusive close without a note must be refused: {refused}"
+        );
+        assert_eq!(axiom::goal::load(temp.path(), "s").unwrap().unwrap().status, "active");
+    }
+    let closed = close(json!({"session":"s","status":"inconclusive","note":"two runs disagree; the effect is within noise"}));
+    assert_eq!(closed["status"], "completed", "{closed}");
+    assert_eq!(closed["goal"]["status"], "inconclusive", "{closed}");
+    let stored = axiom::goal::load(temp.path(), "s").unwrap().unwrap();
+    assert_eq!(
+        (stored.status.as_str(), stored.note.as_deref()),
+        ("inconclusive", Some("two runs disagree; the effect is within noise"))
+    );
+}

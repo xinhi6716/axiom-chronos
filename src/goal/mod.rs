@@ -503,6 +503,12 @@ fn transition(
             "a blocked goal needs a note saying what only the user can provide",
         ));
     }
+    if status == "inconclusive" && note.unwrap_or("").trim().is_empty() {
+        return Err(Failure::new(
+            "invalid_argument",
+            "an inconclusive goal needs a note saying what was tried and why it settles nothing",
+        ));
+    }
     if let Some(batch) = &batch {
         if status != "waiting" {
             return Err(Failure::new(
