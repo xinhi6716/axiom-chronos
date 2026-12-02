@@ -110,10 +110,15 @@ fn code_lint(repo: &Path, rows: &[Evidence], tree: &str, lint: Option<Lint>) -> 
 }
 
 /// The type check in a numbered pool lane, as `orch verify` runs its VERIFY.
-pub(in crate::orch) fn pool_types(store: &Path, unit: &str, repo: &Path, command: &str) -> Res<ShellRun> {
+fn pool_types(store: &Path, unit: &str, repo: &Path, command: &str) -> Res<ShellRun> {
     let dir = scratch_dir(store, &[unit, &format!("types-{}", base::unique())]);
     let module = unit_module(store, unit)?;
     run_scratch_with(store, command, repo, &dir, Build::Lane(&module), &type_environment(&dir)).map(|(result, _)| result)
+}
+
+pub(super) fn pool_quality_rows(store: &Path, unit: &str, repo: &Path, tree: &str) -> Res<Vec<Evidence>> {
+    let run = |command: &str| pool_types(store, unit, repo, command);
+    quality_runs(store, unit, repo, tree, &evidence(store, unit)?, &|_| false, &run, crate::orch::brief_gate::code_lint())
 }
 
 /// Recovery for a VERIFY row recorded without its quality rows (recorded before they existed,

@@ -513,15 +513,12 @@ pub(crate) fn record_verify_tree(store: &Path, unit: &str, repo: &Path) -> Res<(
         repo,
         &check,
         &required,
+        || if result.exit_code == 0 && !result.timed_out {
+            super::quality::pool_quality_rows(store, unit, repo, &tree)
+        } else {
+            Ok(Vec::new())
+        },
     )?;
-    if result.exit_code == 0 && !result.timed_out {
-        super::record_quality(store, unit, repo, &tree, &|rows| with_lock(store, false, || {
-            if evidence(store, unit)?.iter().rfind(|row| row.kind == "verify") != Some(&check) {
-                return Err(Failure::new("conflict", "VERIFY changed before recording its quality rows"));
-            }
-            rows.iter().try_for_each(|row| append_evidence_locked(store, unit, row))
-        }))?;
-    }
     if journey {
         proof_inputs::record_journey(store, unit, repo, &brief.verify, result.exit_code,
             tree.clone(), &dir.join(format!("{unit}.verify.txt")))?;
