@@ -1,9 +1,12 @@
 //! Change notices for a directory, so that a poller lists and reads again only what changed
-//! (AM-2026-12-02-256 (3)). On Windows a thread of the watch reads the directory's changes with
-//! ReadDirectoryChangesW as they come and keeps those its filter passes until the poller takes
-//! them, so a burst of changes the poller does not read (a checkout, a build) passes through the
-//! buffer without overflowing it. Where notices cannot be had, or may have been lost, the poller
-//! is told so, and reads everything again.
+//! (AM-2026-12-02-256 (3)). On Windows one thread, "chronos-watch", serves every watch of the
+//! process through one I/O completion port: it reads each directory's changes with
+//! ReadDirectoryChangesW as they come and keeps those the watch's filter passes until the poller
+//! takes them, so a burst of changes the poller does not read passes through the buffer without
+//! overflowing it. Since a watch costs a handle and a buffer, not a thread, a poller can watch
+//! the directories it lists one by one rather than a whole tree, so that a tree's other changes
+//! (a checkout in a writer's worktree) never reach its buffers (AM-2026-12-02-257 (7)). Where
+//! notices cannot be had, or may have been lost, the poller is told so, and reads again.
 // The desktop engine is the only reader of change notices.
 #![cfg_attr(not(feature = "app"), allow(dead_code))]
 use std::path::{Path, PathBuf};
@@ -115,16 +118,19 @@ impl Watch {
 mod win {
     use super::{Change, Changes, Keep};
     use std::{
-        collections::BTreeMap,
+        collections::{BTreeMap, HashMap},
         ffi::OsString,
         io,
         os::windows::ffi::{OsStrExt, OsStringExt},
         path::{Path, PathBuf},
         ptr::{null, null_mut},
-        sync::{mpsc, Arc, Mutex},
+        sync::{
+            atomic::{AtomicUsize, Ordering},
+            mpsc, Arc, Mutex,
+        },
     };
     use windows_sys::Win32::{
-        Foundation::{CloseHandle, ERROR_NOTIFY_ENUM_DIR, HANDLE, INVALID_HANDLE_VALUE, WAIT_FAILED, WAIT_OBJECT_0},
+        Foundation::{CloseHandle, ERROR_NOTIFY_ENUM_DIR, HANDLE, INVALID_HANDLE_VALUE},
         Storage::FileSystem::{
             CreateFileW, ReadDirectoryChangesW, FILE_ACTION_MODIFIED, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OVERLAPPED,
             FILE_LIST_DIRECTORY, FILE_NOTIFY_CHANGE_CREATION, FILE_NOTIFY_CHANGE_DIR_NAME,
@@ -133,8 +139,8 @@ mod win {
             OPEN_EXISTING,
         },
         System::{
-            Threading::{CreateEventW, ResetEvent, SetEvent, WaitForMultipleObjects, INFINITE},
-            IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED},
+            Threading::{CreateEventW, ResetEvent, INFINITE},
+            IO::{CancelIoEx, CreateIoCompletionPort, GetOverlappedResult, GetQueuedCompletionStatus, PostQueuedCompletionStatus, OVERLAPPED},
         },
     };
 
@@ -145,6 +151,8 @@ mod win {
         | FILE_NOTIFY_CHANGE_CREATION;
     /// A notice's fixed part: NextEntryOffset, Action and FileNameLength.
     const HEAD: usize = 12;
+    /// The completion key of a wake posted to a hub; each watch's key is its id, from 1 on.
+    const WAKE: usize = 0;
 
     /// A handle this module owns, closed when dropped.
     struct Owned(HANDLE);
@@ -156,15 +164,6 @@ mod win {
             // SAFETY: the handle was opened by this module and is closed once, here.
             unsafe { CloseHandle(self.0) };
         }
-    }
-
-    fn event() -> io::Result<Owned> {
-        // SAFETY: a manual-reset event with no name or attributes.
-        let event = unsafe { CreateEventW(null(), 1, 0, null()) };
-        if event.is_null() {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(Owned(event))
     }
 
     /// `root` as a NUL-terminated verbatim path (`\\?\C:\…`, or `\\?\UNC\server\share\…`), which
@@ -182,8 +181,17 @@ mod win {
         Ok(wide)
     }
 
-    /// What the watch's thread kept for the next `take`: each path once, as only its name or
-    /// only what is kept about it changed (the latter only when every notice of it said so).
+    fn event() -> io::Result<Owned> {
+        // SAFETY: a manual-reset event with no name or attributes.
+        let event = unsafe { CreateEventW(null(), 1, 0, null()) };
+        if event.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Owned(event))
+    }
+
+    /// What a watch's reads kept for the next `take`: each path once, as only its name or only
+    /// what is kept about it changed (the latter only when every notice of it said so).
     #[derive(Default)]
     struct Kept {
         paths: BTreeMap<PathBuf, bool>,
@@ -191,16 +199,150 @@ mod win {
         failed: Option<String>,
     }
 
-    /// The watch's thread and what it keeps. Dropping it stops the thread.
+    /// What a watch asks of its hub's thread, which alone starts, reads and stops its reads.
+    enum Request {
+        /// Start reading; answered once the first read is waiting.
+        Start(Box<Reads>, mpsc::Sender<io::Result<()>>),
+        /// Stop reading; answered once no read is left running and the directory is closed.
+        Stop(usize, mpsc::Sender<()>),
+    }
+
+    /// A thread and the completion port it waits on for every read of the watches it serves.
+    struct Hub {
+        port: Owned,
+        /// Whether the thread has ended, and the requests it has yet to take.
+        requests: Mutex<(bool, Vec<Request>)>,
+        /// Each wait of the thread fails once it reads for a watch (tests only).
+        fail_waits: bool,
+    }
+
+    impl Hub {
+        fn start(fail_waits: bool) -> io::Result<Arc<Hub>> {
+            // SAFETY: a new completion port, with no file handle yet.
+            let port = unsafe { CreateIoCompletionPort(INVALID_HANDLE_VALUE, null_mut(), 0, 1) };
+            if port.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            let hub = Arc::new(Hub { port: Owned(port), requests: Mutex::new((false, Vec::new())), fail_waits });
+            let served = hub.clone();
+            std::thread::Builder::new().name("chronos-watch".into()).spawn(move || serve(&served))?;
+            Ok(hub)
+        }
+
+        /// The hub every watch of the process shares, started again should its thread end.
+        fn shared() -> io::Result<Arc<Hub>> {
+            static SHARED: Mutex<Option<Arc<Hub>>> = Mutex::new(None);
+            let mut shared = SHARED.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(hub) = shared.as_ref().filter(|hub| !hub.ended()) {
+                return Ok(hub.clone());
+            }
+            let hub = Hub::start(false)?;
+            *shared = Some(hub.clone());
+            Ok(hub)
+        }
+
+        fn ended(&self) -> bool {
+            self.requests.lock().unwrap_or_else(|e| e.into_inner()).0
+        }
+
+        /// Hands `request` to the thread, which takes it at its next wake.
+        fn send(&self, request: Request) -> io::Result<()> {
+            {
+                let mut requests = self.requests.lock().unwrap_or_else(|e| e.into_inner());
+                if requests.0 {
+                    return Err(io::Error::other("the watch thread ended"));
+                }
+                requests.1.push(request);
+            }
+            // SAFETY: the port is open; a wake carries no OVERLAPPED.
+            if unsafe { PostQueuedCompletionStatus(self.port.0, 0, WAKE, null()) } == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        }
+    }
+
+    /// Marks the hub ended when its thread leaves `serve`, however it leaves: requests not yet
+    /// taken are dropped, so that no watch waits for an answer that will not come.
+    struct Ending<'a>(&'a Hub);
+    impl Drop for Ending<'_> {
+        fn drop(&mut self) {
+            let mut requests = self.0.requests.lock().unwrap_or_else(|e| e.into_inner());
+            requests.0 = true;
+            requests.1.clear();
+        }
+    }
+
+    /// The hub's thread: starts and stops reads as asked, and on each completed read keeps what
+    /// it noticed and starts the next. If the wait itself fails, every watch it serves is told,
+    /// and the thread ends; a watch started after uses a new hub (AM-2026-12-02-257 (3)).
+    fn serve(hub: &Hub) {
+        let _ending = Ending(hub);
+        let mut reads: HashMap<usize, Box<Reads>> = HashMap::new();
+        loop {
+            let requests = std::mem::take(&mut hub.requests.lock().unwrap_or_else(|e| e.into_inner()).1);
+            for request in requests {
+                match request {
+                    Request::Start(mut started, answer) => {
+                        let read = started.read();
+                        if read.is_ok() {
+                            reads.insert(started.id, started);
+                        }
+                        let _ = answer.send(read);
+                    }
+                    Request::Stop(id, answer) => match reads.get_mut(&id) {
+                        Some(stopping) if stopping.reading => {
+                            // SAFETY: the read on this directory is running; its completion comes
+                            // to the port and drops it below.
+                            unsafe { CancelIoEx(stopping.dir.0, &stopping.overlapped) };
+                            stopping.stopped = Some(answer);
+                        }
+                        _ => {
+                            reads.remove(&id);
+                            let _ = answer.send(());
+                        }
+                    },
+                }
+            }
+            let port = if hub.fail_waits && !reads.is_empty() { null_mut() } else { hub.port.0 };
+            let (mut bytes, mut key, mut overlapped) = (0u32, 0usize, null_mut::<OVERLAPPED>());
+            // SAFETY: the out-parameters live for the call.
+            let ok = unsafe { GetQueuedCompletionStatus(port, &mut bytes, &mut key, &mut overlapped, INFINITE) };
+            if overlapped.is_null() {
+                if ok != 0 {
+                    continue;
+                }
+                let failed = format!("waiting for change notices failed: {}", io::Error::last_os_error());
+                for read in reads.values() {
+                    read.kept.lock().unwrap_or_else(|e| e.into_inner()).failed = Some(failed.clone());
+                }
+                // Each read left running is cancelled and waited for as it drops.
+                return;
+            }
+            let Some(read) = reads.get_mut(&key) else { continue };
+            read.reading = false;
+            if let Some(answer) = read.stopped.take() {
+                reads.remove(&key);
+                let _ = answer.send(());
+                continue;
+            }
+            let error = (ok == 0).then(io::Error::last_os_error);
+            if !read.complete(bytes, error) || read.read().map_err(|e| read.fail(e)).is_err() {
+                reads.remove(&key);
+            }
+        }
+    }
+
+    /// One watch, as its callers hold it: dropping it stops its reads.
     pub(super) struct Reader {
+        id: usize,
         kept: Arc<Mutex<Kept>>,
-        stop: Arc<Owned>,
-        thread: Option<std::thread::JoinHandle<()>>,
+        hub: Arc<Hub>,
     }
 
     impl Reader {
-        /// Opens `root` and starts the thread; returns once its first read is waiting, so that
-        /// no change after this call is missed.
+        /// Opens `root` and starts reading its changes; returns once the first read is waiting,
+        /// so that no change after this call is missed.
         pub(super) fn start(root: &Path, bytes: usize, subtree: bool, keep: Keep, fail_waits: bool) -> io::Result<Self> {
             let wide = verbatim(root)?;
             // SAFETY: `wide` is a NUL-terminated path; the handle is owned and closed by `Owned`.
@@ -218,42 +360,42 @@ mod win {
             if dir == INVALID_HANDLE_VALUE {
                 return Err(io::Error::last_os_error());
             }
+            let dir = Owned(dir);
+            let hub = if fail_waits { Hub::start(true)? } else { Hub::shared()? };
+            static IDS: AtomicUsize = AtomicUsize::new(WAKE + 1);
+            let id = IDS.fetch_add(1, Ordering::Relaxed);
+            // SAFETY: both handles are open; the directory's reads complete to the port under `id`.
+            if unsafe { CreateIoCompletionPort(dir.0, hub.port.0, id, 0) }.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            let kept = Arc::new(Mutex::new(Kept::default()));
             let reads = Box::new(Reads {
-                dir: Owned(dir),
+                id,
+                dir,
                 done: event()?,
                 // SAFETY: OVERLAPPED is plain data; all zeros is its documented initial state.
                 overlapped: unsafe { std::mem::zeroed() },
                 buffer: vec![0; bytes.div_ceil(4).max(HEAD)],
                 reading: false,
                 subtree,
-                fail_waits,
+                keep,
+                kept: kept.clone(),
+                stopped: None,
             });
-            let (kept, stop) = (Arc::new(Mutex::new(Kept::default())), Arc::new(event()?));
-            let (ready, started) = mpsc::channel();
-            let thread = {
-                let (kept, stop) = (kept.clone(), stop.clone());
-                std::thread::Builder::new()
-                    .name("chronos-watch".into())
-                    .spawn(move || reads.run(&kept, &stop, keep, ready))?
-            };
-            match started.recv() {
-                Ok(Ok(())) => Ok(Self { kept, stop, thread: Some(thread) }),
-                Ok(Err(e)) => {
-                    let _ = thread.join();
-                    Err(e)
-                }
-                Err(_) => Err(io::Error::other("the watch thread ended")),
-            }
+            let (answer, started) = mpsc::channel();
+            hub.send(Request::Start(reads, answer))?;
+            started.recv().map_err(|_| io::Error::other("the watch thread ended"))??;
+            Ok(Self { id, kept, hub })
         }
 
-        /// What the thread kept since the last call.
+        /// What the reads kept since the last call.
         pub(super) fn take(&mut self) -> io::Result<Changes> {
             let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(failed) = kept.failed.take() {
                 return Err(io::Error::other(failed));
             }
             // A thread that ended without saying why (it panicked) hears of no change again.
-            if self.thread.as_ref().is_some_and(std::thread::JoinHandle::is_finished) {
+            if self.hub.ended() {
                 return Err(io::Error::other("the watch thread ended"));
             }
             if std::mem::take(&mut kept.lost) {
@@ -267,87 +409,37 @@ mod win {
 
     impl Drop for Reader {
         fn drop(&mut self) {
-            // SAFETY: `stop` is an event this module created.
-            unsafe { SetEvent(self.stop.0) };
-            if let Some(thread) = self.thread.take() {
-                let _ = thread.join();
+            let (answer, stopped) = mpsc::channel();
+            if self.hub.send(Request::Stop(self.id, answer)).is_ok() {
+                let _ = stopped.recv();
             }
         }
     }
 
-    /// The reads of one directory's changes, kept in a box: the system writes into the buffer and
-    /// the OVERLAPPED until a read completes or is cancelled, so they must not move.
+    /// The reads of one directory's changes, kept in a box the hub's thread owns: the system
+    /// writes into the buffer and the OVERLAPPED until a read completes or is cancelled, so they
+    /// must not move.
     struct Reads {
+        id: usize,
         dir: Owned,
+        /// Set when a read completes, besides its completion at the port, so that a read that is
+        /// cancelled can be waited for where the port is not read.
         done: Owned,
         overlapped: OVERLAPPED,
         /// DWORD-aligned, as the notices must be.
         buffer: Vec<u32>,
         reading: bool,
         subtree: bool,
-        /// Waits on no valid handle, so that each wait fails (tests only).
-        fail_waits: bool,
+        keep: Keep,
+        kept: Arc<Mutex<Kept>>,
+        /// Who asked the reads to stop, answered once the cancelled read has completed.
+        stopped: Option<mpsc::Sender<()>>,
     }
 
-    // The handles and the read belong to this value alone, on the watch's thread.
+    // The handle and the read belong to this value alone, on the hub's thread.
     unsafe impl Send for Reads {}
 
     impl Reads {
-        /// Reads changes until `stop` is set, keeping those `keep` passes in `kept`.
-        fn run(mut self: Box<Self>, kept: &Mutex<Kept>, stop: &Owned, keep: Keep, ready: mpsc::Sender<io::Result<()>>) {
-            let mut ready = Some(ready);
-            loop {
-                let started = self.read();
-                if let Some(ready) = ready.take() {
-                    let failed = started.is_err();
-                    let _ = ready.send(started);
-                    if failed {
-                        return;
-                    }
-                } else if let Err(e) = started {
-                    kept.lock().unwrap_or_else(|e| e.into_inner()).failed = Some(e.to_string());
-                    return;
-                }
-                let done = if self.fail_waits { null_mut() } else { self.done.0 };
-                let handles = [done, stop.0];
-                // SAFETY: both handles are events this module owns, alive for this call.
-                let woke = unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, INFINITE) };
-                // Only the stop event ends the watch quietly; a wait that fails, or wakes for no
-                // handle it waits on, is recorded, so the poller reads everything again rather
-                // than hearing of no change ever after (AM-2026-12-02-257 (3)).
-                if woke == WAIT_OBJECT_0 + 1 {
-                    return;
-                }
-                if woke != WAIT_OBJECT_0 {
-                    let error = match woke {
-                        WAIT_FAILED => io::Error::last_os_error(),
-                        other => io::Error::other(format!("the wait returned {other:#x}")),
-                    };
-                    kept.lock().unwrap_or_else(|e| e.into_inner()).failed = Some(format!("waiting for change notices failed: {error}"));
-                    return;
-                }
-                let mut bytes = 0u32;
-                // SAFETY: `overlapped` belongs to the read on `dir`, which has completed.
-                let done = unsafe { GetOverlappedResult(self.dir.0, &self.overlapped, &mut bytes, 0) };
-                self.reading = false;
-                let mut kept = kept.lock().unwrap_or_else(|e| e.into_inner());
-                if done == 0 {
-                    let error = io::Error::last_os_error();
-                    if error.raw_os_error() != Some(ERROR_NOTIFY_ENUM_DIR as i32) {
-                        kept.failed = Some(error.to_string());
-                        return;
-                    }
-                    kept.lost = true;
-                } else if bytes == 0 {
-                    kept.lost = true;
-                } else if !kept.lost {
-                    for change in self.paths(bytes as usize).into_iter().filter(|change| keep(&change.path)) {
-                        *kept.paths.entry(change.path).or_insert(true) &= change.modified;
-                    }
-                }
-            }
-        }
-
         /// Starts the next read. Notices that come before it are kept by the system.
         fn read(&mut self) -> io::Result<()> {
             // SAFETY: the buffer and the OVERLAPPED live in this box until the read completes or
@@ -372,6 +464,35 @@ mod win {
             }
             self.reading = true;
             Ok(())
+        }
+
+        /// Keeps what a completed read of `bytes` noticed, or what its `error` says; false when the
+        /// reads cannot go on.
+        fn complete(&mut self, bytes: u32, error: Option<io::Error>) -> bool {
+            let paths = match (&error, bytes) {
+                (None, 0) | (Some(_), _) => Vec::new(),
+                (None, bytes) => self.paths(bytes as usize),
+            };
+            let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
+            match error {
+                Some(e) if e.raw_os_error() == Some(ERROR_NOTIFY_ENUM_DIR as i32) => kept.lost = true,
+                Some(e) => {
+                    kept.failed = Some(e.to_string());
+                    return false;
+                }
+                None if bytes == 0 => kept.lost = true,
+                None if !kept.lost => {
+                    for change in paths.into_iter().filter(|change| (self.keep)(&change.path)) {
+                        *kept.paths.entry(change.path).or_insert(true) &= change.modified;
+                    }
+                }
+                None => {}
+            }
+            true
+        }
+
+        fn fail(&self, error: io::Error) {
+            self.kept.lock().unwrap_or_else(|e| e.into_inner()).failed = Some(error.to_string());
         }
 
         /// The changes the first `len` bytes of the buffer name.
@@ -408,7 +529,8 @@ mod win {
     impl Drop for Reads {
         fn drop(&mut self) {
             // SAFETY: a read still running is cancelled and waited for before its buffer goes;
-            // the handles close after, in `Owned`.
+            // the handle closes after, in `Owned`. Its completion still comes to the port, where
+            // its key finds no reads.
             unsafe {
                 if self.reading {
                     CancelIoEx(self.dir.0, &self.overlapped);

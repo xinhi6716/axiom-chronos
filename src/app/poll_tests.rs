@@ -149,6 +149,37 @@ fn builds_and_worktrees_in_the_home_cost_no_poll_and_no_rescan() {
     assert_eq!((polled, rescans.len()), (0, 0), "2000 files written in the build cache and a writer's worktree made {polled} polls read the home and {rescans:?}");
 }
 
+/// A checkout in a writer's worktree inside a store, however large and fast, loses no notices:
+/// none of it reaches a notice buffer the wishes' notices pass through, even a small one
+/// (AM-2026-12-02-257 (7)).
+#[cfg(windows)]
+#[test]
+fn a_burst_in_a_writers_worktree_overflows_no_watch() {
+    let home = tempfile::tempdir().unwrap();
+    open_wish(home.path(), &init());
+    let worktree = home.path().join("orchestrate/proj").join(WISH).join("writer-worktrees/u1");
+    std::fs::create_dir_all(&worktree).unwrap();
+    settle();
+    let mut poller = Poller::new(home.path());
+    poller.watch_with_buffer(1024);
+    let mut snapshot = None;
+    idle(&mut poller, &mut snapshot);
+    std::thread::scope(|scope| {
+        for writer in 0..4 {
+            let dir = worktree.join(format!("src{writer}"));
+            scope.spawn(move || churn(&dir, 1000));
+        }
+    });
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let polled = (0..5).filter(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        poller.refresh(&mut snapshot)
+    });
+    let polled = polled.count();
+    let rescans = poller.take_rescans();
+    assert_eq!((polled, rescans.len()), (0, 0), "4000 files written at once in a writer's worktree made {polled} polls read the home and {rescans:?}");
+}
+
 /// A home whose goals, logs and stores are made after the poller first looked is watched once
 /// they are there: the wish written into them is shown, its run and its store with it.
 #[cfg(windows)]

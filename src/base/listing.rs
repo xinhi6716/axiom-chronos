@@ -194,6 +194,24 @@ impl Listings {
         forgot
     }
 
+    /// Forgets the listing of `dir` alone, so that it is made again when next asked for; says
+    /// whether one was kept.
+    #[cfg_attr(not(feature = "app"), allow(dead_code))]
+    pub(crate) fn forget_listing(&mut self, dir: &Path) -> bool {
+        self.0.remove(dir).is_some()
+    }
+
+    /// The directories under `root`, not `root` itself, whose listings are kept and showed them
+    /// there.
+    #[cfg_attr(not(feature = "app"), allow(dead_code))]
+    pub(crate) fn listed_under<'a>(&'a self, root: &'a Path) -> impl Iterator<Item = &'a Path> + 'a {
+        self.0
+            .range::<Path, _>((std::ops::Bound::Excluded(root), std::ops::Bound::Unbounded))
+            .take_while(move |(dir, _)| dir.starts_with(root))
+            .filter(|(_, listing)| listing.is_some())
+            .map(|(dir, _)| dir.as_path())
+    }
+
     /// Whether a kept listing shows `path` as a directory; nothing is listed to tell.
     #[cfg_attr(not(feature = "app"), allow(dead_code))]
     fn shows_dir(&self, path: &Path) -> bool {
