@@ -294,15 +294,19 @@ pub(crate) fn schema(kind: &str) -> Value {
     }
 }
 
-fn call(model: &str, cwd: &Path, prompt: &str, schema: &Value) -> Result<(Value, Value), model_call::Error> {
+fn call(model: &str, cwd: &Path, packet: &Path, prompt: &str, schema: &Value) -> Result<(Value, Value), model_call::Error> {
     let model = normalized(model);
     match vendor(model) {
         Family::Anthropic | Family::Google => {
-            let reply = model_call::call(&model_call::Request { model, cwd, prompt, schema })?;
+            let reply = model_call::call(&model_call::Request { model, cwd, packet, prompt, schema })?;
             Ok((reply.output, reply.usage))
         }
         Family::OpenAi => {
-            let server = crate::codex::AppServer::new(base::resolve_command("AXIOM_CODEX_CMD", "codex")?);
+            let home = base::axiom_home()?;
+            let mut scope = base::proc::ReadScope::new(&home, cwd);
+            scope.files.push(packet.to_owned());
+            let server = crate::codex::AppServer::new(base::resolve_command("AXIOM_CODEX_CMD", "codex")?)
+                .confined(Box::new(move |argv, args| crate::seams::launch_codex(argv, args, &scope)));
             let request = crate::codex::RunRequest {
                 brief: prompt.into(),
                 cwd: cwd.to_string_lossy().into_owned(),
@@ -316,7 +320,7 @@ fn call(model: &str, cwd: &Path, prompt: &str, schema: &Value) -> Result<(Value,
                 keep_plugins: Vec::new(),
                 web_search: false,
             };
-            let report = server.run_reading(&request, None, &[], &[])?;
+            let report = server.run(&request)?;
             if report["status"] != "completed" {
                 return Err(Failure::new(report["error"]["kind"].as_str().unwrap_or("codex_call"), report["error"]["message"].as_str().unwrap_or("Codex call did not complete")).into());
             }
@@ -347,8 +351,11 @@ fn attempt(model: &str, cwd: &Path, prompt: &str, schema: &Value, index: impl st
         save(&path, &interrupted)?;
         return Ok(interrupted);
     }
+    let packet = cwd.join("arena-input.json");
+    save(&packet, &json!({"prompt":prompt}))?;
     save(&path, &json!({"status":"running","model":model,"usage":null}))?;
-    let result = match call(model, cwd, prompt, schema) {
+    let brief = format!("{prompt}\nThe relative file arena-input.json contains the submitted prompt.");
+    let result = match call(model, cwd, &packet, &brief, schema) {
         Ok((answer, usage)) => json!({"status":"completed","model":model,"answer":answer,"usage":usage}),
         Err(model_call::Error::Failed(e)) => json!({"status":"error","model":model,"error":e,"usage":null}),
         Err(model_call::Error::Refused { message, replacements }) => json!({

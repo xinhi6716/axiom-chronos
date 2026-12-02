@@ -8,6 +8,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod permissions;
+
 pub struct RunRequest {
     pub brief: String,
     pub cwd: String,
@@ -242,7 +244,7 @@ impl AppServer {
             }
             e
         };
-        let confined = self.confined_cwd()?;
+        let (confined, native_read_scope) = self.confined_cwd()?;
         let cwd = confined.as_deref().unwrap_or_else(|| Path::new(&req.cwd));
         let mut thread = json!({"model":req.model,"ephemeral":true,"sandbox":req.sandbox,"approvalPolicy":"never","cwd":cwd});
         let restrict_reads = read_access.is_some() || confined.is_some();
@@ -326,28 +328,14 @@ impl AppServer {
                 .map_err(|e| Failure::new("io", e.to_string()))?;
             thread["config"]["sandbox_workspace_write"]["writable_roots"] = json!(roots);
         }
-        if restrict_reads {
-            let mut filesystem = Map::new();
-            filesystem.insert(":minimal".into(), json!("read"));
-            if confined.is_some() {
-                filesystem.insert(cwd.to_string_lossy().into_owned(), json!("read"));
-            } else if let Some((readable, denied)) = read_access {
-                for dir in readable {
-                    filesystem.insert(dir.to_string_lossy().into_owned(), json!("read"));
-                }
-                for dir in denied {
-                    filesystem.insert(dir.to_string_lossy().into_owned(), json!("deny"));
-                }
-            }
-            thread["config"]["permissions"]["axiom-evidence"] = json!({"filesystem":filesystem});
-        }
+        let evidence_profile = permissions::configure(&mut thread, native_read_scope, confined.as_deref(), read_access);
         if let Err(e) = stopped() {
             let mut report = report_error(req, "", "", disabled, &e.kind, &e.kind, &e.message);
             slot_wait(&mut report, &wait, limit);
             run_times(&mut report, run_started_ms, base::clock::now_ms(store)?);
             return Ok(report);
         }
-        let started = self.request("thread/start", thread).map_err(&with_wait)?;
+        let started = self.request_with_read_scope("thread/start", thread, native_read_scope).map_err(&with_wait)?;
         let thread_id = started
             .pointer("/thread/id")
             .and_then(Value::as_str)
@@ -361,7 +349,7 @@ impl AppServer {
         let mut previous_total: Option<Value> = None;
         loop {
             let mut turn = json!({"threadId":thread_id,"input":[{"type":"text","text":input}]});
-            if restrict_reads {
+            if evidence_profile {
                 turn["permissions"] = json!("axiom-evidence");
             }
             if let Some(s) = req.effort.as_ref().filter(|s| !s.is_empty()) {
@@ -397,7 +385,7 @@ impl AppServer {
                 0
             };
             // extreme-mode end
-            let result = self.request("turn/start", turn).map_err(&with_wait);
+            let result = self.request_with_read_scope("turn/start", turn, native_read_scope).map_err(&with_wait);
             // extreme-mode begin
             let tier_report = if extreme {
                 std::thread::sleep(Duration::from_millis(300));

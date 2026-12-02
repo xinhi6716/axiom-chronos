@@ -32,6 +32,7 @@ struct Connection {
     child: Mutex<Box<dyn proc::ManagedChild>>,
     input: Mutex<Box<dyn Write + Send>>,
     cwd: Option<PathBuf>,
+    native_read_scope: bool,
     alive: AtomicBool,
     pending: Mutex<HashMap<u64, Sender<Value>>>,
     events: Mutex<HashMap<String, (Sender<Value>, Option<Receiver<Value>>)>>,
@@ -136,9 +137,12 @@ impl AppServer {
     pub(crate) fn slot_home(&self) -> Res<&Path> {
         self.slots_home.as_deref().map_err(Clone::clone)
     }
-    pub(super) fn confined_cwd(&self) -> Res<Option<PathBuf>> {
-        self.launcher.as_ref().map(|_| self.ensure_started().map(|c| c.cwd.clone()))
-            .transpose().map(Option::flatten)
+    pub(super) fn confined_cwd(&self) -> Res<(Option<PathBuf>, bool)> {
+        if self.launcher.is_none() {
+            return Ok((None, false));
+        }
+        let connection = self.ensure_started()?;
+        Ok((connection.cwd.clone(), connection.native_read_scope))
     }
     fn close_connection(&self) {
         if let Some(c) = self.connection.lock().unwrap().take() {
@@ -170,9 +174,11 @@ impl AppServer {
         let output: Box<dyn Read + Send>;
         let stderr: Box<dyn Read + Send>;
         let fixture_log;
+        let native_read_scope;
         let cwd = if let Some(launch) = &self.launcher {
             let run = launch(&self.command, &args)?;
             fixture_log = run.fixture_log;
+            native_read_scope = run.native_read_scope;
             child = run.child;
             input = run.stdin;
             output = run.stdout;
@@ -180,6 +186,7 @@ impl AppServer {
             Some(run.cwd)
         } else {
             fixture_log = None;
+            native_read_scope = false;
             let mut run = proc::command(&self.command).args(&args)
                 .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
                 .spawn().map_err(|e| Failure::new("codex_exited", e.to_string()))?;
@@ -196,6 +203,7 @@ impl AppServer {
             child: Mutex::new(child),
             input: Mutex::new(input),
             cwd,
+            native_read_scope,
             alive: AtomicBool::new(true),
             pending: Mutex::new(HashMap::new()),
             events: Mutex::new(HashMap::new()),
@@ -338,7 +346,13 @@ impl AppServer {
             .ok_or_else(|| Failure::new(PROTOCOL_MISMATCH, format!("{method}: missing result")))
     }
     pub(crate) fn request(&self, method: &str, params: Value) -> Res<Value> {
+        self.request_with_read_scope(method, params, false)
+    }
+    pub(super) fn request_with_read_scope(&self, method: &str, params: Value, required: bool) -> Res<Value> {
         let c = self.ensure_started()?;
+        if required && !c.native_read_scope {
+            return Err(Failure::new("sandbox_unavailable", "Codex app-server lost its native read scope"));
+        }
         self.request_on(&c, method, params)
             .map_err(|e| match e.kind.as_str() {
                 PROTOCOL_MISMATCH => self.protocol_failure(&e.message),

@@ -10,6 +10,8 @@ use std::{
 
 mod native;
 mod stage;
+#[cfg(windows)]
+mod codex_tls;
 #[cfg(test)]
 mod tests;
 use native::Native;
@@ -74,6 +76,7 @@ impl Child {
             stdout: Box::new(self.process.stdout.take().unwrap()),
             stderr: Box::new(self.process.stderr.take().unwrap()),
             cwd: self.cwd.clone(),
+            native_read_scope: cfg!(windows) && self.guard.opted_out_reason().is_none(),
             fixture_log: self.fixture_log.take(),
             child: Box::new(self),
         }
@@ -385,6 +388,10 @@ pub(crate) fn launch(
     let mut command = proc::cmd(&native.program);
     command.args(&native.args).args(&args).current_dir(&cwd);
     env_for(&mut command, provider, &runtime, &native);
+    #[cfg(windows)]
+    if matches!(provider, Provider::Codex) && !native.fixture && !isolated_test() {
+        codex_tls::configure(&mut stage, &mut command, &runtime)?;
+    }
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     super::linux::bind_parent(&mut command);
     let policy = Policy {
