@@ -324,7 +324,7 @@ pub fn append_check(
     append_check_with_requirements(store, unit, repo, check, &[], || Ok(Vec::new()))
 }
 
-pub(super) fn append_check_with_requirements(
+pub(in crate::orch) fn append_check_with_requirements(
     store: &Path,
     unit: &str,
     repo: &Path,

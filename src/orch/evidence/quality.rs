@@ -118,7 +118,11 @@ fn pool_types(store: &Path, unit: &str, repo: &Path, command: &str) -> Res<Shell
 
 pub(super) fn pool_quality_rows(store: &Path, unit: &str, repo: &Path, tree: &str) -> Res<Vec<Evidence>> {
     let run = |command: &str| pool_types(store, unit, repo, command);
-    quality_runs(store, unit, repo, tree, &evidence(store, unit)?, &|_| false, &run, crate::orch::brief_gate::code_lint())
+    quality_rows(store, unit, repo, tree, &run)
+}
+
+pub(in crate::orch) fn quality_rows(store: &Path, unit: &str, repo: &Path, tree: &str, run: RunTypes) -> Res<Vec<Evidence>> {
+    quality_runs(store, unit, repo, tree, &evidence(store, unit)?, &|_| false, run, crate::orch::brief_gate::code_lint())
 }
 
 /// Recovery for a VERIFY row recorded without its quality rows (recorded before they existed,

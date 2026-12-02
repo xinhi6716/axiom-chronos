@@ -426,15 +426,14 @@ fn finish_body(
                         .rev()
                         .collect();
                     let check = mk("verify", &brief.verify, result.exit_code, post_verify_tree.clone());
-                    super::evidence::append_check(store, unit, repo, &check)?;
-                    if result.exit_code == 0 && !result.timed_out {
+                    super::evidence::append_check_with_requirements(store, unit, repo, &check, &[], || {
+                        if result.exit_code != 0 || result.timed_out {
+                            return Ok(Vec::new());
+                        }
                         verify_env.extend(super::evidence::type_environment(&verify_scratch));
                         let run = |command: &str| base::proc::run_shell_env(command, repo, Duration::from_secs(1800), &verify_env);
-                        super::evidence::record_quality_with(
-                            store, unit, repo, &post_verify_tree, &|rows| publish_quality(&check, rows),
-                            &run, crate::orch::brief_gate::code_lint(),
-                        )?;
-                    }
+                        super::evidence::quality_rows(store, unit, repo, &post_verify_tree, &run)
+                    })?;
                     verify_tree = Some(post_verify_tree);
                 }
                 Err(e) => verify_error = Some(e.message),
