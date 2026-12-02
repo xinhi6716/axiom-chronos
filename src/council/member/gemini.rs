@@ -145,7 +145,7 @@ pub(in crate::council) fn ask(setup: &Setup, mut request: Ask<'_>, schema_path: 
 
 fn transport_failure(error: Failure, stop: &AtomicBool) -> Answer {
     let status = match error.kind.as_str() {
-        "gemini_credentials" | "not_installed" => Status::Missing,
+        "argon_credentials" | "gemini_credentials" | "not_installed" => Status::Missing,
         "timeout" => Status::Timeout,
         "quota" => Status::Quota,
         "forbidden" => {

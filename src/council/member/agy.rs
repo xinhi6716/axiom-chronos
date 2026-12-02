@@ -35,7 +35,7 @@ pub(super) fn named_call(request: &Request<'_>) -> Result<Reply, Error> {
     let error = envelope.as_ref().and_then(|value| value.get("error"));
     if let Some(error) = error {
         let code = &error["code"];
-        let message = error["message"].as_str().unwrap_or("Gemini refused the call");
+        let message = error["message"].as_str().unwrap_or("agy refused the Argon call");
         if code == 403 || code == "403" || error["status"] == "PERMISSION_DENIED" {
             return Err(Error::Failed(Failure::new("security_denied", message)));
         }
@@ -46,7 +46,7 @@ pub(super) fn named_call(request: &Request<'_>) -> Result<Reply, Error> {
         }
     }
     let output = answer.output.ok_or_else(|| Error::Failed(Failure::new(
-        "agy_call", answer.detail.unwrap_or_else(|| "Gemini call did not complete".into()),
+        "agy_call", answer.detail.unwrap_or_else(|| "The Argon call through agy did not complete".into()),
     )))?;
     let total_tokens = envelope.as_ref().and_then(reported_tokens);
     Ok(Reply { output, usage: json!({"model":request.model,"tokens":total_tokens,"usd":null}) })

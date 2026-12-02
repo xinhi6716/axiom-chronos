@@ -15,6 +15,7 @@ impl Fixture {
         }
         source.push_str(replacements);
         put(&self.repo, POTATO_MAP, &source);
+        put(&self.repo, "engine/pstack-map/potato/continued.toml", "");
     }
 
     fn anchor(&mut self, rows: &[&str]) {

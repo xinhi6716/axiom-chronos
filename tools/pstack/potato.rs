@@ -7,21 +7,28 @@ mod test_ref;
 use test_ref::rust_test;
 
 type Row = Map<String, Value>;
-const INDEX: &str = "engine/pstack-map/potato.toml";
+const INDEX_PARTS: [&str; 2] = [
+    "engine/pstack-map/potato.toml",
+    "engine/pstack-map/potato/continued.toml",
+];
 const IGNORE_REGISTRY: &str = "engine/arch/ignored.toml";
 pub(super) const ROW_COUNT: u16 = 146;
 
 pub(super) fn read_rows(repo: &Path) -> Result<Vec<Row>, String> {
-    let source = fs::read_to_string(repo.join(INDEX)).map_err(|error| format!("{INDEX}: {error}"))?;
-    let index = parse_map(&source).map_err(|error| format!("{INDEX}: {error}"))?;
-    if !index.metadata.is_empty()
-        || !index.units.is_empty()
-        || !index.external.is_empty()
-        || !index.ports.is_empty()
-    {
-        return Err(format!("{INDEX}: Potato map contains only row entries"));
+    let mut rows = Vec::new();
+    for path in INDEX_PARTS {
+        let source = fs::read_to_string(repo.join(path)).map_err(|error| format!("{path}: {error}"))?;
+        let index = parse_map(&source).map_err(|error| format!("{path}: {error}"))?;
+        if !index.metadata.is_empty()
+            || !index.units.is_empty()
+            || !index.external.is_empty()
+            || !index.ports.is_empty()
+        {
+            return Err(format!("{path}: Potato map contains only row entries"));
+        }
+        rows.extend(index.entries);
     }
-    Ok(index.entries)
+    Ok(rows)
 }
 
 fn text<'a>(row: &'a Row, key: &str) -> &'a str {
