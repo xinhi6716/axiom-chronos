@@ -35,11 +35,11 @@ InterruptedNeverRetried = "breaks"
 [[model]]
 name = "LockOrder"
 covered = ["src/base/events.rs", "src/base/locks.rs", "src/base/proc.rs", "src/bridge/codex_tool.rs", "src/orch/evidence/carry.rs", "src/orch/evidence/full.rs", "src/orch/evidence/runner.rs", "src/orch/lifecycle.rs", "src/orch/lifecycle/core/claims_impl.rs", "src/orch/lifecycle/core/claims_leaf.rs", "src/orch/lifecycle/core/finish_impl.rs", "src/orch/lifecycle/core/matrix.rs", "src/orch/lifecycle/core/reservation.rs", "src/orch/receipts.rs", "src/orch/store.rs", "src/orch/store/locking.rs", "src/orch/supervise/cycle.rs", "src/orch/supervise/pool.rs", "src/orch/validation.rs", "src/orch/worktrees/queue.rs", "src/setup/mod.rs", "src/storage/lane.rs", "src/storage/lane/builds.rs"]
-sync_commit = "af2cc99a762a1deaa4ed57b4bd0fb7d6a04f5198"
-previous_sync = "b6e154e72cdb55eb2d952d813c3445a284aa38f5"
+sync_commit = "19fa0777175b3ae5dbc8b62e02fa72b507f6f006"
+previous_sync = "af2cc99a762a1deaa4ed57b4bd0fb7d6a04f5198"
 outcomes = ["in_sync"]
-commits_read = ["af2cc99a762a1deaa4ed57b4bd0fb7d6a04f5198"]
-note = "AM-251/254. Added the build lock dependency graph from module seeding, shared worker and exclusive evidence, FULL and setup, the numbered slots, merge.lock then axiom-merge.lock then slot 0, and Cargo profile locks. The graph includes event and store edges at those call sites. The later literal-string parsing fix does not change lock acquisition. Reversing the merge build and slot locks produces a cycle."
+commits_read = ["19fa0777175b3ae5dbc8b62e02fa72b507f6f006"]
+note = "AM-251/254. Added the build lock dependency graph from module seeding, shared worker and exclusive evidence, FULL and setup, the numbered slots, merge.lock then axiom-merge.lock then slot 0, and Cargo profile locks. The graph includes event and store edges at those call sites. Literal-string parsing and the later quality/require ordering correction leave these dependencies intact. The pool slot is released before publishing those rows. Reversing the merge build and slot locks produces a cycle."
 
 [model.as_is]
 NoWaitCycle = "holds"
