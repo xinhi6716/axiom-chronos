@@ -228,13 +228,13 @@ fn live_work(finished: usize) -> std::collections::BTreeMap<&'static str, usize>
         finished_wishes(home, finished);
         writer = Some(live_wish(home));
     });
-    crate::base::listing::take_test_work();
+    take_wish_work();
     let writer = writer.as_mut().unwrap();
     for _ in 0..3 {
         writer.write_all(format!("{}\n", json!({"type":"assistant","message":{"model":"claude-opus-5-5","content":[]}})).as_bytes()).unwrap();
         rig.engine.tick();
     }
-    crate::base::listing::take_test_work()
+    take_wish_work()
 }
 
 /// Per-tick work with a live writer does not grow with the wishes nobody works on, counted per

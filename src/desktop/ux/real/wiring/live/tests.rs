@@ -116,6 +116,11 @@ pub(super) fn take_wish_opens() -> usize {
     crate::base::listing::take_test_opens()
 }
 
+/// The work done for wishes on this thread since the last call, by kind.
+pub(super) fn take_wish_work() -> std::collections::BTreeMap<&'static str, usize> {
+    crate::base::listing::take_test_work()
+}
+
 /// How long after a file's last change what was read from it is trusted.
 pub(super) fn settle() -> Duration {
     crate::base::read_view::SETTLE
