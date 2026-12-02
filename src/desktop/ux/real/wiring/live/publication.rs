@@ -55,9 +55,10 @@ impl Engine {
 
     /// The ledger reads whole transcripts, so it covers only live runs and the one on screen. A
     /// run is live while a writer holds one of its logs or this app hosts it running; an open goal
-    /// whose process is gone gets its ledger once it is on screen. Every ledger due is read in one
-    /// helper run and comes back in one batch, so the window is drawn once for all of them, not
-    /// twice for each (AM-2026-12-02-256 (5)).
+    /// whose process is gone gets its ledger once it is on screen. An open goal with no run log in
+    /// the home is a session typed into Claude Code, which only its ledger shows, so it gets one
+    /// too. Every ledger due is read in one helper run and comes back in one batch, so the window
+    /// is drawn once for all of them, not twice for each (AM-2026-12-02-256 (5)).
     pub(super) fn schedule_ledger(&mut self) {
         if self.ledger_busy {
             return;
@@ -70,7 +71,8 @@ impl Engine {
             .iter()
             .filter(|w| {
                 let hosted = self.hosted.get(&w.session).is_some_and(|h| h.view().running);
-                let live = w.goal.status == "active" && (hosted || w.runs.iter().any(|run| run.live));
+                let live = w.goal.status == "active"
+                    && (hosted || w.runs.is_empty() || w.runs.iter().any(|run| run.live));
                 live || self.followed.as_deref() == Some(w.session.as_str())
             })
             .filter(|w| match self.ledgers.get(&w.session) {

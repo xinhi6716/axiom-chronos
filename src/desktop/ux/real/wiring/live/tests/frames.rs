@@ -99,3 +99,17 @@ fn an_active_run_reads_the_same_to_the_engine_as_its_minutes_pass() {
         "the screen draws a live run's elapsed time from its start"
     );
 }
+
+/// An open wish typed into Claude Code has no run log in the home, and its ledger is all there is
+/// of its usage: it gets one while it is open.
+#[test]
+fn an_open_wish_with_no_run_log_gets_its_ledger() {
+    let mut rig = rig();
+    let home = rig.engine.home.clone();
+    goal_file(&home, "typed", json!({"wish":"typed in claude code","project":"proj","status":"active","cwd":"E:\\codex\\proj"}));
+    let no_codex = Err(Failure::new("not_installed", "no codex in tests"));
+    *rig.engine.codex.resolve_override.lock().unwrap() = Some(no_codex);
+    rig.engine.memory_busy = true;
+    work_through_ledgers(&mut rig);
+    assert!(rig.engine.ledgers.contains_key("typed"), "the open wish with no run log got no ledger: {:?}", rig.engine.ledgers.keys().collect::<Vec<_>>());
+}
