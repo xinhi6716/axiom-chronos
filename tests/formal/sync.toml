@@ -35,11 +35,11 @@ InterruptedNeverRetried = "breaks"
 [[model]]
 name = "LockOrder"
 covered = ["src/base/events.rs", "src/base/locks.rs", "src/base/proc.rs", "src/bridge/codex_tool.rs", "src/codex/run.rs", "src/codex/slots.rs", "src/orch/evidence/carry.rs", "src/orch/evidence/full.rs", "src/orch/evidence/runner.rs", "src/orch/lifecycle.rs", "src/orch/lifecycle/core/claims_impl.rs", "src/orch/lifecycle/core/claims_leaf.rs", "src/orch/lifecycle/core/finish_impl.rs", "src/orch/lifecycle/core/matrix.rs", "src/orch/lifecycle/core/reservation.rs", "src/orch/receipts.rs", "src/orch/store.rs", "src/orch/store/locking.rs", "src/orch/supervise/cycle.rs", "src/orch/supervise/pool.rs", "src/orch/validation.rs", "src/orch/worktrees/queue.rs", "src/setup/mod.rs", "src/storage/lane.rs", "src/storage/lane/builds.rs"]
-sync_commit = "17b166e6b24c3042c4aac4c60d67df50d51e0922"
-previous_sync = "e71da5c5a50168b96a6ef857fd62985c881daf85"
+sync_commit = "b9afe7ce90aab4cfd1d9b9ae2faa0d8a0193bfe2"
+previous_sync = "17b166e6b24c3042c4aac4c60d67df50d51e0922"
 outcomes = ["in_sync"]
-commits_read = ["b616fe12186f1116ac70d0d7cd5777440fae2048", "08dd1fb8d1664f00e82488a1f6f3639e46925dc9", "17b166e6b24c3042c4aac4c60d67df50d51e0922"]
-note = "AM-2026-12-02-261. The two importing merges bring the covered files from e71da5c5. In run.rs, output schema preparation runs before Codex seat admission. Reply normalization and validation operate on in-memory JSON in the completed-turn branch. The model orders the seat and shared module build-lane hold as in the covered implementation. The correct model and broken variants were rerun."
+commits_read = ["b9afe7ce90aab4cfd1d9b9ae2faa0d8a0193bfe2"]
+note = "AM-2026-12-03-262. ManagedLaunch carries the established native read scope. The Codex thread and turn requests check that scope on the connection used to send them. Seat admission still precedes the shared module build-lane hold, and completion releases the hold before lint and evidence commands. The correct model and broken variants were rerun."
 
 [model.as_is]
 NoWaitCycle = "holds"
