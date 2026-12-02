@@ -352,6 +352,31 @@ fn wishes_shown_stay_shown_while_their_goals_or_logs_cannot_be_listed() {
     }
 }
 
+/// A root the engine cannot watch (here the logs, which another program holds) is tried again
+/// on a backoff and recorded once: no poll reads the whole home or starts the stores' watches
+/// again for it every time (AM-2026-12-02-258 (4)).
+#[cfg(windows)]
+#[test]
+fn a_root_that_cannot_be_watched_is_tried_again_on_a_backoff_not_on_every_poll() {
+    let home = tempfile::tempdir().unwrap();
+    open_wish(home.path(), &init());
+    settle();
+    let mut poller = Poller::new(home.path());
+    let mut snapshot = None;
+    let goals = home.path().join("goals");
+    let _held = deny_listing(&home.path().join("logs"));
+    polls(&mut poller, &mut snapshot, 2);
+    crate::base::listing::take_test_listings();
+    crate::base::listing::take_test_work();
+    polls(&mut poller, &mut snapshot, 8);
+    let whole = crate::base::listing::take_test_listings().iter().filter(|dir| **dir == goals).count();
+    let followed = crate::base::listing::take_test_work().get("watch followed").copied().unwrap_or(0);
+    assert!(whole <= 4 && followed == 0, "eight polls read the whole home {whole} times and started {followed} store watches again while the logs could not be watched");
+    let rescans = poller.take_rescans();
+    let watch = rescans.iter().filter(|event| event.contains("cannot watch")).count();
+    assert_eq!(watch, 1, "the logs that cannot be watched are recorded once: {rescans:?}");
+}
+
 /// A goal and a store read before their files settled are read once more after they have, not
 /// on every poll until then, and their wish is built again then only (AM-2026-12-02-258 (1)): a
 /// home written just before the engine started costs one more read of each, not one per poll.

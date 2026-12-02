@@ -25,6 +25,9 @@ pub(crate) enum Changes {
     /// Notices may have been lost: the notice buffer overflowed, the watch failed, or no notices
     /// can be had. The reason says which.
     Lost(String),
+    /// The watch could not start: its root is there but cannot be watched now. Nothing was being
+    /// watched, so nothing was lost; the next `take` tries again (AM-2026-12-02-258 (4)).
+    Unwatched(String),
 }
 
 /// One change: the path, relative to the root, and whether only what is kept about it changed
@@ -114,7 +117,8 @@ impl Watch {
     /// What changed since the last call. A watch that is not running is started (again), and
     /// says `Started` when it could be. A root that is not there has nothing to watch: nothing
     /// changed, and the watch is tried again at the next call, which says `Started` once the
-    /// root is there. A failed watch says `Lost` and starts again next time.
+    /// root is there. A failed watch says `Lost` and starts again next time; one that cannot
+    /// start says `Unwatched`.
     pub(crate) fn take(&mut self) -> Changes {
         #[cfg(windows)]
         {
@@ -129,7 +133,7 @@ impl Watch {
                         Changes::Started
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => Changes::Paths(Vec::new()),
-                    Err(e) => Changes::Lost(format!("cannot watch {}: {e}", self.root.display())),
+                    Err(e) => Changes::Unwatched(format!("cannot watch {}: {e}", self.root.display())),
                 };
             };
             match reader.take() {

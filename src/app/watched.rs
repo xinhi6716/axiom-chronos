@@ -15,7 +15,7 @@
 #![cfg_attr(not(feature = "app"), allow(dead_code))]
 use super::poller::Dirty;
 use crate::base::{
-    listing::Listings,
+    listing::{Backoff, Listings},
     watch::{Change, Changes, Noticed, Watch},
 };
 use std::{
@@ -40,8 +40,9 @@ enum Kind {
 }
 
 pub(super) struct Watched {
-    /// The goals', the logs' and the stores' root watches, each with its root.
-    watches: Vec<(PathBuf, Watch, Kind)>,
+    /// The goals', the logs' and the stores' root watches, each with its root, and, while it
+    /// cannot be watched, when it is tried again.
+    watches: Vec<(PathBuf, Watch, Kind, Option<Backoff>)>,
     /// The stores' root.
     stores: PathBuf,
     /// A watch on each directory under the stores' root that a kept listing shows.
@@ -72,7 +73,7 @@ impl Watched {
                     Some(bytes) => Watch::with_buffer(&root, false, every, bytes),
                     None => Watch::new(&root, false, every),
                 };
-                (root, watch, kind)
+                (root, watch, kind, None)
             })
             .collect();
         Self {
@@ -92,17 +93,31 @@ impl Watched {
     /// the paths in the stores whose change forgot a kept listing. A root watch that has just
     /// started, or that may have lost notices, forgets every listing and makes the next poll read
     /// the whole home again; a directory's watch does the same for that directory's listing.
-    /// Only the directories' watches that kept something, or are not running, are taken.
+    /// Only the directories' watches that kept something, or are not running, are taken. A root
+    /// that cannot be watched is recorded once and tried again after waits that double, the goals
+    /// or the logs read whole at each try; meanwhile no poll reads the whole home for it, nor
+    /// starts the stores' watches again (AM-2026-12-02-258 (4)).
     pub(super) fn notice(&mut self, dirty: &mut Dirty) {
         self.follow_listings();
         // A change made before this poll is taken by it.
         crate::base::watch::catch_up();
         let Self { watches, dirs, noticed, starting, listings, lost, rescans, .. } = self;
-        for (root, watch, kind) in watches.iter_mut() {
+        for (root, watch, kind, down) in watches.iter_mut() {
+            if down.as_mut().is_some_and(|backoff| !backoff.due()) {
+                continue;
+            }
             match watch.take() {
                 Changes::Started => {
+                    *down = None;
                     listings.clear();
                     dirty.all = true;
+                }
+                // Not watched, nothing was lost: the stores keep their listings and watches, and
+                // what the goals or the logs hold is read whole at each try.
+                Changes::Unwatched(reason) => {
+                    record(lost, rescans, root, reason, "it is tried again now and then");
+                    dirty.all |= down.is_some() && *kind != Kind::Stores;
+                    down.get_or_insert_with(Backoff::default);
                 }
                 Changes::Lost(reason) => {
                     listings.clear();
@@ -130,7 +145,7 @@ impl Watched {
                         dirty.changed.push(dir.clone());
                     }
                 }
-                Changes::Lost(reason) => {
+                Changes::Lost(reason) | Changes::Unwatched(reason) => {
                     listings.forget_listing(&dir);
                     dirty.changed.push(dir.clone());
                     // A directory removed ends its watch; its parent's watch tells of that.
