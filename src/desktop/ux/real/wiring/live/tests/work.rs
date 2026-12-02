@@ -32,6 +32,22 @@ fn mixed(home: &Path, n: usize) {
     }
 }
 
+/// Stamps every file of the goals, logs and stores under `home` as last written at `at`, as one
+/// write of the whole home: a wish's goal, log and store, written a moment apart, settle at one
+/// moment, so no tick falls between them to read the wish again for each.
+fn written_at(home: &Path, at: SystemTime) {
+    fn stamp(dir: &Path, at: SystemTime) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            match path.is_dir() {
+                true => stamp(&path, at),
+                false => fs::File::options().write(true).open(&path).unwrap().set_modified(at).unwrap(),
+            }
+        }
+    }
+    ["goals", "logs", "orchestrate"].iter().map(|root| home.join(root)).filter(|root| root.is_dir()).for_each(|root| stamp(&root, at));
+}
+
 type Work = BTreeMap<&'static str, usize>;
 
 /// Everything counted since the last call: the work by kind, the files read, looked at and
@@ -60,6 +76,7 @@ fn counted(rig: &Rig) -> Work {
 fn report(n: usize, settled: bool) -> (Work, Vec<Work>) {
     let mut rig = rig();
     mixed(&rig.engine.home.clone(), n);
+    written_at(&rig.engine.home, SystemTime::now());
     if settled {
         std::thread::sleep(settle() + Duration::from_millis(500));
     }
