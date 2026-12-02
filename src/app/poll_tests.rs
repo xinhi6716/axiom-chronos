@@ -303,3 +303,25 @@ fn goals_written_changed_and_removed_after_the_first_poll_are_shown_as_they_are(
     assert!(poll_until(&mut poller, &mut snapshot, |s| wish(s, "s1").is_none() && s.wishes.len() == 1), "a goal removed is no longer shown");
     assert_eq!(snapshot.unwrap().wishes[0].units.len(), 1, "the wish left keeps its store");
 }
+
+/// A store renamed away, and another made at its path, is watched anew: a write in the new one is
+/// shown, though the old one's watch followed it away (review of AM-2026-12-02-257 (7)).
+#[cfg(windows)]
+#[test]
+fn a_store_made_where_another_was_renamed_away_is_watched_anew() {
+    let home = tempfile::tempdir().unwrap();
+    open_wish(home.path(), &init());
+    settle();
+    let mut poller = Poller::new(home.path());
+    let mut snapshot = None;
+    idle(&mut poller, &mut snapshot);
+    let store = home.path().join("orchestrate/proj").join(WISH);
+    std::fs::rename(&store, store.with_file_name(format!("{WISH}-old"))).unwrap();
+    let units = |state: &str| format!("id\ttrack\tstate\tbranch\tpr\tsha\tbrief\na1\tm1\t{state}\t\t\t\t\n");
+    write(&store.join("units.tsv"), &units("built"));
+    idle(&mut poller, &mut snapshot);
+    write(&store.join("units.tsv"), &units("merged"));
+    let state = |s: &Snapshot| s.wishes.first().and_then(|w| w.units.first()).map(|u| u.state.clone());
+    let shown = poll_until(&mut poller, &mut snapshot, |s| state(s).as_deref() == Some("merged"));
+    assert!(shown, "a write in the store made where another was renamed away showed {:?}", snapshot.as_ref().map(state));
+}

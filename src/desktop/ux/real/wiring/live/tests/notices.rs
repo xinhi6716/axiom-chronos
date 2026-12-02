@@ -245,3 +245,22 @@ fn per_wish_work_with_a_live_writer_does_not_grow_with_the_wishes_nobody_works_o
     let (few, many) = (live_work(4), live_work(16));
     assert_eq!(many, few, "three ticks with one live writer did {few:?} beside 4 finished wishes and {many:?} beside 16");
 }
+
+/// The work three idle ticks do for the wishes, counted as `live_work` counts it.
+fn idle_work(finished: usize) -> std::collections::BTreeMap<&'static str, usize> {
+    let mut rig = quiet_rig(|home| finished_wishes(home, finished));
+    take_wish_work();
+    for _ in 0..3 {
+        rig.engine.tick();
+    }
+    take_wish_work()
+}
+
+/// Idle ticks do no work for the wishes nobody works on, their watches and all
+/// (review of AM-2026-12-02-257 (2)).
+#[cfg(windows)]
+#[test]
+fn per_wish_work_of_idle_ticks_does_not_grow_with_the_wishes_nobody_works_on() {
+    let (few, many) = (idle_work(4), idle_work(16));
+    assert_eq!(many, few, "three idle ticks did {few:?} beside 4 finished wishes and {many:?} beside 16");
+}

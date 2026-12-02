@@ -151,28 +151,54 @@ struct Failed {
 /// listed for a reason other than its being missing (a share that did not answer, access denied
 /// for a while) is recorded, so that a poller keeping listings lists it again now and then, and
 /// warns of it once. Ordered by path, so a directory's listing and those under it are found
-/// together.
+/// together. What it made and forgot since a poller last asked is kept for that poller to follow.
 #[derive(Default)]
-pub(crate) struct Listings(BTreeMap<PathBuf, Option<Listing>>, BTreeMap<PathBuf, Failed>, BTreeSet<PathBuf>);
+pub(crate) struct Listings(BTreeMap<PathBuf, Option<Listing>>, BTreeMap<PathBuf, Failed>, BTreeSet<PathBuf>, Changed);
+
+/// The directories whose kept listings were made or forgotten since a poller last asked, those
+/// among them that may now be another directory than the one listed (renamed or removed, and
+/// perhaps made again at the same path), and whether every listing was forgotten.
+#[derive(Default)]
+pub(crate) struct Changed {
+    pub(crate) touched: BTreeSet<PathBuf>,
+    pub(crate) replaced: BTreeSet<PathBuf>,
+    pub(crate) cleared: bool,
+}
 
 impl Listings {
     pub(crate) fn of(&mut self, dir: &Path) -> Option<&Listing> {
-        let (failed, told) = (&mut self.1, &mut self.2);
-        self.0
-            .entry(dir.to_path_buf())
-            .or_insert_with(|| match Listing::of(dir) {
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                    let failure = failed.entry(dir.to_path_buf()).or_insert(Failed { error: String::new(), backoff: Backoff::default() });
-                    failure.error = e.to_string();
-                    None
-                }
-                listed => {
-                    failed.remove(dir);
-                    told.remove(dir);
-                    listed.ok()
-                }
-            })
-            .as_ref()
+        let (failed, told, changed) = (&mut self.1, &mut self.2, &mut self.3);
+        let kept = match self.0.entry(dir.to_path_buf()) {
+            std::collections::btree_map::Entry::Occupied(kept) => kept.into_mut(),
+            std::collections::btree_map::Entry::Vacant(vacant) => {
+                changed.touched.insert(dir.to_path_buf());
+                vacant.insert(match Listing::of(dir) {
+                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                        let failure = failed.entry(dir.to_path_buf()).or_insert(Failed { error: String::new(), backoff: Backoff::default() });
+                        failure.error = e.to_string();
+                        None
+                    }
+                    listed => {
+                        failed.remove(dir);
+                        told.remove(dir);
+                        listed.ok()
+                    }
+                })
+            }
+        };
+        kept.as_ref()
+    }
+
+    /// Whether a listing of `dir` is kept, and showed it there.
+    #[cfg_attr(not(feature = "app"), allow(dead_code))]
+    pub(crate) fn lists(&self, dir: &Path) -> bool {
+        self.0.get(dir).is_some_and(Option::is_some)
+    }
+
+    /// What the listings made and forgot since the last call.
+    #[cfg_attr(not(feature = "app"), allow(dead_code))]
+    pub(crate) fn take_changed(&mut self) -> Changed {
+        std::mem::take(&mut self.3)
     }
 
     /// Counts one poll for each directory that could not be listed, and forgets the listing of
@@ -180,12 +206,13 @@ impl Listings {
     /// directories. One nobody asked for since its last try is no longer tried, nor warned of.
     #[cfg_attr(not(feature = "app"), allow(dead_code))]
     pub(crate) fn retry_failed(&mut self) -> Vec<PathBuf> {
-        let listings = &mut self.0;
+        let (listings, changed) = (&mut self.0, &mut self.3);
         self.1.retain(|dir, _| listings.contains_key(dir));
         let mut due = Vec::new();
         for (dir, failed) in &mut self.1 {
             if failed.backoff.due() {
                 listings.remove(dir);
+                changed.touched.insert(dir.clone());
                 due.push(dir.clone());
             }
         }
@@ -230,13 +257,14 @@ impl Listings {
     /// next asked for (AM-2026-12-02-256 (3)). A directory whose times alone changed (`modified`)
     /// makes none stale: its directory keeps it by name, and a change to what it holds comes with
     /// a notice of its own. Listing a directory can itself bring such a notice. Says whether a
-    /// kept listing was forgotten: a change in a directory nobody listed makes none stale.
+    /// kept listing was forgotten: a change in a directory nobody listed makes none stale. `path`
+    /// and every directory under it may now be other directories than those listed.
     #[cfg_attr(not(feature = "app"), allow(dead_code))]
     pub(crate) fn forget(&mut self, path: &Path, modified: bool) -> bool {
         if modified && self.shows_dir(path) {
             return false;
         }
-        let mut forgot = path.parent().is_some_and(|dir| self.0.remove(dir).is_some());
+        let mut forgot = path.parent().is_some_and(|dir| self.forget_listing(dir));
         // Paths order by their parts, so `path` and every path under it come together.
         let under: Vec<PathBuf> = self
             .0
@@ -248,6 +276,8 @@ impl Listings {
         forgot |= !under.is_empty();
         for dir in under {
             self.0.remove(&dir);
+            self.3.touched.insert(dir.clone());
+            self.3.replaced.insert(dir);
         }
         forgot
     }
@@ -256,7 +286,11 @@ impl Listings {
     /// whether one was kept.
     #[cfg_attr(not(feature = "app"), allow(dead_code))]
     pub(crate) fn forget_listing(&mut self, dir: &Path) -> bool {
-        self.0.remove(dir).is_some()
+        let forgot = self.0.remove(dir).is_some();
+        if forgot {
+            self.3.touched.insert(dir.to_path_buf());
+        }
+        forgot
     }
 
     /// The directories under `root`, not `root` itself, whose listings are kept and showed them
@@ -282,6 +316,7 @@ impl Listings {
     pub(crate) fn clear(&mut self) {
         self.0.clear();
         self.1.clear();
+        self.3 = Changed { cleared: true, ..Changed::default() };
     }
 }
 

@@ -17,7 +17,7 @@ use crate::base::{
     watch::{Change, Changes, Watch},
 };
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     path::{Path, PathBuf},
 };
 
@@ -136,22 +136,45 @@ impl Watched {
     }
 
     /// Watches each directory under the stores' root that a kept listing shows, and no other.
-    /// The listings follow the wishes shown, so the watches do too; a watch started here says so
-    /// at its first take, and its directory is listed again then, so no change between the
-    /// listing and the watch is missed.
+    /// The listings follow the wishes shown, so the watches do too, by what the listings made and
+    /// forgot since the last poll: a poll whose listings changed nowhere does nothing here,
+    /// however many directories are watched. A watch started here says so at its first take, and
+    /// its directory is listed again then, so no change between the listing and the watch is
+    /// missed. A watch follows the directory it opened wherever it goes, so a directory that may
+    /// now be another (renamed or removed, perhaps made again at its path) is watched anew.
     fn follow_listings(&mut self) {
-        let listed: BTreeSet<PathBuf> = self.listings.listed_under(&self.stores).map(Path::to_path_buf).collect();
-        self.dirs.retain(|dir, _| listed.contains(dir));
-        let lost = &mut self.lost;
-        let (stores, dirs) = (&self.stores, &self.dirs);
-        lost.retain(|dir, _| !dir.starts_with(stores) || dir == stores || dirs.contains_key(dir));
+        let changed = self.listings.take_changed();
+        if changed.cleared {
+            let stores = &self.stores;
+            self.lost.retain(|dir, _| !dir.starts_with(stores) || dir == stores);
+            self.dirs.clear();
+        }
+        let stores = self.stores.clone();
+        let under = |dir: &PathBuf| dir.starts_with(&stores) && *dir != stores;
+        for dir in changed.replaced.iter().filter(|dir| under(dir)) {
+            self.unwatch(dir);
+        }
         let bytes = self.buffer.unwrap_or(DIR_BUFFER);
-        for dir in listed {
-            if !self.dirs.contains_key(&dir) {
-                let watch = Watch::with_buffer(&dir, false, every, bytes);
-                self.dirs.insert(dir, watch);
+        for dir in changed.touched.into_iter().filter(under) {
+            match (self.listings.lists(&dir), self.dirs.contains_key(&dir)) {
+                (true, false) => {
+                    crate::base::listing::note_work("watch followed");
+                    let watch = Watch::with_buffer(&dir, false, every, bytes);
+                    self.dirs.insert(dir, watch);
+                }
+                (false, true) => {
+                    crate::base::listing::note_work("watch followed");
+                    self.unwatch(&dir);
+                }
+                _ => {}
             }
         }
+    }
+
+    /// Stops watching `dir`, and forgets why its watch last lost notices.
+    fn unwatch(&mut self, dir: &Path) {
+        self.dirs.remove(dir);
+        self.lost.remove(dir);
     }
 }
 
