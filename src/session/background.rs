@@ -91,7 +91,7 @@ impl BackgroundTasks {
                 }
             } else if event["type"] == "user" && block["type"] == "tool_result" {
                 if let Some(id) = block["tool_use_id"].as_str() {
-                    self.tools.remove(id);
+                    self.tools.retain(|call, parent| call != id && parent.as_deref() != Some(id));
                 }
             }
         }
