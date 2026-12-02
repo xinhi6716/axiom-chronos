@@ -41,6 +41,9 @@ pub(crate) struct Watch {
     buffer: usize,
     subtree: bool,
     keep: Keep,
+    /// A test makes the watch's waits fail, to see the failure reported.
+    #[cfg(test)]
+    fail_waits: bool,
     #[cfg(windows)]
     reader: Option<win::Reader>,
 }
@@ -58,9 +61,17 @@ impl Watch {
             buffer: bytes,
             subtree,
             keep,
+            #[cfg(test)]
+            fail_waits: false,
             #[cfg(windows)]
             reader: None,
         }
+    }
+
+    /// A watch whose every wait for notices fails, as when the system cannot wait on its handles.
+    #[cfg(test)]
+    pub(crate) fn failing_waits(root: &Path, subtree: bool, keep: Keep) -> Self {
+        Self { fail_waits: true, ..Self::new(root, subtree, keep) }
     }
 
     /// What changed since the last call. A watch that is not running is started (again), and
@@ -71,7 +82,11 @@ impl Watch {
         #[cfg(windows)]
         {
             let Some(reader) = &mut self.reader else {
-                return match win::Reader::start(&self.root, self.buffer, self.subtree, self.keep) {
+                #[cfg(test)]
+                let fail_waits = self.fail_waits;
+                #[cfg(not(test))]
+                let fail_waits = false;
+                return match win::Reader::start(&self.root, self.buffer, self.subtree, self.keep, fail_waits) {
                     Ok(reader) => {
                         self.reader = Some(reader);
                         Changes::Started
@@ -109,7 +124,7 @@ mod win {
         sync::{mpsc, Arc, Mutex},
     };
     use windows_sys::Win32::{
-        Foundation::{CloseHandle, ERROR_NOTIFY_ENUM_DIR, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0},
+        Foundation::{CloseHandle, ERROR_NOTIFY_ENUM_DIR, HANDLE, INVALID_HANDLE_VALUE, WAIT_FAILED, WAIT_OBJECT_0},
         Storage::FileSystem::{
             CreateFileW, ReadDirectoryChangesW, FILE_ACTION_MODIFIED, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OVERLAPPED,
             FILE_LIST_DIRECTORY, FILE_NOTIFY_CHANGE_CREATION, FILE_NOTIFY_CHANGE_DIR_NAME,
@@ -171,7 +186,7 @@ mod win {
     impl Reader {
         /// Opens `root` and starts the thread; returns once its first read is waiting, so that
         /// no change after this call is missed.
-        pub(super) fn start(root: &Path, bytes: usize, subtree: bool, keep: Keep) -> io::Result<Self> {
+        pub(super) fn start(root: &Path, bytes: usize, subtree: bool, keep: Keep, fail_waits: bool) -> io::Result<Self> {
             let wide: Vec<u16> = root.as_os_str().encode_wide().chain([0]).collect();
             // SAFETY: `wide` is a NUL-terminated path; the handle is owned and closed by `Owned`.
             let dir = unsafe {
@@ -196,6 +211,7 @@ mod win {
                 buffer: vec![0; bytes.div_ceil(4).max(HEAD)],
                 reading: false,
                 subtree,
+                fail_waits,
             });
             let (kept, stop) = (Arc::new(Mutex::new(Kept::default())), Arc::new(event()?));
             let (ready, started) = mpsc::channel();
@@ -220,6 +236,10 @@ mod win {
             let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(failed) = kept.failed.take() {
                 return Err(io::Error::other(failed));
+            }
+            // A thread that ended without saying why (it panicked) hears of no change again.
+            if self.thread.as_ref().is_some_and(std::thread::JoinHandle::is_finished) {
+                return Err(io::Error::other("the watch thread ended"));
             }
             if std::mem::take(&mut kept.lost) {
                 kept.paths.clear();
@@ -250,6 +270,8 @@ mod win {
         buffer: Vec<u32>,
         reading: bool,
         subtree: bool,
+        /// Waits on no valid handle, so that each wait fails (tests only).
+        fail_waits: bool,
     }
 
     // The handles and the read belong to this value alone, on the watch's thread.
@@ -271,10 +293,22 @@ mod win {
                     kept.lock().unwrap_or_else(|e| e.into_inner()).failed = Some(e.to_string());
                     return;
                 }
-                let handles = [self.done.0, stop.0];
+                let done = if self.fail_waits { null_mut() } else { self.done.0 };
+                let handles = [done, stop.0];
                 // SAFETY: both handles are events this module owns, alive for this call.
                 let woke = unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, INFINITE) };
+                // Only the stop event ends the watch quietly; a wait that fails, or wakes for no
+                // handle it waits on, is recorded, so the poller reads everything again rather
+                // than hearing of no change ever after (AM-2026-12-02-257 (3)).
+                if woke == WAIT_OBJECT_0 + 1 {
+                    return;
+                }
                 if woke != WAIT_OBJECT_0 {
+                    let error = match woke {
+                        WAIT_FAILED => io::Error::last_os_error(),
+                        other => io::Error::other(format!("the wait returned {other:#x}")),
+                    };
+                    kept.lock().unwrap_or_else(|e| e.into_inner()).failed = Some(format!("waiting for change notices failed: {error}"));
                     return;
                 }
                 let mut bytes = 0u32;
@@ -437,6 +471,27 @@ mod tests {
         assert_eq!(watch.take(), Changes::Started);
         std::fs::write(root.join("a.json"), "{}").unwrap();
         assert!(settle(&mut watch).contains(&PathBuf::from("a.json")), "the write in the root made later was noticed");
+    }
+
+    /// A watch whose wait for notices fails says so, so that its poller reads everything again
+    /// and records why, rather than hearing of no change ever again (AM-2026-12-02-257 (3)).
+    #[test]
+    fn a_watch_whose_wait_fails_reports_its_notices_lost() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut watch = Watch::failing_waits(dir.path(), false, all);
+        assert_eq!(watch.take(), Changes::Started);
+        let mut seen = Vec::new();
+        for _ in 0..50 {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            match watch.take() {
+                Changes::Lost(reason) => {
+                    assert!(reason.contains("failed"), "the loss names the failure: {reason}");
+                    return;
+                }
+                other => seen.push(other),
+            }
+        }
+        panic!("a watch whose wait failed reported {:?} and never its notices lost", seen.last());
     }
 
     /// The changes the filter drops are not kept, and do not crowd out the rest.
