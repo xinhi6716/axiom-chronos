@@ -466,6 +466,8 @@ AM-2026-11-28-219 and AM-2026-11-28-225 defer this work to 3.1 under PB-51.
 
 - The dual-core countersign outside `council rule`, the Bridge orch/goal adjudicator and finding verifier, and the arena judges use Codex's read-only sandbox. A shared Bridge judge factory with Axiom AppContainer confinement and declared-input staging is planned for 3.1.
 
+- While the desktop runs, folders under orchestrate/ cannot be renamed or moved; close Chronos first. The desktop watches each project, store and store `reports`, `astra` and `briefs` folder it shows, and Windows refuses to rename a folder while a folder inside it is watched. No engine operation renames these folders, by ruling AM-2026-12-02-260: retention renames only scratch, build-cache and engine-copy entries, the report cleanup removes entries inside `reports`, and writer worktrees are removed beside the watched folders. `app::poll_tests::the_engine_paths_under_a_watched_store_succeed_though_the_store_cannot_be_renamed` checks each of these under the watches. One root watch, or writer worktrees moved out of the stores, is planned for 3.1.
+
 ## Potato adoption
 
 The [Potato map](../engine/pstack-map/potato.toml) records each disposition and its checks.

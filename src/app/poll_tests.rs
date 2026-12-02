@@ -410,6 +410,65 @@ fn the_engines_own_moves_and_removals_succeed_under_the_watches() {
     assert!(!project.exists(), "the project removed is gone");
 }
 
+/// Runs git in `dir`, as the engine does, with an identity for commits.
+#[cfg(windows)]
+fn git(dir: &Path, args: &[&str]) {
+    let identity = ["-c", "user.name=chronos", "-c", "user.email=chronos@example.invalid", "-c", "commit.gpgsign=false"];
+    let out = crate::base::proc::cmd("git").args(identity).args(args).current_dir(dir).output().unwrap();
+    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+}
+
+/// While the desktop runs, a store it watches cannot be renamed, as the release notes say
+/// (AM-2026-12-02-260 (2)); every path by which the engine itself moves or removes something
+/// under the stores still succeeds: retention, which renames only scratch, build-cache and
+/// engine-copy entries to their tombstones (here a unit's scratch in the store and the build cache
+/// in its writer's worktree; engine copies lie outside the stores), the report cleanup, which
+/// removes and writes entries inside reports, and a writer's worktree removed beside the watched
+/// directories.
+#[cfg(windows)]
+#[test]
+fn the_engine_paths_under_a_watched_store_succeed_though_the_store_cannot_be_renamed() {
+    let home = tempfile::tempdir().unwrap();
+    open_wish(home.path(), &init());
+    let store = home.path().join("orchestrate/proj").join(WISH);
+    for dir in ["reports", "astra", "briefs"] {
+        write(&store.join(dir).join("a1.md"), "kept\n");
+    }
+    write(&store.join("reports/a1.deleted/src/gone.rs"), "fn gone() {}\n");
+    let (storage_home, owner) = crate::orch::store::storage_context(&store).unwrap();
+    let scratch = store.join("scratch/a1");
+    crate::storage::ensure_dir(&storage_home, &scratch, crate::storage::Class::Scratch, &owner).unwrap();
+    write(&scratch.join("out.txt"), "scratch\n");
+    let repo = home.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q"]);
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "base"]);
+    let worktree = store.join("writer-worktrees/a1");
+    git(&repo, &["worktree", "add", "-q", "-b", "w/a1", worktree.to_str().unwrap()]);
+    let cache = worktree.join("target");
+    write(&cache.join("debug/a1.rlib"), "built\n");
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+    let merged = serde_json::json!({"worktree_state": "merged", "state_since_ms": now});
+    crate::storage::Ledger::open(&storage_home).unwrap().register(&cache, crate::storage::Class::BuildCache, &owner, merged).unwrap();
+    settle();
+    let mut poller = Poller::new(home.path());
+    let mut snapshot = None;
+    idle(&mut poller, &mut snapshot);
+    let renamed = std::fs::rename(&store, store.with_file_name(format!("{WISH}-moved")));
+    assert!(renamed.is_err(), "the store was renamed, so its reports, astra and briefs were not held by watches and nothing here ran under them");
+    let policy = crate::storage::Policy::default();
+    let later = now + 8 * 86_400_000;
+    let plan = crate::storage::retention::plan(&storage_home, &policy, crate::storage::retention::Mode::Routine, later, "test").unwrap();
+    let outcome = crate::storage::retention::execute(&storage_home, &plan, later, &std::sync::atomic::AtomicBool::new(false)).unwrap();
+    let done: Vec<(String, String)> = outcome.records.iter().map(|record| (record.path.clone(), record.outcome.clone())).collect();
+    assert!(done.len() == 2 && done.iter().all(|(_, outcome)| outcome == "done"), "retention under the watches gave {done:?}");
+    assert!(!scratch.exists() && !cache.exists(), "the scratch and the build cache retention removed are gone");
+    std::fs::remove_dir_all(store.join("reports/a1.deleted")).expect("the report cleanup could not remove a unit's deleted files under the watches");
+    crate::base::atomic_write(&store.join("reports/a1.json"), b"{}\n").expect("a report could not be written under the watches");
+    git(&repo, &["worktree", "remove", "--", worktree.to_str().unwrap()]);
+    assert!(!worktree.exists(), "the writer's worktree removed is gone");
+}
+
 /// A goal and a store read before their files settled are read once more after they have, not
 /// on every poll until then, and their wish is built again then only (AM-2026-12-02-258 (1)): a
 /// home written just before the engine started costs one more read of each, not one per poll.

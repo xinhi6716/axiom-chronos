@@ -179,6 +179,8 @@ Environment checks with fix hints and a re-check button; versions of the app, pl
 
 Closing the window always detaches without a dialog; wishes continue in the background service (`axiom serve`). Window size and position, last screen, language and theme persist.
 
+While the desktop runs, folders under orchestrate/ cannot be renamed or moved; close Chronos first.
+
 On Windows the real tray offers **Open**, **Pause all** and **Quit**. Pause all stops hosted running wishes so they can be resumed and marks them user-stopped. Quit with running wishes broadcasts `quit_requested` and requests a desktop with `--confirm-quit`, including when none is attached. The existing alert offers **Stop and quit** or **Keep working**; Keep working cancels quitting. With no running wishes, Quit exits the service.
 
 Settings has **Start at login**, off by default. On Windows a login launch resumes eligible interrupted wishes. Wishes marked user-stopped stay stopped. Tests use recording adapters for tray actions and login registration.
