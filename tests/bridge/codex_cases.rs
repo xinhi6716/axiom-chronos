@@ -612,7 +612,11 @@ fn astra_preserves_coverage() {
     let dest = store.join("astra/coverage.json");
     let r = invoke(
         &Bridge::new(c),
-        json!({"project":"demo","cwd":repo,"role":"astra","sandbox":"read-only","brief":"test","save_to":dest,"output_schema":{"type":"object","properties":{"answer":{"type":"string"}}}}),
+        json!({"project":"demo","cwd":repo,"role":"astra","sandbox":"read-only","brief":"test","save_to":dest,
+            "output_schema":{"type":"object","required":["answer","coverage"],"additionalProperties":false,
+                "properties":{"answer":{"type":"string"},"coverage":{"type":"object","required":["units"],
+                    "properties":{"units":{"type":"integer"}},"additionalProperties":false}}}
+        }),
     );
     assert_eq!(r["coverage"], json!({"units":3}), "{r}");
 }
