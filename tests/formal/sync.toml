@@ -5,10 +5,10 @@
 [[model]]
 name = "UnitLease"
 covered = ["src/orch/supervise/mod.rs", "src/orch/supervise/state.rs", "src/orch/supervise/cycle.rs", "src/orch/supervise/pool.rs", "src/orch/supervise/decisions.rs", "src/orch/lifecycle.rs", "src/orch/lifecycle/core/claims_impl.rs", "src/orch/lifecycle/core/finish_impl.rs", "src/orch/lifecycle/core/reservation.rs", "src/orch/store.rs"]
-sync_commit = "e196c5ee1de5008e516d52e3198e175d3db3213c"
-previous_sync = "c63784c2d21314619349def333ad61fe4999cce2"
+sync_commit = "e71da5c5a50168b96a6ef857fd62985c881daf85"
+previous_sync = "e196c5ee1de5008e516d52e3198e175d3db3213c"
 outcomes = ["in_sync"]
-commits_read = ["e196c5ee1de5008e516d52e3198e175d3db3213c"]
+commits_read = ["e71da5c5a50168b96a6ef857fd62985c881daf85"]
 note = "AM-251/254. A supervisor checks the lease just before submitting its first turn, after acquiring any shared lane hold. If admission fails before the turn, there is no submitted-turn checkpoint. The hold ends before lint, RED or VERIFY. The stale-owner and interruption transitions are unchanged."
 
 [model.as_is]
@@ -35,10 +35,10 @@ InterruptedNeverRetried = "breaks"
 [[model]]
 name = "LockOrder"
 covered = ["src/base/events.rs", "src/base/locks.rs", "src/base/proc.rs", "src/bridge/codex_tool.rs", "src/codex/run.rs", "src/codex/slots.rs", "src/orch/evidence/carry.rs", "src/orch/evidence/full.rs", "src/orch/evidence/runner.rs", "src/orch/lifecycle.rs", "src/orch/lifecycle/core/claims_impl.rs", "src/orch/lifecycle/core/claims_leaf.rs", "src/orch/lifecycle/core/finish_impl.rs", "src/orch/lifecycle/core/matrix.rs", "src/orch/lifecycle/core/reservation.rs", "src/orch/receipts.rs", "src/orch/store.rs", "src/orch/store/locking.rs", "src/orch/supervise/cycle.rs", "src/orch/supervise/pool.rs", "src/orch/validation.rs", "src/orch/worktrees/queue.rs", "src/setup/mod.rs", "src/storage/lane.rs", "src/storage/lane/builds.rs"]
-sync_commit = "e196c5ee1de5008e516d52e3198e175d3db3213c"
-previous_sync = "c63784c2d21314619349def333ad61fe4999cce2"
-outcomes = ["updated"]
-commits_read = ["e196c5ee1de5008e516d52e3198e175d3db3213c"]
+sync_commit = "e71da5c5a50168b96a6ef857fd62985c881daf85"
+previous_sync = "e196c5ee1de5008e516d52e3198e175d3db3213c"
+outcomes = ["in_sync"]
+commits_read = ["e71da5c5a50168b96a6ef857fd62985c881daf85"]
 note = "AM-251/254. Codex admission takes a seat before a submitted turn acquires the shared module build lock. The hold is released before lint and the evidence commands. The merge queue, numbered evidence slots, seed, FULL, setup and Cargo profile dependencies are retained. Reversing the merge build and slot locks still produces a cycle."
 
 [model.as_is]
