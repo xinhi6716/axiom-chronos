@@ -27,6 +27,27 @@ fn graphed(home: &Path) -> rusqlite::Connection {
     db
 }
 
+/// m2 gains as a neighbour the memory entry titled `title`, once the graph has filed it, so that
+/// an entry's title shows among a module's neighbours (AM-2026-12-02-260 (3)). No typed edge
+/// joins an entry to a module, so the edge is written raw, as this fixture writes its other rows.
+/// Gives the edges written.
+fn neighbour_entry(db: &rusqlite::Connection, title: &str) -> usize {
+    let linked = db
+        .execute(
+            &format!("INSERT INTO g_edges(src, dst, kind, source, locator, weight, state, attrs) SELECT n.id, m.id, 'about', 1, '', 100, 'active', '{{}}' FROM g_nodes n JOIN entries e ON e.id = n.entry_id, g_nodes m WHERE e.title = ?1 AND m.key = 'module:{WISH}/m2'"),
+            [title],
+        )
+        .unwrap();
+    db.execute_batch("UPDATE g_meta SET revision = revision + 1;").unwrap();
+    linked
+}
+
+/// The title of the entry m2 shows among its neighbours on the screen.
+fn entry_shown(rig: &Rig) -> Option<String> {
+    let m2 = rig.engine.mesh_graph_sent.get(&format!("module:{WISH}/m2"))?;
+    m2.neighbours.iter().find(|neighbour| neighbour.kind == "entry").map(|neighbour| neighbour.label.clone())
+}
+
 /// Ticks until `shown` holds, as memory.db is asked a moment after it changes.
 fn tick_until(rig: &mut Rig, shown: impl Fn(&Rig) -> bool) -> bool {
     (0..50).any(|_| {
@@ -37,8 +58,9 @@ fn tick_until(rig: &mut Rig, shown: impl Fn(&Rig) -> bool) -> bool {
 }
 
 /// A write to the graph, and a memory entry's title changed, after the modules' references were
-/// read and kept, both reach the screen (review of AM-2026-12-02-257: the kept references had no
-/// test of it).
+/// read and kept, both reach the screen: the new title among the neighbours of the module it
+/// neighbours (review of AM-2026-12-02-257: the kept references had no test of it;
+/// AM-2026-12-02-260 (3)).
 #[test]
 fn a_graph_write_and_an_entry_title_changed_after_a_kept_read_reach_the_screen() {
     let mut rig = rig();
@@ -49,6 +71,9 @@ fn a_graph_write_and_an_entry_title_changed_after_a_kept_read_reach_the_screen()
     let m1 = format!("module:{WISH}/m1");
     let shown = |rig: &Rig| rig.engine.mesh_graph_sent.get(&m1).cloned();
     assert!(tick_until(&mut rig, |rig| shown(rig).is_some()), "the module is shown: {:?}", rig.engine.mesh_graph_sent.keys());
+    // The sweep that showed the modules filed the memory entries into the graph.
+    assert_eq!(neighbour_entry(&db, "one"), 1, "the entry 'one' was not filed into the graph by the sweep that showed the modules");
+    assert!(tick_until(&mut rig, |rig| entry_shown(rig).as_deref() == Some("one")), "m2 shows its entry neighbour as {:?}, not by its title", entry_shown(&rig));
     std::thread::sleep(settle() + Duration::from_millis(500));
     rig.engine.tick();
     // A write to the graph: m1 comes to own a file.
@@ -64,5 +89,6 @@ fn a_graph_write_and_an_entry_title_changed_after_a_kept_read_reach_the_screen()
     rig.engine.tick();
     let before = shown(&rig).map(|r| r.revision);
     db.execute("UPDATE entries SET title='renamed' WHERE title='one'", []).unwrap();
-    assert!(tick_until(&mut rig, |rig| shown(rig).map(|r| r.revision) != before), "an entry's title changed after the references were kept did not reach the screen");
+    let renamed = |rig: &Rig| shown(rig).map(|r| r.revision) != before && entry_shown(rig).as_deref() == Some("renamed");
+    assert!(tick_until(&mut rig, renamed), "an entry's title changed after the references were kept did not reach the screen: m2 shows the entry as {:?}", entry_shown(&rig));
 }
