@@ -264,7 +264,13 @@ impl Listings {
         if modified && self.shows_dir(path) {
             return false;
         }
-        let mut forgot = path.parent().is_some_and(|dir| self.forget_listing(dir));
+        let forgot = path.parent().is_some_and(|dir| self.forget_listing(dir));
+        self.forget_under(path) | forgot
+    }
+
+    /// Forgets the listings of `path` and of every directory under it, which may now be other
+    /// directories than those listed; says whether one was kept.
+    fn forget_under(&mut self, path: &Path) -> bool {
         // Paths order by their parts, so `path` and every path under it come together.
         let under: Vec<PathBuf> = self
             .0
@@ -273,7 +279,7 @@ impl Listings {
             .take_while(|dir| dir.starts_with(path))
             .cloned()
             .collect();
-        forgot |= !under.is_empty();
+        let forgot = !under.is_empty();
         for dir in under {
             self.0.remove(&dir);
             self.3.touched.insert(dir.clone());
@@ -283,7 +289,9 @@ impl Listings {
     }
 
     /// Lists `dir` again now and keeps what it shows; says whether that differs from the listing
-    /// kept, so that only a change is followed. One not kept, or that cannot be listed now, is
+    /// kept, so that only a change is followed. A directory in `dir` that came or went forgets
+    /// what was kept of it and under it: one kept as missing that is now there is listed when
+    /// next asked for (AM-2026-12-02-260 (1)). One not kept, or that cannot be listed now, is
     /// forgotten, to be listed again when next asked for, as `forget_listing` does.
     #[cfg_attr(not(feature = "app"), allow(dead_code))]
     pub(crate) fn relist(&mut self, dir: &Path) -> bool {
@@ -293,12 +301,38 @@ impl Listings {
         match Listing::of(dir) {
             Ok(listing) if listing == *kept => false,
             Ok(listing) => {
+                let moved: Vec<PathBuf> = kept.dirs.symmetric_difference(&listing.dirs).map(|name| dir.join(name)).collect();
                 self.0.insert(dir.to_path_buf(), Some(listing));
                 self.3.touched.insert(dir.to_path_buf());
+                for path in moved {
+                    self.forget_under(&path);
+                }
                 true
             }
             Err(_) => self.forget_listing(dir),
         }
+    }
+
+    /// Lists again each directory right under `root` that is kept as missing, and keeps those now
+    /// there; gives them. A root kept by no listing (the stores' root) has no relisting to show
+    /// that one came, so where its watch cannot start, this is done at each try instead
+    /// (AM-2026-12-02-260 (1)).
+    #[cfg_attr(not(feature = "app"), allow(dead_code))]
+    pub(crate) fn relist_missing(&mut self, root: &Path) -> Vec<PathBuf> {
+        let missing: Vec<PathBuf> = self
+            .0
+            .range::<Path, _>((std::ops::Bound::Excluded(root), std::ops::Bound::Unbounded))
+            .take_while(|(dir, _)| dir.starts_with(root))
+            .filter(|(dir, listing)| listing.is_none() && dir.parent() == Some(root))
+            .map(|(dir, _)| dir.clone())
+            .collect();
+        missing
+            .into_iter()
+            .filter(|dir| {
+                self.0.remove(dir);
+                self.of(dir).is_some()
+            })
+            .collect()
     }
 
     /// Forgets the listing of `dir` alone, so that it is made again when next asked for; says

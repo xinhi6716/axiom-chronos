@@ -120,8 +120,9 @@ impl Watched {
     /// Only the directories' watches that kept something, or are not running, are taken. A root
     /// that cannot be watched is recorded once and tried again after waits that double, the goals
     /// or the logs read whole at each try; meanwhile no poll reads the whole home for it, nor
-    /// starts the stores' watches again (AM-2026-12-02-258 (4)). So is a directory under the
-    /// stores' root that can be listed but not watched, listed again at each try.
+    /// starts the stores' watches again (AM-2026-12-02-258 (4)); at each try of the stores' root
+    /// the projects kept as missing are listed again. So is a directory under the stores' root
+    /// that can be listed but not watched, listed again at each try (AM-2026-12-02-260 (1)).
     pub(super) fn notice(&mut self, dirty: &mut Dirty) {
         self.follow_listings();
         // A change made before this poll is taken by it.
@@ -143,10 +144,15 @@ impl Watched {
                     dirty.all = true;
                 }
                 // Not watched, nothing was lost: the stores keep their listings and watches, and
-                // what the goals or the logs hold is read whole at each try.
+                // what the goals or the logs hold is read whole at each try. No listing of the
+                // stores' root is kept to show a project made, so the projects kept as missing
+                // are listed again at each try (AM-2026-12-02-260 (1)).
                 Changes::Unwatched(reason) => {
                     record(lost, rescans, root, reason, "it is tried again now and then");
                     dirty.all |= down.is_some() && *kind != Kind::Stores;
+                    if *kind == Kind::Stores {
+                        dirty.changed.extend(listings.relist_missing(root));
+                    }
                     down.get_or_insert_with(Backoff::default);
                 }
                 Changes::Lost(reason) => {
@@ -182,7 +188,8 @@ impl Watched {
                 // Not watched, nothing was lost: the directory keeps its listing, those under it
                 // and its watch, is recorded once, and is listed again at each try, after waits
                 // that double, its wishes built again only if that shows a change (review of
-                // AM-2026-12-02-258 (4)).
+                // AM-2026-12-02-258 (4)); a directory made in it forgets what was kept as missing
+                // there (AM-2026-12-02-260 (1)).
                 Changes::Unwatched(reason) => {
                     if listings.relist(&dir) {
                         dirty.changed.push(dir.clone());

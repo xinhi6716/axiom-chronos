@@ -551,3 +551,57 @@ fn a_store_that_can_be_listed_but_not_watched_is_tried_again_on_a_backoff_not_on
     let shown = poll_until(&mut poller, &mut snapshot, |s| unit_state(s).as_deref() == Some("merged"));
     assert!(shown, "a write in the store that cannot be watched showed {:?}", snapshot.as_ref().map(unit_state));
 }
+
+/// Whether the first unit of the wish of `session` shows a report, and how many units it shows.
+fn report_and_units(snapshot: &Snapshot, session: &str) -> (bool, Option<usize>) {
+    let wish = snapshot.wishes.iter().find(|wish| wish.session == session);
+    let report = wish.and_then(|wish| wish.units.first()).is_some_and(|unit| unit.report.is_some());
+    (report, wish.map(|wish| wish.units.len()))
+}
+
+/// On a share with notices off, the stores' root and every directory under it can be listed but
+/// not watched. A project and a store's reports made after the first poll are shown by the next
+/// try of the watches that cannot start, which lists again what was kept as missing
+/// (AM-2026-12-02-260 (1)).
+#[cfg(windows)]
+#[test]
+fn a_project_and_reports_made_where_nothing_can_be_watched_are_shown_by_the_next_try() {
+    let home = tempfile::tempdir().unwrap();
+    open_wish(home.path(), &init());
+    let later = "w-1762682400001-b00000";
+    write(&home.path().join("goals/s1.json"), &format!(r#"{{"wish":"later","wish_id":"{later}","project":"later","status":"active"}}"#));
+    let stores = home.path().join("orchestrate");
+    let (store, made) = (stores.join("proj").join(WISH), stores.join("later").join(later));
+    for dir in [&stores, &stores.join("proj"), &store, &store.join("reports"), &stores.join("later"), &made] {
+        crate::base::watch::Watch::cannot_watch(dir);
+    }
+    settle();
+    let mut poller = Poller::new(home.path());
+    let mut snapshot = None;
+    // The first poll, and the first try of the stores' root and of the store's watch.
+    polls(&mut poller, &mut snapshot, 3);
+    write(&store.join("reports/a1.md"), "report\n");
+    write(&made.join("units.tsv"), &units("built"));
+    // The next try of the stores' root, then of the store's watch.
+    polls(&mut poller, &mut snapshot, 2);
+    let shown = snapshot.unwrap();
+    let (report, units) = (report_and_units(&shown, "s0").0, report_and_units(&shown, "s1").1);
+    assert_eq!((report, units), (true, Some(1)), "by the next try the report made in the store showed {report} and the project made after the first poll showed units {units:?}");
+}
+
+/// A store's reports made after the store was first listed and before its watch started are
+/// shown: the watch, as it starts, lists its directory again, and a directory that came forgets
+/// what was kept as missing there (review of AM-2026-12-02-258 (1), AM-2026-12-02-260 (1)).
+#[cfg(windows)]
+#[test]
+fn reports_made_before_their_stores_watch_started_are_shown() {
+    let home = tempfile::tempdir().unwrap();
+    open_wish(home.path(), &init());
+    settle();
+    let mut poller = Poller::new(home.path());
+    let mut snapshot = None;
+    polls(&mut poller, &mut snapshot, 1);
+    write(&home.path().join("orchestrate/proj").join(WISH).join("reports/a1.md"), "report\n");
+    let shown = poll_until(&mut poller, &mut snapshot, |s| report_and_units(s, "s0").0);
+    assert!(shown, "the report made before the store's watch started was not shown");
+}
