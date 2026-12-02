@@ -279,7 +279,7 @@ impl Cache {
                     format!("HTTP {}", response.status),
                 ));
             }
-            if req.contains_credentials(&response.body) {
+            if req.echoes_credentials(&response.body) {
                 return Err(Failure::new(
                     "http",
                     "OpenAlex response contained credentials",
