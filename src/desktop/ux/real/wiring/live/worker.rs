@@ -51,7 +51,8 @@ impl Engine {
                     &mut std::io::sink(),
                 )
             }),
-            poller: Poller::new(&home),
+            // The open wishes typed into Claude Code are seen at work by their transcripts.
+            poller: Poller::new(&home).with_transcripts(projects.clone()),
             home,
             projects,
             config,

@@ -151,6 +151,11 @@ pub struct Poller {
     warned: BTreeMap<Source, Vec<String>>,
     /// While the goals or the logs cannot be listed, when the whole home is read again.
     unlisted: Option<cache::Backoff>,
+    /// Claude Code's projects directory, where the transcripts of sessions typed into it are.
+    transcripts: Option<PathBuf>,
+    /// Each open wish with no run log, a session typed into Claude Code, with its transcript's
+    /// length and time as last measured; `None` while it has none.
+    interactive: BTreeMap<String, Option<(u64, Option<SystemTime>)>>,
 }
 
 impl Poller {
@@ -177,7 +182,17 @@ impl Poller {
             store_sessions: BTreeMap::new(),
             warned: BTreeMap::new(),
             unlisted: None,
+            transcripts: None,
+            interactive: BTreeMap::new(),
         }
+    }
+    /// Measures the transcripts in Claude Code's `projects` directory of the open wishes with no
+    /// run log, which only their transcripts show at work, so that a change to one builds its
+    /// wish again and moves its last activity (AM-2026-12-02-257 (8)).
+    #[cfg_attr(not(feature = "app"), allow(dead_code))]
+    pub(crate) fn with_transcripts(mut self, projects: PathBuf) -> Self {
+        self.transcripts = Some(projects);
+        self
     }
     /// `refreshed`, saying only whether anything shown may have changed.
     #[cfg(test)]
@@ -203,6 +218,7 @@ impl Poller {
         dirty.memory = self.memory.changed(&self.home);
         let memory = dirty.memory;
         dirty.sessions.extend(self.follow.difference(&self.followed).cloned());
+        dirty.sessions.extend(self.transcripts_changed());
         dirty.logs.extend(log::live_changed(&self.logs));
         let built = match snapshot {
             Some(snapshot) if !dirty.all => match dirty.is_empty() {
@@ -527,6 +543,32 @@ impl Poller {
         sessions
     }
 
+    /// The transcript of the session typed into Claude Code, in the directory it gives `cwd`.
+    fn transcript(&self, session: &str, cwd: &str) -> Option<PathBuf> {
+        let projects = self.transcripts.as_ref()?;
+        Some(projects.join(crate::usage::transcript_dir_name(cwd)).join(format!("{session}.jsonl")))
+    }
+
+    /// The length and time of `session`'s transcript as measured now; `None` while it has none.
+    fn measure_transcript(&self, session: &str) -> Option<(u64, Option<SystemTime>)> {
+        let cwd = self.loaded.get(session)?.0.cwd.clone()?;
+        let path = self.transcript(session, &cwd)?;
+        cache::note_stat();
+        std::fs::metadata(path).ok().map(|meta| (meta.len(), meta.modified().ok()))
+    }
+
+    /// The sessions typed into Claude Code whose transcripts changed since they were measured.
+    fn transcripts_changed(&mut self) -> Vec<String> {
+        let sessions: Vec<String> = self.interactive.keys().cloned().collect();
+        sessions
+            .into_iter()
+            .filter(|session| {
+                let now = self.measure_transcript(session);
+                self.interactive.insert(session.clone(), now) != Some(now)
+            })
+            .collect()
+    }
+
     /// The wishes shown, besides those in `touched`, whose memory entries read differently now,
     /// or could not be read, or could not be read before.
     fn memory_changed(&mut self, snapshot: &Snapshot, touched: &BTreeSet<String>) -> Vec<String> {
@@ -559,6 +601,7 @@ impl Poller {
         let Some((goal, modified)) = self.loaded.get(session).cloned() else {
             self.warned.remove(&Source::Memory(session.to_owned()));
             self.memory.forget(session);
+            self.interactive.remove(session);
             return None;
         };
         cache::note_work("wish built");
@@ -585,8 +628,25 @@ impl Poller {
         set_warned(&mut self.warned, Source::Memory(session.to_owned()), warnings);
         let stages = stages(&goal, view.as_ref(), scan, memory.as_deref());
         let view = view.unwrap_or_else(empty);
+        // A session typed into Claude Code is at work while its transcript changes.
+        let typed = goal.status == "active" && runs.is_empty() && goal.cwd.is_some() && self.transcripts.is_some();
+        let transcript = match typed {
+            true => match self.interactive.get(session) {
+                Some(seen) => *seen,
+                None => {
+                    let seen = self.measure_transcript(session);
+                    self.interactive.insert(session.to_owned(), seen);
+                    seen
+                }
+            },
+            false => {
+                self.interactive.remove(session);
+                None
+            }
+        };
         let modified = modified.map(iso);
-        let last_activity = runs.iter().filter_map(|r| r.modified.clone()).chain(modified.clone()).max();
+        let typed_at = transcript.and_then(|(_, at)| at).map(iso);
+        let last_activity = runs.iter().filter_map(|r| r.modified.clone()).chain(modified.clone()).chain(typed_at).max();
         Some(Wish {
             session: session.to_owned(),
             goal,

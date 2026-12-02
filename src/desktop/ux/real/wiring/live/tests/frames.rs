@@ -113,3 +113,27 @@ fn an_open_wish_with_no_run_log_gets_its_ledger() {
     work_through_ledgers(&mut rig);
     assert!(rig.engine.ledgers.contains_key("typed"), "the open wish with no run log got no ledger: {:?}", rig.engine.ledgers.keys().collect::<Vec<_>>());
 }
+
+/// An open wish typed into Claude Code keeps getting its ledger while it runs: each time its
+/// transcript shows a change, once the ledger's wait is over, not only the first time
+/// (AM-2026-12-02-257 (8)).
+#[test]
+fn an_open_wish_with_no_run_log_gets_its_ledger_again_when_its_transcript_changes() {
+    let mut rig = rig();
+    let (home, projects) = (rig.engine.home.clone(), rig.engine.projects.clone());
+    goal_file(&home, "typed", json!({"wish":"typed in claude code","project":"proj","status":"active","cwd":"E:\\codex\\proj"}));
+    // Claude Code's directory for E:\codex\proj.
+    let transcript = projects.join("E--codex-proj").join("typed.jsonl");
+    write(&transcript, &format!("{}\n", json!({"type":"user","sessionId":"typed","cwd":"E:\\codex\\proj"})));
+    let no_codex = Err(Failure::new("not_installed", "no codex in tests"));
+    *rig.engine.codex.resolve_override.lock().unwrap() = Some(no_codex);
+    rig.engine.memory_busy = true;
+    work_through_ledgers(&mut rig);
+    assert!(rig.engine.ledgers.contains_key("typed"), "the open wish with no run log got no ledger");
+    // The ledger's wait is over, and the session goes on writing its transcript.
+    rig.engine.ledgers.get_mut("typed").unwrap().at -= LEDGER_EVERY + Duration::from_secs(1);
+    std::thread::sleep(Duration::from_millis(20));
+    fs::OpenOptions::new().append(true).open(&transcript).unwrap().write_all(format!("{}\n", json!({"type":"assistant","sessionId":"typed"})).as_bytes()).unwrap();
+    let again = work_through_ledgers(&mut rig);
+    assert!(again.iter().flatten().any(|session| session == "typed"), "the open wish whose transcript changed got no ledger again: {again:?}");
+}
