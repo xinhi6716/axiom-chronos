@@ -540,7 +540,7 @@ pub fn start_subject(store: &Path, subject: &str, spec: &ArenaSpec, models: Aren
     }
     let map_context = if frame.kind == "map" {
         let task = map_plan.as_deref()
-            .and_then(|plan| frame.task.brief.strip_suffix(plan))
+            .and_then(|plan| frame.task.brief.strip_suffix(plan.trim_end()))
             .unwrap_or(&frame.task.brief)
             .trim_end();
         format!(
