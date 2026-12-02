@@ -5,7 +5,7 @@ pub(super) fn session_command(skill: &str, args: &[String]) -> i32 {
         Ok(p) => p,
         Err(e) => return usage(e),
     };
-    let mut turns = (skill == "research").then_some(40);
+    let mut turns = None;
     let (mut no_architect, mut creative, mut resume, mut project_set) =
         (false, false, None, false);
     let mut launch = session::Launch::default();
