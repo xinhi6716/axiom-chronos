@@ -3,6 +3,45 @@ use super::*;
 use super::{run_usage::*, structure::*};
 use std::time::UNIX_EPOCH;
 
+/// Each unit brief's title, kept with the brief's stamp as the store showed it when last read
+/// (AM-2026-12-02-252).
+#[derive(Default)]
+pub(super) struct Titles(HashMap<PathBuf, (Option<crate::base::read_view::Stamp>, SharedString)>);
+
+impl Titles {
+    /// The title kept for the brief at `path` while the store shows it with `stamp`; otherwise
+    /// `title` makes one from the start of the brief, given `None` when the brief is not there,
+    /// and it is kept. A brief that could not be read gives `None` and is tried again next time.
+    pub(super) fn of(
+        &mut self,
+        path: &Path,
+        stamp: &Option<crate::base::read_view::Stamp>,
+        title: impl FnOnce(Option<&str>) -> SharedString,
+    ) -> Option<SharedString> {
+        if let Some((kept, title)) = self.0.get(path) {
+            if kept == stamp {
+                return Some(title.clone());
+            }
+        }
+        let text = match read_start(path, TITLE_BYTES) {
+            Ok(text) => Some(text),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(_) => return None,
+        };
+        let title = title(text.as_deref());
+        self.0.insert(path.to_path_buf(), (stamp.clone(), title.clone()));
+        Some(title)
+    }
+}
+
+fn read_start(path: &Path, bytes: u64) -> std::io::Result<String> {
+    use std::io::Read;
+    crate::base::listing::note_read();
+    let mut text = Vec::new();
+    std::fs::File::open(path)?.take(bytes).read_to_end(&mut text)?;
+    Ok(String::from_utf8_lossy(&text).into_owned())
+}
+
 pub(super) fn unix_now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -84,6 +123,8 @@ pub(super) struct Sources<'a> {
     pub(super) hosted: Option<HostedView<'a>>,
     pub(super) ledger: Option<&'a Ledger>,
     pub(super) now: SystemTime,
+    /// `map_wish` leaves here when the run's status next turns with the clock alone.
+    pub(super) turns: std::cell::Cell<Option<SystemTime>>,
 }
 
 pub(super) fn clipped(text: &str, max_chars: usize) -> String {
@@ -121,15 +162,6 @@ pub(super) fn started_text(stamp: &str) -> String {
             format!("{month} {day}, {hours}:{minutes}")
         }
         _ => String::new(),
-    }
-}
-
-pub(super) fn elapsed_text(seconds: u64) -> SharedString {
-    let minutes = seconds / 60;
-    match (minutes / 60, minutes % 60) {
-        (0, 0) => "<1 m".into(),
-        (0, m) => format!("{m} m").into(),
-        (h, m) => format!("{h} h {m} m").into(),
     }
 }
 
@@ -179,9 +211,28 @@ pub(super) fn note_of(warning: &Warning) -> Note {
 pub(super) fn map_wish(
     wish: &app::Wish,
     sources: &Sources<'_>,
-    titles: &mut HashMap<PathBuf, SharedString>,
+    titles: &mut Titles,
 ) -> Run {
+    crate::base::listing::note_work("run composed");
     let (status, hosted) = status_of(wish, sources.hosted, sources.now);
+    // An active run with no process of this app behind it turns interrupted once it has been quiet
+    // for its limit, with no new data: the engine composes again then, and not on every tick
+    // (AM-2026-12-02-256 (3)). Its status only ever turns once, so the first whole second is found
+    // by halving.
+    let turned = |after: u64| status_of(wish, sources.hosted, sources.now + Duration::from_secs(after)).0 != status;
+    let horizon = LONG_QUIET_LIMIT.as_secs();
+    if status == RunStatus::Active && turned(horizon) {
+        let (mut same, mut turns) = (0, horizon);
+        while turns - same > 1 {
+            let mid = same + (turns - same) / 2;
+            if turned(mid) {
+                turns = mid;
+            } else {
+                same = mid;
+            }
+        }
+        sources.turns.set(Some(sources.now + Duration::from_secs(turns)));
+    }
     let mut warnings: Vec<SharedString> = vec![];
     if let Some(prefix) = store_prefix(wish) {
         warnings.extend(
@@ -225,12 +276,10 @@ pub(super) fn map_wish(
     }
     let started_unix = wish.runs.iter().filter_map(|r| r.started_unix).min();
     let first_stamp = wish.runs.iter().filter_map(|r| r.started.as_deref()).min();
+    // A live run's time runs on with the clock: the screen that draws it reads it from its start
+    // (`Run::elapsed_at`), so a minute passing changes nothing the engine sends.
     let end = if matches!(status, RunStatus::Active | RunStatus::LimitWait) {
-        sources
-            .now
-            .duration_since(UNIX_EPOCH)
-            .ok()
-            .map(|elapsed| elapsed.as_secs())
+        None
     } else {
         wish.runs.iter().filter_map(|r| r.modified_unix).max()
     };

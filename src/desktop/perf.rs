@@ -149,6 +149,14 @@ pub(crate) fn session_frames(id: &str, frames: &[crate::desktop::ux::seams::Fram
 pub(crate) fn paper_progress(seq: u64) {
  attributed_event(Some("paper.progress"), seq);
 }
+/// Records that the engine read every wish again because change notices were lost, and why
+/// (AM-2026-12-02-256 (3)); it also goes to standard error, so a run with no recorder keeps it.
+pub(crate) fn rescan(reason: &str) {
+ eprintln!("axiom: wishes: {reason}");
+ with_recorder(|r| if let Some(r) = r {
+  send(r, serde_json::json!({ "t": "rescan", "reason": reason, "at_us": us(r.started.elapsed()) as u64 }).to_string());
+ });
+}
 /// Marks the moment an animation that a frame-time scenario measures begins to play.
 pub fn motion_started(name: &str) {
  with_recorder(|r| if let Some(r) = r {

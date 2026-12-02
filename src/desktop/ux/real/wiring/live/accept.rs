@@ -215,11 +215,11 @@ fn runs_usage_and_checks_report_and_deduplicate_status() {
     assert_eq!(panel_state(&state.feeds.runs, true), PanelState::Empty);
     assert!(state.feeds.usage.loaded);
     assert!(state.feeds.checks.loaded);
-    rig.engine.handle(Command::Ledger {
+    rig.engine.handle(Command::Ledger(vec![LedgerReply {
         session: "x".into(),
         activity: None,
         result: Err(Failure::new("io", "ledger broken")),
-    });
+    }]));
     apply(&mut state, rig.updates());
     assert_eq!(
         panel_state(&state.feeds.usage, true),
@@ -233,11 +233,11 @@ fn runs_usage_and_checks_report_and_deduplicate_status() {
             ..
         }
     )));
-    rig.engine.handle(Command::Ledger {
+    rig.engine.handle(Command::Ledger(vec![LedgerReply {
         session: "x".into(),
         activity: None,
         result: Err(Failure::new("not_found", "absent")),
-    });
+    }]));
     apply(&mut state, rig.updates());
     assert_eq!(panel_state(&state.feeds.usage, true), PanelState::Empty);
     assert!(!state.feeds.quota.loaded);

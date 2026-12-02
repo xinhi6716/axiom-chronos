@@ -5,8 +5,11 @@ use std::{fs, prelude::v1::test};
 mod background;
 mod board;
 mod commands;
+mod frames;
+mod idle;
 mod labels;
 mod memory;
+mod notices;
 mod projection;
 mod quota;
 mod usage;
@@ -93,6 +96,72 @@ pub(super) fn wait_until(mut ready: impl FnMut() -> bool) -> bool {
     }
 }
 
+/// The reads of wish files counted on this thread since the last call.
+pub(super) fn take_wish_reads() -> usize {
+    crate::base::listing::take_test_reads()
+}
+
+/// The directories listed for wishes on this thread since the last call, in order.
+pub(super) fn take_wish_listings() -> Vec<PathBuf> {
+    crate::base::listing::take_test_listings()
+}
+
+/// The looks at single wish files' metadata counted on this thread since the last call.
+pub(super) fn take_wish_stats() -> usize {
+    crate::base::listing::take_test_stats()
+}
+
+/// The attempts to open wish files counted on this thread since the last call.
+pub(super) fn take_wish_opens() -> usize {
+    crate::base::listing::take_test_opens()
+}
+
+/// The work done for wishes on this thread since the last call, by kind.
+pub(super) fn take_wish_work() -> std::collections::BTreeMap<&'static str, usize> {
+    crate::base::listing::take_test_work()
+}
+
+/// How long after a file's last change what was read from it is trusted.
+pub(super) fn settle() -> Duration {
+    crate::base::read_view::SETTLE
+}
+
+/// Keeps others from reading a file until it drops, as a virus scan or a sync client holding the
+/// file may; the file's directory listing still shows it as it was.
+pub(super) struct ReadsDenied {
+    _held: Option<fs::File>,
+    #[cfg(unix)]
+    path: PathBuf,
+}
+
+pub(super) fn deny_reads(path: &Path) -> ReadsDenied {
+    #[cfg(windows)]
+    let denied = {
+        use std::os::windows::fs::OpenOptionsExt;
+        // Shares writing and deleting (FILE_SHARE_WRITE | FILE_SHARE_DELETE), not reading.
+        let held = fs::OpenOptions::new().read(true).share_mode(2 | 4).open(path).unwrap();
+        ReadsDenied { _held: Some(held) }
+    };
+    #[cfg(unix)]
+    let denied = {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0)).unwrap();
+        ReadsDenied { _held: None, path: path.to_path_buf() }
+    };
+    assert!(fs::read(path).is_err(), "the fixture must deny reads of {}", path.display());
+    denied
+}
+
+impl Drop for ReadsDenied {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&self.path, fs::Permissions::from_mode(0o644));
+        }
+    }
+}
+
 pub(super) fn allow_test_wish_storage(home: &Path) {
     fs::create_dir_all(home.join("storage")).unwrap();
     fs::write(
@@ -157,8 +226,9 @@ pub(super) fn map_one(home: &Path, hosted: Option<HostedView<'_>>, now: SystemTi
         hosted,
         ledger: None,
         now,
+        turns: Default::default(),
     };
-    map_wish(wish, &sources, &mut HashMap::new())
+    map_wish(wish, &sources, &mut Default::default())
 }
 
 pub(super) fn sample(session: &'static str, units: &[&'static str]) -> Run {

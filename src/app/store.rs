@@ -26,6 +26,15 @@ pub struct UnitView {
     pub report: Option<PathBuf>,
     pub report_json: Option<PathBuf>,
     pub verify_output: Option<PathBuf>,
+    /// Whether the reviewer's verdict file, `reports/<id>.verdict.json`, was there when the store
+    /// was read.
+    #[serde(skip)]
+    pub review_verdict: bool,
+    /// The brief's length and times when the store was read, `None` when it was not there: a
+    /// title read from the brief holds while this does (AM-2026-12-02-252).
+    #[serde(skip)]
+    #[cfg_attr(not(feature = "app"), allow(dead_code))]
+    pub(crate) brief_stamp: Option<base::read_view::Stamp>,
     pub review: Option<Evidence>,
     pub evidence: Vec<Evidence>,
 }
@@ -79,11 +88,26 @@ pub(crate) struct View {
     pub verdict: Option<String>,
 }
 
-fn read(path: &Path, label: &str, warnings: &mut Vec<String>) -> Option<String> {
+/// What reading a store said: its warnings, and whether a file there could not be read, so that
+/// a reader keeping the view reads it again rather than keep what the failure left out.
+#[derive(Default)]
+pub(crate) struct Said {
+    pub(crate) warnings: Vec<String>,
+    pub(crate) unreadable: bool,
+}
+
+impl Said {
+    fn push(&mut self, warning: String) {
+        self.warnings.push(warning);
+    }
+}
+
+fn read(path: &Path, label: &str, warnings: &mut Said) -> Option<String> {
     match crate::storage::archive::read(path) {
         Ok(bytes) => Some(String::from_utf8_lossy(&bytes).replace('\r', "")),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => {
+            warnings.unreadable = true;
             warnings.push(format!("{label}: {e}"));
             None
         }
@@ -94,7 +118,7 @@ fn tsv(
     label: &str,
     header: &str,
     cols: usize,
-    warnings: &mut Vec<String>,
+    warnings: &mut Said,
 ) -> Vec<Vec<String>> {
     let Some(text) = read(path, label, warnings) else {
         return vec![];
@@ -118,7 +142,7 @@ fn tsv(
     }
     rows
 }
-fn claims(path: &Path, label: &str, warnings: &mut Vec<String>) -> Vec<(String, Claim)> {
+fn claims(path: &Path, label: &str, warnings: &mut Said) -> Vec<(String, Claim)> {
     let Some(text) = read(path, label, warnings) else {
         return vec![];
     };
@@ -148,7 +172,7 @@ fn claims(path: &Path, label: &str, warnings: &mut Vec<String>) -> Vec<(String, 
     }
     rows
 }
-fn evidence(path: &Path, label: &str, warnings: &mut Vec<String>) -> Vec<Evidence> {
+fn evidence(path: &Path, label: &str, warnings: &mut Said) -> Vec<Evidence> {
     let mut bad = 0;
     let rows = tsv(path, label, EVIDENCE, 5, warnings)
         .into_iter()
@@ -208,7 +232,7 @@ pub(crate) fn rollup(c: &Counts) -> &'static str {
         "pending"
     }
 }
-pub(crate) fn view(store: &Path, warnings: &mut Vec<String>) -> Option<View> {
+pub(crate) fn view(store: &Path, warnings: &mut Said) -> Option<View> {
     if !store.is_dir() {
         return None;
     }
@@ -254,6 +278,15 @@ pub(crate) fn view(store: &Path, warnings: &mut Vec<String>) -> Option<View> {
             .as_ref()
             .is_some_and(|m| m.modules.iter().any(|x| x.id == c[1]));
         let file = |p: PathBuf| (valid && crate::storage::archive::exists(&p)).then_some(p);
+        let brief = if c[6].is_empty() {
+            file(store.join("briefs").join(format!("{id}.md")))
+        } else {
+            Some(PathBuf::from(&c[6]))
+        };
+        let brief_stamp = brief
+            .as_ref()
+            .and_then(|path| std::fs::metadata(path).ok())
+            .map(|meta| base::read_view::Stamp::of(&meta));
         UnitView {
             derived: orch::derive_state(&rows, needs_accept),
             attempts: rows.iter().filter(|r| r.kind == "run").count(),
@@ -261,14 +294,12 @@ pub(crate) fn view(store: &Path, warnings: &mut Vec<String>) -> Option<View> {
                 .iter()
                 .find(|(u, _)| *u == id)
                 .map(|(_, claim)| claim.clone()),
-            brief: if c[6].is_empty() {
-                file(store.join("briefs").join(format!("{id}.md")))
-            } else {
-                Some(PathBuf::from(&c[6]))
-            },
+            brief,
+            brief_stamp,
             report: file(reports.join(format!("{id}.md"))),
             report_json: file(reports.join(format!("{id}.json"))),
             verify_output: file(reports.join(format!("{id}.verify.txt"))),
+            review_verdict: reports.join(format!("{id}.verdict.json")).is_file(),
             review: rows.iter().rev().find(|r| r.kind == "review").cloned(),
             evidence: rows,
             track: c[1].clone(),

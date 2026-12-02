@@ -1,18 +1,24 @@
-use crate::{
-    base,
-    goal::{self, Goal},
-    orch,
-};
+use crate::goal::Goal;
 use serde::Serialize;
 use std::{
-    collections::{BTreeSet, HashMap},
     path::{Path, PathBuf},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 mod log;
+#[cfg(test)]
+mod log_tests;
+mod memory;
+#[cfg(test)]
+mod poll_tests;
+mod poller;
 mod store;
+mod typed;
+#[cfg(test)]
+mod typed_tests;
+mod watched;
 pub use log::{AgentView, ModelUsage, OpenCall, Run, Scan, Summary, Tokens};
+pub use poller::Poller;
 pub use store::{AstraFiles, Claim, Counts, GoalView, ModuleView, UnitView};
 
 pub const STAGES: [&str; 7] = [
@@ -40,7 +46,7 @@ pub struct Stage {
     pub status: Status,
     pub detail: Option<String>,
 }
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct MemoryEntry {
     pub id: i64,
     pub unit: String,
@@ -85,164 +91,11 @@ pub struct Snapshot {
     pub warnings: Vec<String>,
 }
 
-pub struct Poller {
-    home: PathBuf,
-    budget: u64,
-    logs: HashMap<PathBuf, log::State>,
-    follow: BTreeSet<String>,
-}
-impl Poller {
-    pub fn new(home: &Path) -> Self {
-        Self::with_budget(home, log::BUDGET)
-    }
-    /// `budget` bounds the bytes read from each followed log per poll.
-    pub fn with_budget(home: &Path, budget: u64) -> Self {
-        Self {
-            home: home.to_path_buf(),
-            budget: budget.max(1),
-            logs: HashMap::new(),
-            follow: BTreeSet::new(),
-        }
-    }
-    /// Scan this session's logs fully as well; active goals are always followed.
-    pub fn follow(&mut self, session: &str) {
-        self.follow.insert(session.into());
-    }
-    pub fn poll(&mut self) -> Snapshot {
-        let mut warnings = Vec::new();
-        let goals = goals(&self.home, &mut warnings);
-        let live = goals
-            .iter()
-            .find(|g| g.goal.status == "active")
-            .map(|g| g.session.clone());
-        let deep: BTreeSet<String> = goals
-            .iter()
-            .filter(|g| g.goal.status == "active")
-            .map(|g| g.session.clone())
-            .chain(self.follow.iter().cloned())
-            .collect();
-        let runs = log::refresh(
-            &mut self.logs,
-            &self.home.join("logs"),
-            &|s| deep.contains(s),
-            self.budget,
-            &mut warnings,
-        );
-        let mut by_session: HashMap<String, Vec<Run>> = HashMap::new();
-        for run in runs {
-            if let Some(s) = run.session.clone() {
-                by_session.entry(s).or_default().push(run);
-            }
-        }
-        let mut stores: HashMap<PathBuf, Option<store::View>> = HashMap::new();
-        let mut wishes = Vec::new();
-        let mut needs_you = Vec::new();
-        for g in goals {
-            let store = orch::store_for_goal(&self.home, &g.goal).ok();
-            let view = match &store {
-                Some(path) => stores
-                    .entry(path.clone())
-                    .or_insert_with(|| store::view(path, &mut warnings))
-                    .clone(),
-                _ => None,
-            };
-            let mut runs = by_session.remove(&g.session).unwrap_or_default();
-            runs.sort_by(|a, b| a.log.cmp(&b.log));
-            let scan = runs.last().and_then(|r| r.scan.as_ref());
-            let start = runs.iter().filter_map(|r| r.started_unix).min();
-            let end = runs
-                .iter()
-                .filter_map(|r| r.modified_unix)
-                .chain(g.modified.and_then(unix))
-                .max();
-            let window = start
-                .zip(end)
-                .map(|(s, e)| (s as f64 - 60.0, e as f64 + 60.0));
-            let memory = match &g.goal.project {
-                Some(p) => recorded(&self.home, p, &g.goal.wish, window, &mut warnings),
-                None => None,
-            };
-            let stages = stages(&g.goal, view.as_ref(), scan, memory.as_deref());
-            attention(&g.session, &g.goal, &mut needs_you);
-            let view = view.unwrap_or_else(empty);
-            let modified = g.modified.map(iso);
-            let last_activity = runs
-                .iter()
-                .filter_map(|r| r.modified.clone())
-                .chain(modified.clone())
-                .max();
-            wishes.push(Wish {
-                session: g.session,
-                goal: g.goal,
-                modified,
-                last_activity,
-                store,
-                astra: view.astra,
-                goals: view.goals,
-                stages,
-                modules: view.modules,
-                units: view.units,
-                counts: view.counts,
-                decisions: view.decisions,
-                memory: memory.unwrap_or_default(),
-                runs,
-            });
-        }
-        Snapshot {
-            home: self.home.clone(),
-            taken: base::now_iso(),
-            live,
-            wishes,
-            needs_you,
-            warnings,
-        }
-    }
-}
 /// One read-only snapshot; a GUI that polls should keep a `Poller` instead.
 pub fn snapshot(home: &Path) -> Snapshot {
     Poller::new(home).poll()
 }
 
-struct Loaded {
-    session: String,
-    goal: Goal,
-    modified: Option<SystemTime>,
-}
-fn goals(home: &Path, warnings: &mut Vec<String>) -> Vec<Loaded> {
-    let entries = match std::fs::read_dir(home.join("goals")) {
-        Ok(e) => e,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return vec![],
-        Err(e) => {
-            warnings.push(format!("goals: {e}"));
-            return vec![];
-        }
-    };
-    let mut out = Vec::new();
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.extension().and_then(|s| s.to_str()) != Some("json") {
-            continue;
-        }
-        let Some(session) = path.file_stem().and_then(|s| s.to_str()) else {
-            continue;
-        };
-        match goal::load(home, session) {
-            Ok(Some(goal)) => out.push(Loaded {
-                session: session.into(),
-                goal,
-                modified: entry.metadata().and_then(|m| m.modified()).ok(),
-            }),
-            Ok(None) => {}
-            Err(e) => warnings.push(format!("goals/{session}.json: {}", e.message)),
-        }
-    }
-    out.sort_by(|a, b| {
-        b.modified
-            .cmp(&a.modified)
-            .then_with(|| a.session.cmp(&b.session))
-    });
-    out
-}
 fn empty() -> store::View {
     store::View {
         goals: vec![],
@@ -283,61 +136,6 @@ pub(crate) fn unmarked(wish: &str) -> &str {
         rest = rest[end + 1..].trim_start();
     }
     rest.trim()
-}
-/// Entries recorded for `project` inside the wish's run window, or whose wish text
-/// contains (or is contained in) this wish; None when memory.db cannot be read.
-fn recorded(
-    home: &Path,
-    project: &str,
-    wish: &str,
-    window: Option<(f64, f64)>,
-    warnings: &mut Vec<String>,
-) -> Option<Vec<MemoryEntry>> {
-    let db = home.join("memory").join("memory.db");
-    if !db.is_file() {
-        return Some(vec![]);
-    }
-    let result = (|| -> rusqlite::Result<Vec<MemoryEntry>> {
-        let conn = rusqlite::Connection::open_with_flags(
-            &db,
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )?;
-        conn.busy_timeout(Duration::from_millis(250))?;
-        let mut stmt = conn.prepare(
-            "SELECT id, unit, title, created FROM entries WHERE project = ?1 AND \
-             ((?2 IS NOT NULL AND created BETWEEN ?2 AND ?3) OR \
-              (?4 <> '' AND (instr(wish, ?4) > 0 OR instr(?4, wish) > 0))) ORDER BY id",
-        )?;
-        let rows = stmt.query_map(
-            rusqlite::params![
-                project,
-                window.map(|w| w.0),
-                window.map(|w| w.1),
-                unmarked(wish)
-            ],
-            |r| {
-                let created: f64 = r.get(3)?;
-                let created = Duration::try_from_secs_f64(created)
-                    .ok()
-                    .and_then(|d| UNIX_EPOCH.checked_add(d))
-                    .unwrap_or(UNIX_EPOCH);
-                Ok(MemoryEntry {
-                    id: r.get(0)?,
-                    unit: r.get(1)?,
-                    title: r.get(2)?,
-                    created: iso(created),
-                })
-            },
-        )?;
-        rows.collect()
-    })();
-    match result {
-        Ok(entries) => Some(entries),
-        Err(e) => {
-            warnings.push(format!("memory.db: {e}"));
-            None
-        }
-    }
 }
 fn stages(
     goal: &Goal,

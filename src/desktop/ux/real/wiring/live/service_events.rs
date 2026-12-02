@@ -98,6 +98,7 @@ impl Engine {
         }
         self.hosted = hosted;
         self.sent = None;
+        self.due.all();
     }
 
     pub(super) fn drain_events(&mut self) -> bool {
@@ -225,7 +226,11 @@ impl Engine {
     }
 
     pub(super) fn on_event(&mut self, key: &mut String, event: Event) {
+        // A hosted run shows on its wish's run and row, under its key and under the session it
+        // may be renamed to.
+        self.due.mark(key);
         if let Event::Started { session } = &event {
+            self.due.mark(session);
             if self.hosted.get(key.as_str()).is_some_and(|h| h.provisional) {
                 if let Some(mut entry) = self.hosted.remove(key.as_str()) {
                     entry.provisional = false;
@@ -314,7 +319,7 @@ impl Engine {
 
     /// Lets go of finished wishes, and forgets ones that ended before recording any goal.
     pub(super) fn reap(&mut self) {
-        if self.service_enabled {
+        if self.service_enabled || self.hosted.is_empty() {
             return;
         }
         let Some(snapshot) = &self.snapshot else {

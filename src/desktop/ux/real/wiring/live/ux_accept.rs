@@ -200,7 +200,7 @@ fn resumed_sessions_share_wish_and_missing_figures_are_incomplete() {
     let rows = rig
         .engine
         .ux_feed
-        .poll(&snapshot, &rig.engine.hosted, &rig.engine.ledgers);
+        .poll(&snapshot, &rig.engine.hosted, &rig.engine.ledgers, &mut Default::default());
     apply(&mut state, vec![Update::Ux(rows)]);
     assert_eq!(
         state
@@ -215,7 +215,7 @@ fn resumed_sessions_share_wish_and_missing_figures_are_incomplete() {
     let rows = rig
         .engine
         .ux_feed
-        .poll(&snapshot, &rig.engine.hosted, &rig.engine.ledgers);
+        .poll(&snapshot, &rig.engine.hosted, &rig.engine.ledgers, &mut Default::default());
     apply(&mut state, vec![Update::Ux(rows)]);
     assert_eq!(state.ux.usage_sessions.len(), 1);
     assert_eq!(state.ux.usage_sessions[0].session, before[1]);
@@ -223,7 +223,7 @@ fn resumed_sessions_share_wish_and_missing_figures_are_incomplete() {
     let rows = rig
         .engine
         .ux_feed
-        .poll(&snapshot, &rig.engine.hosted, &rig.engine.ledgers);
+        .poll(&snapshot, &rig.engine.hosted, &rig.engine.ledgers, &mut Default::default());
     apply(&mut state, vec![Update::Ux(rows)]);
     assert!(state.ux.usage_sessions.is_empty());
 }
@@ -328,6 +328,10 @@ fn oversized_log_is_read_over_polls_and_yields_a_later_notice() {
     file.write_all(&vec![b'x'; (4 << 20) + 10]).unwrap();
     file.write_all(b"\n{\"type\":\"chronos\",\"subtype\":\"max_turns\"}\n")
         .unwrap();
+    // A log no writer held when it was last seen changes only by being closed again, which its
+    // listing and a change notice show (AM-2026-12-02-256 (2)): a run's own writer holds its log
+    // from creating it, and nothing opens a finished log to write to it again.
+    drop(file);
     poll(&mut rig, &mut state);
     assert_eq!(
         rig.engine.ux_feed.log_offset(&path),

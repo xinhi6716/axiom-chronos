@@ -15,14 +15,22 @@ pub mod pools;
 pub mod receipt;
 pub mod review_stats;
 mod report;
+mod locate;
 mod scan;
 mod tally;
+#[cfg(test)]
+mod locate_tests;
+
+use locate::{discover, locate};
+#[cfg(test)]
+use locate::take_test_reads;
 
 pub use tally::{
     AgentRow, CodexRow, CodexTokens, Instance, Ledger, Period, PeriodRun, Prices, RunCost, Tally,
     Thresholds, Warning,
 };
 
+pub(crate) use locate::find_transcript;
 pub(crate) use scan::call_usage;
 
 use crate::base::{self, Failure, Res};
@@ -112,30 +120,6 @@ fn entries_with_suffix(dir: &Path, suffix: &str) -> Res<Vec<PathBuf>> {
     }
 }
 
-fn find_transcript(projects: &Path, session: &str, cwd: Option<&str>) -> Res<Option<PathBuf>> {
-    let name = format!("{session}.jsonl");
-    if let Some(cwd) = cwd {
-        let path = projects.join(transcript_dir_name(cwd)).join(&name);
-        if crate::storage::archive::exists(&path) {
-            return Ok(Some(path));
-        }
-    }
-    let reader = match std::fs::read_dir(projects) {
-        Ok(reader) => reader,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(io_failure(projects, e)),
-    };
-    let mut dirs = Vec::new();
-    for entry in reader {
-        dirs.push(entry.map_err(|e| io_failure(projects, e))?.path());
-    }
-    dirs.sort();
-    Ok(dirs
-        .into_iter()
-        .map(|d| d.join(&name))
-        .find(|p| crate::storage::archive::exists(p)))
-}
-
 /// Session identities recorded by Chronos goals and wish logs, regardless of age.
 pub fn chronos_sessions(home: &Path) -> Res<BTreeSet<String>> {
     let mut sessions = BTreeSet::new();
@@ -150,71 +134,6 @@ pub fn chronos_sessions(home: &Path) -> Res<BTreeSet<String>> {
         }
     }
     Ok(sessions)
-}
-
-fn discover(locations: &Locations) -> Res<BTreeMap<String, Run>> {
-    let mut runs = BTreeMap::<String, Run>::new();
-    for log in entries_with_suffix(&locations.home.join("logs"), ".jsonl")? {
-        let gemini = gemini::identity(&log);
-        let is_gemini = gemini.is_some();
-        let Some((session, cwd)) = scan::log_identity(&log).or(gemini) else {
-            continue;
-        };
-        let run = runs.entry(session).or_default();
-        run.cwd = run.cwd.take().or(cwd);
-        run.touch(&log);
-        if is_gemini {
-            run.gemini_logs.push(log.clone());
-        }
-        run.logs.push(log);
-    }
-    for goal in entries_with_suffix(&locations.home.join("goals"), ".json")? {
-        let Some(session) = goal.file_stem().and_then(|s| s.to_str()) else {
-            continue;
-        };
-        let cwd = crate::storage::archive::read(&goal)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-            .and_then(|v| v["cwd"].as_str().map(str::to_owned));
-        let run = runs.entry(session.to_owned()).or_default();
-        run.cwd = run.cwd.take().or(cwd);
-        run.touch(&goal);
-    }
-    for (session, run) in &mut runs {
-        run.transcript = find_transcript(&locations.projects, session, run.cwd.as_deref())?;
-        if let Some(transcript) = run.transcript.clone() {
-            run.touch(&transcript);
-        }
-    }
-    Ok(runs)
-}
-
-fn locate(locations: &Locations, session: Option<&str>) -> Res<(String, Run)> {
-    if let Some(session) = session {
-        base::require_slug("session", session)?;
-    }
-    let mut runs = discover(locations)?;
-    let Some(session) = session else {
-        return runs
-            .into_iter()
-            .filter(|(_, run)| run.has_records())
-            .max_by_key(|(_, run)| run.activity)
-            .ok_or_else(|| {
-                Failure::new("not_found", "no runs found; name one with --session <id>")
-            });
-    };
-    if let Some(run) = runs.remove(session).filter(Run::has_records) {
-        return Ok((session.to_owned(), run));
-    }
-    let transcript = find_transcript(&locations.projects, session, None)?
-        .ok_or_else(|| Failure::new("not_found", format!("no records for session {session}")))?;
-    Ok((
-        session.to_owned(),
-        Run {
-            transcript: Some(transcript),
-            ..Run::default()
-        },
-    ))
 }
 
 struct Agent {

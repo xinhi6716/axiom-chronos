@@ -12,8 +12,9 @@ const HORIZON_MS: i64 = 2 * 86_400_000;
 const MS_PER_S: i64 = 1000;
 
 /// How long after `now` (time since the Unix epoch) the labels drawn from `state` read differently
-/// with no new data: the open wish's last-activity line and live stage on the Run screen, and the
-/// age in a board's "last written" note. `None` when none of them depends on the clock.
+/// with no new data: the open wish's last-activity line, live stage and elapsed time on the Run
+/// screen, and the age in a board's "last written" note. `None` when none of them depends on the
+/// clock. Only the open wish is drawn with its elapsed time, so only its time waits on the clock.
 pub(in crate::desktop) fn next_repaint(state: &AppState, lang: Lang, now: Duration) -> Option<Duration> {
     let now_ms = i64::try_from(now.as_millis()).ok()?;
     // The Run screen formats its line from `ux.now_ms()`, which a fixed demo or test clock holds.
@@ -28,12 +29,15 @@ pub(in crate::desktop) fn next_repaint(state: &AppState, lang: Lang, now: Durati
     Some(Duration::from_millis(u64::try_from(at - now_ms).ok()?))
 }
 
-/// The open wish's last-activity line and live stage at `at` (ms since the Unix epoch), as the Run
-/// screen draws them.
-fn open_line(state: &AppState, run: &Run, lang: Lang, at: i64) -> Option<(String, Option<(SharedString, SharedString)>)> {
-    let projection = state.ux.activity.get(&run.session)?;
-    let stage = work::live_stage(run, projection, at, lang).map(|stage| (stage.name, stage.actor));
-    Some((work::heartbeat_text(projection.pulse(at), at, lang), stage))
+/// The open wish's last-activity line and live stage, and its elapsed time, at `at` (ms since the
+/// Unix epoch), as the Run screen draws them.
+type OpenLine = (Option<(String, Option<(SharedString, SharedString)>)>, Option<SharedString>);
+fn open_line(state: &AppState, run: &Run, lang: Lang, at: i64) -> OpenLine {
+    let activity = state.ux.activity.get(&run.session).map(|projection| {
+        let stage = work::live_stage(run, projection, at, lang).map(|stage| (stage.name, stage.actor));
+        (work::heartbeat_text(projection.pulse(at), at, lang), stage)
+    });
+    (activity, run.elapsed_at(u64::try_from(at.div_euclid(MS_PER_S)).unwrap_or(0)))
 }
 
 /// The first millisecond after `now` at which `labels` read differently, within the horizon. Every
@@ -106,6 +110,22 @@ mod tests {
         // Lost: "No signal for 2 min" turns "3 min" at 180 s.
         seen(&mut state, NOW_MS - 170_000, None);
         assert_eq!(after(&state), Some(Duration::from_secs(10)));
+    }
+
+    /// The engine leaves a live run's elapsed time to the screen that draws it: the open run's
+    /// redraws when its minute turns, and a run that is not open waits on no clock.
+    #[test]
+    fn only_the_open_live_run_repaints_when_its_elapsed_minute_turns() {
+        let mut state = state();
+        for run in &mut state.runs[..2] {
+            run.status = crate::desktop::model::RunStatus::Active;
+            run.elapsed = None;
+            // "1 m" until it is 120 s old.
+            run.started_at = Some((NOW_MS / MS_PER_S - 90) as u64);
+        }
+        assert_eq!(after(&state), Some(Duration::from_secs(30)), "the open run's \"1 m\" turns \"2 m\"");
+        state.runs[0].elapsed = Some("4 h 36 m".into());
+        assert_eq!(after(&state), None, "a live run that is not open waits on no clock");
     }
 
     #[test]

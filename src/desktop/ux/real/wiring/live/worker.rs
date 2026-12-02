@@ -13,6 +13,7 @@ impl Engine {
             // ux: begin feed state init
             ux_feed: feed::Feed::default(),
             ux_pushed: feed::Pushed::default(),
+            due: Default::default(),
             // ux: end
             disk: disk::DiskWatch::default(),
             board_scheduler: crate::board::Scheduler::new(Duration::from_secs(BOARD_MIN_GAP_SECS)),
@@ -50,7 +51,8 @@ impl Engine {
                     &mut std::io::sink(),
                 )
             }),
-            poller: Poller::new(&home),
+            // The open wishes typed into Claude Code are seen at work by their transcripts.
+            poller: Poller::new(&home).with_transcripts(projects.clone(), QUIET_LIMIT),
             home,
             projects,
             config,
@@ -71,7 +73,7 @@ impl Engine {
             memory_dirty: true,
             memory: vec![],
             followed: None,
-            titles: HashMap::new(),
+            titles: Default::default(),
             reported: HashSet::new(),
             feed_sent: vec![],
             sent: None,
@@ -112,6 +114,8 @@ impl Engine {
                         poll_now |= self.handle(command);
                     }
                     self.drain_events();
+                    // A command or an event marks the runs and rows it can change (`touch`,
+                    // `on_event`); they are made again now, and the rows at the next tick.
                     self.publish();
                     if poll_now {
                         next_poll = Instant::now();
@@ -171,22 +175,43 @@ impl Engine {
     }
 
     pub(super) fn tick(&mut self) {
-        self.drain_events();
-        self.snapshot = Some(self.poller.poll());
-        self.merge_snapshot_quotas();
+        let events = self.drain_events();
+        // The poller lists and reads only what a change notice, a live writer or memory.db shows
+        // changed; when nothing did, it leaves the snapshot as it is, and the tick composes and
+        // reads nothing per wish (AM-2026-12-02-256 (3)). Lost notices are recorded.
+        let refreshed = self.poller.refreshed(&mut self.snapshot);
+        let changed = refreshed.any();
+        // Only the wishes it built again are composed and fed again.
+        self.due.refreshed(refreshed.whole(), refreshed.memory(), refreshed.sessions());
+        for rescan in self.poller.take_rescans() {
+            crate::desktop::perf::rescan(&rescan);
+        }
+        // Runs this app hosts end on their own threads, which no file change shows.
         self.reap();
-        self.report_warnings();
+        if changed || events {
+            self.merge_snapshot_quotas();
+            self.report_warnings();
+        }
         self.schedule_ledger();
         self.schedule_memory();
-        self.publish();
+        let stale = !self.due.runs.is_empty() || self.due.language_changed();
+        if changed || events || stale || self.due.compose_by(SystemTime::now()) {
+            self.publish();
+        } else {
+            self.live_models(None);
+        }
         // ux: begin feed poll
         // Each push redraws the whole window, and rows with no new events that show the same as the
         // last batch pushed change nothing, so an idle tick over an unchanged home, wishes or not,
         // stays off the UI thread (AM-2026-12-01-246 F5, review of r14/idle-d). Labels that read
         // the clock have their own redraws (quota and run clocks in live.rs). Receipts are stamped
         // in `poll`.
-        if let Some(snapshot) = &self.snapshot {
-            let rows = self.ux_feed.poll(snapshot, &self.hosted, &self.ledgers);
+        // The feed reads its files through the same listings, and makes a wish's row again only
+        // when something it shows may have changed or its last read must be done again.
+        self.ux_feed.mark(std::mem::take(&mut self.due.rows));
+        let feed_due = self.ux_feed.pending();
+        if let Some(snapshot) = self.snapshot.as_ref().filter(|_| feed_due) {
+            let rows = self.ux_feed.poll(snapshot, &self.hosted, &self.ledgers, self.poller.listings());
             if self.ux_pushed.changes(&rows) {
                 self.inbox.push(Update::Ux(rows));
             }
@@ -204,6 +229,7 @@ impl Engine {
 
     /// Runs one command. Returns whether the disk should be read again right away.
     pub(super) fn handle(&mut self, command: Command) -> bool {
+        self.touch(&command);
         match command {
             Command::Board { choice, lang } => {
                 self.set_board(choice, lang, Instant::now());
@@ -267,8 +293,14 @@ impl Engine {
                 self.restore_memory(id, prior);
                 false
             }
+            // The user asked for the runs again: the home is read whole, whatever the change
+            // notices showed.
             Command::Reload(kind) => match kind {
-                FeedKind::Runs => true,
+                FeedKind::Runs => {
+                    self.poller.rescan();
+                    self.due.report_again();
+                    true
+                }
                 FeedKind::Quota => {
                     self.schedule_quota(true);
                     true
@@ -292,7 +324,11 @@ impl Engine {
                     false
                 }
             },
-            Command::Refresh => true,
+            Command::Refresh => {
+                self.poller.rescan();
+                self.due.report_again();
+                true
+            }
             Command::Recheck => {
                 self.recheck();
                 false
@@ -302,40 +338,38 @@ impl Engine {
                 self.followed = Some(session);
                 true
             }
-            Command::Ledger {
-                session,
-                activity,
-                result,
-            } => {
+            Command::Ledger(read) => {
                 self.ledger_busy = false;
                 if self.ledger_reload_pending {
                     self.ledger_reload_pending = false;
                     self.schedule_ledger();
                     return false;
                 }
-                let ledger = match result {
-                    Ok(ledger) => {
-                        self.feed(FeedKind::Usage, None);
-                        Some(ledger)
-                    }
-                    Err(e) if e.kind == "not_found" => {
-                        self.feed(FeedKind::Usage, None);
-                        None
-                    }
-                    Err(e) => {
-                        self.feed(FeedKind::Usage, Some(e.message.clone()));
-                        self.warn_once(format!("usage for {session}: {}", e.message));
-                        None
-                    }
-                };
-                self.ledgers.insert(
-                    session,
-                    LedgerEntry {
-                        ledger,
-                        activity,
-                        at: Instant::now(),
-                    },
-                );
+                for LedgerReply { session, activity, result } in read {
+                    let ledger = match result {
+                        Ok(ledger) => {
+                            self.feed(FeedKind::Usage, None);
+                            Some(ledger)
+                        }
+                        Err(e) if e.kind == "not_found" => {
+                            self.feed(FeedKind::Usage, None);
+                            None
+                        }
+                        Err(e) => {
+                            self.feed(FeedKind::Usage, Some(e.message.clone()));
+                            self.warn_once(format!("usage for {session}: {}", e.message));
+                            None
+                        }
+                    };
+                    self.ledgers.insert(
+                        session,
+                        LedgerEntry {
+                            ledger,
+                            activity,
+                            at: Instant::now(),
+                        },
+                    );
+                }
                 false
             }
             Command::Memory(result) => {

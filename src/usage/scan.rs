@@ -441,7 +441,12 @@ pub(super) fn scan(path: &Path) -> Res<FileScan> {
 }
 
 pub(super) fn log_identity(path: &Path) -> Option<(String, Option<String>)> {
-    let mut reader = BufReader::with_capacity(1 << 16, std::io::Cursor::new(crate::storage::archive::read(path).ok()?));
+    log_identity_in(&crate::storage::archive::read(path).ok()?)
+}
+
+/// `log_identity` of a log already read.
+pub(super) fn log_identity_in(bytes: &[u8]) -> Option<(String, Option<String>)> {
+    let mut reader = BufReader::with_capacity(1 << 16, bytes);
     let mut line = Vec::new();
     for _ in 0..20 {
         line.clear();

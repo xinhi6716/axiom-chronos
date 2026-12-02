@@ -2,6 +2,9 @@ use super::{
     activity::{ActivitySource, OrchActivitySource},
     council, events, *,
 };
+use super::publication::Stale;
+use crate::base::listing as files;
+use std::collections::BTreeSet;
 use crate::base::events::Event as OrchEvent;
 use crate::desktop::ux::{
     self, activity::Projection, celestial::CouncilView, events::Notice, usage::UsageSession,
@@ -28,6 +31,7 @@ fn note_received(events: &[OrchEvent], after_seq: u64) {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct Row {
     session: String,
     activity: Vec<OrchEvent>,
@@ -103,6 +107,10 @@ struct Log {
     partial: Vec<u8>,
     dropping: bool,
     notices: Vec<Notice>,
+    /// The run's length and time when last read, and whether that read stopped at its budget
+    /// with more of the log still to read.
+    seen: Option<(u64, Option<String>)>,
+    more: bool,
 }
 
 fn merge_notices(to: &mut Vec<Notice>, from: impl IntoIterator<Item = Notice>) {
@@ -116,26 +124,41 @@ fn merge_notices(to: &mut Vec<Notice>, from: impl IntoIterator<Item = Notice>) {
 }
 
 impl Log {
-    fn read(&mut self, path: &Path) {
-        let Ok(mut file) = std::fs::File::open(path) else {
+    /// Reads what the run's log gained, only when the poll shows its length or time changed, the
+    /// last read stopped at its budget, or the last read failed (AM-2026-12-02-252). An archived
+    /// log, as the logs listing shows it, is not there to open; what was read from it stays.
+    fn follow(&mut self, path: &Path, bytes: u64, modified: Option<&str>, archived: bool) {
+        let seen = (bytes, modified.map(str::to_owned));
+        if self.seen.as_ref() == Some(&seen) && !self.more {
             return;
-        };
-        let Ok(meta) = file.metadata() else { return };
+        }
+        if archived {
+            (self.seen, self.more) = (Some(seen), false);
+            return;
+        }
+        let read = self.read(path);
+        self.more = read.is_some_and(|read| read > 0) && self.offset < bytes;
+        self.seen = read.map(|_| seen);
+    }
+
+    /// Reads up to the budget from where the last read stopped; returns the bytes read, or `None`
+    /// when the log could not be read.
+    fn read(&mut self, path: &Path) -> Option<u64> {
+        files::note_open();
+        let mut file = std::fs::File::open(path).ok()?;
+        files::note_read();
+        let meta = file.metadata().ok()?;
         if meta.len() < self.offset {
             *self = Self::default();
         }
-        if file.seek(SeekFrom::Start(self.offset)).is_err() {
-            return;
-        }
+        file.seek(SeekFrom::Start(self.offset)).ok()?;
         let mut bytes = Vec::new();
-        if (&mut file)
+        (&mut file)
             .take(READ_BUDGET)
             .read_to_end(&mut bytes)
-            .is_err()
-        {
-            return;
-        }
-        self.offset += bytes.len() as u64;
+            .ok()?;
+        let read = bytes.len() as u64;
+        self.offset += read;
         for byte in bytes {
             if byte == b'\n' {
                 if !self.dropping {
@@ -160,6 +183,7 @@ impl Log {
                 }
             }
         }
+        Some(read)
     }
 }
 
@@ -168,6 +192,19 @@ pub(super) struct Feed {
     projections: HashMap<String, Projection>,
     logs: HashMap<PathBuf, Log>,
     maps: super::launch_facts::MapCache,
+    /// What each session's events, and each store's launch facts and council, showed when last
+    /// read: each is read again only when its files show a change (AM-2026-12-02-252).
+    events: HashMap<String, files::Seen>,
+    facts: HashMap<PathBuf, (files::Seen, ux::seams::launch::LaunchFacts)>,
+    councils: HashMap<PathBuf, (files::Seen, Option<CouncilView>)>,
+    /// Each wish's row as last made, with no new events: a wish's row is made again only when
+    /// something it shows may have changed (AM-2026-12-02-256 (3)).
+    rows: HashMap<String, Row>,
+    /// The wishes whose rows are to be made again.
+    stale: Stale,
+    /// The wishes whose last read must be done again with no change shown: a read failed, a file
+    /// read had not settled, or a log was read only up to its budget.
+    retry: BTreeSet<String>,
 }
 
 impl Feed {
@@ -181,26 +218,57 @@ impl Feed {
         self.logs.get(path).map(|log| log.offset)
     }
 
+    /// The council last read for `store`.
+    #[cfg(test)]
+    pub(super) fn council(&self, store: &Path) -> Option<CouncilView> {
+        self.councils.get(store).and_then(|(_, view)| view.clone())
+    }
+
+    /// The wishes `stale` names show something new: their rows are made again at the next poll.
+    pub(super) fn mark(&mut self, stale: Stale) {
+        match stale.is_all() {
+            true => self.stale.all(),
+            false => stale.sessions().for_each(|session| self.stale.mark(session)),
+        }
+    }
+
+    /// Whether the next poll has rows to make again: a wish shows something new, or a read must
+    /// be done again although nothing it reads shows a change.
+    pub(super) fn pending(&self) -> bool {
+        !self.stale.is_empty() || !self.retry.is_empty()
+    }
+
     pub(super) fn rename(&mut self, renames: &[(String, String)]) {
         for (old, new) in renames {
             if let Some(p) = self.projections.remove(old) {
                 self.projections.entry(new.clone()).or_insert(p);
             }
         }
+        if !renames.is_empty() {
+            self.stale.all();
+        }
     }
 
+    /// Every wish's row: made again for the wishes marked stale and those with a read to do
+    /// again, and as last made for the rest, which show no new events.
     pub(super) fn poll(
         &mut self,
         snapshot: &Snapshot,
         hosted: &HashMap<String, Hosted>,
         ledgers: &HashMap<String, LedgerEntry>,
+        listings: &mut files::Listings,
     ) -> Vec<Row> {
-        let mut rows = Vec::new();
+        let stale = std::mem::take(&mut self.stale);
+        let mut rows = Vec::with_capacity(snapshot.wishes.len());
         let source = OrchActivitySource;
-        let mut paths = HashSet::new();
-        let mut stores = HashSet::new();
+        let (mut paths, mut stores) = (HashSet::new(), HashSet::new());
         for wish in &snapshot.wishes {
             let session = &wish.session;
+            let kept = self.rows.get(session).filter(|_| !stale.has(session) && !self.retry.contains(session));
+            if let Some(row) = kept {
+                rows.push(row.clone());
+                continue;
+            }
             let mut activity = Vec::new();
             let mut council_view = None;
             let mut launch = None;
@@ -208,28 +276,68 @@ impl Feed {
                 stores.insert(store.clone());
                 let first = !self.projections.contains_key(session);
                 let projection = self.projections.entry(session.clone()).or_default();
+                // A missing store is seen in its parent's listing, without listing the store.
+                let present = listings.has_dir(store);
+                let file = |listings: &mut files::Listings, name: &str| {
+                    present.then(|| listings.stamp(&store.join(name))).flatten()
+                };
                 // The upstream reader loads the file at once; bound that read on this thread.
-                if std::fs::metadata(store.join("events.jsonl"))
-                    .is_ok_and(|m| m.len() <= READ_BUDGET)
-                {
-                    if let Ok(events) = source.events(store, projection.last_seq) {
-                        note_received(&events, projection.last_seq);
-                        projection.apply(&events);
-                        activity = events;
+                if let Some(stamp) = file(listings, "events.jsonl").filter(|s| s.len <= READ_BUDGET) {
+                    let mut shown = files::Shown::default();
+                    shown.add(store.join("events.jsonl"), Some(stamp));
+                    let seen = self.events.entry(session.clone()).or_default();
+                    if seen.due(&shown) {
+                        let read_at = SystemTime::now();
+                        files::note_read();
+                        // Events that could not be read are read again on the next poll.
+                        match source.events(store, projection.last_seq) {
+                            Ok(events) => {
+                                note_received(&events, projection.last_seq);
+                                projection.apply(&events);
+                                activity = events;
+                                seen.read(shown, read_at, true);
+                            }
+                            Err(_) => seen.read(shown, read_at, false),
+                        }
                     }
                 }
+                let mut shown = files::Shown::default();
+                for name in ["modules.md", "claims.tsv"] {
+                    shown.add(store.join(name), file(listings, name));
+                }
+                let (seen, facts) = self.facts.entry(store.clone()).or_default();
+                if seen.due(&shown) {
+                    let read_at = SystemTime::now();
+                    files::note_read();
+                    let (read, whole) = self.maps.facts(store);
+                    *facts = read;
+                    seen.read(shown, read_at, whole);
+                }
                 launch = Some(ux::seams::launch::Seen {
-                    facts: self.maps.facts(store),
+                    facts: facts.clone(),
                     claimed: activity.iter().any(|e| e.kind == crate::base::events::MODULE_CLAIMED),
                     first,
                 });
-                council_view = council::read_council(&store.join("astra"));
+                let astra = store.join("astra");
+                let mut shown = files::Shown::default();
+                if present && listings.has_dir(&astra) {
+                    shown.add_dir(&astra, listings);
+                }
+                let (seen, view) = self.councils.entry(store.clone()).or_default();
+                if seen.due(&shown) {
+                    let read_at = SystemTime::now();
+                    files::note_read();
+                    let (read, whole) = council::council_read(&astra);
+                    *view = read;
+                    seen.read(shown, read_at, whole);
+                }
+                council_view = view.clone();
             }
             let mut notices = Vec::new();
             for run in &wish.runs {
                 paths.insert(run.log.clone());
                 let log = self.logs.entry(run.log.clone()).or_default();
-                log.read(&run.log);
+                log.follow(&run.log, run.bytes, run.modified.as_deref(), run.archived);
                 merge_notices(&mut notices, log.notices.clone());
             }
             if let Some(h) = hosted.get(session) {
@@ -266,7 +374,8 @@ impl Feed {
                             })
                     })
                 });
-            rows.push(Row {
+            files::note_work("feed row");
+            let row = Row {
                 session: session.clone(),
                 activity,
                 notices,
@@ -286,14 +395,38 @@ impl Feed {
                 wish_id: Some(id.to_owned()),
                 amendments: Some(wish.goal.amendments.clone()),
                 launch,
-            });
+            };
+            let again = self.events.get(session).is_some_and(files::Seen::pending)
+                || wish.store.as_ref().is_some_and(|store| {
+                    self.facts.get(store).is_some_and(|(seen, _)| seen.pending())
+                        || self.councils.get(store).is_some_and(|(seen, _)| seen.pending())
+                })
+                || wish.runs.iter().any(|run| self.logs.get(&run.log).is_some_and(|log| log.more || log.seen.is_none()));
+            match again {
+                true => self.retry.insert(session.clone()),
+                false => self.retry.remove(session),
+            };
+            let mut kept = row.clone();
+            kept.activity.clear();
+            if let Some(seen) = &mut kept.launch {
+                (seen.claimed, seen.first) = (false, false);
+            }
+            self.rows.insert(session.clone(), kept);
+            rows.push(row);
         }
-        self.logs.retain(|path, _| paths.contains(path));
-        self.maps.retain(&stores);
-        for (session, h) in hosted
-            .iter()
-            .filter(|(s, _)| !snapshot.wishes.iter().any(|w| &w.session == *s))
-        {
+        let sessions: HashSet<&str> = snapshot.wishes.iter().map(|w| w.session.as_str()).collect();
+        if stale.is_all() {
+            self.logs.retain(|path, _| paths.contains(path));
+            self.maps.retain(&stores);
+            self.facts.retain(|store, _| stores.contains(store));
+            self.councils.retain(|store, _| stores.contains(store));
+        }
+        if self.rows.len() != snapshot.wishes.len() {
+            self.rows.retain(|session, _| sessions.contains(session.as_str()));
+            self.events.retain(|session, _| sessions.contains(session.as_str()));
+            self.retry.retain(|session| sessions.contains(session.as_str()));
+        }
+        for (session, h) in hosted.iter().filter(|(s, _)| !sessions.contains(s.as_str())) {
             rows.push(Row {
                 session: session.clone(),
                 activity: vec![],
@@ -346,6 +479,72 @@ mod tests {
         assert_eq!(log.offset, std::fs::metadata(&path).unwrap().len());
         assert_eq!(log.notices.len(), 1);
         assert!(log.notices[0].key.starts_with("degraded:fable:"));
+    }
+
+    /// A log that could not be opened, as when another program holds it, is read again on the
+    /// next poll although the run's length and time show no change.
+    #[test]
+    fn a_log_that_could_not_be_opened_is_read_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("log.jsonl");
+        std::fs::write(&path, b"{\"type\":\"chronos\",\"subtype\":\"max_turns\",\"turn_limit\":12}\n").unwrap();
+        let bytes = std::fs::metadata(&path).unwrap().len();
+        let mut log = Log::default();
+        let held = super::super::tests::deny_reads(&path);
+        log.follow(&path, bytes, Some("t"), false);
+        drop(held);
+        log.follow(&path, bytes, Some("t"), false);
+        assert_eq!(log.notices.len(), 1, "the notice in the log unreadable on the last poll is shown once it can be read");
+    }
+
+    /// A store file the feed could not read is read again on the next poll although the store's
+    /// listings show no change: the rows of a poll while `file` was held, and of the next one.
+    fn rows_held_then_free(file: &str) -> (Row, Row) {
+        let mut rig = super::super::tests::rig();
+        let home = rig.engine.home.clone();
+        let goal = serde_json::json!({"wish":"w","wish_id":"w-1762682400000-a00000","project":"proj","status":"done","cwd":"E:\\codex\\proj"});
+        std::fs::create_dir_all(home.join("goals")).unwrap();
+        std::fs::write(home.join("goals/s0.json"), goal.to_string()).unwrap();
+        let store = home.join("orchestrate/proj/w-1762682400000-a00000");
+        std::fs::create_dir_all(store.join("astra")).unwrap();
+        let turn = serde_json::json!({"type":"council","subtype":"turn_start","member":"fable","phase":"A","round":1});
+        std::fs::write(store.join("astra/council-events.jsonl"), format!("{turn}\n")).unwrap();
+        std::fs::write(store.join("claims.tsv"), "unit\tattempt\tscope\tstarted\tmodule\twish\tpid\tpeers\nu1\ta1\tsrc\t1\tm\tw\t41\t\n").unwrap();
+        std::fs::write(store.join("modules.md"), "## m\nPURPOSE p\nKIND library\nPATHS src/\nDEPENDS none\nCONTRACT c\nACCEPT test, `cargo test`\n").unwrap();
+        let hour_ago = SystemTime::now() - Duration::from_secs(3600);
+        for file in [home.join("goals/s0.json"), store.join("astra/council-events.jsonl"), store.join("claims.tsv"), store.join("modules.md")] {
+            std::fs::File::options().write(true).open(file).unwrap().set_modified(hour_ago).unwrap();
+        }
+        let snapshot = rig.engine.poller.poll();
+        let mut feed = Feed::default();
+        let poll = |feed: &mut Feed| feed.poll(&snapshot, &HashMap::new(), &HashMap::new(), &mut files::Listings::default()).remove(0);
+        let held = super::super::tests::deny_reads(&store.join(file));
+        let unread = poll(&mut feed);
+        drop(held);
+        (unread, poll(&mut feed))
+    }
+
+    #[test]
+    fn a_council_that_could_not_be_read_is_read_again() {
+        let (unread, row) = rows_held_then_free("astra/council-events.jsonl");
+        assert_eq!(unread.council, None, "a council that cannot be read is not shown");
+        assert!(row.council.is_some(), "the council unreadable on the last poll is shown once it can be read");
+    }
+
+    #[test]
+    fn claims_that_could_not_be_read_are_read_again() {
+        let workers = |row: Row| row.launch.map(|seen| seen.facts.workers);
+        let (unread, row) = rows_held_then_free("claims.tsv");
+        assert_eq!(workers(unread), Some(None), "claims that cannot be read are not shown");
+        assert_eq!(workers(row), Some(Some(1)), "the claims unreadable on the last poll are shown once they can be read");
+    }
+
+    #[test]
+    fn a_map_that_could_not_be_read_is_read_again() {
+        let modules = |row: Row| row.launch.map(|seen| seen.facts.modules.map(|m| m.len()));
+        let (unread, row) = rows_held_then_free("modules.md");
+        assert_eq!(modules(unread), Some(None), "a map that cannot be read is not shown");
+        assert_eq!(modules(row), Some(Some(1)), "the map unreadable on the last poll is shown once it can be read");
     }
 
     #[test]

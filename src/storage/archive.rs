@@ -64,6 +64,24 @@ pub fn restore(path: &Path) -> io::Result<bool> {
     Ok(true)
 }
 
+/// The path `list` gives for the file `name` in `dir`, and whether `name` is its archived form.
+fn logical(dir: &Path, name: &OsStr, suffix: &str) -> Option<(PathBuf, bool)> {
+    let bytes = name.as_encoded_bytes();
+    let archived = if bytes.ends_with(SUFFIX.as_bytes()) {
+        // Removing an ASCII suffix leaves a valid self-synchronizing encoded string.
+        Some(unsafe { OsStr::from_encoded_bytes_unchecked(&bytes[..bytes.len() - SUFFIX.len()]) })
+    } else {
+        None
+    };
+    if let Some(logical) = archived.filter(|s| s.as_encoded_bytes().ends_with(suffix.as_bytes())) {
+        Some((dir.join(logical), true))
+    } else if bytes.ends_with(suffix.as_bytes()) {
+        Some((dir.join(name), false))
+    } else {
+        None
+    }
+}
+
 pub fn list(dir: &Path, suffix: &str) -> io::Result<Vec<PathBuf>> {
     let mut paths = BTreeSet::new();
     for entry in fs::read_dir(dir)? {
@@ -71,26 +89,196 @@ pub fn list(dir: &Path, suffix: &str) -> io::Result<Vec<PathBuf>> {
         if !entry.file_type()?.is_file() {
             continue;
         }
-        let name = entry.file_name();
-        let bytes = name.as_encoded_bytes();
-        let archived = if bytes.ends_with(SUFFIX.as_bytes()) {
-            // Removing an ASCII suffix leaves a valid self-synchronizing encoded string.
-            Some(unsafe {
-                OsStr::from_encoded_bytes_unchecked(&bytes[..bytes.len() - SUFFIX.len()])
-            })
-        } else {
-            None
-        };
-        if let Some(logical) =
-            archived.filter(|s| s.as_encoded_bytes().ends_with(suffix.as_bytes()))
-        {
-            paths.insert(dir.join(logical));
-        } else if bytes.ends_with(suffix.as_bytes()) {
-            paths.insert(dir.join(&name));
+        if let Some((path, _)) = logical(dir, &entry.file_name(), suffix) {
+            paths.insert(path);
         }
     }
     Ok(paths.into_iter().collect())
 }
+
+/// A file `list` gives, with the metadata of the form `read` reads, as the directory listing has
+/// it: on Windows that comes with the listing at no further cost. While a writer holds a file
+/// open, NTFS shows its listing entry as it was when opened until the writer closes it; only
+/// `fs::metadata` on the file itself sees it grow.
+pub struct Listed {
+    pub path: PathBuf,
+    /// Only the archived form exists.
+    pub archived: bool,
+    pub metadata: fs::Metadata,
+}
+
+/// `list`, with each file's listing metadata; the plain form wins when both exist, as in `read`.
+pub fn list_listed(dir: &Path, suffix: &str) -> io::Result<Vec<Listed>> {
+    let mut listed = std::collections::BTreeMap::<PathBuf, Listed>::new();
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        if !entry.file_type()?.is_file() {
+            continue;
+        }
+        let Some((path, archived)) = logical(dir, &entry.file_name(), suffix) else {
+            continue;
+        };
+        if archived && listed.contains_key(&path) {
+            continue;
+        }
+        // A file removed since the listing is left out, as a later listing would.
+        let Ok(metadata) = entry.metadata() else {
+            continue;
+        };
+        listed.insert(path.clone(), Listed { path, archived, metadata });
+    }
+    Ok(listed.into_values().collect())
+}
+
+/// The file's metadata, or `None` while a writer may hold it open. A run's process holds its log
+/// for the whole run, and NTFS keeps a held file's listing as a reader last saw it, so the listing
+/// does not show it grow. On Windows the file is opened for its attributes alone, shared for
+/// reading, writing and deleting, so the probe never keeps a writer from opening the file
+/// (AM-2026-12-02-257 (4)); the system then names the processes that hold the file open for its
+/// data. Any of the user's own, in whatever desktop session, may be writing; a system service that
+/// holds the file a moment (a virus scan, the search indexer) writes no log, and a reader of the
+/// user's own only makes the log measured once more. A file system that cannot name them (a
+/// network share may not) is asked by the file's share mode instead. Elsewhere a file's listing
+/// shows every write, so no writer needs telling apart.
+pub fn metadata_unless_held(path: &Path) -> io::Result<Option<fs::Metadata>> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        };
+        let file = File::options()
+            .access_mode(FILE_READ_ATTRIBUTES)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+            .open(path)?;
+        #[cfg(test)]
+        probe_tests::while_probing(path);
+        let held = match held::by_a_writer(&file) {
+            Err(e) if e.kind() == io::ErrorKind::Unsupported => held::by_sharing(path)?,
+            held => held?,
+        };
+        if held {
+            return Ok(None);
+        }
+        file.metadata().map(Some)
+    }
+    #[cfg(not(windows))]
+    {
+        fs::metadata(path).map(Some)
+    }
+}
+
+#[cfg(windows)]
+mod held {
+    use std::{fs::File, io, os::windows::io::AsRawHandle};
+    use windows_sys::Win32::{Foundation::HANDLE, System::IO::IO_STATUS_BLOCK};
+
+    /// FILE_INFORMATION_CLASS FileProcessIdsUsingFileInformation (ntifs.h): the processes that
+    /// hold the file open, by handles that may read or write its data. An open for attributes
+    /// alone, as the probe's, is not among them.
+    const PROCESS_IDS_USING_FILE: u32 = 47;
+    const STATUS_BUFFER_OVERFLOW: i32 = 0x8000_0005_u32 as i32;
+    const STATUS_INFO_LENGTH_MISMATCH: i32 = 0xC000_0004_u32 as i32;
+    /// What a file system that does not answer the question says: STATUS_NOT_IMPLEMENTED,
+    /// STATUS_INVALID_INFO_CLASS, STATUS_INVALID_PARAMETER, STATUS_INVALID_DEVICE_REQUEST and
+    /// STATUS_NOT_SUPPORTED.
+    const CANNOT_NAME: [i32; 5] =
+        [0xC000_0002_u32 as i32, 0xC000_0003_u32 as i32, 0xC000_000D_u32 as i32, 0xC000_0010_u32 as i32, 0xC000_00BB_u32 as i32];
+
+    #[link(name = "ntdll")]
+    extern "system" {
+        fn NtQueryInformationFile(
+            file: HANDLE,
+            status: *mut IO_STATUS_BLOCK,
+            information: *mut core::ffi::c_void,
+            length: u32,
+            class: u32,
+        ) -> i32;
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn ProcessIdToSessionId(process: u32, session: *mut u32) -> i32;
+    }
+
+    /// The desktop session of process `pid`; `None` when it cannot be asked.
+    pub(super) fn session_of(pid: u32) -> Option<u32> {
+        #[cfg(test)]
+        if let Some(session) = super::probe_tests::reported_session(pid) {
+            return Some(session);
+        }
+        let mut session = 0u32;
+        // SAFETY: `session` outlives the call.
+        (unsafe { ProcessIdToSessionId(pid, &mut session) } != 0).then_some(session)
+    }
+
+    /// Whether a process that may write the log holds `file` open for its data: this process, or
+    /// another this process may ask about, whatever its desktop session. The system lets a process
+    /// ask about the user's own processes in any session (a run started over SSH or by a scheduled
+    /// task runs in session 0), and not about a service or a system process (a virus scan, the
+    /// search indexer, csrss or dwm in the user's own session), which writes no log.
+    pub(super) fn by_a_writer(file: &File) -> io::Result<bool> {
+        let own = std::process::id();
+        Ok(match holders(file)? {
+            None => true,
+            Some(pids) => pids.into_iter().any(|pid| pid == own || session_of(pid).is_some()),
+        })
+    }
+
+    /// Whether a handle can write to the file at `path`, on a file system that cannot name the
+    /// processes holding it: opening it shared for reading and deleting but not for writing then
+    /// fails with a sharing violation. The open is closed at once; a writer opening the file in
+    /// that moment would fail, which only such a file system risks.
+    pub(super) fn by_sharing(path: &std::path::Path) -> io::Result<bool> {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_DELETE, FILE_SHARE_READ};
+        const ERROR_SHARING_VIOLATION: i32 = 32;
+        match File::options().read(true).share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE).open(path) {
+            Ok(_) => Ok(false),
+            Err(e) if e.raw_os_error() == Some(ERROR_SHARING_VIOLATION) => Ok(true),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// The processes that hold `file` open for its data; `None` when more do than are asked for.
+    fn holders(file: &File) -> io::Result<Option<Vec<u32>>> {
+        // FILE_PROCESS_IDS_USING_FILE_INFORMATION: a ULONG count, then that many ULONG_PTR ids.
+        let mut ids = [0usize; 65];
+        // SAFETY: IO_STATUS_BLOCK is plain data; zero is a valid initial state.
+        let mut status: IO_STATUS_BLOCK = unsafe { std::mem::zeroed() };
+        // SAFETY: the handle is open for this call, and the buffer and status block outlive it;
+        // the length given is the buffer's.
+        let result = unsafe {
+            NtQueryInformationFile(
+                file.as_raw_handle() as HANDLE,
+                &mut status,
+                ids.as_mut_ptr().cast(),
+                std::mem::size_of_val(&ids) as u32,
+                PROCESS_IDS_USING_FILE,
+            )
+        };
+        #[cfg(test)]
+        let result = super::probe_tests::answered(result);
+        match result {
+            0 => {
+                let count = (ids[0] as u32 as usize).min(ids.len() - 1);
+                Ok(Some(ids[1..=count].iter().map(|&pid| pid as u32).collect()))
+            }
+            STATUS_BUFFER_OVERFLOW | STATUS_INFO_LENGTH_MISMATCH => Ok(None),
+            status if CANNOT_NAME.contains(&status) => Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                format!("the file system cannot name the processes that hold the file (NTSTATUS {:#010x})", status as u32),
+            )),
+            status => Err(io::Error::other(format!(
+                "cannot tell which processes hold the file (NTSTATUS {:#010x})",
+                status as u32
+            ))),
+        }
+    }
+}
+
+#[cfg(all(test, windows))]
+#[path = "archive_probe_tests.rs"]
+mod probe_tests;
 
 #[derive(Debug)]
 pub struct Compressed {

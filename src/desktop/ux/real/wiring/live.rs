@@ -74,7 +74,7 @@ mod ux_accept;
 #[cfg(test)]
 use board_state::board_revision;
 #[cfg(test)]
-use mapping::{elapsed_text, started_text};
+use mapping::started_text;
 #[cfg(test)]
 use run_usage::claude_models;
 #[cfg(test)]
@@ -158,11 +158,8 @@ enum Command {
     Refresh,
     Recheck,
     Follow(String),
-    Ledger {
-        session: String,
-        activity: Option<String>,
-        result: Res<Ledger>,
-    },
+    /// Every ledger one helper run read.
+    Ledger(Vec<LedgerReply>),
     Memory(Res<Vec<MemoryEntry>>),
     Checks(Vec<Check>),
     CodexRead {
@@ -694,6 +691,9 @@ struct HostedView<'a> {
     log: &'a [LogLine],
 }
 
+/// One wish's ledger as a helper read it, with the wish's last activity when it was asked for.
+struct LedgerReply { session: String, activity: Option<String>, result: Res<Ledger> }
+
 struct LedgerEntry {
     ledger: Option<Ledger>,
     activity: Option<String>,
@@ -707,6 +707,7 @@ struct Engine {
     ux_feed: feed::Feed,
     /// What the last `Update::Ux` left on screen; a batch that would change nothing is not pushed.
     ux_pushed: feed::Pushed,
+    due: publication::Due,
     /// Wakes the UI when the strip's low-disk notice would read differently.
     disk: disk::DiskWatch,
     board_scheduler: crate::board::Scheduler,
@@ -758,7 +759,7 @@ struct Engine {
     memory_dirty: bool,
     memory: Vec<MemoryEntry>,
     followed: Option<String>,
-    titles: HashMap<PathBuf, SharedString>,
+    titles: mapping::Titles,
     reported: HashSet<String>,
     feed_sent: Vec<(FeedKind, Option<String>)>,
     sent: Option<Vec<Run>>,
