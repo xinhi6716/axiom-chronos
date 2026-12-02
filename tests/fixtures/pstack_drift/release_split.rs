@@ -534,7 +534,7 @@ fn fixture_release_split_maps_record_approved_rows() {
         r#"rulings = ["AM-2026-11-25-193", "#,
     ));
     assert_clean(&fixture.check(), "all 3.1 fragments pass normal map validation");
-    let potato = release_split_map("potato");
+    let potato = guard::read_potato_rows(&repo()).unwrap();
     let expected_potato = [
         ("PO-09", "evolve-loop"),
         ("PO-12", "ab-run"),
@@ -612,7 +612,7 @@ fn fixture_release_split_maps_record_approved_rows() {
     ];
     let mut potato_deferrals = String::new();
     for (id, owner) in expected_potato {
-        let row = potato.entries.iter().find(|row| row["id"] == id).unwrap();
+        let row = potato.iter().find(|row| row["id"] == id).unwrap();
         assert_eq!(row["owner"], owner);
         assert_eq!(row["state"], "planned");
         assert_eq!(row["release"], "3.1");
@@ -632,7 +632,6 @@ fn fixture_release_split_maps_record_approved_rows() {
     }
     assert_eq!(
         potato
-            .entries
             .iter()
             .filter(|row| row.get("release").and_then(serde_json::Value::as_str) == Some("3.1"))
             .count(),

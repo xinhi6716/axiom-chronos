@@ -14,7 +14,7 @@ const INDEX_PARTS: [&str; 2] = [
 const IGNORE_REGISTRY: &str = "engine/arch/ignored.toml";
 pub(super) const ROW_COUNT: u16 = 146;
 
-pub(super) fn read_rows(repo: &Path) -> Result<Vec<Row>, String> {
+pub(crate) fn read_rows(repo: &Path) -> Result<Vec<Row>, String> {
     let mut rows = Vec::new();
     for path in INDEX_PARTS {
         let source = fs::read_to_string(repo.join(path)).map_err(|error| format!("{path}: {error}"))?;
