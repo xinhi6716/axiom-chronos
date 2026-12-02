@@ -377,6 +377,39 @@ fn a_root_that_cannot_be_watched_is_tried_again_on_a_backoff_not_on_every_poll()
     assert_eq!(watch, 1, "the logs that cannot be watched are recorded once: {rescans:?}");
 }
 
+/// While the engine watches a store, its reports, astra and briefs and its project, the engine's
+/// own moves and removals under them still succeed (AM-2026-12-02-258 (5)): retention's
+/// tombstone rename of a unit's scratch directory, the report cleanup's removal of a unit's
+/// deleted files, a file replaced in reports, and the removal of a store and of its project.
+#[cfg(windows)]
+#[test]
+fn the_engines_own_moves_and_removals_succeed_under_the_watches() {
+    let home = tempfile::tempdir().unwrap();
+    open_wish(home.path(), &init());
+    let project = home.path().join("orchestrate/proj");
+    let store = project.join(WISH);
+    for dir in ["reports", "astra", "briefs"] {
+        write(&store.join(dir).join("u1.md"), "kept\n");
+    }
+    let (storage_home, owner) = crate::orch::store::storage_context(&store).unwrap();
+    let scratch = store.join("scratch/a1/attempt-1");
+    crate::storage::ensure_dir(&storage_home, &scratch, crate::storage::Class::Scratch, &owner).unwrap();
+    write(&scratch.join("out.txt"), "scratch\n");
+    write(&store.join("reports/a1.deleted/src/gone.rs"), "fn gone() {}\n");
+    settle();
+    let mut poller = Poller::new(home.path());
+    let mut snapshot = None;
+    idle(&mut poller, &mut snapshot);
+    let retained = crate::storage::retention::remove_scratch(&storage_home, &scratch, &owner, "unit_ended", false);
+    assert_eq!(retained.outcome, "done", "retention could not remove a unit's scratch under the watches");
+    assert!(!scratch.exists(), "the scratch retention removed is gone");
+    std::fs::remove_dir_all(store.join("reports/a1.deleted")).expect("the report cleanup could not remove a unit's deleted files under the watches");
+    crate::base::atomic_write(&store.join("reports/u1.md"), b"replaced\n").expect("a report could not be replaced under the watches");
+    std::fs::remove_dir_all(&store).expect("a store could not be removed under the watches");
+    std::fs::remove_dir_all(&project).expect("a project could not be removed under the watches");
+    assert!(!project.exists(), "the project removed is gone");
+}
+
 /// A goal and a store read before their files settled are read once more after they have, not
 /// on every poll until then, and their wish is built again then only (AM-2026-12-02-258 (1)): a
 /// home written just before the engine started costs one more read of each, not one per poll.
