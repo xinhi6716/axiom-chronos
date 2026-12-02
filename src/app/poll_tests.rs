@@ -466,3 +466,57 @@ fn logs_that_may_be_held_are_measured_each_poll_only_while_their_wish_is_open() 
     assert_eq!(many, few, "three idle polls looked at logs {few} times beside 2 finished wishes and {many} times beside 8");
     assert!(few > 0, "the open wish's log, which may be held, is measured on every poll");
 }
+
+/// A store's units at `state`.
+fn units(state: &str) -> String {
+    format!("id\ttrack\tstate\tbranch\tpr\tsha\tbrief\na1\tm1\t{state}\t\t\t\t\n")
+}
+
+/// The state of the first unit shown.
+fn unit_state(snapshot: &Snapshot) -> Option<String> {
+    snapshot.wishes.first().and_then(|wish| wish.units.first()).map(|unit| unit.state.clone())
+}
+
+/// A store renamed away and made again while its project's watch lost its notices is watched
+/// anew: the loss forgets every listing under the project, so a write in the new store is shown
+/// though the old store's watch followed it away (AM-2026-12-02-258 (8)).
+#[cfg(windows)]
+#[test]
+fn a_store_replaced_while_its_projects_notices_were_lost_is_watched_anew() {
+    let home = tempfile::tempdir().unwrap();
+    open_wish(home.path(), &init());
+    settle();
+    let mut poller = Poller::new(home.path());
+    poller.watch_with_buffer(64);
+    let mut snapshot = None;
+    idle(&mut poller, &mut snapshot);
+    let store = home.path().join("orchestrate/proj").join(WISH);
+    // The rename's two notices overflow the project's 64-byte buffer.
+    std::fs::rename(&store, store.with_file_name(format!("{WISH}-old"))).unwrap();
+    write(&store.join("units.tsv"), &units("built"));
+    idle(&mut poller, &mut snapshot);
+    write(&store.join("units.tsv"), &units("merged"));
+    let shown = poll_until(&mut poller, &mut snapshot, |s| unit_state(s).as_deref() == Some("merged"));
+    assert!(shown, "a write in the store made again while its project's notices were lost showed {:?}", snapshot.as_ref().map(unit_state));
+}
+
+/// The goals renamed away and made again, as a sync tool restoring them does, are watched anew:
+/// a goal written into the new directory is shown, though the old directory's watch followed it
+/// away (AM-2026-12-02-258 (8)).
+#[cfg(windows)]
+#[test]
+fn goals_renamed_away_and_made_again_are_watched_anew() {
+    let home = tempfile::tempdir().unwrap();
+    open_wish(home.path(), &init());
+    settle();
+    let mut poller = Poller::new(home.path());
+    let mut snapshot = None;
+    idle(&mut poller, &mut snapshot);
+    let goals = home.path().join("goals");
+    std::fs::rename(&goals, home.path().join("goals-restored")).unwrap();
+    write(&goals.join("s0.json"), &format!(r#"{{"wish":"w","wish_id":"{WISH}","project":"proj","status":"active"}}"#));
+    idle(&mut poller, &mut snapshot);
+    write(&goals.join("s1.json"), r#"{"wish":"later","project":"proj","status":"active"}"#);
+    let shown = poll_until(&mut poller, &mut snapshot, |s| s.wishes.iter().any(|wish| wish.session == "s1"));
+    assert!(shown, "a goal written into goals made again after the old was renamed away was not shown");
+}
