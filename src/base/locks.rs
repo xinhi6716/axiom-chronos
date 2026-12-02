@@ -81,11 +81,15 @@ pub fn child_allowed() -> Res<()> {
 
 pub struct FileGuard {
     holder: PathBuf,
-    _file: File,
+    file: File,
     _held: Held,
 }
 impl Drop for FileGuard {
-    fn drop(&mut self) { let _ = fs::remove_file(&self.holder); }
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.holder);
+        // Windows can defer releasing a byte-range lock when a handle closes.
+        let _ = self.file.unlock();
+    }
 }
 
 pub fn file(path: &Path, rank: Rank, operation: &str, until: Instant) -> Res<FileGuard> {
@@ -128,8 +132,9 @@ fn acquire_file(
         }
     }
     let record = format!("pid={}\nprocess_start={}\ncall={:?}\noperation={operation}\nstarted={}\n",std::process::id(), process_start(), std::thread::current().id(), super::now_iso());
-    super::atomic_write(&holder, record.as_bytes()).map_err(io)?;
-    Ok(FileGuard { holder, _file:file, _held:held })
+    let guard = FileGuard { holder, file, _held: held };
+    super::atomic_write(&guard.holder, record.as_bytes()).map_err(io)?;
+    Ok(guard)
 }
 
 pub fn lock_runs(store: &Path, operation: &str) -> Res<FileGuard> {
@@ -156,7 +161,7 @@ mod tests {
     fn dropping_guard_unlocks_before_the_handle_closes() {
         let store = tempfile::tempdir().unwrap();
         let guard = lock_runs(store.path(), "release").unwrap();
-        let duplicate = guard._file.try_clone().unwrap();
+        let duplicate = guard.file.try_clone().unwrap();
         let contender = OpenOptions::new().read(true).write(true)
             .open(store.path().join("receipts/runs.lock")).unwrap();
         assert!(matches!(contender.try_lock(), Err(TryLockError::WouldBlock)));
