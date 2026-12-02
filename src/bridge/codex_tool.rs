@@ -493,11 +493,13 @@ fn run(b: &Bridge, a: &Value) -> Res<Value> {
     let (model, mut report) = match result {
         Ok(r) => r,
         Err(e) => {
-            if resumable_cut(&e.kind) { guard.suspend()?; }
+            let resumable = resumable_cut(&e.kind);
+            if resumable { guard.suspend()?; }
             if dest.is_some() {
                 let _ = orch::record_stage(store.as_ref().unwrap(), "astra", &resolved, false);
             }
-            if let Some(usage) = tests_first_usage {
+            // A resumed attempt rolls its recorded tests-first usage into its final report.
+            if let Some(usage) = tests_first_usage.filter(|_| !resumable) {
                 return Ok(json!({"status":"bridge_error","error":e.to_json(),"unit":unit,
                     "attempt":attempt,"attempt_id":attempt_id,"model":resolved,"usage":usage}));
             }
