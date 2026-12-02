@@ -167,6 +167,21 @@ mod win {
         Ok(Owned(event))
     }
 
+    /// `root` as a NUL-terminated verbatim path (`\\?\C:\…`, or `\\?\UNC\server\share\…`), which
+    /// CreateFileW opens past the old 260-character limit (AM-2026-12-02-257 (6)). A verbatim path
+    /// is taken as it is, so it is made absolute, its separators and dots resolved, first.
+    fn verbatim(root: &Path) -> io::Result<Vec<u16>> {
+        let absolute: Vec<u16> = std::path::absolute(root)?.as_os_str().encode_wide().collect();
+        let sep = u16::from(b'\\');
+        let mut wide: Vec<u16> = match absolute.as_slice() {
+            [a, b, c, d, ..] if [*a, *b, *d] == [sep; 3] && [u16::from(b'?'), u16::from(b'.')].contains(c) => absolute,
+            [a, b, share @ ..] if [*a, *b] == [sep; 2] => r"\\?\UNC\".encode_utf16().chain(share.iter().copied()).collect(),
+            _ => r"\\?\".encode_utf16().chain(absolute.iter().copied()).collect(),
+        };
+        wide.push(0);
+        Ok(wide)
+    }
+
     /// What the watch's thread kept for the next `take`: each path once, as only its name or
     /// only what is kept about it changed (the latter only when every notice of it said so).
     #[derive(Default)]
@@ -187,7 +202,7 @@ mod win {
         /// Opens `root` and starts the thread; returns once its first read is waiting, so that
         /// no change after this call is missed.
         pub(super) fn start(root: &Path, bytes: usize, subtree: bool, keep: Keep, fail_waits: bool) -> io::Result<Self> {
-            let wide: Vec<u16> = root.as_os_str().encode_wide().chain([0]).collect();
+            let wide = verbatim(root)?;
             // SAFETY: `wide` is a NUL-terminated path; the handle is owned and closed by `Owned`.
             let dir = unsafe {
                 CreateFileW(
@@ -471,6 +486,20 @@ mod tests {
         assert_eq!(watch.take(), Changes::Started);
         std::fs::write(root.join("a.json"), "{}").unwrap();
         assert!(settle(&mut watch).contains(&PathBuf::from("a.json")), "the write in the root made later was noticed");
+    }
+
+    /// A root whose path is longer than the old 260-character limit is watched like any other
+    /// (AM-2026-12-02-257 (6)): a home deep in a user's folders still gets change notices.
+    #[test]
+    fn a_root_past_the_old_path_limit_is_watched() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = ["a", "b", "c"].iter().fold(dir.path().to_path_buf(), |path, part| path.join(part.repeat(100)));
+        std::fs::create_dir_all(&root).unwrap();
+        assert!(root.as_os_str().len() > 260, "the fixture's root is past the limit");
+        let mut watch = Watch::new(&root, false, all);
+        assert_eq!(watch.take(), Changes::Started, "the watch of a root past the old path limit started");
+        std::fs::write(root.join("a.json"), "{}").unwrap();
+        assert!(settle(&mut watch).contains(&PathBuf::from("a.json")), "the write under the long root was noticed");
     }
 
     /// A watch whose wait for notices fails says so, so that its poller reads everything again
