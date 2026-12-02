@@ -302,9 +302,9 @@ fn plaza_seat_glyphs(cx: &mut TestAppContext) {
             },
         );
         let lines = ux_support::capture(cx, window);
-        for glyph in ["⌛", "✦", "♃", "♊"] {
-            if !ux_support::shows(&lines, "plaza-seat", glyph) {
-                missing.push(format!("{lang:?}: {glyph}"));
+        for label in ["⧖ Core", "✦ Astra", "♃ Fable", "∥ Argon"] {
+            if !ux_support::shows(&lines, "plaza-seat", label) {
+                missing.push(format!("{lang:?}: {label}"));
             }
         }
     }

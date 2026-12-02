@@ -84,10 +84,10 @@ fn display_name(s: Speaker, lang: Lang) -> &'static str {
 fn glyph(s: Speaker) -> &'static str {
     match s {
         Speaker::You => "•",
-        Speaker::Core => "⌛",
+        Speaker::Core => "⧖",
         Speaker::Astra => "✦",
         Speaker::Fable => "♃",
-        Speaker::Argon => "♊",
+        Speaker::Argon => "∥",
     }
 }
 pub(super) fn seat_label(s: Speaker) -> String {
@@ -157,6 +157,19 @@ impl PanelGuard {
 mod tests {
     use super::*;
     use std::prelude::v1::test;
+
+    #[test]
+    fn every_speaker_glyph_is_monochrome_text() {
+        let speakers = [
+            Speaker::You,
+            Speaker::Core,
+            Speaker::Astra,
+            Speaker::Fable,
+            Speaker::Argon,
+        ];
+        theme::tests::assert_monochrome(&speakers.map(glyph));
+    }
+
     #[test]
     fn mode_copy_is_bilingual_and_unique() {
         let mut keys = std::collections::HashSet::new();

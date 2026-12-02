@@ -1,7 +1,6 @@
 use crate::desktop::{i18n::{self, Lang, Table}, motion, ornament, theme, viz};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::base::TestTextExt as _;
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Member {
@@ -111,7 +110,9 @@ impl CouncilView {
 
     pub fn moving(&self) -> bool { self.active }
 
-    fn lightning(&self, extreme_flash: bool) -> bool { self.active && extreme_flash }
+    fn lightning_glyph(&self, extreme_flash: bool) -> Option<&'static str> {
+        (self.active && extreme_flash).then_some("↯")
+    }
 
     /// The caller derives `extreme_flash` from `state.ux.extreme_flash`
     /// and sets `driver.view_visible(...)` according to panel visibility.
@@ -128,8 +129,10 @@ impl CouncilView {
             let line = self.line(lang);
             v_flex().id("council-orbit").test_support().items_center().gap(theme::space(d, theme::Step::Sm))
                 .child(h_flex().items_center().child(viz::orbit("council-orbit-viz", &members, driver, t, d))
-                    .when(self.lightning(extreme_flash), |e| e.child(div().id("council-lightning").test_support().text_color(t.review)
-                        .shadow(ornament::gold_glow(t, FLASH_GLOW)).child("⚡"))))
+                    .children(self.lightning_glyph(extreme_flash).map(|glyph| {
+                        div().id("council-lightning").test_support().text_color(t.review)
+                            .shadow(ornament::gold_glow(t, FLASH_GLOW)).child(glyph)
+                    })))
                 .child(seats).child(div().text_center().text_size(theme::font(d, theme::TypeSize::Body))
                     .text_color(t.muted).child(line.clone().test_text(line))).into_any_element()
         } else {
@@ -194,6 +197,13 @@ mod tests {
     use std::time::Instant;
 
     #[test]
+    fn lightning_glyph_is_monochrome_text() {
+        let council = CouncilView { active: true, ..CouncilView::default() };
+        let glyph = council.lightning_glyph(true).expect("active council flash");
+        theme::tests::assert_monochrome(&[glyph]);
+    }
+
+    #[test]
     fn seats_and_links_are_real() {
         let mut v = CouncilView::default();
         assert!(v.orbit_members(Lang::En).is_empty());
@@ -248,12 +258,12 @@ mod tests {
         assert_eq!(v.line(Lang::En), "Council · round 2 of 3 · 2 agreed · 1 disputed · $1.25 of $—");
         assert_eq!(v.line(Lang::ZhTw), "議會 · 第 2 輪（共 3 輪）· 同意 2 · 爭議 1 · 已用 $1.25／$—");
         assert!(!v.moving());
-        assert!(!v.lightning(false));
-        assert!(!v.lightning(true));
+        assert!(v.lightning_glyph(false).is_none());
+        assert!(v.lightning_glyph(true).is_none());
         v.active = true;
         assert!(v.moving());
-        assert!(!v.lightning(false));
-        assert!(v.lightning(true));
+        assert!(v.lightning_glyph(false).is_none());
+        assert!(v.lightning_glyph(true).is_some());
     }
 
     #[test]

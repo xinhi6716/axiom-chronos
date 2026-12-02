@@ -7,6 +7,94 @@ use std::process::Command;
 
 use regex::{bytes::Regex as BytesRegex, Regex};
 use serde::Deserialize;
+use serde_json::Value;
+
+fn workflow_yaml(path: &Path) -> Value {
+    // yq is available locally and on Ubuntu runners. Windows runners ship Ruby
+    // with its standard YAML parser.
+    const RUBY_YAML_TO_JSON: &str =
+        "puts JSON.generate(YAML.safe_load_file(ARGV.fetch(0), aliases: true))";
+    let output = axiom::base::proc::cmd("yq")
+        .args(["-o=json", "eval", "."])
+        .arg(path)
+        .output()
+        .or_else(|error| {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                return Err(error);
+            }
+            axiom::base::proc::cmd("ruby")
+                .args(["-ryaml", "-rjson", "-e", RUBY_YAML_TO_JSON, "--"])
+                .arg(path)
+                .output()
+        })
+        .unwrap_or_else(|error| panic!("parse {} with yq or Ruby: {error}", path.display()));
+    assert!(
+        output.status.success(),
+        "invalid workflow YAML {}: {}",
+        path.display(),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_slice(&output.stdout)
+        .unwrap_or_else(|error| panic!("parse {} as one workflow: {error}", path.display()))
+}
+
+fn unpinned_uses<'a>(node: &'a Value, pinned: &Regex, errors: &mut Vec<&'a Value>) {
+    match node {
+        Value::Object(entries) => {
+            for (key, value) in entries {
+                if key == "uses" && !value.as_str().is_some_and(|s| pinned.is_match(s)) {
+                    errors.push(value);
+                }
+                unpinned_uses(value, pinned, errors);
+            }
+        }
+        Value::Array(entries) => {
+            for value in entries {
+                unpinned_uses(value, pinned, errors);
+            }
+        }
+        _ => {}
+    }
+}
+
+#[test]
+fn workflows_pin_actions_and_declare_job_permissions() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join(".github/workflows");
+    assert!(dir.join("release.yml").is_file(), "release workflow missing");
+    let pinned = Regex::new(r"\A[^\s@]+@[0-9a-fA-F]{40}\z").unwrap();
+    let mut errors = Vec::new();
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if !matches!(path.extension().and_then(|ext| ext.to_str()), Some("yml" | "yaml")) {
+            continue;
+        }
+        let workflow = workflow_yaml(&path);
+        let file = path.file_name().unwrap().to_string_lossy();
+        let jobs = workflow["jobs"]
+            .as_object()
+            .filter(|jobs| !jobs.is_empty())
+            .unwrap_or_else(|| panic!("{file} has no jobs"));
+        let mut actions = Vec::new();
+        unpinned_uses(&workflow, &pinned, &mut actions);
+        if !actions.is_empty() {
+            errors.push(format!("{file}: unpinned uses: {actions:?}"));
+        }
+        for (name, job) in jobs {
+            if !job["permissions"].is_object() {
+                errors.push(format!("{file}: {name} lacks an explicit permissions mapping"));
+            }
+        }
+        if file == "release.yml" {
+            for (job, scope) in [("build", "read"), ("publish", "write")] {
+                let expected = serde_json::json!({ "contents": scope });
+                if workflow["jobs"][job]["permissions"] != expected {
+                    errors.push(format!("{file}: {job} must grant only contents: {scope}"));
+                }
+            }
+        }
+    }
+    assert!(errors.is_empty(), "{}", errors.join("\n"));
+}
 
 fn no_python(path: &Path) {
     for entry in fs::read_dir(path).unwrap() {
