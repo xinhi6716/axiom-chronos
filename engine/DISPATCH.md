@@ -4,7 +4,7 @@ The supervisor runs the queue and hands each session one decision. Return its re
 
 ## The brief
 
-Call bridge `orch` with `["brief", "--template"]` before drafting a brief. The gate supplies its rules and a working example.
+Before drafting, get gate rules and an example from `orch` `["brief", "--template"]`.
 
 ```
 GOAL    one observable outcome, one sentence
@@ -39,7 +39,7 @@ For dependencies outside SCOPE, paste the upstream HANDOFF block or retrieved sn
 
 ## Before dispatch
 
-- Decide every open choice in GOAL or SCOPE and fill every field precisely; if reasonable workers could deliver different results, decide and record it or split the unit.
+- Resolve and record open choices in GOAL or SCOPE, or split the unit. Fill every field precisely.
 - An invariant check gets a negative control: VERIFY includes a case that breaks it and expects the check to fail.
 - Use Read, Glob and Grep to inspect files. Run setup, VERIFY and ACCEPT through the bridge.
 
