@@ -145,3 +145,39 @@ fn desktop_graph_refs_are_on_demand() {
     fs::write(corrupt_home.join("memory/memory.db"), b"not a database").unwrap();
     assert_eq!(memory_refs(&corrupt_home, &[5])[&5].status, "error");
 }
+
+/// memory.db and a write-ahead log with frames, as their lengths and times show them.
+fn db_stamps(db: &std::path::Path) -> Vec<(u64, std::time::SystemTime)> {
+    let wal = db.with_extension("db-wal");
+    [db.to_path_buf(), wal]
+        .iter()
+        .filter_map(|path| fs::metadata(path).ok())
+        .filter(|meta| meta.len() > 0)
+        .map(|meta| (meta.len(), meta.modified().unwrap()))
+        .collect()
+}
+
+/// Reading the graph with no memory entry left to file writes nothing to memory.db: the desktop
+/// reads it whenever a run changes, and a write would show as memory.db changing, which makes the
+/// engine read every wish again (review of AM-2026-12-02-256 (3)).
+#[test]
+fn a_graph_read_with_nothing_to_file_leaves_memory_db_as_it_was() {
+    axiom::compose_graph();
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().join("home");
+    let db = home.join("memory/memory.db");
+    let wish = temp.path().join("w-1234567890123-abcdef");
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    GraphStore::open(&home).unwrap();
+    Connection::open(&db)
+        .unwrap()
+        .execute("INSERT INTO entries (id,project,unit,title,summary,body,symbols,wish,files,project_dir,created,confirmed) VALUES (1,'p','u','memory title','','','','','[]',?1,1,1)", [repo.to_string_lossy().as_ref()])
+        .unwrap();
+    module_refs(&home, &wish);
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    let before = db_stamps(&db);
+    module_refs(&home, &wish);
+    module_refs(&home, &wish);
+    assert_eq!(db_stamps(&db), before, "reading the graph with nothing to file changed memory.db");
+}

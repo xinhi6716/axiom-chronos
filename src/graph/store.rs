@@ -281,6 +281,12 @@ fn fetch_node(c: &Connection, cond: &str, p: impl rusqlite::Params) -> Res<Optio
     .map_err(err)
 }
 fn process_dirty_tx(tx: &Transaction) -> Res<usize> {
+    // With nothing to file, nothing is written: every read of the graph comes here first, and a
+    // write would change memory.db for whoever watches it.
+    let dirty: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM g_dirty_entries)", [], |r| r.get(0)).map_err(err)?;
+    if !dirty {
+        return Ok(0);
+    }
     let entries: Vec<(i64, String, String)> = {
         let mut s=tx.prepare("SELECT e.id,e.project_dir,e.title FROM g_dirty_entries d JOIN entries e ON e.id=d.entry_id").map_err(err)?;
         let v = s
