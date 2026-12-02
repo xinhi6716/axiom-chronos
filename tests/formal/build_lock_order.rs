@@ -12,6 +12,7 @@ enum Lock {
     SetupStep,
     MergeQueue,
     MergeBuild,
+    CodexSlot,
     PoolSlot0,
     PoolSlot1,
     CargoProfile,
@@ -41,10 +42,11 @@ pub(super) fn acyclic(reverse_merge_slot: bool) -> bool {
         &[Store, Events, Runs, Routing, Claims],
         // Reseeding takes the exclusive lock before replacing the builders.
         &[ModuleSeed, ModuleExclusive, Events],
-        // Tests-first releases its shared lock before its RED evidence run starts.
-        &[ModuleShared, SupervisorJournal],
-        &[ModuleShared, Events],
-        &[ModuleShared, CargoProfile],
+        // Admission holds the Codex seat before any turn can borrow the lane.
+        // Each turn drops the shared lock before lint or RED evidence runs.
+        &[CodexSlot, ModuleShared, SupervisorJournal],
+        &[CodexSlot, ModuleShared, Events],
+        &[CodexSlot, ModuleShared, CargoProfile],
         &[ModuleExclusive, CargoProfile, Events],
         &[ModuleExclusive, Store, Events],
         // FULL TEST and setup share a target. Setup drops its build lock before

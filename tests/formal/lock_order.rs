@@ -12,6 +12,8 @@ pub const COVERED: &[&str] = &[
     "src/base/locks.rs",
     "src/base/proc.rs",
     "src/bridge/codex_tool.rs",
+    "src/codex/run.rs",
+    "src/codex/slots.rs",
     "src/orch/evidence/carry.rs",
     "src/orch/evidence/full.rs",
     "src/orch/evidence/runner.rs",
