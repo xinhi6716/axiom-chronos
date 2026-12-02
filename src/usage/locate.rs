@@ -38,7 +38,7 @@ pub(super) fn take_test_reads() -> (usize, usize, usize) {
     (IDENTITY_READS.replace(0), TRANSCRIPT_LOOKUPS.replace(0), LISTINGS.replace(0))
 }
 
-pub(super) fn find_transcript(
+pub(crate) fn find_transcript(
     projects: &Path,
     session: &str,
     cwd: Option<&str>,

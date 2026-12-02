@@ -13,6 +13,9 @@ mod memory;
 mod poll_tests;
 mod poller;
 mod store;
+mod typed;
+#[cfg(test)]
+mod typed_tests;
 mod watched;
 pub use log::{AgentView, ModelUsage, OpenCall, Run, Scan, Summary, Tokens};
 pub use poller::Poller;

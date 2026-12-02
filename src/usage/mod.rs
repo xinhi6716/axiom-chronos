@@ -30,6 +30,7 @@ pub use tally::{
     Thresholds, Warning,
 };
 
+pub(crate) use locate::find_transcript;
 pub(crate) use scan::call_usage;
 
 use crate::base::{self, Failure, Res};
