@@ -35,11 +35,11 @@ InterruptedNeverRetried = "breaks"
 [[model]]
 name = "LockOrder"
 covered = ["src/base/events.rs", "src/base/locks.rs", "src/base/proc.rs", "src/bridge/codex_tool.rs", "src/codex/run.rs", "src/codex/slots.rs", "src/orch/evidence/carry.rs", "src/orch/evidence/full.rs", "src/orch/evidence/runner.rs", "src/orch/lifecycle.rs", "src/orch/lifecycle/core/claims_impl.rs", "src/orch/lifecycle/core/claims_leaf.rs", "src/orch/lifecycle/core/finish_impl.rs", "src/orch/lifecycle/core/matrix.rs", "src/orch/lifecycle/core/reservation.rs", "src/orch/receipts.rs", "src/orch/store.rs", "src/orch/store/locking.rs", "src/orch/supervise/cycle.rs", "src/orch/supervise/pool.rs", "src/orch/validation.rs", "src/orch/worktrees/queue.rs", "src/setup/mod.rs", "src/storage/lane.rs", "src/storage/lane/builds.rs"]
-sync_commit = "8ca658b6e8f2d44d801a1a7bfc45151bcbc8a4cc"
-previous_sync = "b9afe7ce90aab4cfd1d9b9ae2faa0d8a0193bfe2"
+sync_commit = "fe4bddaa5ceeca9ea87fefe81a1d5276b0490490"
+previous_sync = "8ca658b6e8f2d44d801a1a7bfc45151bcbc8a4cc"
 outcomes = ["in_sync"]
-commits_read = ["7cc206afe693659baba601177b9f40cf3ed00982", "8ca658b6e8f2d44d801a1a7bfc45151bcbc8a4cc", "b244fd5308ecea755922121c9168af8ee1253097", "b294294393fe6a265e4100b4b76c5df7b2779299", "f8cf96de2f2363dc861ca69414115a872dd31ae6"]
-note = "AM-2026-12-03-262 and 263, joined at the int-final merge. ManagedLaunch carries the established native read scope; the Codex thread and turn requests check that scope on the connection used to send them; seat admission still precedes the shared module build-lane hold, and completion releases the hold before lint and evidence commands. Ranked guards explicitly release their file lock after removing the holder record, matching the existing release transition. The two changes touch different covered files (src/codex/run.rs, src/base/locks.rs). Both branches reran the correct model and broken variants; formal_models is rerun on the merge."
+commits_read = ["aaeea38380c389c99b88f14e1c22e30dd9de24ba", "fe4bddaa5ceeca9ea87fefe81a1d5276b0490490"]
+note = "AM-265. The bridge captures the tests-first reply's token usage and reports it on a terminal RED refusal. It preserves attempt suspension and the existing guard drop, and adds no lock or child process. Reran LockOrder and its broken variants."
 
 [model.as_is]
 NoWaitCycle = "holds"
