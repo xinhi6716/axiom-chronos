@@ -632,12 +632,22 @@ fn architect_arena_takes_architect_runners_not_arena_runners() {
             "scores":scores(&["candidate-0","candidate-1"])
         }}]),
     );
+    let plan = case.store().join("astra/plan-final.md");
+    fs::create_dir_all(plan.parent().unwrap()).unwrap();
+    fs::write(&plan, "# Saved plan for verification\n### fixture-item\nShip the plan item\n").unwrap();
     let out = case.start("map", &[]);
     assert!(
         out.status.success(),
         "map starts with architect runners: {}",
         detail(&out)
     );
+    for seat in ["candidate-0", "candidate-1", "judge"] {
+        let packet = case.store().join("arena/map").join(seat).join("arena-input.json");
+        let packet: Value = serde_json::from_slice(&fs::read(packet).unwrap()).unwrap();
+        let prompt = packet["prompt"].as_str().unwrap();
+        assert!(prompt.contains("### fixture-item"), "{seat} needs the saved plan");
+        assert!(prompt.contains("VERIFY_LIVE"), "{seat} needs the map section rules");
+    }
     let out = case.close_id("map", synthesis("candidate-0", &["candidate-0", "candidate-1"]));
     assert!(
         out.status.success(),

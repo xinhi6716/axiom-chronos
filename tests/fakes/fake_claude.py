@@ -303,7 +303,7 @@ if scenario == 'continue':
     while incoming.get() is not None:
         pass
     sys.exit(0)
-if scenario in ('idle', 'idle-progress', 'idle-refusal'):
+if scenario in ('idle', 'idle-progress', 'idle-refusal', 'idle-permission', 'idle-permission-result'):
     path = data_home() / 'goals' / (session + '.json')
     for turn in range(13):
         if scenario == 'idle-progress' and turn == 2:
@@ -311,7 +311,17 @@ if scenario in ('idle', 'idle-progress', 'idle-refusal'):
             (store / 'units.tsv').write_text('id\ttrack\tstate\tbranch\tpr\tsha\tbrief\nu1\tm1\tverified\t\t\t\t\n', encoding='utf-8')
         if scenario == 'idle-refusal':
             emit({'type': 'user', 'message': {'content': [{'type': 'tool_result', 'is_error': True, 'content': '拒絕' + '願' * 400}]}})
-        emit({'type': 'result', 'is_error': False, 'result': "I can't close the goal"})
+        if scenario == 'idle-permission':
+            if turn == 0:
+                emit({'type': 'system', 'subtype': 'permission_denied', 'tool_name': 'Edit',
+                      'message': 'automatic denial. ' * 20 + 'What required approval: fixture permission denied'})
+            if turn == 2:
+                emit({'type': 'user', 'message': {'content': [{'type': 'tool_result', 'is_error': True,
+                      'content': 'unrelated tool error'}]}})
+        result = {'type': 'result', 'is_error': False, 'result': "I can't close the goal"}
+        if scenario == 'idle-permission-result' and turn == 0:
+            result['permission_denials'] = [{'tool_name': 'Write', 'tool_input': {'content': 'private fixture'}}]
+        emit(result)
         if incoming.get(timeout=5) is None:
             sys.exit(0)
     # Finite ceiling so a regression cannot hang or start a real model.

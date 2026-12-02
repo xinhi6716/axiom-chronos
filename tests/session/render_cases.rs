@@ -11,12 +11,13 @@ fn command_and_message() {
         clock: Clock::system(),
     };
     let args = command(&config, Path::new("plugin"), Some(3), false).unwrap();
+    assert!(args.windows(2).any(|p| p == ["--permission-mode", "acceptEdits"]));
+    assert!(args.windows(2).any(|p| p == ["--permission-prompts", "none"]));
     let tools = [
         "Agent",
         "Read",
         "Glob",
         "Grep",
-        "Write",
         "Bash",
         "mcp__plugin_chronos_bridge__codex_run",
         "mcp__plugin_chronos_bridge__run_on_linux",
@@ -43,6 +44,10 @@ fn command_and_message() {
         "local",
         "--add-dir",
         "home",
+        "--permission-mode",
+        "acceptEdits",
+        "--permission-prompts",
+        "none",
         "--allowedTools",
         &tools.join(","),
         "--disallowedTools",

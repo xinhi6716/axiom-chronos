@@ -164,12 +164,15 @@ fn leave_waiting(goal: &mut Goal, end: Option<BatchEnd>) {
     }
 }
 pub fn interrupt(home: &Path, session: &str, cause: &str) -> Res<Option<Goal>> {
-    interrupt_in(home, session, cause, false)
+    interrupt_in(home, session, cause, false, "interrupted")
 }
 pub(crate) fn interrupt_supervised(home: &Path, session: &str, cause: &str) -> Res<Option<Goal>> {
-    interrupt_in(home, session, cause, true)
+    interrupt_in(home, session, cause, true, "interrupted")
 }
-fn interrupt_in(home: &Path, session: &str, cause: &str, supervised: bool) -> Res<Option<Goal>> {
+pub(crate) fn interrupt_permission(home: &Path, session: &str, cause: &str) -> Res<Option<Goal>> {
+    interrupt_in(home, session, cause, false, "permission_denied")
+}
+fn interrupt_in(home: &Path, session: &str, cause: &str, supervised: bool, reason: &str) -> Res<Option<Goal>> {
     let _lock = lock(home)?;
     let Some(mut goal) = load(home, session)? else {
         return Ok(None);
@@ -182,7 +185,7 @@ fn interrupt_in(home: &Path, session: &str, cause: &str, supervised: bool) -> Re
         return Ok(None);
     }
     goal.status = "blocked".into();
-    goal.reason = Some("interrupted".into());
+    goal.reason = Some(reason.into());
     goal.note = Some(format!(
         "{cause}. Resume with: axiom wish --resume {session}"
     ));

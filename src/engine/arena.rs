@@ -243,7 +243,7 @@ fn references(path: &Path) -> Res<String> {
     Ok(text)
 }
 
-fn read_frame(store: &Path, subject: &str, spec: &ArenaSpec, models: ArenaModels) -> Res<Frame> {
+fn read_frame(store: &Path, subject: &str, spec: &ArenaSpec, models: ArenaModels, map_plan: Option<&str>) -> Res<Frame> {
     if !matches!(spec.kind.as_str(), "design" | "map" | "prototype") {
         return Err(invalid("kind must be design, map or prototype"));
     }
@@ -274,7 +274,11 @@ fn read_frame(store: &Path, subject: &str, spec: &ArenaSpec, models: ArenaModels
     }
     let incumbent = spec.incumbent.as_ref().map(|p| read_text(p, "incumbent")).transpose()?;
     let scratch = (spec.kind == "prototype").then(|| scratch_root(store).map(|root| root.join(&spec.id))).transpose()?;
-    let input_revision = summary::input_revision(store, subject)?;
+    let input_revision = if spec.kind == "map" {
+        map_plan.map(|plan| revision_of(plan.as_bytes()))
+    } else {
+        summary::input_revision(store, subject)?
+    };
     Ok(Frame {
         id: spec.id.clone(), subject: subject.into(), input_revision, kind: spec.kind.clone(), task,
         rubric, runners, incumbent, references, picker, pool, scratch,
@@ -404,19 +408,23 @@ fn candidate(store: &Path, work: &Path, frame: &Frame, index: usize, requested: 
     };
     let reply = &result["answer"];
     if let (Some(artifact), Some(rationale)) = (nonempty(&reply["artifact"]), nonempty(&reply["rationale"])) {
-        if frame.kind == "map" && (nonempty(&reply["red_flags"]).is_none() || crate::orch::parse::parse_map(artifact).is_err()) {
-            row.error = Some(json!({"kind":"candidate","message":"map requires a valid module graph and red-flag screen"}));
-        } else {
-            write(&cwd.join("artifact.md"), artifact.as_bytes())?;
-            if frame.kind == "map" {
-                let rel = Path::new("map-candidates").join(&frame.id).join(index.to_string());
-                write(&dir_under(store, &rel)?.join("modules.md"), artifact.as_bytes())?;
+        if frame.kind == "map" {
+            let problem = crate::orch::parse::parse_map(artifact).err().or_else(||
+                nonempty(&reply["red_flags"]).is_none().then(|| "missing red-flag screen".into()));
+            if let Some(message) = problem {
+                row.error = Some(json!({"kind":"candidate","message":message}));
+                return Ok(row);
             }
-            row.status = "submitted".into();
-            row.artifact = Some(artifact.into());
-            row.rationale = Some(rationale.into());
-            row.red_flags = nonempty(&reply["red_flags"]).map(str::to_owned);
         }
+        write(&cwd.join("artifact.md"), artifact.as_bytes())?;
+        if frame.kind == "map" {
+            let rel = Path::new("map-candidates").join(&frame.id).join(index.to_string());
+            write(&dir_under(store, &rel)?.join("modules.md"), artifact.as_bytes())?;
+        }
+        row.status = "submitted".into();
+        row.artifact = Some(artifact.into());
+        row.rationale = Some(rationale.into());
+        row.red_flags = nonempty(&reply["red_flags"]).map(str::to_owned);
     } else {
         row.error = Some(if result["error"].is_null() { json!({"kind":"candidate","message":"runner returned no usable artifact or rationale"}) } else { result["error"].clone() });
     }
@@ -434,11 +442,11 @@ fn validate_scores(rows: &[Score], labels: &BTreeSet<&str>, rubric: &[String]) -
     Ok(())
 }
 
-fn judge(root: &Path, frame: &Frame, candidates: &[Candidate]) -> Res<Judge> {
+fn judge(root: &Path, frame: &Frame, candidates: &[Candidate], map_context: &str) -> Res<Judge> {
     let mut judge = Judge { status: "skipped".into(), model: None, assessment: None, failures: vec![] };
     let labels = submitted(candidates);
     let prompt = format!(
-        "{}\nReturn base, reason, per-candidate criterion scores (candidate, criterion, score, reason), and reframe=true if the task needs reframing before synthesis.\n{}",
+        "{}\n{map_context}\nReturn base, reason, per-candidate criterion scores (candidate, criterion, score, reason), and reframe=true if the task needs reframing before synthesis.\n{}",
         super::pstack::role("judge")?,
         json!({"rubric":frame.rubric, "candidates":candidates.iter()
             .filter_map(|row| row.artifact.as_ref().map(|artifact| json!({"label":row.label,"artifact":artifact})))
@@ -497,7 +505,15 @@ pub fn start_subject(store: &Path, subject: &str, spec: &ArenaSpec, models: Aren
         return Err(invalid("arena id must match its subject or be a reframe of it; map is reserved for map arenas"));
     }
     let store = canonical(store)?;
-    let frame = read_frame(&store, subject, spec, models)?;
+    let map_plan = if spec.kind == "map" {
+        let path = base::arena::map_input(&store);
+        match fs::read_to_string(&path) {
+            Ok(plan) => Some(plan),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => return Err(io_error(&path, error)),
+        }
+    } else { None };
+    let frame = read_frame(&store, subject, spec, models, map_plan.as_deref())?;
     let root = dir_under(&store, &Path::new("arena").join(&frame.id))?;
     let _lock = lock_path(&root.join("run.lock"))?;
     let frame_path = root.join("frame.json");
@@ -522,16 +538,25 @@ pub fn start_subject(store: &Path, subject: &str, spec: &ArenaSpec, models: Aren
         write(&path.join("artifact.md"), artifact.as_bytes())?;
         candidates.push(Candidate { label: "candidate-0".into(), status: "incumbent".into(), artifact: Some(artifact.clone()), ..Candidate::default() });
     }
-    let role = if frame.kind == "map" {
+    let map_context = if frame.kind == "map" {
         format!(
-            "{}\n{}\nReturn the module map as artifact and report your red-flag screen.",
+            "{}\nSAVED PLAN BEGIN\n{}\nSAVED PLAN END\nTask and references: {}",
+            crate::orch::map_template(),
+            map_plan.as_deref().unwrap_or("(no saved plan)"),
+            json!({"task":frame.task.brief, "references":frame.references}),
+        )
+    } else { String::new() };
+    let prompt = if frame.kind == "map" {
+        format!(
+            "{}\n{}\n{map_context}\nYour read access is limited to this packet. Use the saved plan and supplied code facts. \
+             Return the raw module map in artifact, with no enclosing fence, and return rationale and red_flags as strings.",
             super::pstack::role("architect-runner")?,
             super::pstack::skill("architect")?
         )
     } else {
-        "Produce an independent candidate artifact and rationale with alternatives considered.".into()
+        format!("Produce an independent candidate artifact and rationale with alternatives considered.\nReturn artifact, rationale and red_flags strings.\n{}",
+            json!({"task":frame.task.brief,"references":frame.references}))
     };
-    let prompt = format!("{role}\nReturn artifact, rationale and red_flags strings.\n{}", json!({"task":frame.task.brief,"references":frame.references}));
     let offset = candidates.len();
     let finished = thread::scope(|scope| {
         let mut jobs = Vec::new();
@@ -543,7 +568,7 @@ pub fn start_subject(store: &Path, subject: &str, spec: &ArenaSpec, models: Aren
         outcomes.into_iter().collect::<Res<Vec<_>>>()
     })?;
     candidates.extend(finished);
-    let judge = judge(&root, &frame, &candidates)?;
+    let judge = judge(&root, &frame, &candidates, &map_context)?;
     let reframe = (frame.kind == "map" && !distinct_maps(&candidates)?) || judge.assessment.as_ref().is_some_and(|a| a.reframe);
     save(&root.join("ready.json"), &Run { candidates, judge, reframe })?;
     Ok(frame.id)

@@ -1,5 +1,61 @@
 use super::*;
 
+pub(super) const REQUIRED_MAP_FIELDS: [(&str, &str); 5] = [
+    ("PURPOSE", "State the module's single responsibility."),
+    ("PATHS", "List owned paths. Include every NEW_PATHS entry here too."),
+    ("DEPENDS", "List earlier module ids, or write none."),
+    ("CONTRACT", "Give signatures, data shapes and invariants."),
+    ("ACCEPT", "Give a test path inside PATHS and a backticked, portable command to run it."),
+];
+
+pub(crate) fn map_template() -> String {
+    let required: String = REQUIRED_MAP_FIELDS
+        .iter().map(|(name, guidance)| format!("- {name}. {guidance}\n")).collect();
+    let plan = crate::orch::findings::plan_map_sections();
+    let (tiers, efforts, risks) = (TIERS.join("|"), EFFORTS.join("|"), RISKS.join(", "));
+    format!(
+        "Use a plain Markdown module map. Reserve `## <id>` headings for modules, in dependency order. \
+         Put bare uppercase field names at the start of their lines and indent continuation lines. \
+         Use one owner per path. SHARED_OWNER permits overlap only between the named pair.\n\n\
+         Required on every module:\n{required}\n\
+         With saved plan items, cover every id with SERVES or a top-level OUT OF SCOPE <id> <reason> line. \
+         Apply these additional section rules:\n{plan}\n\
+         If marking SURFACE cli or desktop, give SURFACE_ACCEPT as one command executed by ACCEPT and \
+         include the verification harness generation module when the repository needs it. \
+         If using ROUTING, give every module an indented default tier/effort, a valid rubric risk and a reason. \
+         Tiers are {tiers}, efforts are {efforts}, and rubric risks are {risks}. \
+         End with FULL TEST and a portable whole-suite command. Use inherited environment for commands.\n\
+         Replace the example ids, paths, contracts and commands with actual ones:\n\
+         ```text\n\
+         ALTERNATIVES A central timer would duplicate state, so the view consumes the state API.\n\n\
+         ## state\n\
+         PURPOSE Own label state.\n\
+         PATHS src/state.rs\n\
+         DEPENDS none\n\
+         CONTRACT USAGE `let label = state::label(0);`\n  \
+         pub fn label(count: u32) -> String. Render zero as an empty label.\n\
+         DOC `assert_eq!(state::label(0), String::new());`\n\
+         ACCEPT src/state.rs `cargo test --locked --lib state::tests`\n\
+         ROUTING\n  default sol/high standard one state API\n\
+         SERVES state\n\n\
+         ## surface\n\
+         PURPOSE Show the label in the desktop view.\n\
+         PATHS src/desktop/view.rs\n\
+         DEPENDS state\n\
+         DEPENDS_REASON\n  state provides label(count)\n\
+         CONTRACT USAGE `view.show(count);`\n  \
+         The view renders only when the label changes.\n\
+         YOU_SEE An empty view while the count is zero.\n\
+         VERIFY_LIVE `cargo test --locked --lib live_label`\n\
+         VERIFY_PERF `cargo test --locked --lib label_render_budget`\n\
+         ACCEPT src/desktop/view.rs `cargo test --locked --lib desktop::view::tests`\n\
+         ROUTING\n  default sol/high standard one shared API caller\n\
+         SERVES surface\n\n\
+         FULL TEST `cargo test --locked`\n\
+         ```\n"
+    )
+}
+
 type GenerationOffer = fn(&Path) -> crate::base::Res<Option<String>>;
 static GENERATION_OFFER: std::sync::OnceLock<GenerationOffer> = std::sync::OnceLock::new();
 
@@ -197,7 +253,7 @@ pub fn lint_map_for_os(
         if ids[..i].contains(&id.as_str()) {
             add("parse", format!("module {id}: duplicate id"));
         }
-        for n in ["PURPOSE", "PATHS", "DEPENDS", "CONTRACT", "ACCEPT"] {
+        for (n, _) in REQUIRED_MAP_FIELDS {
             if f.get(n).is_none_or(|s| s.trim().is_empty())
                 || (n == "PATHS" && paths[i].is_empty())
                 || (n == "DEPENDS"

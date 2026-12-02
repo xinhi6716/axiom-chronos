@@ -9,12 +9,11 @@ use std::{
 };
 
 pub const BRIDGE: &str = "mcp__plugin_chronos_bridge__";
-pub const TOOLS: [&str; 15] = [
+pub const TOOLS: [&str; 14] = [
     "Agent",
     "Read",
     "Glob",
     "Grep",
-    "Write",
     "Bash",
     "mcp__plugin_chronos_bridge__codex_run",
     "mcp__plugin_chronos_bridge__run_on_linux",
@@ -81,6 +80,11 @@ pub fn command_with_model(config: &Config, plugin_dir: &Path, max_turns: Option<
         "local".into(),
         "--add-dir".into(),
         config.home.to_string_lossy().into_owned(),
+        // File edits are scoped to the project and --add-dir; the plugin hook still vets writes.
+        "--permission-mode".into(),
+        "acceptEdits".into(),
+        "--permission-prompts".into(),
+        "none".into(),
         "--allowedTools".into(),
         TOOLS.join(","),
         "--disallowedTools".into(),
@@ -214,6 +218,22 @@ pub fn content_text(content: &Value) -> Option<String> {
                 .collect::<String>()
         })
     }
+}
+
+pub(super) fn permission_denial(event: &Value) -> Option<String> {
+    if event["type"] == "system" && event["subtype"] == "permission_denied" {
+        let tool = event["tool_name"].as_str().unwrap_or("tool");
+        let message = event["message"].as_str().unwrap_or("permission denied");
+        let message = message.split_once("What required approval: ").map_or(message, |(_, detail)| detail);
+        return Some(format!("{tool}: {message}").chars().take(300).collect());
+    }
+    // Older or nested streams may report a denial only on the result. Omit tool inputs.
+    if event["type"] == "result" {
+        let tool = event["permission_denials"].as_array()?.last()?["tool_name"]
+            .as_str().unwrap_or("tool");
+        return Some(format!("{tool}: permission denied").chars().take(300).collect());
+    }
+    None
 }
 pub(crate) use crate::base::comma;
 #[derive(Default)]
