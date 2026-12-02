@@ -538,9 +538,9 @@ fn drive_once(
                     break Err(e);
                 }
                 observe(&event);
-                // Results still account for usage above, but are not turn boundaries for
-                // continuation while the CLI can inject background completion turns.
-                if background.open() > 0 && event["subtype"] != "error_max_turns" {
+                // Account for usage above and let the provider deliver the child completion.
+                // Session heartbeats alone do not make an otherwise idle goal busy.
+                if event["is_error"] != true && event["subtype"] != "error_max_turns" && background.busy() {
                     if let Some(store) = session_store(&config.home, shared_session) {
                         if let Err(e) = budgets::check(&store, Role::Core, "session") {
                             if e.kind == "budget_exceeded" {
@@ -593,7 +593,7 @@ fn drive_once(
                     match goal::load(&config.home, id) {
                         Ok(Some(g)) if g.status == "active" => {
                             let reason = hook::stop_reason_in(&config.home, id, &g);
-                            let idle = match goal::progress::idle_continues(&config.home, id) {
+                            let idle = match goal::progress::idle_continues(&config.home, id, background.take_progress()) {
                                 Ok(idle) => idle,
                                 Err(e) => {
                                     tree.kill(&mut child);

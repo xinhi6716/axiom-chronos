@@ -123,7 +123,14 @@ fn drive_idle(limit: Option<&str>, scenario: &str) -> (String, Value, goal::Goal
         clock: session::Clock::system(),
     };
     let mut out = Vec::new();
-    let code = session::run(
+    let code = if scenario.starts_with("idle-live-") {
+        let spawned = session::spawn(&config, "wish", "wish", dir.path(), None, None).unwrap();
+        session::drive(spawned, &config, &mut out, &Default::default(), &mut |event| {
+            if event["type"] == "fixture-busy-results" {
+                fs::write(record.with_extension("drive"), "").unwrap();
+            }
+        })
+    } else { session::run(
         &config,
         "wish",
         "wish",
@@ -131,8 +138,7 @@ fn drive_idle(limit: Option<&str>, scenario: &str) -> (String, Value, goal::Goal
         None,
         Box::new(Cursor::new(Vec::<u8>::new())),
         &mut out,
-    )
-    .unwrap();
+    ) }.unwrap();
     assert_eq!(code, 0, "same exit as an ordinary blocked result");
     let record = serde_json::from_slice(&fs::read(record).unwrap()).unwrap();
     (
@@ -177,6 +183,16 @@ fn check_idle(limit: Option<&str>, progress: bool, expected: usize) {
 #[test]
 fn driver_stops_after_three_idle_continues_by_default() {
     check_idle(None, false, 3);
+}
+
+#[test]
+fn running_dispatchers_and_worker_tools_do_not_consume_idle_continues() {
+    for scenario in ["idle-live-dispatcher", "idle-live-tools"] {
+        let (out, record, goal) = drive_idle(None, scenario);
+        assert_eq!(goal.status, "done", "{scenario}: {out}");
+        assert_eq!(record["messages"].as_array().unwrap().len(), 1,
+            "{scenario}: no continuation while child work is live: {out}");
+    }
 }
 
 #[test]

@@ -85,9 +85,9 @@ pub(crate) fn block_stop(home: &Path, session: &str) -> Res<bool> {
 }
 
 /// Results after continues with unchanged work. The first result establishes the baseline.
-pub(crate) fn idle_continues(home: &Path, session: &str) -> Res<u32> {
+pub(crate) fn idle_continues(home: &Path, session: &str, child_progress: bool) -> Res<u32> {
     update(home, session, |state, current| {
-        state.idle_continues = if state.continued.as_ref() == Some(&current) {
+        state.idle_continues = if !child_progress && state.continued.as_ref() == Some(&current) {
             state.idle_continues.saturating_add(1)
         } else {
             0

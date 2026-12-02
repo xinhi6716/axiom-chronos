@@ -9,12 +9,11 @@ use std::{
 };
 
 pub const BRIDGE: &str = "mcp__plugin_chronos_bridge__";
-pub const TOOLS: [&str; 14] = [
+pub const TOOLS: [&str; 13] = [
     "Agent",
     "Read",
     "Glob",
     "Grep",
-    "Bash",
     "mcp__plugin_chronos_bridge__codex_run",
     "mcp__plugin_chronos_bridge__run_on_linux",
     "mcp__plugin_chronos_bridge__orch",
@@ -88,7 +87,7 @@ pub fn command_with_model(config: &Config, plugin_dir: &Path, max_turns: Option<
         "--allowedTools".into(),
         TOOLS.join(","),
         "--disallowedTools".into(),
-        "PowerShell,ScheduleWakeup,CronCreate".into(),
+        "Bash,PowerShell,ScheduleWakeup,CronCreate".into(),
         "--model".into(),
         model.into(),
     ]);

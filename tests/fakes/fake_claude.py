@@ -303,6 +303,55 @@ if scenario == 'continue':
     while incoming.get() is not None:
         pass
     sys.exit(0)
+if scenario in ('idle-live-dispatcher', 'idle-live-tools'):
+    def start(task, call, background):
+        emit({'type': 'system', 'subtype': 'task_started', 'task_id': task,
+              'tool_use_id': call, 'is_backgrounded': background, 'task_type': 'local_agent'})
+    def finish(task, call):
+        emit({'type': 'system', 'subtype': 'task_notification', 'task_id': task,
+              'tool_use_id': call, 'status': 'completed'})
+    def result():
+        emit({'type': 'result', 'subtype': 'success', 'is_error': False, 'result': 'waiting'})
+    if scenario == 'idle-live-dispatcher':
+        start('a', 'first', True)
+        result()
+        finish('a', 'first')
+        start('a', 'resumed', True)
+        finish('a', 'first')  # A late duplicate must leave the resumed task open.
+        for _ in range(5):
+            result()
+        finish('a', 'resumed')
+        start('b', 'foreground', False)
+        for _ in range(5):
+            result()
+        finish('b', 'foreground')
+    else:
+        for tool, args in [('codex_run', {}), ('orch', {'args': ['verify', 'u']})]:
+            call = 'tool-' + tool
+            emit({'type': 'assistant', 'message': {'content': [
+                {'type': 'tool_use', 'id': call, 'name': 'mcp__plugin_chronos_bridge__' + tool,
+                 'input': args}]}})
+            for _ in range(5):
+                emit({'type': 'tool_progress', 'tool_use_id': call})
+                result()
+            emit({'type': 'user', 'message': {'content': [
+                {'type': 'tool_result', 'tool_use_id': call, 'content': 'done'}]}})
+    emit({'type': 'fixture-busy-results'})
+    ack = Path(os.environ['FAKE_CLAUDE_RECORD']).with_suffix('.drive')
+    deadline = time.monotonic() + 5
+    while not ack.exists():
+        if time.monotonic() >= deadline:
+            sys.exit(5)
+        time.sleep(.01)
+    path = data_home() / 'goals' / (session + '.json')
+    goal = json.loads(path.read_text(encoding='utf-8'))
+    if goal['status'] == 'active':
+        goal['status'] = 'done'
+        write_goal(path, json.dumps(goal))
+    result()
+    while incoming.get(timeout=5) is not None:
+        pass
+    sys.exit(0)
 if scenario in ('idle', 'idle-progress', 'idle-refusal', 'idle-permission', 'idle-permission-result'):
     path = data_home() / 'goals' / (session + '.json')
     for turn in range(13):

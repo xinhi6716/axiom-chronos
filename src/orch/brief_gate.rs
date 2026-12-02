@@ -9,6 +9,22 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod template;
+mod verify;
+pub(crate) use template::brief_template;
+use verify::runs_test;
+
+const RESTATED_GOAL: &str = "RESTATED_GOAL";
+const CONTEXT_FIELDS: [&str; 3] = ["PATHS", "FILE_MAP", "INTERFACES"];
+const GRAPH_PACKET: &str = "GRAPH_PACKET";
+const CONTRACT_SHAPES: [&str; 6] = ["fn ", "struct ", "enum ", "type ", "schema ", "trait "];
+const VERIFY_RULE: &str = "VERIFY must run a TEST_MATRIX test file in SCOPE";
+const STATE_RULE: &str = "state_machine CONTRACT must name its state type and transition table";
+const NEGATIVE_RULE: &str = "invariant requires a distinct negative control in TEST_MATRIX";
+const REPRO_RULE: &str = "bug_fix requires a repro TEST_MATRIX row";
+const RESTATEMENT_RULE: &str =
+    "RESTATED_GOAL immediately before GOAL must match astra/plan.json restated_goal";
+
 pub fn routed_store(store: &Path) -> Res<bool> {
     let text = match crate::base::read_view::read_to_string(store.join("modules.md")) {
         Ok(text) => text,
@@ -228,7 +244,7 @@ pub fn check_brief(store: &Path, module: &str, text: &str) -> Res<()> {
         ));
     }
     if !brief.contract.iter().any(|line| {
-        ["fn ", "struct ", "enum ", "type ", "schema ", "trait "]
+        CONTRACT_SHAPES
             .iter()
             .any(|shape| line.contains(shape))
     }) {
@@ -239,9 +255,7 @@ pub fn check_brief(store: &Path, module: &str, text: &str) -> Res<()> {
         && (!(contract.contains("enum ") || contract.contains("STATE_TYPE "))
             || !contract.to_ascii_lowercase().contains("transition"))
     {
-        return Err(incomplete(
-            "state_machine CONTRACT must name its state type and transition table",
-        ));
+        return Err(incomplete(STATE_RULE));
     }
     if contract
         .split(|c: char| !c.is_alphanumeric())
@@ -254,9 +268,7 @@ pub fn check_brief(store: &Path, module: &str, text: &str) -> Res<()> {
                     .any(|other| r.file != other.file || r.case != other.case)
         })
     {
-        return Err(incomplete(
-            "invariant requires a distinct negative control in TEST_MATRIX",
-        ));
+        return Err(incomplete(NEGATIVE_RULE));
     }
     let context = brief.context.as_deref().unwrap_or("");
     if let Some(block) = super::restore::contract_block(&map_text, module) {
@@ -276,11 +288,7 @@ pub fn check_brief(store: &Path, module: &str, text: &str) -> Res<()> {
             }
         }
     }
-    for (key, items) in [
-        ("PATHS", &entry.paths),
-        ("FILE_MAP", &entry.paths),
-        ("INTERFACES", &entry.depends),
-    ] {
+    for (key, items) in CONTEXT_FIELDS.into_iter().zip([&entry.paths, &entry.paths, &entry.depends]) {
         if items.is_empty() {
             continue;
         }
@@ -297,27 +305,27 @@ pub fn check_brief(store: &Path, module: &str, text: &str) -> Res<()> {
     }
     if !context
         .lines()
-        .any(|line| field(line.trim(), "GRAPH_PACKET").is_some_and(|value| !value.is_empty()))
+        .any(|line| field(line.trim(), GRAPH_PACKET).is_some_and(|value| !value.is_empty()))
     {
-        return Err(incomplete("missing GRAPH_PACKET"));
+        return Err(incomplete(&format!("missing {GRAPH_PACKET}")));
     }
     let commands =
         portable_steps(&brief.verify).map_err(|e| incomplete(&format!("VERIFY: {}", e.message)))?;
     if !brief.test_matrix.iter().any(|row| {
-        let expected = portable_steps(&row.command).ok();
-        expected.is_some_and(|expected| expected.len() == 1 && commands.contains(&expected[0]))
-            && commands.iter().any(|step| runs_test(step, &row.file))
+        portable_steps(&row.command).is_ok_and(|expected| {
+            expected.len() == 1
+                && commands.contains(&expected[0])
+                && runs_test(&expected[0], &row.file, &row.case)
+        })
     }) {
-        return Err(incomplete(
-            "VERIFY must run a TEST_MATRIX test file in SCOPE",
-        ));
+        return Err(incomplete(VERIFY_RULE));
     }
     if before_context
         .iter()
         .any(|line| field(line, "PLAYBOOK") == Some("bug_fix"))
         && !brief.test_matrix.iter().any(|row| row.kind == MatrixKind::Repro)
     {
-        return Err(incomplete("bug_fix requires a repro TEST_MATRIX row"));
+        return Err(incomplete(REPRO_RULE));
     }
     Ok(())
 }
@@ -359,12 +367,9 @@ fn check_wish_goal(store: &Path, brief: &str) -> Res<()> {
             }
             break;
         }
-        restatement = field(line, "RESTATED_GOAL");
+        restatement = field(line, RESTATED_GOAL);
     }
-    Err(Failure::new(
-        "brief_incomplete",
-        "RESTATED_GOAL immediately before GOAL must match astra/plan.json restated_goal",
-    ))
+    Err(Failure::new("brief_incomplete", RESTATEMENT_RULE))
 }
 
 fn field<'a>(line: &'a str, key: &str) -> Option<&'a str> {
@@ -376,29 +381,6 @@ fn field<'a>(line: &'a str, key: &str) -> Option<&'a str> {
     } else {
         None
     }
-}
-
-fn runs_test(step: &[String], file: &str) -> bool {
-    let file = Path::new(file);
-    let program = Path::new(&step[0]).file_stem().and_then(|p| p.to_str());
-    if program == Some("cargo") {
-        return step.get(1).is_some_and(|s| s == "test")
-            && step.windows(2).any(|pair| {
-                pair[0] == "--test"
-                    && file
-                        .file_stem()
-                        .is_some_and(|name| name == pair[1].as_str())
-            });
-    }
-    if step
-        .iter()
-        .any(|arg| ["-c", "-e", "--eval", "--command"].contains(&arg.as_str()))
-    {
-        return false;
-    }
-    step.iter()
-        .skip(1)
-        .any(|argument| Path::new(argument) == file)
 }
 
 pub(super) fn portable_steps(command: &str) -> Res<Vec<Vec<String>>> {

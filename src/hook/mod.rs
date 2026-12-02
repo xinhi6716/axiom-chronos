@@ -78,7 +78,8 @@ fn real(path: &Path) -> PathBuf {
     }
 }
 fn inside(home: &Path, path: &str, cwd: Option<&str>) -> bool {
-    absolute(path, cwd).is_some_and(|p| real(&p).starts_with(real(&normalize(home))))
+    let home = comparison_path(&real(home));
+    resolved_path(path, cwd).is_some_and(|p| comparison_path(&p).starts_with(home))
 }
 pub fn stop_reason(session: &str, goal: &Goal) -> String {
     let mut text = format!("Chronos goal {session} is still active. Take the next step through the chronos agents, or close it with the bridge goal tool: status done once it is verified, status blocked with what only the user can provide.");
@@ -168,12 +169,33 @@ fn oversized_read(input: &Value) -> bool {
             .map_or(true, |limit| limit > MAX_READ_LINES)
 }
 
-fn same_path(a: &Path, b: &Path) -> bool {
-    if cfg!(windows) {
-        a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
-    } else {
-        a == b
+fn comparison_path(path: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        use std::path::Prefix;
+        let mut parts = path.components();
+        let mut ordinary = match parts.next() {
+            Some(Component::Prefix(p)) => match p.kind() {
+                Prefix::VerbatimDisk(drive) => PathBuf::from(format!("{}:", char::from(drive))),
+                Prefix::VerbatimUNC(server, share) => {
+                    PathBuf::from(r"\\").join(server).join(share)
+                }
+                _ => PathBuf::from(p.as_os_str()),
+            },
+            Some(part) => PathBuf::from(part.as_os_str()),
+            None => PathBuf::new(),
+        };
+        ordinary.extend(parts);
+        normalize(&ordinary).to_string_lossy().to_lowercase().into()
     }
+    #[cfg(not(windows))]
+    {
+        normalize(path)
+    }
+}
+
+fn same_path(a: &Path, b: &Path) -> bool {
+    comparison_path(a) == comparison_path(b)
 }
 
 // Resolve links before removing parent components, as the filesystem does.

@@ -592,6 +592,10 @@ pub fn run(store: &Path, args: &[String], json: bool, force: bool) -> Output {
                 Ok(emit(v, compact, json))
             }
             ("frontier", "set") => Err(fail("frontier set is not supported")),
+            ("brief", "--template") if args.len() == 2 => {
+                let template = crate::orch::brief_gate::brief_template();
+                Ok(emit(serde_json::json!({"template":template}), template, json))
+            }
             ("map", "--template") if args.len() == 2 => {
                 let template = crate::orch::map_template();
                 Ok(emit(serde_json::json!({"template":template}), template, json))

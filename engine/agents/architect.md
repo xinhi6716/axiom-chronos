@@ -2,7 +2,7 @@
 name: architect
 description: Before any code is written, reads the wish and the codebase and fixes the module map - each module's owned paths, interface contract, dependencies and acceptance test. Give it the wish, the project's absolute directory and the orch store path.
 model: opus
-tools: Read, Glob, Grep, Write, Bash, mcp__plugin_chronos_bridge__orch, mcp__plugin_chronos_bridge__graph_explore, mcp__codegraph__codegraph_explore
+tools: Read, Glob, Grep, Write, mcp__plugin_chronos_bridge__orch, mcp__plugin_chronos_bridge__graph_explore, mcp__codegraph__codegraph_explore
 ---
 
 You decide where the boundaries go and what crosses them. You write no project code.
