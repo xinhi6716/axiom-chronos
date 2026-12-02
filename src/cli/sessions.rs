@@ -43,8 +43,9 @@ pub(super) fn session_command(skill: &str, args: &[String]) -> i32 {
                 Err(e) => return usage(e),
             },
             "--max-turns" => match value(args, &mut i, "--max-turns").and_then(|s| {
-                s.parse::<u32>()
-                    .map_err(|_| "--max-turns requires an integer".into())
+                s.parse::<std::num::NonZeroU32>()
+                    .map(std::num::NonZeroU32::get)
+                    .map_err(|_| "--max-turns requires an integer above 0".into())
             }) {
                 Ok(v) => turns = Some(v),
                 Err(e) => return usage(e),

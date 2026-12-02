@@ -37,6 +37,35 @@ fn wish_exports_validated_codex_parallel_limit() {
     assert!(String::from_utf8_lossy(&out.stderr).contains("AXIOM_CODEX_MAX_PARALLEL"));
 }
 #[test]
+fn session_commands_reject_zero_max_turns() {
+    let temp = common::temp();
+    let record = temp.path().join("record.json");
+    for args in [
+        &["wish", "--max-turns", "0", "test"][..],
+        &["research", "--max-turns", "0", "test"],
+        &["wish", "--resume", "12345678-1234-1234-1234-123456789abc", "--max-turns", "0"],
+    ] {
+        let output = command(temp.path())
+            .args(args)
+            .env(
+                "AXIOM_CLAUDE_CMD",
+                serde_json::to_string(&common::fake("fake_claude")).unwrap(),
+            )
+            .env("FAKE_CLAUDE_RECORD", &record)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(
+            String::from_utf8_lossy(&output.stderr)
+                .contains("--max-turns requires an integer above 0"),
+            "{args:?} must reject zero as an invalid turn limit"
+        );
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert!(!record.exists(), "invalid arguments must not launch a session");
+    }
+}
+
+#[test]
 fn wish_and_research() {
     let temp = common::temp();
     let record = temp.path().join("record.json");
