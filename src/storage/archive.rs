@@ -135,9 +135,10 @@ pub fn list_listed(dir: &Path, suffix: &str) -> io::Result<Vec<Listed>> {
 /// does not show it grow. On Windows the file is opened for its attributes alone, shared for
 /// reading, writing and deleting, so the probe never keeps a writer from opening the file
 /// (AM-2026-12-02-257 (4)); the system then names the processes that hold the file open for its
-/// data. Any such process may be writing; a reader that holds the file a moment (a virus scan) only
-/// makes it measured once more. Elsewhere a file's listing shows every write, so no writer needs
-/// telling apart.
+/// data. One of the user's own, in this desktop session, may be writing; a system service that
+/// holds the file a moment (a virus scan, the search indexer) writes no log, and a reader of the
+/// user's own only makes the log measured once more. Elsewhere a file's listing shows every
+/// write, so no writer needs telling apart.
 pub fn metadata_unless_held(path: &Path) -> io::Result<Option<fs::Metadata>> {
     #[cfg(windows)]
     {
@@ -151,7 +152,7 @@ pub fn metadata_unless_held(path: &Path) -> io::Result<Option<fs::Metadata>> {
             .open(path)?;
         #[cfg(test)]
         probe_tests::while_probing(path);
-        if held::open_for_data(&file)? {
+        if held::by_a_writer(&file)? {
             return Ok(None);
         }
         file.metadata().map(Some)
@@ -184,11 +185,34 @@ mod held {
             class: u32,
         ) -> i32;
     }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn ProcessIdToSessionId(process: u32, session: *mut u32) -> i32;
+    }
 
-    /// Whether any process holds `file` open for its data.
-    pub(super) fn open_for_data(file: &File) -> io::Result<bool> {
+    /// The desktop session of process `pid`; `None` when it cannot be asked.
+    fn session_of(pid: u32) -> Option<u32> {
+        let mut session = 0u32;
+        // SAFETY: `session` outlives the call.
+        (unsafe { ProcessIdToSessionId(pid, &mut session) } != 0).then_some(session)
+    }
+
+    /// Whether a process that may write the log holds `file` open for its data: this process, or
+    /// another in its desktop session. Services (session 0, or one that cannot be asked) write no
+    /// log.
+    pub(super) fn by_a_writer(file: &File) -> io::Result<bool> {
+        static OWN: std::sync::OnceLock<(u32, Option<u32>)> = std::sync::OnceLock::new();
+        let (own, session) = *OWN.get_or_init(|| (std::process::id(), session_of(std::process::id())));
+        Ok(match holders(file)? {
+            None => true,
+            Some(pids) => pids.into_iter().any(|pid| pid == own || (session.is_some() && session_of(pid) == session)),
+        })
+    }
+
+    /// The processes that hold `file` open for its data; `None` when more do than are asked for.
+    fn holders(file: &File) -> io::Result<Option<Vec<u32>>> {
         // FILE_PROCESS_IDS_USING_FILE_INFORMATION: a ULONG count, then that many ULONG_PTR ids.
-        let mut ids = [0usize; 17];
+        let mut ids = [0usize; 65];
         // SAFETY: IO_STATUS_BLOCK is plain data; zero is a valid initial state.
         let mut status: IO_STATUS_BLOCK = unsafe { std::mem::zeroed() };
         // SAFETY: the handle is open for this call, and the buffer and status block outlive it;
@@ -203,9 +227,11 @@ mod held {
             )
         };
         match result {
-            0 => Ok(ids[0] as u32 != 0),
-            // More processes than the buffer holds: certainly some.
-            STATUS_BUFFER_OVERFLOW | STATUS_INFO_LENGTH_MISMATCH => Ok(true),
+            0 => {
+                let count = (ids[0] as u32 as usize).min(ids.len() - 1);
+                Ok(Some(ids[1..=count].iter().map(|&pid| pid as u32).collect()))
+            }
+            STATUS_BUFFER_OVERFLOW | STATUS_INFO_LENGTH_MISMATCH => Ok(None),
             status => Err(io::Error::other(format!(
                 "cannot tell which processes hold the file (NTSTATUS {:#010x})",
                 status as u32
