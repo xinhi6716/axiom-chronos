@@ -273,15 +273,14 @@ pub fn verify_review(codex: &AppServer, store: &Path, unit: &str, repo: &Path) -
                     f.number, f.location, f.check, f.evidence, f.fix
                 ));
             }
-            let mut call = EngineCall {
+            let call = EngineCall {
                 role: Role::Verifier,
                 case: "finding",
                 pack,
                 cwd: repo,
                 timeout_s: 120,
-                schema: json!({"type":"object","required":["findings"],"properties":{"findings":{"type":"array","items":{"type":"object","required":["finding","status","reason"],"properties":{"finding":{"type":"integer"},"status":{"type":"string","enum":["confirmed","rejected","inconclusive"]},"reason":{"type":"string"}}}}}}),
+                schema: finding_schema(),
             };
-            adjudicator::confidence_fields(&mut call.schema["properties"]["findings"]["items"]["properties"]);
             let (reply, model) = match family {
                 Family::Anthropic => {
                     let before = events::read_events(store, 0)?.last().map_or(0, |e| e.seq);
@@ -628,11 +627,7 @@ fn run_close_audit(
         pack: format!("{instructions}\nReview this decision trail. Every attention item must cite its TSV line number or event sequence.\n{pack}"),
         cwd: store,
         timeout_s: 900,
-        schema: json!({"type":"object","required":["flags"],"properties":{"flags":{"type":"array","items":{
-            "type":"object","required":["why","row","event"],"properties":{
-                "why":{"type":"string"},"row":{"type":["integer","null"]},"event":{"type":["integer","null"]}
-            },"additionalProperties":false
-        }}},"additionalProperties":false}),
+        schema: trail_audit_schema(),
     };
     let answer = match lanes::confined_seat_with_command(
         store, &ReadScope::new(home, store), model, &models.reviewer.effort, &call, codex,
@@ -769,4 +764,18 @@ fn recover_decision_rows(store: &Path, history: &[events::Event]) -> Res<String>
         }
         Ok(decisions)
     })
+}
+
+pub(crate) fn finding_schema() -> Value {
+    let mut schema = json!({"type":"object","required":["findings"],"properties":{"findings":{"type":"array","items":{"type":"object","required":["finding","status","reason"],"properties":{"finding":{"type":"integer"},"status":{"type":"string","enum":["confirmed","rejected","inconclusive"]},"reason":{"type":"string"}}}}}});
+    adjudicator::confidence_fields(&mut schema["properties"]["findings"]["items"]["properties"]);
+    schema
+}
+
+pub(crate) fn trail_audit_schema() -> Value {
+    json!({"type":"object","required":["flags"],"properties":{"flags":{"type":"array","items":{
+            "type":"object","required":["why","row","event"],"properties":{
+                "why":{"type":"string"},"row":{"type":["integer","null"]},"event":{"type":["integer","null"]}
+            },"additionalProperties":false
+        }}},"additionalProperties":false})
 }

@@ -34,19 +34,7 @@ pub(crate) fn review(
         pack: format!("{prompt}\n{listing}\n{diffs}"),
         cwd: checkout,
         timeout_s: 900,
-        schema: json!({
-            "type":"object","required":["tree","verdict","findings"],"additionalProperties":false,
-            "properties":{
-                "tree":{"type":"string"},
-                "verdict":{"enum":["pass","fail"]},
-                "findings":{"type":"array","items":{"type":"object","additionalProperties":false,
-                    "required":["severity","location","check","evidence","fix"],
-                    "properties":{
-                        "severity":{"enum":["blocker","major","minor"]},"location":{"type":"string"},
-                        "check":{"type":"string"},"evidence":{"type":"string"},"fix":{"type":"string"}
-                    }}}
-            }
-        }),
+        schema: candidate_schema(),
     };
     budgets::check(store, call.role, call.case)?;
     let (mut answer, receipt) = lanes::confined_seat_with_receipt(store, &scope, seat, &models.reviewer.effort, &call)
@@ -81,4 +69,20 @@ pub(crate) fn review(
 
 fn candidate_error(message: impl Into<String>) -> Failure {
     Failure::new("integration_gate", message)
+}
+
+pub(crate) fn candidate_schema() -> Value {
+    json!({
+            "type":"object","required":["tree","verdict","findings"],"additionalProperties":false,
+            "properties":{
+                "tree":{"type":"string"},
+                "verdict":{"enum":["pass","fail"]},
+                "findings":{"type":"array","items":{"type":"object","additionalProperties":false,
+                    "required":["severity","location","check","evidence","fix"],
+                    "properties":{
+                        "severity":{"enum":["blocker","major","minor"]},"location":{"type":"string"},
+                        "check":{"type":"string"},"evidence":{"type":"string"},"fix":{"type":"string"}
+                    }}}
+            }
+        })
 }

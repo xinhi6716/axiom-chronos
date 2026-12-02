@@ -292,7 +292,7 @@ pub fn run(
         crate::seams::launch_codex(argv, args, &scope)
     }));
     let model = codex.resolve_default_model(&settings.tier)?;
-    let schema = json!({"title":"axiom.self_check.v1","type":"object","additionalProperties":false,"required":["status","changed","fixed","findings"],"properties":{"status":{"type":"string","enum":["pass","fail"]},"changed":{"type":"boolean"},"fixed":{"type":"integer","minimum":0},"findings":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["kind","reference","detail","fixed"],"properties":{"kind":{"type":"string","enum":["untested","vacuous_check","contract_mismatch"]},"reference":{"type":"string"},"detail":{"type":"string"},"fixed":{"type":"boolean"}}}}}});
+    let schema = result_schema();
     let req = RunRequest {
         model: model.clone(),
         effort: Some(settings.effort.clone()),
@@ -523,4 +523,8 @@ pub fn rerun(
         state,
         block,
     })
+}
+
+pub(crate) fn result_schema() -> Value {
+    json!({"title":"axiom.self_check.v1","type":"object","additionalProperties":false,"required":["status","changed","fixed","findings"],"properties":{"status":{"type":"string","enum":["pass","fail"]},"changed":{"type":"boolean"},"fixed":{"type":"integer","minimum":0},"findings":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["kind","reference","detail","fixed"],"properties":{"kind":{"type":"string","enum":["untested","vacuous_check","contract_mismatch"]},"reference":{"type":"string"},"detail":{"type":"string"},"fixed":{"type":"boolean"}}}}}})
 }

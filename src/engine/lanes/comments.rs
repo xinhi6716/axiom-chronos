@@ -91,7 +91,7 @@ struct Encoding {
 #[serde(rename_all = "snake_case")]
 enum EncodingKind { Type, RuntimeCheck, Test, Lint }
 
-pub(super) fn comment_schema() -> Value {
+pub(crate) fn comment_schema() -> Value {
     json!({"type":"object","required":["comments"],"additionalProperties":false,"properties":{
         "comments":{"type":"array","items":{
             "type":"object","additionalProperties":false,"required":["file","line","snippet","verdict","directive"],

@@ -88,15 +88,14 @@ pub fn judge(codex: &AppServer, store: &Path, cwd: &Path, d: &Decision) -> Res<V
         })
         .collect::<Res<Vec<_>>>()?;
     let pack = json!({"question": d.question, "inputs": inputs, "core_choice": d.core_choice});
-    let mut co_call = EngineCall {
+    let co_call = EngineCall {
         role: Role::CoCore,
         case: d.kind.name(),
         pack: pack.to_string(),
         cwd,
-        schema: json!({"type":"object","properties":{"choice":{"type":"string"},"reason":{"type":"string"}},"required":["choice","reason"],"additionalProperties":false}),
+        schema: countersign_schema(),
         timeout_s: 600,
     };
-    super::adjudicator::confidence_fields(&mut co_call.schema["properties"]);
     let before = budgets::spent(store, Role::CoCore)?;
     let result = calls::astra_max(codex, store, &co_call)?;
     let after = budgets::spent(store, Role::CoCore)?;
@@ -169,4 +168,10 @@ pub fn judge(codex: &AppServer, store: &Path, cwd: &Path, d: &Decision) -> Res<V
     } else {
         Ok(Verdict::Overruled { reason })
     }
+}
+
+pub(crate) fn countersign_schema() -> Value {
+    let mut schema = json!({"type":"object","properties":{"choice":{"type":"string"},"reason":{"type":"string"}},"required":["choice","reason"],"additionalProperties":false});
+    super::adjudicator::confidence_fields(&mut schema["properties"]);
+    schema
 }

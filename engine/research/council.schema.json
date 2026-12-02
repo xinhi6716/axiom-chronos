@@ -81,7 +81,7 @@
           "unpriced_tokens": {
             "type": ["integer", "null"]
           },
-          "usd": {},
+          "usd": {"type": ["number", "null"]},
           "usage_unknown": {"type": "boolean"},
           "detail": {
             "type": "string"
@@ -156,7 +156,7 @@
                     "failed"
                   ]
                 },
-                "detail": {},
+                "detail": {"type": ["string", "null"]},
                 "model": {
                   "type": "string"
                 },
@@ -288,7 +288,15 @@
               "disputed"
             ]
           },
-          "ruling": {},
+          "ruling": {
+            "type": ["object", "null"],
+            "additionalProperties": false,
+            "required": ["decision", "reason"],
+            "properties": {
+              "decision": {"type": "string"},
+              "reason": {"type": "string"}
+            }
+          },
           "phase": {
             "type": "string"
           },
@@ -336,8 +344,8 @@
                 "evidence": {
                   "type": "string"
                 },
-                "decision": {},
-                "change": {}
+                "decision": {"type": ["string", "null"]},
+                "change": {"type": ["string", "null"]}
               }
             }
           }

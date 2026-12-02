@@ -88,7 +88,7 @@ fn structured_output_and_errors() {
     let dir = common::temp();
     let server = server(dir.path());
     let mut req = request(dir.path(), "structured");
-    req.output_schema = Some(json!({"type":"object","required":["answer"]}));
+    req.output_schema = Some(json!({"type":"object","required":["answer"],"properties":{"answer":{"type":"string"}}}));
     let good = server.run(&req).unwrap();
     assert_eq!(good["structured_output"], json!({"answer":"ok"}));
     assert!(good["final_message"].is_null());

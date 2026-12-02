@@ -194,10 +194,7 @@ pub fn review_with_venue(
         }
     }
     budget.before_call(&cfg.store, &cfg.home, "reviewer", ASTRA)?;
-    let mut schema: serde_json::Value =
-        serde_json::from_str(include_str!("../../engine/paper/reviewer.schema.json"))
-            .expect("valid reviewer schema");
-    venue::specialize_schema(&mut schema, rubric.as_ref());
+    let schema = review_schema(rubric.as_ref());
     let call = MemberCall {
         member: "reviewer".into(),
         stage: "paper-review".into(),
@@ -271,4 +268,23 @@ pub fn review_with_venue(
         return Err(e);
     }
     Ok(record)
+}
+
+fn review_schema(rubric: Option<&venue::Rubric>) -> serde_json::Value {
+    let mut schema = serde_json::from_str(include_str!("../../engine/paper/reviewer.schema.json"))
+        .expect("valid reviewer schema");
+    venue::specialize_schema(&mut schema, rubric);
+    schema
+}
+
+#[cfg(test)]
+pub(crate) fn shipped_review_schemas() -> Vec<(&'static str, serde_json::Value)> {
+    let mut schemas = vec![("paper reviewer without venue", review_schema(None))];
+    let venues: std::collections::BTreeMap<String, venue::Rubric> =
+        serde_json::from_str(include_str!("../../engine/paper/presets/venues.json")).unwrap();
+    for (name, rubric) in venues {
+        assert_eq!(name, "iclr", "name the new review schema in the inventory");
+        schemas.push(("paper reviewer iclr", review_schema(Some(&rubric))));
+    }
+    schemas
 }

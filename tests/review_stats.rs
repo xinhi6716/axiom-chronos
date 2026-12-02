@@ -437,7 +437,7 @@ fn bridge_prompt(home: &Path, data: bool, mode: &str) -> String {
     if data { sample(home,"project","w-1234567890123-abcdef","sol"); }
     let log=home.join("fake.log"); let mut fake=common::fake("fake_codex"); fake.push(format!("--fake-log={}",log.display()));
     let b=Bridge::new(Config {data_home:Some(home.into()),codex:Ok(fake),wsl:None,on_windows:false});
-    let mut args=json!({"project":"project","cwd":repo,"role":"astra","sandbox":"read-only","brief":"ORIGINAL BRIEF","output_schema":{"type":"object"}});
+    let mut args=json!({"project":"project","cwd":repo,"role":"astra","sandbox":"read-only","brief":"ORIGINAL BRIEF","output_schema":{"type":"object","properties":{"answer":{"type":"string"}}}});
     if mode=="save" {args["save_to"]=json!(base.join("astra/plan.json"));}
     if mode=="terra" {
         let brief=base.join("build.brief"); fs::write(&brief,"GOAL build\nRISK trivial\nSCOPE src/mod.py\nVERIFY echo ok\n").unwrap();

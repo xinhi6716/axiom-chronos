@@ -281,7 +281,7 @@ fn read_frame(store: &Path, subject: &str, spec: &ArenaSpec, models: ArenaModels
     })
 }
 
-fn schema(kind: &str) -> Value {
+pub(crate) fn schema(kind: &str) -> Value {
     match kind {
         "judge" => json!({"type":"object","additionalProperties":false,"required":["base","reason","scores","reframe"],
             "properties":{"base":{"type":"string"},"reason":{"type":"string"},"reframe":{"type":"boolean"},"scores":{

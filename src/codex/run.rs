@@ -193,6 +193,7 @@ impl AppServer {
                 "invalid sandbox, empty brief, or empty model",
             ));
         }
+        let output_schema = req.output_schema.as_ref().map(super::output_schema::strict).transpose()?;
         let slots_home = self.slot_home()?;
         let limit = slots::cap(slots_home)?;
         let cancellation = self.cancellation.load(Ordering::Acquire);
@@ -366,7 +367,7 @@ impl AppServer {
             if let Some(s) = req.effort.as_ref().filter(|s| !s.is_empty()) {
                 turn["effort"] = json!(s);
             }
-            if let Some(schema) = &req.output_schema {
+            if let Some(schema) = &output_schema {
                 turn["outputSchema"] = schema.clone();
             }
             if !disabled.is_null() {
@@ -603,7 +604,7 @@ impl AppServer {
                         }
                         if report["status"] == "completed" {
                             report["error"] = Value::Null;
-                            if let Some(schema) = &req.output_schema {
+                            if let Some((schema, sent)) = req.output_schema.as_ref().zip(output_schema.as_ref()) {
                                 let parsed = report["final_message"]
                                     .as_str()
                                     .ok_or_else(|| "final message is missing".to_owned())
@@ -611,8 +612,8 @@ impl AppServer {
                                         serde_json::from_str::<Value>(s)
                                             .map_err(|e| format!("final message is not JSON: {e}"))
                                     })
-                                    .and_then(|v| {
-                                        base::schema::validate(schema, &v)
+                                    .and_then(|mut v| {
+                                        super::output_schema::decode(schema, sent, &mut v)
                                             .map(|_| v)
                                             .map_err(|e| format!("schema validation failed: {e}"))
                                     });

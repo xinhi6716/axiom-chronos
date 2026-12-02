@@ -200,17 +200,12 @@ pub(crate) fn adjudicate_from(
         pack.push_str(&format!("\n{}\nWhy record trail: {record}", super::pstack::skill("why")?));
         events::append_event(store, "why_trail", None, case.unit(), record)?;
     }
-    let schema = json!({"type":"object","properties":{
-        "decision":{"type":"string"},"reason":{"type":"string"},"evidence":{"type":"array","items":{"type":"string"}},"answer":{"type":"string"},
-        "confidence":{"enum":["direct","inferred","unknown"]},"quote":{"type":"string"},"searched":{"type":"array","items":{"type":"string"}},
-        "why_answer":{"type":"object"}
-    },"required":["decision","reason","evidence"],"additionalProperties":false});
     let mut call = EngineCall {
         role: Role::Adjudicator,
         case: case.name(),
         pack,
         cwd: repo,
-        schema,
+        schema: ruling_schema(),
         timeout_s: 600,
     };
     let response = |call: &EngineCall<'_>| match author {
@@ -406,6 +401,30 @@ pub(crate) fn response_confidence(value: &Value, repo: &Path, store: &Path) -> R
         }
         _ => Err(invalid("invalid confidence tier")),
     }
+}
+
+pub(crate) fn ruling_schema() -> Value {
+    let mut schema = json!({"type":"object","required":["decision","reason","evidence"],"additionalProperties":false,
+        "properties":{
+            "decision":{"type":"string"},
+            "reason":{"type":"string"},
+            "evidence":{"type":"array","items":{"type":"string"}},
+            "answer":{"type":"string"},
+            "why_answer":{"type":"object","properties":{
+                "cited":{"type":"array","items":{"type":"object","properties":{
+                    "quote":{"type":"string"},"source":{"type":"string"}
+                }}},
+                "inferred":{"type":"array","items":{"type":"object","properties":{
+                    "claim":{"type":"string"},"basis":{"type":"string"}
+                }}},
+                "unanswered":{"type":"array","items":{"type":"object","properties":{
+                    "question":{"type":"string"},"searched":{"type":"array","items":{"type":"string"}}
+                }}}
+            }}
+        }
+    });
+    confidence_fields(&mut schema["properties"]);
+    schema
 }
 
 pub(crate) fn confidence_fields(properties: &mut Value) {

@@ -385,8 +385,22 @@ fn map_error(e: Failure) -> Failure {
     };
     Failure::new(kind, e.message)
 }
-fn reply_schema() -> Value {
-    json!({"type":"object","required":["text","tool_requests"],"additionalProperties":false,"properties":{"text":{"type":"string"},"tool_requests":{"type":"array","items":{"type":"object","required":["tool","args"],"additionalProperties":false,"properties":{"tool":{"type":"string"},"args":{"type":"object"}}}}}})
+pub(crate) fn reply_schema() -> Value {
+    json!({"type":"object","required":["text","tool_requests"],"additionalProperties":false,
+        "properties":{
+            "text":{"type":"string"},
+            "tool_requests":{"type":"array","items":{
+                "type":"object","required":["tool","args"],"additionalProperties":false,
+                "properties":{
+                    "tool":{"type":"string"},
+                    "args":{"type":"object","properties":{
+                        "path":{"type":"string"},"query":{"type":"string"},"project":{"type":"string"},
+                        "limit":{"type":"integer"},"id":{"type":"integer"}
+                    }}
+                }
+            }}
+        }
+    })
 }
 impl Provider for ModelProvider {
     fn ask(&self, ask: &Ask) -> Res<Reply> {
