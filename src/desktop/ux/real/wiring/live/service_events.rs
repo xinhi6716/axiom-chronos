@@ -97,7 +97,7 @@ impl Engine {
             hosted.insert(key, entry);
         }
         self.hosted = hosted;
-        self.sent = None;
+        self.due.resend();
         self.due.all();
     }
 

@@ -190,7 +190,8 @@ enum Update {
         runs: Res<Vec<PastEvolve>>,
     },
     EvolveBusy,
-    /// The runs that changed, and every run's session in order when that changed.
+    /// The runs that changed, or every run to replace the screen's copy whole, and every run's
+    /// session in order when that changed.
     Runs {
         runs: Vec<Run>,
         order: Option<Vec<SharedString>>,

@@ -173,7 +173,7 @@ impl Engine {
     /// The control bar logs what was sent before the engine answers; a refused message must
     /// not stay in the log, so the next publish replaces the screen's copy.
     fn resend_runs(&mut self) {
-        self.sent = None;
+        self.due.resend();
     }
 
     pub(super) fn held(&mut self, session: &str) -> &mut Hosted {

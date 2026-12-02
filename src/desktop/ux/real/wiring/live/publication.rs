@@ -61,6 +61,9 @@ pub(super) struct Due {
     /// The runs composed since the last publish that read differently, by session: only these are
     /// sent (AM-2026-12-02-258 (2)).
     fresh: BTreeSet<String>,
+    /// The screen's copy of every run is replaced at the next publish, not merged: a message the
+    /// screen logged before the engine refused it leaves the log though no run reads differently.
+    resend: bool,
     /// Each store's modules as the graph had them, read since memory.db, which holds the graph,
     /// last changed; `None` until read again after it changed.
     graph: Option<HashMap<PathBuf, BTreeMap<String, GraphRef>>>,
@@ -106,6 +109,11 @@ impl Due {
     /// Whether the language of the data changed since the runs were last composed.
     pub(super) fn language_changed(&self) -> bool {
         self.lang != Some(crate::desktop::i18n::data_lang())
+    }
+
+    /// Every run is sent at the next publish, in order, to replace the screen's copy whole.
+    pub(super) fn resend(&mut self) {
+        self.resend = true;
     }
 
     /// The warnings are reported again after the user asked for the runs again.
@@ -397,11 +405,13 @@ impl Engine {
 
     /// Sends the runs that changed, and their order when it changed (AM-2026-12-02-258 (2)): a
     /// live writer's run alone is copied and sent, not every run. The runs sent are kept as the
-    /// screen has them; only when their order moved are they all laid out again.
+    /// screen has them; only when their order moved are they all laid out again. When the screen's
+    /// copy is to be replaced whole, every run is sent with the order.
     pub(super) fn publish(&mut self) {
         let order = self.compose_order();
         let fresh = std::mem::take(&mut self.due.fresh);
-        let moved = self.sent.as_ref().is_none_or(|sent| sent.len() != order.len() || sent.iter().zip(&order).any(|(run, session)| run.session != *session));
+        let whole = std::mem::take(&mut self.due.resend);
+        let moved = whole || self.sent.as_ref().is_none_or(|sent| sent.len() != order.len() || sent.iter().zip(&order).any(|(run, session)| run.session != *session));
         let Self { sent, due, .. } = self;
         if moved {
             *sent = Some(order.iter().filter_map(|session| due.run(session)).cloned().collect());
@@ -426,7 +436,7 @@ impl Engine {
         if changed {
             self.runs_revision = self.runs_revision.wrapping_add(1);
         }
-        let runs = self.sent.iter().flatten().filter(|run| fresh.contains(run.session.as_ref())).cloned().collect();
+        let runs = self.sent.iter().flatten().filter(|run| whole || fresh.contains(run.session.as_ref())).cloned().collect();
         // ux: begin feed rename
         self.ux_feed.rename(&self.renamed);
         self.inbox.push(Update::Runs {
