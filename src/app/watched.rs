@@ -161,8 +161,27 @@ fn record(lost: &mut BTreeMap<PathBuf, String>, rescans: &mut Vec<String>, dir: 
     }
 }
 
-/// Files one change in the directory `dir`, which holds what `kind` names, into `dirty`.
+/// Whether a notice's name may be a short (8.3) name, which the system may give instead of the
+/// long one and which nothing kept is listed by.
+fn may_be_short(name: &Path) -> bool {
+    name.as_os_str().to_string_lossy().contains('~')
+}
+
+/// Files one change in the directory `dir`, which holds what `kind` names, into `dirty`. A change
+/// named by what may be a short name cannot be matched, so its directory is listed again: the
+/// goals or the logs with the whole home, or the store directory with everything kept under it
+/// (AM-2026-12-02-257 (6)).
 fn file(kind: Kind, dir: &Path, Change { path, modified }: Change, listings: &mut Listings, dirty: &mut Dirty) {
+    if may_be_short(&path) {
+        match kind {
+            Kind::Goals | Kind::Logs => dirty.all = true,
+            Kind::Stores => {
+                listings.forget(dir, false);
+                dirty.changed.push(dir.to_path_buf());
+            }
+        }
+        return;
+    }
     match kind {
         Kind::Goals => {
             if path.extension().is_some_and(|ext| ext == "json") {
@@ -183,5 +202,48 @@ fn file(kind: Kind, dir: &Path, Change { path, modified }: Change, listings: &mu
                 dirty.changed.push(path);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! A notice may name a file by its short (8.3) name, which the system may give instead of
+    //! the long one; one that cannot be matched makes its directory listed again rather than
+    //! being dropped (AM-2026-12-02-257 (6)).
+    use super::*;
+
+    fn by_short_name(name: &str, modified: bool) -> Change {
+        Change { path: PathBuf::from(name), modified }
+    }
+
+    #[test]
+    fn a_goal_noticed_by_its_short_name_has_the_goals_listed_again() {
+        let home = tempfile::tempdir().unwrap();
+        let mut dirty = Dirty::default();
+        file(Kind::Goals, &home.path().join("goals"), by_short_name("S-LONG~1.JSO", true), &mut Listings::default(), &mut dirty);
+        assert!(dirty.all, "the goal noticed by its short name was dropped");
+    }
+
+    #[test]
+    fn a_log_noticed_by_its_short_name_has_the_logs_listed_again() {
+        let home = tempfile::tempdir().unwrap();
+        let mut dirty = Dirty::default();
+        file(Kind::Logs, &home.path().join("logs"), by_short_name("202611~1.JSO", true), &mut Listings::default(), &mut dirty);
+        assert!(dirty.all, "the log noticed by its short name was dropped");
+    }
+
+    #[test]
+    fn a_store_noticed_by_its_short_name_is_listed_again() {
+        let home = tempfile::tempdir().unwrap();
+        let project = home.path().join("orchestrate/proj");
+        let store = project.join("w-1762682400000-a00000");
+        std::fs::create_dir_all(&store).unwrap();
+        let mut listings = Listings::default();
+        listings.of(&project);
+        listings.of(&store);
+        let mut dirty = Dirty::default();
+        file(Kind::Stores, &project, by_short_name("W-1762~1", false), &mut listings, &mut dirty);
+        assert!(!listings.listed_under(&project).any(|dir| dir == store), "the store noticed by its short name kept its listing");
+        assert!(dirty.changed.contains(&project), "the wishes of the stores under the project are built again: {:?}", dirty.changed);
     }
 }
