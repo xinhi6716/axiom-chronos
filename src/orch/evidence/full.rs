@@ -314,6 +314,7 @@ fn fulltest_attempt(
         validate_coverage(store, &suites, &required)?;
         let scratch;
         let env;
+        let _build;
         let local;
         let run = match remote {
             Some(run) => run,
@@ -322,7 +323,9 @@ fn fulltest_attempt(
                     store,
                     &["fulltest", &base::unique()],
                 ));
-                (env, _) = super::isolated_env(&scratch.0, repo)?;
+                let (mut scratch_env, _) = super::isolated_env(&scratch.0, repo)?;
+                _build = super::super::evidence::full_build_hold(store, repo, &mut scratch_env)?;
+                env = scratch_env;
                 local = |dir: &Path, command: &str, timeout| {
                     super::run_portable_text(command, dir, timeout, &env)
                 };

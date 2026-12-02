@@ -482,6 +482,8 @@ fn follow_on_closes_obligation_only_with_matching_passing_matrix_on_verify_tree(
 enum Project {
     Cargo { lockfile: bool },
     Python,
+    Go,
+    WritingTypes,
     /// No toolchain manifest at all.
     Plain,
 }
@@ -525,6 +527,14 @@ impl QualityCycle {
             Project::Python => {
                 fs::write(repo.join("pyproject.toml"), "[project]\nname = \"quality-fixture\"\nversion = \"0.1.0\"\n").unwrap();
                 fs::write(repo.join("src/answer.py"), "def answer():\n    return 42\n").unwrap();
+            }
+            Project::Go => {
+                fs::write(repo.join("go.mod"), "module example.com/quality\n\ngo 1.22\n\nrequire example.com/uncached v1.0.0\n").unwrap();
+                fs::write(repo.join("main.go"), "package main\nimport _ \"example.com/uncached\"\nfunc main() {}\n").unwrap();
+                fs::write(repo.join("go.sum"), "example.com/uncached v1.0.0 h1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\n").unwrap();
+            }
+            Project::WritingTypes => {
+                fs::write(repo.join("package.json"), json!({"scripts":{"typecheck": "node -e \"require('fs').writeFileSync('src/restart.txt', 'changed by types')\""}}).to_string()).unwrap();
             }
             Project::Plain => {}
         }
@@ -591,6 +601,59 @@ impl QualityCycle {
             .find(|row| row["kind"] == kind).cloned().unwrap_or(Value::Null);
         (row["status"].clone(), row["command"].clone())
     }
+}
+
+#[test]
+fn types_that_change_the_tree_fail_and_keep_passing_verify() {
+    let cycle = QualityCycle::run(Project::WritingTypes, "m");
+    let types = cycle.rows.iter().rfind(|r| r.kind == "types");
+    assert!(types.is_some_and(|r| r.exit_code != 0) && cycle.rows.iter().any(|r| r.kind == "verify" && r.exit_code == 0),
+        "a type check that changes the tree must record FAIL types and keep passing VERIFY: {:?} {}", cycle.rows, cycle.reply);
+    let log = fs::read_to_string(cycle.store.join("reports/one.types.txt")).unwrap();
+    assert!(log.contains("changed"), "the types report explains the tree change: {log}");
+}
+
+#[test]
+fn go_quality_types_fails_for_an_uncached_module_without_contacting_the_proxy() {
+    use std::{io::Write, net::TcpListener, sync::{Arc, atomic::{AtomicBool, AtomicUsize, Ordering}}, time::Duration};
+    if !common::in_isolated_member_home() {
+        return;
+    }
+    let cache = common::temp();
+    let proxy = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    proxy.set_nonblocking(true).unwrap();
+    std::env::set_var("GOPROXY", format!("http://{}", proxy.local_addr().unwrap()));
+    std::env::set_var("GONOPROXY", "none");
+    std::env::set_var("GOSUMDB", "off");
+    std::env::set_var("GOTOOLCHAIN", "local");
+    std::env::set_var("GOMODCACHE", cache.path());
+    let stopping = Arc::new(AtomicBool::new(false));
+    let requests = Arc::new(AtomicUsize::new(0));
+    let server = std::thread::spawn({
+        let requests = Arc::clone(&requests);
+        let stopping = Arc::clone(&stopping);
+        move || {
+            while !stopping.load(Ordering::Acquire) {
+                match proxy.accept() {
+                    Ok((mut socket, _)) => {
+                        requests.fetch_add(1, Ordering::Relaxed);
+                        let _ = socket.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(5)),
+                    Err(error) => panic!("loopback module proxy: {error}"),
+                }
+            }
+        }
+    });
+    let cycle = QualityCycle::run(Project::Go, "m");
+    stopping.store(true, Ordering::Release);
+    server.join().unwrap();
+    let log = fs::read_to_string(cycle.store.join("reports/one.types.txt")).unwrap();
+    assert!(requests.load(Ordering::Relaxed) == 0 && log.contains("module lookup disabled by GOPROXY=off"),
+        "Go TYPES must reject an uncached module without attempting a proxy request: requests={}, output={log}",
+        requests.load(Ordering::Relaxed));
+    cycle.verify();
+    assert_eq!(cycle.check("types").0, json!("FAIL"), "an uncached module must record FAIL types: {}", cycle.reply);
 }
 
 #[test]

@@ -321,19 +321,7 @@ pub fn append_check(
     repo: &Path,
     check: &Evidence,
 ) -> Res<Option<Vec<String>>> {
-    append_check_with_requirements(store, unit, repo, check, &[], &[])
-}
-
-/// `append_check` with the rows the check's own run produced (its quality runs), recorded right
-/// after it.
-pub(in crate::orch) fn append_check_with(
-    store: &Path,
-    unit: &str,
-    repo: &Path,
-    check: &Evidence,
-    produced: &[Evidence],
-) -> Res<Option<Vec<String>>> {
-    append_check_with_requirements(store, unit, repo, check, produced, &[])
+    append_check_with_requirements(store, unit, repo, check, &[])
 }
 
 pub(super) fn append_check_with_requirements(
@@ -341,7 +329,6 @@ pub(super) fn append_check_with_requirements(
     unit: &str,
     repo: &Path,
     check: &Evidence,
-    produced: &[Evidence],
     required: &[&str],
 ) -> Res<Option<Vec<String>>> {
     if !["accept", "verify"].contains(&check.kind.as_str()) {
@@ -392,9 +379,6 @@ pub(super) fn append_check_with_requirements(
             ));
         }
         append_evidence_locked(store, unit, check)?;
-        for row in produced {
-            append_evidence_locked(store, unit, row)?;
-        }
         for reviewer in required {
             append_evidence_locked(
                 store,

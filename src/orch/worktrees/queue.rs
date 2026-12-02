@@ -413,8 +413,8 @@ fn merge_next_observed(store: &Path, repo: &Path, automatic: bool) -> Res<Option
                 let _lock = lock(&target.join("axiom-merge.lock"), "lane_busy")?;
                 // The check builds the integration checkout in a pool lane: it takes the
                 // lane's slot and marks it, so no evidence run trusts its artifacts.
-                let _slot = validation::hold_lane_slot(&target)?;
-                crate::storage::lane::clean_for_checkout(path, &target)?;
+                let _slot = validation::hold_lane_slot(store, &target)?;
+                crate::storage::lane::clean_for_checkout(store, path, &target)?;
                 cargo_check(path, &target, space)
             },
             None,

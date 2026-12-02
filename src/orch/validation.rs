@@ -93,19 +93,12 @@ pub(super) struct BuildLaneLease {
 
 /// Waits for the slot lock of the numbered lane `target` that `lease_build_lane` takes, for
 /// a build there that is not an evidence run (the merge queue's check).
-pub(super) fn hold_lane_slot(target: &Path) -> Res<File> {
-    let slot = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(target.with_extension("lock"))
-        .map_err(io)?;
-    slot.lock().map_err(io)?;
-    Ok(slot)
+pub(super) fn hold_lane_slot(store: &Path, target: &Path) -> Res<File> {
+    storage::lane::wait_for_build_lock(Some(store), &target.with_extension("lock"), false)
 }
 
 pub(super) fn lease_build_lane(
+    store: &Path,
     repo: &Path,
     module: &str,
     env: &mut Vec<(String, String)>,
@@ -154,32 +147,22 @@ pub(super) fn lease_build_lane(
             .map_err(io)?;
         slots.push((number, target, lock));
     }
-    loop {
+    let chosen = storage::lane::wait_for_slot(Some(store), &pool, || {
         for (index, (_, _, lock)) in slots.iter().enumerate() {
             match lock.try_lock() {
-                Ok(()) => {
-                    let (number, target, slot) = slots.swap_remove(index);
-                    let lease = ledger.lease(&target)?;
-                    fs::create_dir_all(&target).map_err(io)?;
-                    ledger.register(&target, Class::BuildCache, &owner, meta)?;
-                    env.push((
-                        "CARGO_TARGET_DIR".into(),
-                        target.to_string_lossy().into_owned(),
-                    ));
-                    return Ok(Some((
-                        number,
-                        BuildLaneLease {
-                            _ledger: lease,
-                            _slot: slot,
-                        },
-                    )));
-                }
+                Ok(()) => return Ok(index),
                 Err(TryLockError::WouldBlock) => continue,
-                Err(TryLockError::Error(error)) => return Err(io(error)),
+                Err(e) => return Err(e),
             }
         }
-        std::thread::sleep(Duration::from_millis(25));
-    }
+        Err(TryLockError::WouldBlock)
+    })?;
+    let (number, target, slot) = slots.swap_remove(chosen);
+    let lease = ledger.lease(&target)?;
+    fs::create_dir_all(&target).map_err(io)?;
+    ledger.register(&target, Class::BuildCache, &owner, meta)?;
+    env.push(("CARGO_TARGET_DIR".into(), target.to_string_lossy().into_owned()));
+    Ok(Some((number, BuildLaneLease { _ledger: lease, _slot: slot })))
 }
 
 pub fn run_once(

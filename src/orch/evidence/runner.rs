@@ -18,7 +18,7 @@ pub fn module_lane(
     repo: &Path,
 ) -> Res<Option<crate::storage::lane::Lane>> {
     let (home, owner) = crate::orch::store::storage_context(store)?;
-    crate::storage::lane::acquire(&home, repo, &owner, module)
+    crate::storage::lane::acquire(store, &home, repo, &owner, module)
 }
 
 /// The module (track) of `unit`.
@@ -33,6 +33,22 @@ pub(super) fn unit_module(store: &Path, unit: &str) -> Res<String> {
 /// The build lane of the module of `unit`.
 pub fn unit_lane(store: &Path, unit: &str, repo: &Path) -> Res<Option<crate::storage::lane::Lane>> {
     module_lane(store, &unit_module(store, unit)?, repo)
+}
+
+/// FULL TEST uses the repository's shared warm target under the same checkout protocol.
+pub(in crate::orch) fn full_build_hold(
+    store: &Path,
+    repo: &Path,
+    env: &mut Vec<(String, String)>,
+) -> Res<Option<(crate::storage::lane::Hold, crate::storage::Lease)>> {
+    let (home, owner) = crate::orch::store::storage_context(store)?;
+    let Some(target) = crate::storage::worktree::shared_target(&home, repo, &owner)? else {
+        return Ok(None);
+    };
+    let lease = crate::storage::Ledger::open(&home)?.lease(&target)?;
+    let hold = crate::storage::lane::hold_full(store, repo, &target)?;
+    env.push(("CARGO_TARGET_DIR".into(), target.to_string_lossy().into_owned()));
+    Ok(Some((hold, lease)))
 }
 
 /// Where a command's Cargo builds land.
@@ -56,14 +72,14 @@ pub(super) fn run_scratch(
     run_scratch_with(store, command, repo, dir, build, &[])
 }
 
-/// `run_scratch` with `extra` variables, each a name and a directory under the scratch `dir`.
+/// `run_scratch` with additional environment variables.
 pub(super) fn run_scratch_with(
     store: &Path,
     command: &str,
     repo: &Path,
     dir: &Path,
     build: Build,
-    extra: &[(&str, &str)],
+    extra: &[(String, String)],
 ) -> Res<(ShellRun, Option<usize>)> {
     let (home, owner) = crate::orch::store::storage_context(store)?;
     std::fs::create_dir_all(dir).map_err(io)?;
@@ -80,22 +96,21 @@ pub(super) fn run_scratch_with(
             &store.join("evidence/environment.jsonl"),
             &serde_json::json!({"command": command,"scratch":dir,"runtime":runtime}),
         )?;
+        let mut full_hold = None;
         let lane = match build {
             Build::Shared => {
-                env.extend(crate::storage::worktree::worker_env(&home, repo, &owner)?);
+                full_hold = full_build_hold(store, repo, &mut env)?;
                 None
             }
             Build::Lane(module) | Build::Accept(module) => {
-                let lane = crate::orch::validation::lease_build_lane(repo, module, &mut env)?;
+                let lane = crate::orch::validation::lease_build_lane(store, repo, module, &mut env)?;
                 if let Some((_, target)) = lane.as_ref().and(env.iter().rfind(|(key, _)| key == "CARGO_TARGET_DIR")) {
-                    crate::storage::lane::clean_for_checkout(repo, Path::new(target))?;
+                    crate::storage::lane::clean_for_checkout(store, repo, Path::new(target))?;
                 }
                 lane
             }
         };
-        for (name, sub) in extra {
-            env.push(((*name).to_owned(), dir.join(sub).to_string_lossy().into_owned()));
-        }
+        env.extend_from_slice(extra);
         if matches!(build, Build::Accept(_)) {
             env.push(("ORCH_STORE".into(), store.canonicalize().map_err(io)?.to_string_lossy().into_owned()));
         }
@@ -104,6 +119,7 @@ pub(super) fn run_scratch_with(
             Build::Lane(_) => base::proc::run_shell_env,
         };
         let result = run(command, repo, Duration::from_secs(1800), &env)?;
+        drop(full_hold);
         Ok((result, lane.map(|(number, _lease)| number)))
     })();
     let cleanup = lease.recycle_scratch(&home, dir, &owner);
@@ -470,11 +486,6 @@ pub(crate) fn record_verify_tree(store: &Path, unit: &str, repo: &Path) -> Res<(
             crate::orch::validation::append_row(&store.join("evidence/mutations.jsonl"), &outcome)?;
         }
     }
-    let produced = if result.exit_code == 0 && !result.timed_out {
-        quality_rows(store, unit, repo, &tree, &|command| super::pool_types(store, unit, repo, command))?
-    } else {
-        Vec::new()
-    };
     if required_snapshot(repo, &brief.scope)? != tree {
         return Err(Failure::new(
             "validation_key_stale",
@@ -495,14 +506,22 @@ pub(crate) fn record_verify_tree(store: &Path, unit: &str, repo: &Path) -> Res<(
     )
     .map_err(io)?;
     let required = required_reviews(store)?;
+    let check = row("verify", &brief.verify, result.exit_code, tree.clone());
     append_check_with_requirements(
         store,
         unit,
         repo,
-        &row("verify", &brief.verify, result.exit_code, tree.clone()),
-        &produced,
+        &check,
         &required,
     )?;
+    if result.exit_code == 0 && !result.timed_out {
+        super::record_quality(store, unit, repo, &tree, &|rows| with_lock(store, false, || {
+            if evidence(store, unit)?.iter().rfind(|row| row.kind == "verify") != Some(&check) {
+                return Err(Failure::new("conflict", "VERIFY changed before recording its quality rows"));
+            }
+            rows.iter().try_for_each(|row| append_evidence_locked(store, unit, row))
+        }))?;
+    }
     if journey {
         proof_inputs::record_journey(store, unit, repo, &brief.verify, result.exit_code,
             tree.clone(), &dir.join(format!("{unit}.verify.txt")))?;
