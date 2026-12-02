@@ -137,8 +137,8 @@ impl Poller {
     /// stale, and lost notices forget them all and are recorded for `take_rescans`.
     #[cfg_attr(not(feature = "app"), allow(dead_code))]
     pub(crate) fn refresh(&mut self, snapshot: &mut Option<Snapshot>) -> bool {
-        let mut watched = self.watched.take().unwrap_or_else(|| self.watch(None));
-        let noticed = watched.notice(&self.home);
+        let mut watched = self.watched.take().unwrap_or_else(|| watched::Watched::new(&self.home, None));
+        let noticed = watched.notice();
         // A directory that could not be listed, by this poll or by a reader after it, is listed
         // again rather than kept as missing.
         let unlisted = watched.listings.forget_failed();
@@ -158,7 +158,7 @@ impl Poller {
     /// The listings the last `refresh` kept, for a reader of the same stores in the same tick.
     #[cfg_attr(not(feature = "app"), allow(dead_code))]
     pub(crate) fn listings(&mut self) -> &mut cache::Listings {
-        let watched = self.watched.get_or_insert_with(|| watched::Watched::new(base::watch::Watch::new(&self.home)));
+        let watched = self.watched.get_or_insert_with(|| watched::Watched::new(&self.home, None));
         &mut watched.listings
     }
     /// Makes the next `refresh` list and read the whole home again, as the user asked, whatever
@@ -176,19 +176,10 @@ impl Poller {
     pub(crate) fn take_rescans(&mut self) -> Vec<String> {
         self.watched.as_mut().map(|watched| std::mem::take(&mut watched.rescans)).unwrap_or_default()
     }
-    /// The engine's watch on the home; a test may make its notice buffer small.
-    #[cfg_attr(not(feature = "app"), allow(dead_code))]
-    fn watch(&self, buffer: Option<usize>) -> watched::Watched {
-        let watch = match buffer {
-            Some(bytes) => base::watch::Watch::with_buffer(&self.home, bytes),
-            None => base::watch::Watch::new(&self.home),
-        };
-        watched::Watched::new(watch)
-    }
-    /// Watches the home with a notice buffer of `bytes`, so a test can make notices overflow.
+    /// Watches the home with notice buffers of `bytes`, so a test can make notices overflow.
     #[cfg(test)]
     pub(crate) fn watch_with_buffer(&mut self, bytes: usize) {
-        self.watched = Some(self.watch(Some(bytes)));
+        self.watched = Some(watched::Watched::new(&self.home, Some(bytes)));
     }
     /// Scan this session's logs fully as well; active goals are always followed.
     pub fn follow(&mut self, session: &str) {

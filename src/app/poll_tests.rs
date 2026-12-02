@@ -103,3 +103,69 @@ fn a_store_whose_project_could_not_be_listed_is_listed_again() {
     let shown = shown_after_listing_failed("orchestrate/proj");
     assert_eq!(shown.wishes[0].units.len(), 1, "the store unlisted on an earlier poll is shown once it can be listed: {:?}", shown.warnings);
 }
+
+/// Polls until a poll reads nothing, as the notices of the poller's own listings may come late.
+#[cfg(windows)]
+fn idle(poller: &mut Poller, snapshot: &mut Option<Snapshot>) {
+    let idle = (0..50).any(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        !poller.refresh(snapshot)
+    });
+    assert!(idle, "an idle poll reads nothing");
+    poller.take_rescans();
+}
+
+/// Writes `n` files under `dir`.
+#[cfg(windows)]
+fn churn(dir: &Path, n: usize) {
+    std::fs::create_dir_all(dir).unwrap();
+    for i in 0..n {
+        std::fs::write(dir.join(format!("generated-file-{i:04}.rs")), "fn main() {}\n").unwrap();
+    }
+}
+
+/// A build in the home's build cache, or an edit or checkout in a writer's worktree inside a
+/// store, touches nothing the wishes show: it makes no poll read the home, and loses no notices.
+#[cfg(windows)]
+#[test]
+fn builds_and_worktrees_in_the_home_cost_no_poll_and_no_rescan() {
+    let home = tempfile::tempdir().unwrap();
+    open_wish(home.path(), &init());
+    let worktree = home.path().join("orchestrate/proj").join(WISH).join("writer-worktrees/u1");
+    std::fs::create_dir_all(&worktree).unwrap();
+    settle();
+    let mut poller = Poller::new(home.path());
+    let mut snapshot = None;
+    idle(&mut poller, &mut snapshot);
+    churn(&home.path().join("build-cache/r14/debug/deps"), 1000);
+    churn(&worktree.join("src"), 1000);
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let polled = (0..5).filter(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        poller.refresh(&mut snapshot)
+    });
+    let polled = polled.count();
+    let rescans = poller.take_rescans();
+    assert_eq!((polled, rescans.len()), (0, 0), "2000 files written in the build cache and a writer's worktree made {polled} polls read the home and {rescans:?}");
+}
+
+/// A home whose goals, logs and stores are made after the poller first looked is watched once
+/// they are there: the wish written into them is shown, its run and its store with it.
+#[cfg(windows)]
+#[test]
+fn goals_logs_and_stores_made_after_the_first_poll_are_shown() {
+    let home = tempfile::tempdir().unwrap();
+    let mut poller = Poller::new(home.path());
+    let mut snapshot = None;
+    idle(&mut poller, &mut snapshot);
+    open_wish(home.path(), &init());
+    let shown = |snapshot: &Option<Snapshot>| snapshot.as_ref().and_then(|s| s.wishes.first()).map(|w| (w.runs.len(), w.units.len()));
+    for _ in 0..50 {
+        poller.refresh(&mut snapshot);
+        if shown(&snapshot) == Some((1, 1)) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert_eq!(shown(&snapshot), Some((1, 1)), "the wish written after the first poll is shown with its run and its unit");
+}

@@ -103,9 +103,10 @@ impl Listing {
 
 /// Directory listings; a directory that cannot be listed counts as missing. One that could not be
 /// listed for a reason other than its being missing (a share that did not answer, access denied
-/// for a while) is recorded, so that a poller keeping listings lists it again.
+/// for a while) is recorded, so that a poller keeping listings lists it again. Ordered by path, so
+/// a directory's listing and those under it are found together.
 #[derive(Default)]
-pub(crate) struct Listings(HashMap<PathBuf, Option<Listing>>, Vec<PathBuf>);
+pub(crate) struct Listings(BTreeMap<PathBuf, Option<Listing>>, Vec<PathBuf>);
 
 impl Listings {
     pub(crate) fn of(&mut self, dir: &Path) -> Option<&Listing> {
@@ -154,18 +155,27 @@ impl Listings {
     /// it be or have been a directory, its own and every one under it. They are listed again when
     /// next asked for (AM-2026-12-02-256 (3)). A directory whose times alone changed (`modified`)
     /// makes none stale: its directory keeps it by name, and a change to what it holds comes with
-    /// a notice of its own. Listing a directory can itself bring such a notice. Says whether any
-    /// listing may be stale.
+    /// a notice of its own. Listing a directory can itself bring such a notice. Says whether a
+    /// kept listing was forgotten: a change in a directory nobody listed makes none stale.
     #[cfg_attr(not(feature = "app"), allow(dead_code))]
     pub(crate) fn forget(&mut self, path: &Path, modified: bool) -> bool {
         if modified && self.shows_dir(path) {
             return false;
         }
-        if let Some(dir) = path.parent() {
-            self.0.remove(dir);
+        let mut forgot = path.parent().is_some_and(|dir| self.0.remove(dir).is_some());
+        // Paths order by their parts, so `path` and every path under it come together.
+        let under: Vec<PathBuf> = self
+            .0
+            .range::<Path, _>((std::ops::Bound::Included(path), std::ops::Bound::Unbounded))
+            .map(|(dir, _)| dir)
+            .take_while(|dir| dir.starts_with(path))
+            .cloned()
+            .collect();
+        forgot |= !under.is_empty();
+        for dir in under {
+            self.0.remove(&dir);
         }
-        self.0.retain(|dir, _| !dir.starts_with(path));
-        true
+        forgot
     }
 
     /// Whether a kept listing shows `path` as a directory; nothing is listed to tell.
@@ -291,5 +301,33 @@ pub(crate) fn reuse<'a, K: Eq + Hash, T>(
             &entry.into_mut().value
         }
         Entry::Vacant(entry) => &entry.insert(Kept::read(shown, read)).value,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A change forgets the listing of its directory and every listing under it, and no other: a
+    /// sibling whose name starts the same is kept, and a change nobody's listing shows forgets none.
+    #[test]
+    fn a_change_forgets_its_directory_and_the_listings_under_it_only() {
+        let root = tempfile::tempdir().unwrap();
+        let dirs = ["a", "a/b", "a/b/c", "a/b0", "a/b.x"].map(|dir| root.path().join(dir));
+        for dir in &dirs {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let mut listings = Listings::default();
+        for dir in &dirs {
+            listings.of(dir);
+        }
+        take_test_listings();
+        assert!(!listings.forget(&root.path().join("elsewhere/x.json"), false), "a change in a directory nobody listed forgets nothing");
+        assert!(listings.forget(&root.path().join("a/b"), false), "a change to a listed directory forgets listings");
+        for dir in &dirs {
+            listings.of(dir);
+        }
+        let again: Vec<PathBuf> = take_test_listings();
+        assert_eq!(again, dirs[..3].to_vec(), "listed again after a/b changed");
     }
 }

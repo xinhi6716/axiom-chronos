@@ -1,7 +1,9 @@
-//! Change notices for a directory tree, so that a poller lists and reads again only what changed
-//! (AM-2026-12-02-256 (3)). On Windows the root's directory handle is read with
-//! ReadDirectoryChangesW, overlapped, and asked without waiting once a poll. Where notices cannot
-//! be had, or may have been lost, the poller is told so, and reads everything again.
+//! Change notices for a directory, so that a poller lists and reads again only what changed
+//! (AM-2026-12-02-256 (3)). On Windows a thread of the watch reads the directory's changes with
+//! ReadDirectoryChangesW as they come and keeps those its filter passes until the poller takes
+//! them, so a burst of changes the poller does not read (a checkout, a build) passes through the
+//! buffer without overflowing it. Where notices cannot be had, or may have been lost, the poller
+//! is told so, and reads everything again.
 // The desktop engine is the only reader of change notices.
 #![cfg_attr(not(feature = "app"), allow(dead_code))]
 use std::path::{Path, PathBuf};
@@ -30,41 +32,51 @@ pub(crate) struct Change {
     pub(crate) modified: bool,
 }
 
-/// Notices of changes anywhere under one directory.
+/// Which changes under the root to keep, by their path relative to it.
+pub(crate) type Keep = fn(&Path) -> bool;
+
+/// Notices of changes in one directory, and under it when `subtree`.
 pub(crate) struct Watch {
     root: PathBuf,
     buffer: usize,
+    subtree: bool,
+    keep: Keep,
     #[cfg(windows)]
-    reader: Option<Box<win::Reader>>,
+    reader: Option<win::Reader>,
 }
 
 impl Watch {
-    /// A watch on `root`, started by the first `take`.
-    pub(crate) fn new(root: &Path) -> Self {
-        Self::with_buffer(root, BUFFER)
+    /// A watch on `root`, started by the first `take`, keeping the changes `keep` passes.
+    pub(crate) fn new(root: &Path, subtree: bool, keep: Keep) -> Self {
+        Self::with_buffer(root, subtree, keep, BUFFER)
     }
 
     /// A watch whose notice buffer holds `bytes`: tests make it small to see it overflow.
-    pub(crate) fn with_buffer(root: &Path, bytes: usize) -> Self {
+    pub(crate) fn with_buffer(root: &Path, subtree: bool, keep: Keep, bytes: usize) -> Self {
         Self {
             root: root.to_path_buf(),
             buffer: bytes,
+            subtree,
+            keep,
             #[cfg(windows)]
             reader: None,
         }
     }
 
     /// What changed since the last call. A watch that is not running is started (again), and
-    /// says `Started` when it could be; a failed watch says `Lost` and starts again next time.
+    /// says `Started` when it could be. A root that is not there has nothing to watch: nothing
+    /// changed, and the watch is tried again at the next call, which says `Started` once the
+    /// root is there. A failed watch says `Lost` and starts again next time.
     pub(crate) fn take(&mut self) -> Changes {
         #[cfg(windows)]
         {
             let Some(reader) = &mut self.reader else {
-                return match win::Reader::start(&self.root, self.buffer) {
+                return match win::Reader::start(&self.root, self.buffer, self.subtree, self.keep) {
                     Ok(reader) => {
                         self.reader = Some(reader);
                         Changes::Started
                     }
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Changes::Paths(Vec::new()),
                     Err(e) => Changes::Lost(format!("cannot watch {}: {e}", self.root.display())),
                 };
             };
@@ -78,7 +90,7 @@ impl Watch {
         }
         #[cfg(not(windows))]
         {
-            let _ = self.buffer;
+            let _ = (self.buffer, self.subtree, self.keep);
             Changes::Lost(format!("no change notices for {} here", self.root.display()))
         }
     }
@@ -86,16 +98,18 @@ impl Watch {
 
 #[cfg(windows)]
 mod win {
-    use super::{Change, Changes};
+    use super::{Change, Changes, Keep};
     use std::{
+        collections::BTreeMap,
         ffi::OsString,
         io,
         os::windows::ffi::{OsStrExt, OsStringExt},
         path::{Path, PathBuf},
         ptr::{null, null_mut},
+        sync::{mpsc, Arc, Mutex},
     };
     use windows_sys::Win32::{
-        Foundation::{CloseHandle, ERROR_IO_INCOMPLETE, ERROR_NOTIFY_ENUM_DIR, HANDLE, INVALID_HANDLE_VALUE},
+        Foundation::{CloseHandle, ERROR_NOTIFY_ENUM_DIR, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0},
         Storage::FileSystem::{
             CreateFileW, ReadDirectoryChangesW, FILE_ACTION_MODIFIED, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OVERLAPPED,
             FILE_LIST_DIRECTORY, FILE_NOTIFY_CHANGE_CREATION, FILE_NOTIFY_CHANGE_DIR_NAME,
@@ -104,7 +118,7 @@ mod win {
             OPEN_EXISTING,
         },
         System::{
-            Threading::{CreateEventW, ResetEvent},
+            Threading::{CreateEventW, ResetEvent, SetEvent, WaitForMultipleObjects, INFINITE},
             IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED},
         },
     };
@@ -116,27 +130,50 @@ mod win {
         | FILE_NOTIFY_CHANGE_CREATION;
     /// A notice's fixed part: NextEntryOffset, Action and FileNameLength.
     const HEAD: usize = 12;
-    /// The most reads one `take` completes.
-    const READS: usize = 64;
 
-    /// A read of the directory's changes, kept in a box: the system writes into the buffer and
-    /// the OVERLAPPED until the read completes or is cancelled, so they must not move.
-    pub(super) struct Reader {
-        dir: HANDLE,
-        event: HANDLE,
-        overlapped: OVERLAPPED,
-        /// DWORD-aligned, as the notices must be.
-        buffer: Vec<u32>,
-        reading: bool,
+    /// A handle this module owns, closed when dropped.
+    struct Owned(HANDLE);
+    // A handle is a kernel object reference, usable from any thread.
+    unsafe impl Send for Owned {}
+    unsafe impl Sync for Owned {}
+    impl Drop for Owned {
+        fn drop(&mut self) {
+            // SAFETY: the handle was opened by this module and is closed once, here.
+            unsafe { CloseHandle(self.0) };
+        }
     }
 
-    // The handles and the read belong to this value alone, on whichever thread holds it.
-    unsafe impl Send for Reader {}
+    fn event() -> io::Result<Owned> {
+        // SAFETY: a manual-reset event with no name or attributes.
+        let event = unsafe { CreateEventW(null(), 1, 0, null()) };
+        if event.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Owned(event))
+    }
+
+    /// What the watch's thread kept for the next `take`: each path once, as only its name or
+    /// only what is kept about it changed (the latter only when every notice of it said so).
+    #[derive(Default)]
+    struct Kept {
+        paths: BTreeMap<PathBuf, bool>,
+        lost: bool,
+        failed: Option<String>,
+    }
+
+    /// The watch's thread and what it keeps. Dropping it stops the thread.
+    pub(super) struct Reader {
+        kept: Arc<Mutex<Kept>>,
+        stop: Arc<Owned>,
+        thread: Option<std::thread::JoinHandle<()>>,
+    }
 
     impl Reader {
-        pub(super) fn start(root: &Path, bytes: usize) -> io::Result<Box<Self>> {
+        /// Opens `root` and starts the thread; returns once its first read is waiting, so that
+        /// no change after this call is missed.
+        pub(super) fn start(root: &Path, bytes: usize, subtree: bool, keep: Keep) -> io::Result<Self> {
             let wide: Vec<u16> = root.as_os_str().encode_wide().chain([0]).collect();
-            // SAFETY: `wide` is a NUL-terminated path; the handles are closed by `Drop`.
+            // SAFETY: `wide` is a NUL-terminated path; the handle is owned and closed by `Owned`.
             let dir = unsafe {
                 CreateFileW(
                     wide.as_ptr(),
@@ -151,24 +188,115 @@ mod win {
             if dir == INVALID_HANDLE_VALUE {
                 return Err(io::Error::last_os_error());
             }
-            // SAFETY: a manual-reset event with no name or attributes.
-            let event = unsafe { CreateEventW(null(), 1, 0, null()) };
-            if event.is_null() {
-                let error = io::Error::last_os_error();
-                // SAFETY: `dir` was opened above and is not used again.
-                unsafe { CloseHandle(dir) };
-                return Err(error);
-            }
-            let mut reader = Box::new(Self {
-                dir,
-                event,
+            let reads = Box::new(Reads {
+                dir: Owned(dir),
+                done: event()?,
                 // SAFETY: OVERLAPPED is plain data; all zeros is its documented initial state.
                 overlapped: unsafe { std::mem::zeroed() },
                 buffer: vec![0; bytes.div_ceil(4).max(HEAD)],
                 reading: false,
+                subtree,
             });
-            reader.read()?;
-            Ok(reader)
+            let (kept, stop) = (Arc::new(Mutex::new(Kept::default())), Arc::new(event()?));
+            let (ready, started) = mpsc::channel();
+            let thread = {
+                let (kept, stop) = (kept.clone(), stop.clone());
+                std::thread::Builder::new()
+                    .name("chronos-watch".into())
+                    .spawn(move || reads.run(&kept, &stop, keep, ready))?
+            };
+            match started.recv() {
+                Ok(Ok(())) => Ok(Self { kept, stop, thread: Some(thread) }),
+                Ok(Err(e)) => {
+                    let _ = thread.join();
+                    Err(e)
+                }
+                Err(_) => Err(io::Error::other("the watch thread ended")),
+            }
+        }
+
+        /// What the thread kept since the last call.
+        pub(super) fn take(&mut self) -> io::Result<Changes> {
+            let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(failed) = kept.failed.take() {
+                return Err(io::Error::other(failed));
+            }
+            if std::mem::take(&mut kept.lost) {
+                kept.paths.clear();
+                return Ok(Changes::Lost("change notices overflowed".into()));
+            }
+            let paths = std::mem::take(&mut kept.paths);
+            Ok(Changes::Paths(paths.into_iter().map(|(path, modified)| Change { path, modified }).collect()))
+        }
+    }
+
+    impl Drop for Reader {
+        fn drop(&mut self) {
+            // SAFETY: `stop` is an event this module created.
+            unsafe { SetEvent(self.stop.0) };
+            if let Some(thread) = self.thread.take() {
+                let _ = thread.join();
+            }
+        }
+    }
+
+    /// The reads of one directory's changes, kept in a box: the system writes into the buffer and
+    /// the OVERLAPPED until a read completes or is cancelled, so they must not move.
+    struct Reads {
+        dir: Owned,
+        done: Owned,
+        overlapped: OVERLAPPED,
+        /// DWORD-aligned, as the notices must be.
+        buffer: Vec<u32>,
+        reading: bool,
+        subtree: bool,
+    }
+
+    // The handles and the read belong to this value alone, on the watch's thread.
+    unsafe impl Send for Reads {}
+
+    impl Reads {
+        /// Reads changes until `stop` is set, keeping those `keep` passes in `kept`.
+        fn run(mut self: Box<Self>, kept: &Mutex<Kept>, stop: &Owned, keep: Keep, ready: mpsc::Sender<io::Result<()>>) {
+            let mut ready = Some(ready);
+            loop {
+                let started = self.read();
+                if let Some(ready) = ready.take() {
+                    let failed = started.is_err();
+                    let _ = ready.send(started);
+                    if failed {
+                        return;
+                    }
+                } else if let Err(e) = started {
+                    kept.lock().unwrap_or_else(|e| e.into_inner()).failed = Some(e.to_string());
+                    return;
+                }
+                let handles = [self.done.0, stop.0];
+                // SAFETY: both handles are events this module owns, alive for this call.
+                let woke = unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, INFINITE) };
+                if woke != WAIT_OBJECT_0 {
+                    return;
+                }
+                let mut bytes = 0u32;
+                // SAFETY: `overlapped` belongs to the read on `dir`, which has completed.
+                let done = unsafe { GetOverlappedResult(self.dir.0, &self.overlapped, &mut bytes, 0) };
+                self.reading = false;
+                let mut kept = kept.lock().unwrap_or_else(|e| e.into_inner());
+                if done == 0 {
+                    let error = io::Error::last_os_error();
+                    if error.raw_os_error() != Some(ERROR_NOTIFY_ENUM_DIR as i32) {
+                        kept.failed = Some(error.to_string());
+                        return;
+                    }
+                    kept.lost = true;
+                } else if bytes == 0 {
+                    kept.lost = true;
+                } else if !kept.lost {
+                    for change in self.paths(bytes as usize).into_iter().filter(|change| keep(&change.path)) {
+                        *kept.paths.entry(change.path).or_insert(true) &= change.modified;
+                    }
+                }
+            }
         }
 
         /// Starts the next read. Notices that come before it are kept by the system.
@@ -176,14 +304,14 @@ mod win {
             // SAFETY: the buffer and the OVERLAPPED live in this box until the read completes or
             // `Drop` has cancelled it and waited for it.
             unsafe {
-                ResetEvent(self.event);
+                ResetEvent(self.done.0);
                 self.overlapped = std::mem::zeroed();
-                self.overlapped.hEvent = self.event;
+                self.overlapped.hEvent = self.done.0;
                 let started = ReadDirectoryChangesW(
-                    self.dir,
+                    self.dir.0,
                     self.buffer.as_mut_ptr().cast(),
                     u32::try_from(self.buffer.len() * 4).unwrap_or(u32::MAX),
-                    1,
+                    i32::from(self.subtree),
                     FILTER,
                     null_mut(),
                     &mut self.overlapped,
@@ -195,40 +323,6 @@ mod win {
             }
             self.reading = true;
             Ok(())
-        }
-
-        /// What the reads gave, without waiting for them. A read that completed is started again
-        /// at once, and notices the system kept meanwhile complete it at once, so they are all
-        /// taken now rather than one read a poll; at most `READS` reads, the rest next time.
-        pub(super) fn take(&mut self) -> io::Result<Changes> {
-            let (mut changes, mut lost) = (Vec::new(), false);
-            for _ in 0..READS {
-                let mut bytes = 0u32;
-                // SAFETY: `overlapped` belongs to the read started on `dir`.
-                let done = unsafe { GetOverlappedResult(self.dir, &self.overlapped, &mut bytes, 0) };
-                if done == 0 {
-                    let error = io::Error::last_os_error();
-                    if error.raw_os_error() == Some(ERROR_IO_INCOMPLETE as i32) {
-                        break;
-                    }
-                    self.reading = false;
-                    if error.raw_os_error() != Some(ERROR_NOTIFY_ENUM_DIR as i32) {
-                        return Err(error);
-                    }
-                    lost = true;
-                } else {
-                    self.reading = false;
-                    match bytes {
-                        0 => lost = true,
-                        bytes => changes.extend(self.paths(bytes as usize)),
-                    }
-                }
-                self.read()?;
-            }
-            Ok(match lost {
-                true => Changes::Lost("change notices overflowed".into()),
-                false => Changes::Paths(changes),
-            })
         }
 
         /// The changes the first `len` bytes of the buffer name.
@@ -262,17 +356,16 @@ mod win {
         }
     }
 
-    impl Drop for Reader {
+    impl Drop for Reads {
         fn drop(&mut self) {
-            // SAFETY: a read still running is cancelled and waited for before its buffer goes.
+            // SAFETY: a read still running is cancelled and waited for before its buffer goes;
+            // the handles close after, in `Owned`.
             unsafe {
                 if self.reading {
-                    CancelIoEx(self.dir, &self.overlapped);
+                    CancelIoEx(self.dir.0, &self.overlapped);
                     let mut bytes = 0u32;
-                    GetOverlappedResult(self.dir, &self.overlapped, &mut bytes, 1);
+                    GetOverlappedResult(self.dir.0, &self.overlapped, &mut bytes, 1);
                 }
-                CloseHandle(self.dir);
-                CloseHandle(self.event);
             }
         }
     }
@@ -281,6 +374,10 @@ mod win {
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
+
+    fn all(_: &Path) -> bool {
+        true
+    }
 
     fn settle(watch: &mut Watch) -> Vec<PathBuf> {
         let mut seen = Vec::new();
@@ -300,7 +397,7 @@ mod tests {
     fn a_change_under_the_root_is_noticed_by_its_path() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join("a/b")).unwrap();
-        let mut watch = Watch::new(dir.path());
+        let mut watch = Watch::new(dir.path(), true, all);
         assert_eq!(watch.take(), Changes::Started);
         assert_eq!(watch.take(), Changes::Paths(Vec::new()), "nothing changed yet");
         std::fs::write(dir.path().join("a/b/c.json"), "{}").unwrap();
@@ -311,7 +408,7 @@ mod tests {
     #[test]
     fn notices_past_the_buffer_are_reported_lost() {
         let dir = tempfile::tempdir().unwrap();
-        let mut watch = Watch::with_buffer(dir.path(), 64);
+        let mut watch = Watch::with_buffer(dir.path(), true, all, 64);
         assert_eq!(watch.take(), Changes::Started);
         for i in 0..40 {
             std::fs::write(dir.path().join(format!("file-with-a-long-name-{i}.json")), "{}").unwrap();
@@ -327,5 +424,32 @@ mod tests {
             }
         }
         assert!(lost, "forty notices in a 64-byte buffer were not reported lost");
+    }
+
+    /// A root made after the watch was first asked is watched from then on.
+    #[test]
+    fn a_root_made_later_is_watched_once_it_is_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("later");
+        let mut watch = Watch::new(&root, false, all);
+        assert_eq!(watch.take(), Changes::Paths(Vec::new()), "a missing root has nothing to watch");
+        std::fs::create_dir(&root).unwrap();
+        assert_eq!(watch.take(), Changes::Started);
+        std::fs::write(root.join("a.json"), "{}").unwrap();
+        assert!(settle(&mut watch).contains(&PathBuf::from("a.json")), "the write in the root made later was noticed");
+    }
+
+    /// The changes the filter drops are not kept, and do not crowd out the rest.
+    #[test]
+    fn changes_the_filter_drops_are_not_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("skip")).unwrap();
+        let mut watch = Watch::new(dir.path(), true, |path| !path.starts_with("skip"));
+        assert_eq!(watch.take(), Changes::Started);
+        for i in 0..1000 {
+            std::fs::write(dir.path().join(format!("skip/a-file-with-a-rather-long-name-{i:04}.json")), "{}").unwrap();
+        }
+        std::fs::write(dir.path().join("kept.json"), "{}").unwrap();
+        assert_eq!(settle(&mut watch), [PathBuf::from("kept.json")], "only the change the filter passes is kept");
     }
 }
