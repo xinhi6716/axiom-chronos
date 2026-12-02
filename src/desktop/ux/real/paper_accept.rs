@@ -417,26 +417,26 @@ fn second_write_is_busy() {
     };
     #[cfg(windows)]
     let argv = {
-        let Some(shell) = crate::base::on_path("powershell.exe") else {
-            eprintln!("skipping busy test: powershell.exe unavailable for blocking transport");
-            return;
-        };
-        let script = r.home.path().join("curl.ps1");
+        let python = std::env::var("AXIOM_TEST_PYTHON")
+            .ok()
+            .or_else(|| crate::base::on_path("python"))
+            .expect("Python for the blocking curl fixture");
+        let script = r.home.path().join("curl.py");
         fs::write(
             &script,
-            format!(
-                "Set-Content -LiteralPath '{}' -Value ready\nwhile (!(Test-Path -LiteralPath '{}')) {{ Start-Sleep -Milliseconds 50 }}\nexit 1\n",
-                ready.to_string_lossy().replace('\'', "''"),
-                release.to_string_lossy().replace('\'', "''"),
-            ),
+            "import pathlib, sys, time\n\
+             ready, release = map(pathlib.Path, sys.argv[1:3])\n\
+             ready.write_bytes(b'ready')\n\
+             while not release.exists():\n    time.sleep(0.05)\n\
+             raise SystemExit(1)\n",
         )
         .unwrap();
         vec![
-            shell,
-            "-NoProfile".into(),
-            "-NonInteractive".into(),
-            "-File".into(),
+            python,
+            "-I".into(),
             script.to_string_lossy().into_owned(),
+            ready.to_string_lossy().into_owned(),
+            release.to_string_lossy().into_owned(),
         ]
     };
     #[cfg(not(any(unix, windows)))]

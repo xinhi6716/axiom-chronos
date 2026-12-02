@@ -15,6 +15,8 @@ mod test_ref;
 mod validate;
 pub use enumeration::enumerate;
 pub use map::{Mapping, parse_map};
+#[cfg(test)]
+pub(crate) use potato::read_rows as read_potato_rows;
 pub use validate::{check_release, check_tree};
 
 #[derive(Debug)]

@@ -189,7 +189,7 @@ impl CurlTransport {
         let key = std::env::var("GEMINI_API_KEY")
             .ok()
             .filter(|key| !key.is_empty() && key.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')))
-            .ok_or_else(|| Failure::new("gemini_credentials", "set GEMINI_API_KEY to enable the Gemini seat"))?;
+            .ok_or_else(|| Failure::new("argon_credentials", "set GEMINI_API_KEY to enable the Argon API transport"))?;
         let config = format!(
             "header = \"x-goog-api-key: {key}\"\nheader = \"Content-Type: application/json\"\ndata-binary = {}\n",
             serde_json::to_string(&body.to_string()).expect("JSON string serializes"),

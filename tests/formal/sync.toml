@@ -38,8 +38,8 @@ covered = ["src/base/events.rs", "src/base/locks.rs", "src/base/proc.rs", "src/b
 sync_commit = "b9afe7ce90aab4cfd1d9b9ae2faa0d8a0193bfe2"
 previous_sync = "17b166e6b24c3042c4aac4c60d67df50d51e0922"
 outcomes = ["in_sync"]
-commits_read = ["b9afe7ce90aab4cfd1d9b9ae2faa0d8a0193bfe2"]
-note = "AM-2026-12-03-262. ManagedLaunch carries the established native read scope. The Codex thread and turn requests check that scope on the connection used to send them. Seat admission still precedes the shared module build-lane hold, and completion releases the hold before lint and evidence commands. The correct model and broken variants were rerun."
+commits_read = ["b9afe7ce90aab4cfd1d9b9ae2faa0d8a0193bfe2", "7cc206afe693659baba601177b9f40cf3ed00982", "b294294393fe6a265e4100b4b76c5df7b2779299"]
+note = "AM-2026-12-03-262 and 263, joined at the int-final merge. ManagedLaunch carries the established native read scope; the Codex thread and turn requests check that scope on the connection used to send them; seat admission still precedes the shared module build-lane hold, and completion releases the hold before lint and evidence commands. Ranked guards explicitly release their file lock after removing the holder record, matching the existing release transition. The two changes touch different covered files (src/codex/run.rs, src/base/locks.rs). Both branches reran the correct model and broken variants; formal_models is rerun on the merge."
 
 [model.as_is]
 NoWaitCycle = "holds"

@@ -56,6 +56,26 @@ fn release_rows(repo: &Path) -> Vec<Map<String, Value>> {
 }
 
 #[test]
+fn fixture_potato_index_requires_a_valid_continuation() {
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path();
+    let main = repo.join("engine/pstack-map/potato.toml");
+    let tail = repo.join("engine/pstack-map/potato/continued.toml");
+    fs::create_dir_all(tail.parent().unwrap()).unwrap();
+    fs::write(main, "[[entry]]\nid = \"PO-01\"\n").unwrap();
+
+    let missing = potato::read_rows(repo).expect_err("a missing Potato continuation must fail closed");
+    assert!(missing.contains("potato/continued.toml"), "{missing}");
+    fs::write(&tail, "[[entry]]\nid = ").unwrap();
+    let malformed = potato::read_rows(repo).expect_err("a malformed Potato continuation must fail closed");
+    assert!(malformed.contains("potato/continued.toml"), "{malformed}");
+
+    fs::write(tail, "[[entry]]\nid = \"PO-02\"\n").unwrap();
+    let rows = release_rows(repo);
+    assert_eq!(rows.iter().map(|row| row["id"].as_str().unwrap()).collect::<Vec<_>>(), ["PO-01", "PO-02"]);
+}
+
+#[test]
 fn fixture_potato_adopted_rows_require_runnable_tests() {
     let temp = tempfile::tempdir().unwrap();
     let repo = temp.path();

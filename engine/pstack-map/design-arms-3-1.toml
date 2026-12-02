@@ -96,7 +96,7 @@ tests = [
   { fn = "tests/design_arms.rs::runners_get_separate_outputs", first = "beta1-red", platforms = ["windows", "linux"] },
   { fn = "tests/design_arms.rs::dropout_recorded_and_n_minus_1_proceeds", first = "beta1-red", platforms = ["windows", "linux"] },
   { fn = "tests/design_arms.rs::refused_seat_is_recorded_as_refused_not_rerun_on_a_family_default", first = "beta1-red", platforms = ["windows", "linux"] },
-  { fn = "tests/design_arms.rs::advertised_gemini_replacement_is_used_and_recorded", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/design_arms.rs::advertised_argon_replacement_is_used_and_recorded", first = "beta1-red", platforms = ["windows", "linux"] },
   { fn = "tests/design_arms.rs::rubric_requires_three_to_six_criteria", first = "beta1-red", platforms = ["windows", "linux"] },
   { fn = "tests/design_arms.rs::divergent_candidates_force_reframe_flag", first = "beta1-red", platforms = ["windows", "linux"] },
   { fn = "tests/design_arms.rs::runner_seats_typed_by_longest_prefix_family", first = "beta1-red", platforms = ["windows", "linux"] },
@@ -120,7 +120,7 @@ tests = [
   { fn = "tests/design_arms.rs::same_vendor_judge_refused", first = "beta1-red", platforms = ["windows", "linux"] },
   { fn = "tests/design_arms.rs::skipped_judge_reported", first = "beta1-red", platforms = ["windows", "linux"] },
   { fn = "tests/design_arms.rs::summary_reports_skipped_judge_reasons", first = "beta1-red", platforms = ["windows", "linux"] },
-  { fn = "tests/design_arms.rs::named_gemini_call_does_not_set_a_finite_timeout", first = "beta1-red", platforms = ["windows", "linux"] },
+  { fn = "tests/design_arms.rs::named_argon_call_does_not_set_a_finite_timeout", first = "beta1-red", platforms = ["windows", "linux"] },
 ]
 
 [[entry]]
