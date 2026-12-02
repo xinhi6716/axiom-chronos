@@ -6,6 +6,7 @@ mod background;
 mod board;
 mod commands;
 mod frames;
+mod graph;
 mod idle;
 mod labels;
 mod memory;

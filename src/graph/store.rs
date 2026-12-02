@@ -141,6 +141,17 @@ pub struct WriteReport {
     pub edges_removed: usize,
     pub revision: i64,
 }
+#[cfg(test)]
+thread_local! {
+    static SESSIONS: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
+}
+/// The connections to the graph opened, and the write transactions begun, on this thread since
+/// the last call, so a test can see what reading the graph costs.
+#[cfg(test)]
+#[cfg_attr(not(feature = "app"), allow(dead_code))]
+pub(crate) fn take_test_sessions() -> (usize, usize) {
+    SESSIONS.replace((0, 0))
+}
 impl GraphStore {
     pub fn open(home: &Path) -> Res<Self> {
         crate::memory::Memory::open(home)?;
@@ -157,6 +168,8 @@ impl GraphStore {
         })
     }
     fn connect(&self) -> Res<Connection> {
+        #[cfg(test)]
+        SESSIONS.with(|sessions| sessions.set((sessions.get().0 + 1, sessions.get().1)));
         let c = Connection::open_with_flags(&self.db, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
             .map_err(err)?;
         c.busy_timeout(std::time::Duration::from_secs(30))
@@ -166,6 +179,14 @@ impl GraphStore {
     }
     pub fn ready(&self) -> Res<bool> {
         ready_db(&self.connect()?)
+    }
+    /// A connection that files nothing first, for a reader asking many things at once, and
+    /// whether its graph is ready; such a reader files waiting entries itself (`process_dirty`)
+    /// when there are any.
+    pub(crate) fn reader(&self) -> Res<(Connection, bool)> {
+        let c = self.connect()?;
+        let ready = ready_db(&c)?;
+        Ok((c, ready))
     }
     pub fn scope(&self, p: &Path, w: Option<&Path>) -> Res<Scope> {
         self.with_tx(|tx| ensure_scope(tx, p, w))
@@ -179,6 +200,8 @@ impl GraphStore {
     }
     pub fn with_tx<T>(&self, f: impl FnOnce(&Transaction) -> Res<T>) -> Res<T> {
         let mut c = self.connect()?;
+        #[cfg(test)]
+        SESSIONS.with(|sessions| sessions.set((sessions.get().0, sessions.get().1 + 1)));
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(err)?;

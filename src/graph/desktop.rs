@@ -1,4 +1,5 @@
 use super::{keys, Direction, GraphStore, Node, NodeRef};
+use rusqlite::Connection;
 use crate::base::{
     listing::{database, Shown},
     Failure, Res,
@@ -157,67 +158,127 @@ struct Kept {
 static KEPT: Mutex<Option<Kept>> = Mutex::new(None);
 
 pub fn module_refs(home: &Path, wish_store: &Path) -> BTreeMap<String, GraphRef> {
-    let Some(wish) = wish_store.file_name().and_then(|s| s.to_str()) else {
-        return BTreeMap::new();
-    };
+    modules_refs(home, &[wish_store]).remove(wish_store).unwrap_or_default()
+}
+
+/// The module references of each of `stores`, as `module_refs` gives them, asked of the graph
+/// in one sweep (AM-2026-12-02-258 (3)): while memory.db shows no write since the last sweep they
+/// are given as kept, with no connection at all; otherwise one connection asks the graph's
+/// revision, after filing the entries waiting to be filed only when there are any, and when the
+/// revision moved each store's references are asked again on that connection, two queries a
+/// module, with no write transaction. A write to memory.db therefore costs the graph the same
+/// whatever the number of stores shown, rather than connections and write transactions for each.
+pub fn modules_refs(home: &Path, stores: &[&Path]) -> HashMap<PathBuf, BTreeMap<String, GraphRef>> {
     let db = || database(&home.join("memory/memory.db"));
     let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
     let quiet = kept.as_ref().is_some_and(|kept| kept.home == home && kept.settled && kept.db == db());
-    if let Some(refs) = kept.as_ref().filter(|_| quiet).and_then(|kept| kept.refs.get(wish_store)) {
-        return refs.clone();
+    if let Some(kept) = kept.as_ref().filter(|kept| quiet && stores.iter().all(|store| kept.refs.contains_key(*store))) {
+        return stores.iter().map(|store| (store.to_path_buf(), kept.refs[*store].clone())).collect();
     }
-    let Ok(Some(store)) = existing(home) else {
-        return BTreeMap::new();
+    let none = || stores.iter().map(|store| (store.to_path_buf(), BTreeMap::new())).collect();
+    let Ok(Some(graph)) = GraphStore::open_existing(home) else {
+        return none();
     };
-    // Entries waiting to be filed move the revision once filed.
-    let Ok(revision) = read(|| store.process_dirty().and_then(|_| store.revision())) else {
-        return BTreeMap::new();
+    let Ok(Some((c, revision))) = read(|| sweep(&graph)) else {
+        return none();
     };
     let shown = db();
-    let kept = match kept.as_mut().filter(|kept| kept.home == home && kept.revision == revision) {
+    let kept = match kept.as_mut().filter(|kept| kept.home == home) {
         Some(kept) => kept,
         None => kept.insert(Kept { home: home.to_path_buf(), db: None, settled: false, revision, refs: HashMap::new() }),
     };
+    if kept.revision != revision {
+        kept.refs.clear();
+        kept.revision = revision;
+    }
     kept.settled = shown.as_ref().is_some_and(Shown::settled);
     kept.db = shown;
-    if let Some(refs) = kept.refs.get(wish_store) {
-        return refs.clone();
-    }
-    let (refs, whole) = read_module_refs(&store, wish);
-    // What could not be read is read again next time.
-    if whole {
-        kept.refs.insert(wish_store.to_path_buf(), refs.clone());
+    let mut refs = HashMap::new();
+    for store in stores {
+        let read = match kept.refs.get(*store) {
+            Some(read) => read.clone(),
+            None => {
+                let Some(wish) = store.file_name().and_then(|s| s.to_str()) else {
+                    refs.insert(store.to_path_buf(), BTreeMap::new());
+                    continue;
+                };
+                let (read, whole) = store_refs(&c, wish, revision);
+                // What could not be read is read again next time.
+                if whole {
+                    kept.refs.insert(store.to_path_buf(), read.clone());
+                }
+                read
+            }
+        };
+        refs.insert(store.to_path_buf(), read);
     }
     refs
 }
 
-/// The references of the modules of the store `wish`, and whether each could be read.
-fn read_module_refs(store: &GraphStore, wish: &str) -> (BTreeMap<String, GraphRef>, bool) {
+/// One connection to a ready graph, with the entries waiting to be filed filed, and the graph's
+/// revision then; `None` while the graph is not ready. Whether any entry waits is asked first, so
+/// a sweep with none begins no write transaction.
+fn sweep(graph: &GraphStore) -> Res<Option<(Connection, i64)>> {
+    let (c, ready) = graph.reader()?;
+    if !ready {
+        return Ok(None);
+    }
+    let io = |e: rusqlite::Error| Failure::new("io", e.to_string());
+    let waiting: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM g_dirty_entries)", [], |r| r.get(0)).map_err(io)?;
+    if waiting {
+        graph.process_dirty()?;
+    }
+    let revision = c.query_row("SELECT revision FROM g_meta WHERE singleton=1", [], |r| r.get(0)).map_err(io)?;
+    Ok(Some((c, revision)))
+}
+
+/// The references of the modules of the store `wish` at `revision`, read on `c` as
+/// `refs_for_node` reads them, and whether each could be read.
+fn store_refs(c: &Connection, wish: &str, revision: i64) -> (BTreeMap<String, GraphRef>, bool) {
+    let io = |e: rusqlite::Error| Failure::new("io", e.to_string());
     let prefix = format!("module:{wish}/");
-    let references: Vec<NodeRef> = match read(|| {
-        store.read(|db| {
-        let mut q = db.prepare("SELECT scope,key FROM g_nodes WHERE kind='module' AND substr(key,1,length(?1))=?1 ORDER BY scope,key").map_err(|e| Failure::new("io", e.to_string()))?;
-        let rows = q.query_map([&prefix], |r| Ok(NodeRef { scope: r.get(0)?, key: r.get(1)? })).map_err(|e| Failure::new("io", e.to_string()))?;
-        rows.collect::<Result<Vec<_>, _>>().map_err(|e| Failure::new("io", e.to_string()))
-    })
-    }) {
-        Ok(refs) => refs,
-        Err(_) => return (BTreeMap::new(), false),
+    let modules = read(|| {
+        let mut q = c
+            .prepare_cached("SELECT n.id,n.key,n.kind,s.locator,n.state FROM g_nodes n LEFT JOIN g_sources s ON s.id=n.source WHERE n.kind='module' AND substr(n.key,1,length(?1))=?1 ORDER BY n.scope,n.key")
+            .map_err(io)?;
+        let rows = q.query_map([&prefix], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, Option<String>>(3)?, r.get::<_, String>(4)?)));
+        let modules = rows.map_err(io)?.collect::<Result<Vec<_>, _>>().map_err(io);
+        modules
+    });
+    let Ok(modules) = modules else {
+        return (BTreeMap::new(), false);
     };
     let mut whole = true;
-    let refs = references
+    let refs = modules
         .into_iter()
-        .map(|reference| {
-            let key = reference.key.clone();
-            let result = read(|| store.node(&reference))
-                .and_then(|n| n.ok_or_else(|| Failure::new("io", "missing module")))
-                .and_then(|n| refs_for_node(store, n));
-            whole &= result.is_ok();
-            (
-                key.clone(),
-                result.unwrap_or_else(|_| empty_ref(key, "module", "error", 0)),
-            )
+        .map(|(id, key, kind, source, status)| {
+            let read = read(|| neighbours(c, id)).map(|(neighbours, total)| GraphRef {
+                key: key.clone(),
+                kind,
+                source,
+                status,
+                revision,
+                omitted: total.saturating_sub(neighbours.len()),
+                neighbours,
+            });
+            whole &= read.is_ok();
+            (key.clone(), read.unwrap_or_else(|_| empty_ref(key, "module", "error", 0)))
         })
         .collect();
     (refs, whole)
+}
+
+/// The neighbours of node `id` as `GraphStore::edges` orders them, at most `MAX_NEIGHBOURS`,
+/// with their labels as `GraphStore::node` gives them, and how many edges it has in all.
+fn neighbours(c: &Connection, id: i64) -> Res<(Vec<Neighbour>, usize)> {
+    let io = |e: rusqlite::Error| Failure::new("io", e.to_string());
+    let mut q = c
+        .prepare_cached("SELECT e.kind,e.src=?1,o.key,o.kind,CASE WHEN o.kind='entry' THEN COALESCE(en.title,'') ELSE o.label END FROM g_edges e JOIN g_nodes a ON a.id=e.src JOIN g_nodes b ON b.id=e.dst JOIN g_sources s ON s.id=e.source JOIN g_nodes o ON o.id=CASE WHEN e.src=?1 THEN e.dst ELSE e.src END LEFT JOIN entries en ON en.id=o.entry_id WHERE (e.src=?1 OR e.dst=?1) ORDER BY e.kind,e.weight DESC,CASE WHEN e.src=?1 THEN b.key ELSE a.key END LIMIT ?2")
+        .map_err(io)?;
+    let rows = q.query_map(rusqlite::params![id, MAX_NEIGHBOURS as i64], |r| {
+        Ok(Neighbour { edge: r.get(0)?, outgoing: r.get(1)?, key: r.get(2)?, kind: r.get(3)?, label: r.get(4)? })
+    });
+    let neighbours = rows.map_err(io)?.collect::<Result<Vec<_>, _>>().map_err(io)?;
+    let total: i64 = c.query_row("SELECT count(*) FROM g_edges WHERE src=?1 OR dst=?1", [id], |r| r.get(0)).map_err(io)?;
+    Ok((neighbours, usize::try_from(total).unwrap_or(0)))
 }

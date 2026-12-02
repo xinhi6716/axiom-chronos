@@ -345,7 +345,8 @@ impl Engine {
     }
 
     /// The modules of every store in the graph, read for a store only when it is new or memory.db
-    /// changed; sent when they changed.
+    /// changed, all of them in one sweep of the graph (AM-2026-12-02-258 (3)); sent when they
+    /// changed.
     fn publish_graph(&mut self) {
         let Some(snapshot) = &self.snapshot else {
             return;
@@ -356,13 +357,13 @@ impl Engine {
         let before = graph.len();
         graph.retain(|store, _| stores.contains(store.as_path()));
         let mut read = fresh || graph.len() != before;
-        for store in stores {
-            if !graph.contains_key(store) {
-                crate::base::listing::note_work("graph read");
-                let refs = crate::graph::desktop::module_refs(&self.home, store);
-                graph.insert(store.to_path_buf(), refs.into_iter().map(|(key, read)| (key, super::graph_view(read))).collect());
-                read = true;
+        let unread: Vec<&Path> = stores.into_iter().filter(|store| !graph.contains_key(*store)).collect();
+        if !unread.is_empty() {
+            unread.iter().for_each(|_| crate::base::listing::note_work("graph read"));
+            for (store, refs) in crate::graph::desktop::modules_refs(&self.home, &unread) {
+                graph.insert(store, refs.into_iter().map(|(key, read)| (key, super::graph_view(read))).collect());
             }
+            read = true;
         }
         if !read {
             return;
