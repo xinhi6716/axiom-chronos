@@ -33,8 +33,10 @@ P4 tip: `2587a38c`. `src/desktop/demo.rs` and `shell.rs` combine p4 UX hosts and
 
 - engine/agents/dispatcher.md: 8785 bytes
 - engine/DISPATCH.md: 2820 bytes
-- engine/skills/wish/SKILL.md: 7659 bytes
-- total: 19264 bytes (cap 20813)
+- engine/skills/wish/SKILL.md: 7893 bytes
+- total: 19498 bytes (cap 20813)
+
+The playbook step-journal gate (AM-2026-12-01-250, merged 2026-12-02 as ffbf02cf) added the instruction to record each playbook step as it lands to SKILL.md: 7659 to 7893 bytes, within its 8072-byte cap.
 
 The self-check recovery hotfix named `orch` `["selfcheck", <unit>, "--repo", <dir>]` in DISPATCH.md and in step 4a of SKILL.md (from 20754 bytes). To stay within the 20758-byte test limit, DISPATCH.md merged its three restatements of "decide every open choice" into one bullet. The review follow-up says the call re-runs once and a failed re-run (`selfcheck_failed`) needs a fix unit, and it restores step 7's "Use the same message as step 6's narrator call.", whose removal had failed the `narrator` test. To fit, DISPATCH.md folded its test-file VERIFY bullet into one sentence and no longer says why a brief edit is no recovery (docs/bridge.md does), SKILL.md names no fix path (DISPATCH.md and the error message do), and dispatcher.md dropped "Put choices in `<store>/decisions.md`, not reports.": step 2 already records choices there, and the report's extra lines are limited to stuck units and batch commands.
 
