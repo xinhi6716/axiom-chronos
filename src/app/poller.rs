@@ -302,15 +302,19 @@ impl Poller {
         self.warned.clear();
         self.followed = self.follow.clone();
         self.list_goals(&mut again);
-        self.runs.clear();
-        self.session_logs.clear();
+        // While the logs cannot be listed, the runs read before are kept, and warned of.
         match log::list(&self.home.join("logs")) {
             Ok(entries) => {
+                self.runs.clear();
+                self.session_logs.clear();
                 for entry in entries {
                     self.refresh_log(entry.path.clone(), Some(entry), &mut again, &mut BTreeSet::new());
                 }
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                self.runs.clear();
+                self.session_logs.clear();
+            }
             Err(e) => {
                 self.warned.insert(Source::Logs, vec![format!("logs: {e}")]);
             }
@@ -404,14 +408,15 @@ impl Poller {
     }
 
     /// Every goal in the home. A goal file is read again only when its listing shows a change, or
-    /// when it had changed too recently for that to be sure.
+    /// when it had changed too recently for that to be sure. While the goals cannot be listed, the
+    /// goals read before are kept, and warned of.
     fn list_goals(&mut self, again: &mut Dirty) {
-        self.loaded.clear();
         let dir = self.home.join("goals");
         cache::note_listing(&dir);
         let entries = match std::fs::read_dir(&dir) {
             Ok(e) => e,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                self.loaded.clear();
                 self.goals.clear();
                 return;
             }
@@ -420,6 +425,7 @@ impl Poller {
                 return;
             }
         };
+        self.loaded.clear();
         let mut present = BTreeSet::new();
         for entry in entries.flatten() {
             cache::note_work("goal entry");

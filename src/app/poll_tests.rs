@@ -325,3 +325,29 @@ fn a_store_made_where_another_was_renamed_away_is_watched_anew() {
     let shown = poll_until(&mut poller, &mut snapshot, |s| state(s).as_deref() == Some("merged"));
     assert!(shown, "a write in the store made where another was renamed away showed {:?}", snapshot.as_ref().map(state));
 }
+
+/// A home whose goals or logs cannot be listed for a while keeps showing the wishes and runs it
+/// showed, and warns of it, rather than showing none until the listing is tried again, which may
+/// be many polls after it could be listed (review of AM-2026-12-02-257 (5)).
+#[cfg(windows)]
+#[test]
+fn wishes_shown_stay_shown_while_their_goals_or_logs_cannot_be_listed() {
+    for dir in ["goals", "logs"] {
+        let home = tempfile::tempdir().unwrap();
+        open_wish(home.path(), &init());
+        settle();
+        let mut poller = Poller::new(home.path());
+        let mut snapshot = None;
+        polls(&mut poller, &mut snapshot, 2);
+        // A file where the directory was cannot be listed.
+        let listed = home.path().join(dir);
+        std::fs::rename(&listed, home.path().join(format!("{dir}-away"))).unwrap();
+        std::fs::write(&listed, "").unwrap();
+        poller.rescan();
+        polls(&mut poller, &mut snapshot, 1);
+        let shown = snapshot.as_ref().unwrap();
+        let wishes = (shown.wishes.len(), shown.wishes.first().map(|wish| wish.runs.len()));
+        assert_eq!(wishes, (1, Some(1)), "while {dir} could not be listed the home showed (wishes, runs) {wishes:?}");
+        assert!(shown.warnings.iter().any(|warning| warning.starts_with(dir)), "{dir} that cannot be listed is warned of: {:?}", shown.warnings);
+    }
+}
