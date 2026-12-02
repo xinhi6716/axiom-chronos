@@ -1,5 +1,4 @@
 use super::*;
-use crate::app::Refreshed;
 use std::collections::BTreeSet;
 
 /// The wishes whose shown parts are to be made again, or all of them.
@@ -36,15 +35,6 @@ impl Stale {
     /// The wishes marked, short of all of them.
     pub(super) fn sessions(&self) -> impl Iterator<Item = &str> {
         self.sessions.iter().map(String::as_str)
-    }
-
-    /// Marks the wishes a poll built again.
-    pub(super) fn refreshed(&mut self, refreshed: &Refreshed) {
-        match refreshed {
-            Refreshed::Nothing => {}
-            Refreshed::Sessions(sessions) => sessions.iter().for_each(|session| self.mark(session)),
-            Refreshed::All => self.all(),
-        }
     }
 }
 
@@ -94,19 +84,14 @@ impl Due {
         self.rows.mark(session);
     }
 
-    /// What a poll built again is shown again; a poll that read the whole home may have read a
-    /// changed memory.db, and the graph with it.
-    pub(super) fn refreshed(&mut self, refreshed: &Refreshed) {
-        match refreshed {
-            Refreshed::All => {
-                self.all();
-                self.graph = None;
-            }
-            _ => {
-                self.runs.refreshed(refreshed);
-                self.rows.refreshed(refreshed);
-            }
+    /// What a poll built again is shown again: every wish when it read the whole home, which may
+    /// have read a changed memory.db and the graph with it, or else the `sessions` it built.
+    pub(super) fn refreshed<'a>(&mut self, whole: bool, sessions: impl Iterator<Item = &'a str>) {
+        if whole {
+            self.all();
+            self.graph = None;
         }
+        sessions.for_each(|session| self.mark(session));
     }
 
     /// Whether the language of the data changed since the runs were last composed.

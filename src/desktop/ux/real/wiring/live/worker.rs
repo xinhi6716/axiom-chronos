@@ -179,9 +179,9 @@ impl Engine {
         // changed; when nothing did, it leaves the snapshot as it is, and the tick composes and
         // reads nothing per wish (AM-2026-12-02-256 (3)). Lost notices are recorded.
         let refreshed = self.poller.refreshed(&mut self.snapshot);
-        let changed = refreshed != crate::app::Refreshed::Nothing;
+        let changed = refreshed.any();
         // Only the wishes it built again are composed and fed again.
-        self.due.refreshed(&refreshed);
+        self.due.refreshed(refreshed.whole(), refreshed.sessions());
         for rescan in self.poller.take_rescans() {
             crate::desktop::perf::rescan(&rescan);
         }

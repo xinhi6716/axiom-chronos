@@ -58,6 +58,32 @@ pub(crate) enum Refreshed {
     All,
 }
 
+impl Refreshed {
+    /// Whether anything shown may have changed.
+    #[cfg_attr(not(feature = "app"), allow(dead_code))]
+    pub(crate) fn any(&self) -> bool {
+        *self != Refreshed::Nothing
+    }
+
+    /// Whether every wish was built again.
+    #[cfg_attr(not(feature = "app"), allow(dead_code))]
+    pub(crate) fn whole(&self) -> bool {
+        *self == Refreshed::All
+    }
+
+    /// The wishes built again, short of all of them.
+    #[cfg_attr(not(feature = "app"), allow(dead_code))]
+    pub(crate) fn sessions(&self) -> impl Iterator<Item = &str> {
+        match self {
+            Refreshed::Sessions(sessions) => Some(sessions),
+            _ => None,
+        }
+        .into_iter()
+        .flatten()
+        .map(String::as_str)
+    }
+}
+
 /// Where a warning came from, so that a poll that reads a source again replaces its warnings.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum Source {
@@ -133,7 +159,7 @@ impl Poller {
     /// `refreshed`, saying only whether anything shown may have changed.
     #[cfg(test)]
     pub(crate) fn refresh(&mut self, snapshot: &mut Option<Snapshot>) -> bool {
-        self.refreshed(snapshot) != Refreshed::Nothing
+        self.refreshed(snapshot).any()
     }
     /// The engine's poll. It brings `snapshot` up to date only where something it shows may have
     /// changed, and says which wishes it built again. Listings are kept between polls; a notice

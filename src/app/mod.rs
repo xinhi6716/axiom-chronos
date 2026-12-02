@@ -16,8 +16,6 @@ mod store;
 mod watched;
 pub use log::{AgentView, ModelUsage, OpenCall, Run, Scan, Summary, Tokens};
 pub use poller::Poller;
-#[cfg_attr(not(feature = "app"), allow(unused_imports))]
-pub(crate) use poller::Refreshed;
 pub use store::{AstraFiles, Claim, Counts, GoalView, ModuleView, UnitView};
 
 pub const STAGES: [&str; 7] = [
