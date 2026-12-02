@@ -522,3 +522,32 @@ fn goals_renamed_away_and_made_again_are_watched_anew() {
     let shown = poll_until(&mut poller, &mut snapshot, |s| s.wishes.iter().any(|wish| wish.session == "s1"));
     assert!(shown, "a goal written into goals made again after the old was renamed away was not shown");
 }
+
+/// A directory under the stores that can be listed but not watched (a share with notices off) is
+/// recorded once and listed again on a backoff: no poll forgets the listings under it, starts its
+/// watch again or builds its wish again for it, and a write in it is still shown (review of
+/// AM-2026-12-02-258 (4)).
+#[cfg(windows)]
+#[test]
+fn a_store_that_can_be_listed_but_not_watched_is_tried_again_on_a_backoff_not_on_every_poll() {
+    let home = tempfile::tempdir().unwrap();
+    open_wish(home.path(), &init());
+    settle();
+    let store = home.path().join("orchestrate/proj").join(WISH);
+    crate::base::watch::Watch::cannot_watch(&store);
+    let mut poller = Poller::new(home.path());
+    let mut snapshot = None;
+    polls(&mut poller, &mut snapshot, 3);
+    crate::base::listing::take_test_work();
+    polls(&mut poller, &mut snapshot, 8);
+    let work = crate::base::listing::take_test_work();
+    let count = |kind: &str| work.get(kind).copied().unwrap_or(0);
+    let (followed, built) = (count("watch followed"), count("wish built"));
+    assert_eq!((followed, built), (0, 0), "eight polls started {followed} watches again and built the wish {built} times while its store could not be watched");
+    let rescans = poller.take_rescans();
+    let unwatched = rescans.iter().filter(|event| event.contains("cannot watch")).count();
+    assert_eq!(unwatched, 1, "the store that cannot be watched is recorded once: {rescans:?}");
+    write(&store.join("units.tsv"), &units("merged"));
+    let shown = poll_until(&mut poller, &mut snapshot, |s| unit_state(s).as_deref() == Some("merged"));
+    assert!(shown, "a write in the store that cannot be watched showed {:?}", snapshot.as_ref().map(unit_state));
+}

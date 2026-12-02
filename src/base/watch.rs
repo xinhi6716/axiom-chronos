@@ -59,6 +59,9 @@ impl Noticed {
     }
 }
 
+#[cfg(test)]
+thread_local!(static UNWATCHABLE: std::cell::RefCell<Vec<PathBuf>> = const { std::cell::RefCell::new(Vec::new()) });
+
 /// Notices of changes in one directory, and under it when `subtree`.
 pub(crate) struct Watch {
     root: PathBuf,
@@ -114,6 +117,12 @@ impl Watch {
         Self { fail_waits: true, ..Self::new(root, subtree, keep) }
     }
 
+    /// Makes `dir` one that can be listed but not watched, on this thread, as a share with notices off is.
+    #[cfg(test)]
+    pub(crate) fn cannot_watch(dir: &Path) {
+        UNWATCHABLE.with(|dirs| dirs.borrow_mut().push(dir.to_path_buf()));
+    }
+
     /// What changed since the last call. A watch that is not running is started (again), and
     /// says `Started` when it could be. A root that is not there has nothing to watch: nothing
     /// changed, and the watch is tried again at the next call, which says `Started` once the
@@ -127,6 +136,10 @@ impl Watch {
                 let fail_waits = self.fail_waits;
                 #[cfg(not(test))]
                 let fail_waits = false;
+                #[cfg(test)]
+                if UNWATCHABLE.with(|dirs| dirs.borrow().contains(&self.root)) {
+                    return Changes::Unwatched(format!("cannot watch {}: no notices here", self.root.display()));
+                }
                 return match win::Reader::start(&self.root, self.buffer, self.subtree, self.keep, fail_waits, self.told.clone()) {
                     Ok(reader) => {
                         self.reader = Some(reader);

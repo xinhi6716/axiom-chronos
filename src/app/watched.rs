@@ -72,6 +72,9 @@ pub(super) struct Watched {
     noticed: Noticed,
     /// The directories whose watches are not running, taken on every poll until they are.
     starting: BTreeSet<PathBuf>,
+    /// The directories that can be listed but not watched (a share with notices off), each with
+    /// when its watch is tried again; it is listed again at each try.
+    unwatched: BTreeMap<PathBuf, Backoff>,
     /// The notice buffers' size, when a test makes them small.
     buffer: Option<usize>,
     /// Directory listings kept across polls.
@@ -102,6 +105,7 @@ impl Watched {
             dirs: BTreeMap::new(),
             noticed: Noticed::default(),
             starting: BTreeSet::new(),
+            unwatched: BTreeMap::new(),
             buffer,
             listings: Listings::default(),
             lost: BTreeMap::new(),
@@ -116,12 +120,13 @@ impl Watched {
     /// Only the directories' watches that kept something, or are not running, are taken. A root
     /// that cannot be watched is recorded once and tried again after waits that double, the goals
     /// or the logs read whole at each try; meanwhile no poll reads the whole home for it, nor
-    /// starts the stores' watches again (AM-2026-12-02-258 (4)).
+    /// starts the stores' watches again (AM-2026-12-02-258 (4)). So is a directory under the
+    /// stores' root that can be listed but not watched, listed again at each try.
     pub(super) fn notice(&mut self, dirty: &mut Dirty) {
         self.follow_listings();
         // A change made before this poll is taken by it.
         crate::base::watch::catch_up();
-        let Self { watches, home, dirs, noticed, starting, listings, lost, rescans, buffer, .. } = self;
+        let Self { watches, home, dirs, noticed, starting, unwatched, listings, lost, rescans, buffer, .. } = self;
         let anew = roots_anew(home, lost, rescans);
         for (root, watch, kind, down) in watches.iter_mut() {
             if anew.contains(root) {
@@ -160,17 +165,32 @@ impl Watched {
         let due: BTreeSet<PathBuf> = noticed.take().into_iter().chain(starting.iter().cloned()).collect();
         for dir in due {
             let Some(watch) = dirs.get_mut(&dir) else { continue };
+            if unwatched.get_mut(&dir).is_some_and(|backoff| !backoff.due()) {
+                continue;
+            }
             crate::base::listing::note_work("watch taken");
             match watch.take() {
                 // What changed before the watch started is not known: the directory is listed
                 // again, and its wishes built again only if that shows a change, so the watches
                 // started for a home just shown build nothing again (AM-2026-12-02-258 (1)).
                 Changes::Started => {
+                    unwatched.remove(&dir);
                     if listings.relist(&dir) {
                         dirty.changed.push(dir.clone());
                     }
                 }
-                Changes::Lost(reason) | Changes::Unwatched(reason) => {
+                // Not watched, nothing was lost: the directory keeps its listing, those under it
+                // and its watch, is recorded once, and is listed again at each try, after waits
+                // that double, its wishes built again only if that shows a change (review of
+                // AM-2026-12-02-258 (4)).
+                Changes::Unwatched(reason) => {
+                    if listings.relist(&dir) {
+                        dirty.changed.push(dir.clone());
+                    }
+                    record(lost, rescans, &dir, reason, "it is listed again now and then");
+                    unwatched.entry(dir.clone()).or_default();
+                }
+                Changes::Lost(reason) => {
                     // Notices lost may have told of a directory under it replaced, whose watch
                     // follows the old one: every listing under it is made again, and watched anew
                     // (AM-2026-12-02-258 (8)).
@@ -210,6 +230,7 @@ impl Watched {
             self.lost.retain(|dir, _| !dir.starts_with(stores) || dir == stores);
             self.dirs.clear();
             self.starting.clear();
+            self.unwatched.clear();
         }
         let stores = self.stores.clone();
         let under = |dir: &PathBuf| dir.starts_with(&stores) && *dir != stores;
@@ -234,10 +255,11 @@ impl Watched {
         }
     }
 
-    /// Stops watching `dir`, and forgets why its watch last lost notices.
+    /// Stops watching `dir`, and forgets why its watch last lost notices or could not start.
     fn unwatch(&mut self, dir: &Path) {
         self.dirs.remove(dir);
         self.starting.remove(dir);
+        self.unwatched.remove(dir);
         self.lost.remove(dir);
     }
 }
