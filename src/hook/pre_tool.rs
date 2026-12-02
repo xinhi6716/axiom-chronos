@@ -262,6 +262,12 @@ pub(super) fn handle(event: &Value, home: Option<&Path>, headless: bool, session
             }
         } else if !reviewer && (is_architect || policy::store_path(home, path, cwd)) {
             let artifacts: &[&str] = match (agent, is_architect, mode) {
+                (false, _, Some("review" | "answer")) => &[
+                    "astra/review.json",
+                    "astra/plan-final.md",
+                    "astra/ruling.md",
+                    goal::READ_ONLY_REPORT,
+                ],
                 (false, _, _) => &["astra/review.json", "astra/plan-final.md", "astra/ruling.md"],
                 (true, true, Some("change")) => &["modules.md"],
                 _ => &[],

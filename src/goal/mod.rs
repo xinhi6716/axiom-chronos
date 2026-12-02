@@ -8,10 +8,12 @@ mod batch;
 mod close;
 mod new_task;
 pub(crate) mod progress;
+pub mod steps;
 pub use batch::{sleep_unless_stopped, wait_for_batch, Batch, BatchEnd, Waited, BATCH_POLL};
 
 pub use crate::base::goal::{accept_hold, load, Goal, Interjection};
 pub(crate) use new_task::{committed_switch, switch_task};
+pub(crate) use close::READ_ONLY_REPORT;
 
 fn io_error(e: impl std::fmt::Display) -> Failure {
     Failure::new("io", e.to_string())
@@ -429,8 +431,13 @@ pub fn set_mode(home: &Path, session: &str, mode: &str) -> Res<Goal> {
     if goal.mode_locked {
         return Err(Failure::new("mode_locked", "goal mode is locked"));
     }
-    let playbook = route(&goal.wish, mode);
+    let mut playbook = route(&goal.wish, mode);
     goal.mode = Some(crate::playbook::effective_mode(playbook, mode, &goal.wish)?.into());
+    // AM-2026-12-01-250 (5): a review wish cannot carry out a change-default playbook's steps,
+    // so it routes to the read-only Investigation playbook instead; the review mode stays.
+    if mode == "review" && crate::playbook::default_mode(playbook)? == "change" {
+        playbook = crate::playbook::Playbook::Investigation;
+    }
     goal.other
         .insert("playbook".into(), crate::playbook::id(playbook).into());
     goal.mode_locked = true;
@@ -556,6 +563,7 @@ fn transition_locked(
         if goal.project.is_some() {
             let store = crate::orch::store_for_goal(home, &goal)?;
             crate::orch::done_gate(&store, goal.mode.as_deref() == Some("change"))?;
+            steps::gate(&goal, &store, session)?;
         }
     }
     let mut note = note.unwrap_or("").to_string();
@@ -577,6 +585,8 @@ fn transition_locked(
             }
             if status == "blocked" {
                 close::check_blocked(store, &note)?;
+            } else {
+                close::check_inconclusive(store, &note)?;
             }
             for h in pending {
                 note.push_str(&format!(

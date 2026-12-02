@@ -38,6 +38,12 @@ pub fn handle(event: &Value, home: Option<&Path>, headless: bool) -> Option<Valu
                 if headless {
                     text.push_str(" This run is headless: ask the user nothing.");
                 }
+                match goal::steps::notice(home, session, &g) {
+                    Ok(Some(steps)) => { text.push('\n'); text.push_str(&steps); }
+                    Ok(None) => {}
+                    Err(e) => return Some(json!({"decision":"block","reason":
+                        format!("Chronos could not show the playbook steps: {e}")})),
+                }
                 match crate::graph::launch::inject_once(home, &g) {
                     Ok(Some(packet)) => { text.push('\n'); text.push_str(&packet.text); }
                     Ok(None) => {}
@@ -83,6 +89,10 @@ pub fn handle(event: &Value, home: Option<&Path>, headless: bool) -> Option<Valu
                 "Context was compacted. Chronos goal {session} is {}; its work state, from the engine:\n{text}",
                 g.status
             );
+            if let Some(line) = goal::steps::unrecorded_line(home, &g) {
+                text.push_str(&line);
+                text.push('\n');
+            }
             if context::in_dispatcher(event) {
                 if let Some(anchor) = store_of_goal(home, &g)
                     .filter(|store| store.is_dir())

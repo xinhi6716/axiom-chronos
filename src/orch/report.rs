@@ -724,6 +724,7 @@ pub fn digest(store: &Path, repo: &Path, module: Option<&str>) -> Res<String> {
     sections::arenas(store, &units, module, &mut out)?;
     if module.is_none() {
         sections::reply(store, &mut out)?;
+        sections::playbook_steps(store, &mut out)?;
     }
     Ok(out)
 }

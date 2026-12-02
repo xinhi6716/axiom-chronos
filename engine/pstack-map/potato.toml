@@ -634,8 +634,8 @@ tests = ["tests/pstack_skills.rs::trigger_table_targets_exist"]
 id = "PO-86"
 disposition = "adopt"
 owner = "playbook-router"
-mechanism = "The playbook library's close gate (playbook::done_gate) refuses while a mandatory step is unresolved; no production path calls it yet: goal close and the Stop hook wiring is pending amendment AM-2026-12-01-245 (a)"
-tests = ["tests/playbook_router.rs::unresolved_playbook_step_blocks_done"]
+mechanism = "goal close refuses done for coordinator-run wishes until each step of the routed playbook (figure-it-out included) is recorded done with a self-reported pointer or skipped with a reason; the goal notice shows the steps"
+tests = ["tests/bridge_tools.rs::playbook_steps::routed_wish_cannot_close_done_with_an_unrecorded_step", "tests/bridge_tools.rs::playbook_steps::recorded_steps_close_done_without_playbook_store_artifacts", "tests/bridge_tools.rs::playbook_steps::goal_notice_carries_the_playbook_steps_verbatim", "tests/playbook_router.rs::unresolved_playbook_step_blocks_done"]
 
 [[entry]]
 id = "PO-87"

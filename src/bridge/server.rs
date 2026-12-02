@@ -213,8 +213,9 @@ pub fn tools() -> Value {
             }
             "goal" => {
                 tool["description"] = json!(
-                    "Manage a session goal: set status, classify an interjection, or set mode. Close inconclusive with a note when the work ran but its evidence settles nothing. With status waiting, pass progress_file, marker_file and pid together so Axiom can wait on the detached batch with no model running and resume this session when it ends."
+                    "Manage a session goal: set status, classify an interjection, or set mode. Close inconclusive with a note when the work ran but its evidence settles nothing. With status waiting, pass progress_file, marker_file and pid together so Axiom can wait on the detached batch with no model running and resume this session when it ends. Record each step of the playbook the goal notice lists as it lands, alone or with status: steps [{id, done: <evidence pointer>} or {id, skip: <reason>}]; status done is refused while a step is unrecorded."
                 );
+                tool["inputSchema"]["properties"]["steps"] = json!({"type":"array","items":{"type":"object","properties":{"id":{"type":["string","integer"],"description":"The step id from the goal notice, or its 1-based number."},"done":{"type":"string","description":"Where the step's result is: a file, unit, commit or report line."},"skip":{"type":"string","description":"Why the step does not apply."}},"required":["id"]}});
                 tool["inputSchema"]["properties"]["classify"] = json!({"type":"string"});
                 tool["inputSchema"]["properties"]["mode"] = json!({"type":"string"});
                 tool["inputSchema"]["properties"]["interjection"] = json!({"type":"object","properties":{"id":{"type":"string"},"applied":{"type":"object","properties":{"plan_revision":{"type":"string"},"units":{"type":"array","items":{"type":"string"}},"scope":{"type":"array","items":{"type":"string"}}}},"declined":{"type":"string"}},"required":["id"]});

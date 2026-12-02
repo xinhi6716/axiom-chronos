@@ -416,6 +416,75 @@ fn a_link_cannot_disguise_where_a_write_lands() {
     assert!(!denied(h, &write(&outside.join("notes.md"))));
 }
 
+fn read_only_wish(home: &Path, mode: &str) -> std::path::PathBuf {
+    let project = home.join("project");
+    goal::open(home, "s", "review the cache eviction code", Some(project.to_str().unwrap())).unwrap();
+    let g = goal::set_mode(home, "s", mode).unwrap();
+    assert_eq!(g.mode.as_deref(), Some(mode));
+    orch::store_for_goal(home, &g).unwrap()
+}
+
+/// AM-2026-12-02-255 (1): a read-only wish writes its report under reports/ and cites it when
+/// it closes inconclusive. The coordinator writes it with Write, as it writes Astra's ruling.
+#[test]
+fn a_read_only_wish_writes_its_report_under_reports_and_closes_inconclusive_on_it() {
+    for mode in ["review", "answer"] {
+        let d = tempfile::tempdir().unwrap();
+        let h = d.path();
+        let store = read_only_wish(h, mode);
+        assert_eq!(orch::run(&store, &["init".to_string()], false, false).exit_code, 0);
+        let report = store.join("reports/answer.md");
+        assert!(
+            !denied(h, &write(&report)),
+            "{mode}: the coordinator of a read-only wish writes its report to reports/answer.md"
+        );
+        assert!(denied(h, &sub(write(&report))), "{mode}: an agent does not write the wish's report");
+        assert!(denied(h, &tool("Edit", json!({"file_path": report}))), "{mode}: the report is written whole");
+        for other in [
+            "reports/u1.md",
+            "reports/answer.evidence.tsv",
+            "reports/notes/answer.md",
+            "answer.md",
+            "astra/answer.md",
+        ] {
+            assert!(denied(h, &write(&store.join(other))), "{mode}: {other} changes only through orch");
+        }
+        fs::create_dir_all(report.parent().unwrap()).unwrap();
+        fs::write(&report, "the answer, and why the runs behind it settle nothing").unwrap();
+        let note = "Tried: read the eviction code and ran its tests\nEvidence: reports/answer.md";
+        goal::set_status(h, "s", "inconclusive", Some(note)).unwrap();
+        assert_eq!(goal::load(h, "s").unwrap().unwrap().status, "inconclusive");
+        assert!(denied(h, &write(&report)), "{mode}: a closed wish's report no longer changes");
+    }
+    let d = tempfile::tempdir().unwrap();
+    let h = d.path();
+    goal::open(h, "s", "fix the cache eviction", Some(h.join("project").to_str().unwrap())).unwrap();
+    let g = goal::set_mode(h, "s", "change").unwrap();
+    let store = orch::store_for_goal(h, &g).unwrap();
+    assert!(
+        denied(h, &write(&store.join("reports/answer.md"))),
+        "a change wish's reports belong to its units"
+    );
+}
+
+#[test]
+fn a_link_cannot_move_a_read_only_wish_report_out_of_its_store() {
+    let d = tempfile::tempdir().unwrap();
+    let h = &d.path().join("home");
+    let store = read_only_wish(h, "answer");
+    fs::create_dir_all(&store).unwrap();
+    let elsewhere = d.path().join("elsewhere");
+    fs::create_dir_all(&elsewhere).unwrap();
+    if !dir_link(&store.join("reports"), &elsewhere) {
+        eprintln!("SKIPPED a_link_cannot_move_a_read_only_wish_report_out_of_its_store: neither a symlink nor a junction can be created here");
+        return;
+    }
+    assert!(
+        denied(h, &write(&store.join("reports/answer.md"))),
+        "reports/ links out of the store, so the report would land elsewhere"
+    );
+}
+
 #[test]
 fn an_unreadable_goal_closes_the_gates() {
     let d = tempfile::tempdir().unwrap();

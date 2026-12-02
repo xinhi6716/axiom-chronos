@@ -98,13 +98,195 @@ fn blocked_close_without_write_up_refused() {
 }
 
 #[test]
+fn inconclusive_close_of_a_project_wish_needs_the_write_up() {
+    let (home, store) = close_fixture();
+    assert!(!store.join("policy.json").exists(), "the default policy: dual-core is off");
+    let close = |note| goal::set_status(home.path(), "s", "inconclusive", Some(note));
+    for note in [
+        "insufficient evidence",
+        "Tried: two runs of the cache change",
+        "Tried: two runs of the cache change\nEvidence: reports/absent.txt",
+        "Evidence: reports/attempt.txt",
+    ] {
+        assert_eq!(
+            close(note).err().map(|e| e.kind).as_deref(),
+            Some("blocked_write_up"),
+            "an inconclusive close of a project wish needs Tried: and an Evidence: file in the wish store: {note:?}"
+        );
+        assert_eq!(goal::load(home.path(), "s").unwrap().unwrap().status, "active");
+    }
+    let note = "Tried: two runs of the cache change\nEvidence: reports/attempt.txt";
+    assert!(close(note).is_ok(), "the write-up needs no person or reserved authority reason");
+    assert_eq!(goal::load(home.path(), "s").unwrap().unwrap().status, "inconclusive");
+}
+
+#[test]
+fn inconclusive_evidence_is_an_attempt_artifact_not_the_stores_bookkeeping() {
+    let (home, store) = close_fixture();
+    let bookkeeping = ["units.tsv", "events.jsonl", "decisions.tsv", "claims.tsv", "step-journal.json"];
+    for file in bookkeeping {
+        fs::write(store.join(file), "written by the engine for every wish\n").unwrap();
+    }
+    let close = |evidence: &str| {
+        let note = format!("Tried: two runs of the cache change\nEvidence: {evidence}");
+        goal::set_status(home.path(), "s", "inconclusive", Some(&note))
+    };
+    for evidence in bookkeeping.into_iter().chain(["UNITS.TSV"]) {
+        assert_eq!(
+            close(evidence).err().map(|e| e.kind).as_deref(),
+            Some("blocked_write_up"),
+            "store bookkeeping exists whether or not anything was tried, so it is no attempt evidence: {evidence}"
+        );
+        assert_eq!(goal::load(home.path(), "s").unwrap().unwrap().status, "active");
+    }
+    assert!(close("reports/attempt.txt").is_ok(), "a file the attempt left in the store is evidence");
+}
+
+/// AM-2026-12-02-255 (1): the evidence is an allow-list, not a deny-list of bookkeeping.
+#[test]
+fn inconclusive_evidence_is_a_file_under_reports_astra_or_receipts() {
+    let (home, store) = close_fixture();
+    goal::set_mode(home.path(), "s", "answer").unwrap();
+    assert!(!store.join("policy.json").exists(), "the default policy: dual-core is off");
+    assert_eq!(orch::run(&store, &["init".to_string()], false, false).exit_code, 0);
+    orch::events::append_event(&store, "person_request", None, None, serde_json::json!({})).unwrap();
+    fs::write(store.join("answer.md"), "an answer left at the top of the store").unwrap();
+    fs::create_dir_all(store.join("briefs")).unwrap();
+    fs::write(store.join("briefs/u1.md"), "GOAL a brief").unwrap();
+    let close = |evidence: &str| {
+        let note = format!("Tried: read the cache code and ran its tests\nEvidence: {evidence}");
+        goal::set_status(home.path(), "s", "inconclusive", Some(&note))
+    };
+    assert!(close("timestamp.ms").is_err(), "the store clock file is no attempt evidence");
+    let top_level: Vec<String> = fs::read_dir(&store)
+        .unwrap()
+        .map(Result::unwrap)
+        .filter(|entry| entry.file_type().unwrap().is_file())
+        .map(|entry| entry.file_name().into_string().unwrap())
+        .collect();
+    assert!(
+        top_level.iter().any(|file| file == "timestamp.ms") && top_level.iter().any(|file| file == "answer.md"),
+        "the store has its clock and a top-level answer: {top_level:?}"
+    );
+    for evidence in top_level.iter().map(String::as_str).chain(["briefs/u1.md"]) {
+        assert_eq!(
+            close(evidence).err().map(|e| e.kind).as_deref(),
+            Some("blocked_write_up"),
+            "only a file under reports/, astra/ or receipts/ is attempt evidence: {evidence}"
+        );
+        assert_eq!(goal::load(home.path(), "s").unwrap().unwrap().status, "active");
+    }
+    let report = store.join("reports/answer.md");
+    let write = serde_json::json!({"hook_event_name":"PreToolUse","session_id":"s","tool_name":"Write","tool_input":{"file_path":report}});
+    assert!(
+        axiom::hook::handle(&write, Some(home.path()), false).is_none_or(|v| v["hookSpecificOutput"]["permissionDecision"] != "deny"),
+        "the coordinator of an answer wish may write its report there"
+    );
+    fs::write(&report, "the answer and the runs behind it").unwrap();
+    assert!(
+        close("reports/answer.md").is_ok(),
+        "a read-only wish cites the report it wrote under reports/"
+    );
+    assert_eq!(goal::load(home.path(), "s").unwrap().unwrap().status, "inconclusive");
+}
+
+#[test]
+fn inconclusive_evidence_under_astra_or_receipts_closes() {
+    for evidence in ["astra/review.json", "receipts/routing.jsonl"] {
+        let (home, store) = close_fixture();
+        let path = store.join(evidence);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let note = format!("Tried: an Astra review of the plan\nEvidence: {evidence}");
+        let close = || goal::set_status(home.path(), "s", "inconclusive", Some(&note));
+        fs::write(&path, "").unwrap();
+        assert_eq!(
+            close().err().map(|e| e.kind).as_deref(),
+            Some("blocked_write_up"),
+            "an empty file is no evidence: {evidence}"
+        );
+        fs::write(&path, "{\"left\":\"by the attempt\"}").unwrap();
+        assert!(close().is_ok(), "a file the attempt left under astra/ or receipts/ is evidence: {evidence}");
+    }
+}
+
+/// A directory link: a symlink, or on Windows without Developer Mode a junction.
+fn dir_link(link: &std::path::Path, target: &std::path::Path) -> bool {
+    #[cfg(unix)]
+    return std::os::unix::fs::symlink(target, link).is_ok();
+    #[cfg(windows)]
+    return std::os::windows::fs::symlink_dir(target, link).is_ok()
+        || std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .output()
+            .is_ok_and(|o| o.status.success() && link.is_dir());
+}
+
+/// The cited path is judged where it lands: climbing out of reports/, an absolute path, the
+/// bare directory and a directory link under reports/ back into the store are all refused.
+#[test]
+fn inconclusive_evidence_is_judged_where_the_cited_path_lands() {
+    let (home, store) = close_fixture();
+    assert_eq!(orch::run(&store, &["init".to_string()], false, false).exit_code, 0);
+    orch::events::append_event(&store, "person_request", None, None, serde_json::json!({})).unwrap();
+    assert!(store.join("timestamp.ms").is_file(), "the store has its clock");
+    let close = |evidence: &str| {
+        let note = format!("Tried: two runs of the cache change\nEvidence: {evidence}");
+        goal::set_status(home.path(), "s", "inconclusive", Some(&note))
+    };
+    let mut refused = vec![
+        "reports/../timestamp.ms".to_string(),
+        store.join("reports/attempt.txt").display().to_string(),
+        "reports".to_string(),
+        "reports/.".to_string(),
+    ];
+    if dir_link(&store.join("reports").join("store"), &store) {
+        refused.push("reports/store/timestamp.ms".to_string());
+    } else {
+        eprintln!("SKIPPED the link case of inconclusive_evidence_is_judged_where_the_cited_path_lands: neither a symlink nor a junction can be created here");
+    }
+    for evidence in &refused {
+        assert_eq!(
+            close(evidence).err().map(|e| e.kind).as_deref(),
+            Some("blocked_write_up"),
+            "the cited path does not land on a file under reports/, astra/ or receipts/: {evidence}"
+        );
+        assert_eq!(goal::load(home.path(), "s").unwrap().unwrap().status, "active");
+    }
+    assert!(close("reports/attempt.txt").is_ok(), "the file itself, cited relative to the store, is evidence");
+}
+
+/// Every reader and writer of the receipts journals takes their lock and leaves a holder record
+/// while it holds it; a holder that crashes leaves the record behind. It names a lock holder,
+/// not an attempt.
+#[test]
+fn a_lock_holder_record_under_receipts_is_no_attempt_evidence() {
+    let (home, store) = close_fixture();
+    let holder = store.join("receipts/runs.holder");
+    let record = {
+        let _guard = axiom::base::locks::lock_runs(&store, "a holder that later crashes").unwrap();
+        fs::read_to_string(&holder).unwrap()
+    };
+    assert!(!record.is_empty() && !holder.exists(), "a held lock leaves a record and a released one removes it");
+    fs::write(&holder, &record).unwrap();
+    let note = "Tried: two runs of the cache change\nEvidence: receipts/runs.holder";
+    assert_eq!(
+        goal::set_status(home.path(), "s", "inconclusive", Some(note)).err().map(|e| e.kind).as_deref(),
+        Some("blocked_write_up"),
+        "a stale lock-holder record is no attempt evidence"
+    );
+    assert_eq!(goal::load(home.path(), "s").unwrap().unwrap().status, "active");
+}
+
+#[test]
 fn inconclusive_close_not_reported_done() {
     let (home, _) = close_fixture();
     let result = goal::set_status(
         home.path(),
         "s",
         "inconclusive",
-        Some("insufficient evidence"),
+        Some("Tried: two runs of the change\nEvidence: reports/attempt.txt"),
     );
     assert!(
         result.is_ok(),

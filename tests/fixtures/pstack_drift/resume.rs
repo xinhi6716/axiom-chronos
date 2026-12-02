@@ -129,7 +129,7 @@ fn fixture_capture_keep_rows_use_content_ready() {
 
 #[test]
 fn fixture_errata_rows_match_map() {
-    let path = repo().join("engine/pstack-map/pstack-drift-guard.toml");
+    let path = repo().join("engine/pstack-map/pstack-drift-guard-3-1.toml");
     let map = guard::parse_map(&fs::read_to_string(path).unwrap()).unwrap();
     for id in ["GD-02", "PK-03"] {
         let entry = map.entries.iter().find(|e| e["id"] == id).unwrap();

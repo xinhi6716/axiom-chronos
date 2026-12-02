@@ -5,6 +5,7 @@ mod gates;
 pub use arena::install_arena_reader;
 mod hillclimb;
 mod intake;
+pub mod journal;
 mod records;
 mod reply;
 mod skills;
@@ -183,6 +184,17 @@ pub fn intake(wish: &str) -> Intake {
 
 pub fn classify(wish: &str, mode: &str) -> Option<Playbook> {
     intake::classify(wish, mode)
+}
+
+/// Runs `f` on this thread with bug-fix's catalog entry broken, for callers' failure tests.
+#[cfg(test)]
+pub(crate) fn with_damaged_bug_fix<T>(f: impl FnOnce() -> T) -> T {
+    catalog::tests::with_damaged_bug_fix(f)
+}
+
+/// The catalog mode a playbook runs in unless the wish or the declared mode narrows it.
+pub fn default_mode(p: Playbook) -> Res<&'static str> {
+    catalog::entry(p).map(|e| e.mode)
 }
 
 pub fn reply_fields(p: Playbook) -> Vec<&'static str> {

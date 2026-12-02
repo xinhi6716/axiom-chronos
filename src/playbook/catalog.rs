@@ -216,7 +216,7 @@ pub fn reply_fields(p: Playbook) -> Res<Vec<&'static str>> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::playbook::{check_reply, check_step, effective_mode};
     use std::cell::RefCell;
@@ -228,6 +228,26 @@ mod tests {
 
     pub(super) fn installed() -> Option<Res<&'static Catalog>> {
         INSTALLED.with(|slot| slot.borrow().clone())
+    }
+
+    /// Runs `f` on this thread with bug-fix's entry broken, as one unparseable vendored
+    /// playbook would leave it, and every other entry served.
+    pub(crate) fn with_damaged_bug_fix<T>(f: impl FnOnce() -> T) -> T {
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                INSTALLED.with(|slot| *slot.borrow_mut() = None);
+            }
+        }
+        let text: &'static str = Box::leak(
+            CATALOG
+                .replacen("steps = [\"reproduce:red\"", "steps = [\"extra:journal\", \"reproduce:red\"", 1)
+                .into_boxed_str(),
+        );
+        let damaged = load_catalog(text).map(|catalog| &*Box::leak(Box::new(catalog)));
+        INSTALLED.with(|slot| *slot.borrow_mut() = Some(damaged));
+        let _reset = Reset;
+        f()
     }
 
     fn corrupted() -> Res<&'static Catalog> {
