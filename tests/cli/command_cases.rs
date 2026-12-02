@@ -38,8 +38,6 @@ fn wish_exports_validated_codex_parallel_limit() {
 }
 #[test]
 fn wish_and_research() {
-    let temp = common::temp();
-    let record = temp.path().join("record.json");
     for (args, expected, turns) in [
         (
             vec!["wish", "--no-architect", "add", "--pending"],
@@ -49,9 +47,16 @@ fn wish_and_research() {
         (
             vec!["research", "RRAM", "因果"],
             "/chronos:research RRAM 因果",
-            Some("40"),
+            None,
+        ),
+        (
+            vec!["research", "--max-turns", "12", "RRAM", "因果"],
+            "/chronos:research RRAM 因果",
+            Some("12"),
         ),
     ] {
+        let temp = common::temp();
+        let record = temp.path().join("record.json");
         let o = command(temp.path())
             .args(args)
             .env(
@@ -66,12 +71,35 @@ fn wish_and_research() {
         let v: Value = serde_json::from_slice(&std::fs::read(&record).unwrap()).unwrap();
         assert_eq!(v["messages"][0]["message"]["content"][0]["text"], expected);
         let argv = v["argv"].as_array().unwrap();
-        let index = argv.iter().position(|v| v == "--max-turns");
+        let mut flags = argv.iter().enumerate().filter(|(_, arg)| *arg == "--max-turns");
         match turns {
-            Some(turns) => assert_eq!(argv[index.unwrap() + 1], turns),
-            None => assert!(index.is_none()),
+            Some(turns) => {
+                let (index, _) = flags.next().expect("explicit --max-turns must reach the launcher");
+                assert_eq!(argv[index + 1], turns);
+                assert!(flags.next().is_none(), "--max-turns must be passed only once");
+            }
+            None => assert!(
+                flags.next().is_none(),
+                "{expected}: implicit launch must omit --max-turns; got {argv:?}"
+            ),
         }
     }
+    let temp = common::temp();
+    let record = temp.path().join("record.json");
+    let o = command(temp.path())
+        .args(["research", "--max-turns", "invalid", "RRAM"])
+        .env(
+            "AXIOM_CLAUDE_CMD",
+            serde_json::to_string(&common::fake("fake_claude")).unwrap(),
+        )
+        .env("FAKE_CLAUDE_RECORD", &record)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(2), "invalid research turn limit");
+    assert!(String::from_utf8_lossy(&o.stderr).contains("--max-turns requires an integer"));
+    assert!(!record.exists(), "invalid turn limit must prevent launch");
+
     let o = command(temp.path())
         .args(["wish", "x"])
         .env("PATH", "")
