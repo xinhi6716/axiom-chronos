@@ -76,7 +76,7 @@ use std::{
 };
 
 /// A directory's files with their stamps, and its subdirectories, as one listing gave them.
-#[derive(Default)]
+#[derive(Default, PartialEq)]
 pub(crate) struct Listing {
     files: BTreeMap<OsString, Stamp>,
     dirs: BTreeSet<OsString>,
@@ -282,6 +282,25 @@ impl Listings {
         forgot
     }
 
+    /// Lists `dir` again now and keeps what it shows; says whether that differs from the listing
+    /// kept, so that only a change is followed. One not kept, or that cannot be listed now, is
+    /// forgotten, to be listed again when next asked for, as `forget_listing` does.
+    #[cfg_attr(not(feature = "app"), allow(dead_code))]
+    pub(crate) fn relist(&mut self, dir: &Path) -> bool {
+        let Some(Some(kept)) = self.0.get(dir) else {
+            return self.forget_listing(dir);
+        };
+        match Listing::of(dir) {
+            Ok(listing) if listing == *kept => false,
+            Ok(listing) => {
+                self.0.insert(dir.to_path_buf(), Some(listing));
+                self.3.touched.insert(dir.to_path_buf());
+                true
+            }
+            Err(_) => self.forget_listing(dir),
+        }
+    }
+
     /// Forgets the listing of `dir` alone, so that it is made again when next asked for; says
     /// whether one was kept.
     #[cfg_attr(not(feature = "app"), allow(dead_code))]
@@ -350,6 +369,50 @@ impl Shown {
     pub(crate) fn settled(&self) -> bool {
         self.settled_at(SystemTime::now())
     }
+
+    /// When every file shown, read at `read_at`, will have settled; `None` when a file's time is
+    /// not known or lies ahead of `read_at`, which no wait makes sure of.
+    fn settles(&self, read_at: SystemTime) -> Option<SystemTime> {
+        let mut at = read_at;
+        for (_, stamp) in &self.0 {
+            if let Some(stamp) = stamp {
+                at = at.max(stamp.settles().filter(|settles| *settles <= read_at + super::read_view::SETTLE)?);
+            }
+        }
+        Some(at)
+    }
+}
+
+/// A read whose files had not settled is read again once they have, not on every poll before
+/// then: a change shown in between is read at once, and one that no stamp shows is made by then
+/// (AM-2026-12-02-258 (1)).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Fresh {
+    /// Whole, and every file had settled: it stands while the files show no change.
+    Settled,
+    /// Whole, its files settling: it stands until then, and is read again after.
+    Until(SystemTime),
+    /// Read again on the next poll: a read failed, or a file's time cannot be waited out.
+    Stale,
+}
+
+impl Fresh {
+    fn of(shown: &Shown, read_at: SystemTime, whole: bool) -> Self {
+        match (whole, shown.settled_at(read_at)) {
+            (false, _) => Self::Stale,
+            (true, true) => Self::Settled,
+            (true, false) => shown.settles(read_at).map_or(Self::Stale, Self::Until),
+        }
+    }
+
+    /// Whether what was read stands now, while its files show no change.
+    fn stands(self) -> bool {
+        match self {
+            Self::Settled => true,
+            Self::Until(at) => SystemTime::now() < at,
+            Self::Stale => false,
+        }
+    }
 }
 
 /// An SQLite database and its write-ahead log, when it has frames, as measured now; `None`
@@ -372,7 +435,7 @@ pub(crate) fn database(db: &Path) -> Option<Shown> {
 /// What was read from some files, with what they showed then.
 pub(crate) struct Kept<T> {
     shown: Shown,
-    settled: bool,
+    fresh: Fresh,
     value: T,
 }
 
@@ -381,23 +444,30 @@ impl<T> Kept<T> {
     /// read gave is read again on the next poll: the failure (a file held by another program, a
     /// share that did not answer) says nothing about the file, and the file may never change.
     fn read(shown: Shown, read: impl FnOnce() -> (T, bool)) -> Self {
-        let settled = shown.settled_at(SystemTime::now());
+        let read_at = SystemTime::now();
         let (value, whole) = read();
         Self {
+            fresh: Fresh::of(&shown, read_at, whole),
             shown,
-            settled: settled && whole,
             value,
         }
     }
 
     fn current(&self, shown: &Shown) -> bool {
-        self.settled && self.shown == *shown
+        self.fresh.stands() && self.shown == *shown
     }
 
     /// Whether what was read stands while its files show no change: they had settled when it was
-    /// read, and the read was whole. Otherwise the next poll reads them again.
+    /// read, and the read was whole. Otherwise it is read again: on the next poll after a failed
+    /// read, and once its files have settled after one made while they settled.
     pub(crate) fn settled(&self) -> bool {
-        self.settled
+        self.fresh == Fresh::Settled
+    }
+
+    /// Whether it is to be read again now although its files show no change: a read that failed,
+    /// or one made before its files settled, which they now have.
+    pub(crate) fn ripe(&self) -> bool {
+        !self.fresh.stands()
     }
 }
 
@@ -418,18 +488,23 @@ impl Seen {
     /// Records a read, begun at `read_at`, of the files showing `shown`; `whole` is whether it
     /// could read every file it opened. After a failed read, reading again is due.
     pub(crate) fn read(&mut self, shown: Shown, read_at: SystemTime, whole: bool) {
-        let settled = shown.settled_at(read_at);
-        self.0 = whole.then_some(Kept {
+        self.0 = whole.then(|| Kept {
+            fresh: Fresh::of(&shown, read_at, whole),
             shown,
-            settled,
             value: (),
         });
     }
 
-    /// Whether the next poll reads again although no file shows a change: the last read failed,
-    /// or its files had not settled.
+    /// Whether a poll is still to read again although no file shows a change: the last read
+    /// failed, or its files had not settled.
     pub(crate) fn pending(&self) -> bool {
         !self.0.as_ref().is_some_and(Kept::settled)
+    }
+
+    /// Whether the read still to do is due now: the last read failed, or its files, which had not
+    /// settled then, have now.
+    pub(crate) fn ripe(&self) -> bool {
+        self.0.as_ref().is_none_or(Kept::ripe)
     }
 }
 

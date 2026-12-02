@@ -13,6 +13,7 @@ mod notices;
 mod projection;
 mod quota;
 mod usage;
+mod work;
 
 pub(in crate::desktop) fn isolated_probe(
     name: &str,

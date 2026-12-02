@@ -123,9 +123,10 @@ impl Watched {
             crate::base::listing::note_work("watch taken");
             match watch.take() {
                 // What changed before the watch started is not known: the directory is listed
-                // again.
+                // again, and its wishes built again only if that shows a change, so the watches
+                // started for a home just shown build nothing again (AM-2026-12-02-258 (1)).
                 Changes::Started => {
-                    if listings.forget_listing(&dir) {
+                    if listings.relist(&dir) {
                         dirty.changed.push(dir.clone());
                     }
                 }

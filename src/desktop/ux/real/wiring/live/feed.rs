@@ -238,6 +238,18 @@ impl Feed {
         !self.stale.is_empty() || !self.retry.is_empty()
     }
 
+    /// Whether a read of the wish's row is still to do although nothing it reads shows a change,
+    /// as `due` tells of each file read: one that failed, or had not settled; and a log read only
+    /// up to its budget, or not yet.
+    fn again(&self, wish: &app::Wish, due: fn(&files::Seen) -> bool) -> bool {
+        self.events.get(&wish.session).is_some_and(due)
+            || wish.store.as_ref().is_some_and(|store| {
+                self.facts.get(store).is_some_and(|(seen, _)| due(seen))
+                    || self.councils.get(store).is_some_and(|(seen, _)| due(seen))
+            })
+            || wish.runs.iter().any(|run| self.logs.get(&run.log).is_some_and(|log| log.more || log.seen.is_none()))
+    }
+
     pub(super) fn rename(&mut self, renames: &[(String, String)]) {
         for (old, new) in renames {
             if let Some(p) = self.projections.remove(old) {
@@ -264,7 +276,9 @@ impl Feed {
         let (mut paths, mut stores) = (HashSet::new(), HashSet::new());
         for wish in &snapshot.wishes {
             let session = &wish.session;
-            let kept = self.rows.get(session).filter(|_| !stale.has(session) && !self.retry.contains(session));
+            // A read still to do waits for its files to settle; the row is made again then.
+            let retry = self.retry.contains(session) && self.again(wish, files::Seen::ripe);
+            let kept = self.rows.get(session).filter(|_| !stale.has(session) && !retry);
             if let Some(row) = kept {
                 rows.push(row.clone());
                 continue;
@@ -396,13 +410,7 @@ impl Feed {
                 amendments: Some(wish.goal.amendments.clone()),
                 launch,
             };
-            let again = self.events.get(session).is_some_and(files::Seen::pending)
-                || wish.store.as_ref().is_some_and(|store| {
-                    self.facts.get(store).is_some_and(|(seen, _)| seen.pending())
-                        || self.councils.get(store).is_some_and(|(seen, _)| seen.pending())
-                })
-                || wish.runs.iter().any(|run| self.logs.get(&run.log).is_some_and(|log| log.more || log.seen.is_none()));
-            match again {
+            match self.again(wish, files::Seen::pending) {
                 true => self.retry.insert(session.clone()),
                 false => self.retry.remove(session),
             };

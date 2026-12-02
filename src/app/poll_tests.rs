@@ -351,3 +351,26 @@ fn wishes_shown_stay_shown_while_their_goals_or_logs_cannot_be_listed() {
         assert!(shown.warnings.iter().any(|warning| warning.starts_with(dir)), "{dir} that cannot be listed is warned of: {:?}", shown.warnings);
     }
 }
+
+/// A goal and a store read before their files settled are read once more after they have, not
+/// on every poll until then, and their wish is built again then only (AM-2026-12-02-258 (1)): a
+/// home written just before the engine started costs one more read of each, not one per poll.
+#[test]
+fn files_read_before_they_settled_are_read_once_more_after_they_have() {
+    let home = tempfile::tempdir().unwrap();
+    open_wish(home.path(), &init());
+    let mut poller = Poller::new(home.path());
+    let mut snapshot = None;
+    poller.refresh(&mut snapshot);
+    crate::base::listing::take_test_reads();
+    crate::base::listing::take_test_work();
+    polls(&mut poller, &mut snapshot, 5);
+    let (reads, work) = (crate::base::listing::take_test_reads(), crate::base::listing::take_test_work());
+    let built = work.get("wish built").copied().unwrap_or(0);
+    assert_eq!((reads, built), (0, 0), "five polls while the files settled read {reads} files and built the wish {built} times");
+    settle();
+    polls(&mut poller, &mut snapshot, 3);
+    let (reads, work) = (crate::base::listing::take_test_reads(), crate::base::listing::take_test_work());
+    let built = work.get("wish built").copied().unwrap_or(0);
+    assert_eq!((reads, built), (2, 1), "three polls after the files settled read {reads} files and built the wish {built} times, not the goal and the store once each");
+}
