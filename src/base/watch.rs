@@ -38,6 +38,24 @@ pub(crate) struct Change {
 /// Which changes under the root to keep, by their path relative to it.
 pub(crate) type Keep = fn(&Path) -> bool;
 
+/// The roots of the watches that tell it, each told once its reads keep something for the next
+/// `take` (a change, a loss, a failure), so that a poller holding many watches takes only those,
+/// and a poll does no more for the watches nothing changed under, however many there are.
+#[derive(Clone, Default)]
+pub(crate) struct Noticed(std::sync::Arc<std::sync::Mutex<std::collections::BTreeSet<PathBuf>>>);
+
+impl Noticed {
+    /// The roots told of since the last call.
+    pub(crate) fn take(&self) -> std::collections::BTreeSet<PathBuf> {
+        std::mem::take(&mut *self.0.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    #[cfg_attr(not(windows), allow(dead_code))]
+    fn tell(&self, root: &Path) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).insert(root.to_path_buf());
+    }
+}
+
 /// Notices of changes in one directory, and under it when `subtree`.
 pub(crate) struct Watch {
     root: PathBuf,
@@ -47,6 +65,8 @@ pub(crate) struct Watch {
     /// A test makes the watch's waits fail, to see the failure reported.
     #[cfg(test)]
     fail_waits: bool,
+    /// Told of the root each time the reads keep something.
+    told: Option<Noticed>,
     #[cfg(windows)]
     reader: Option<win::Reader>,
 }
@@ -66,9 +86,23 @@ impl Watch {
             keep,
             #[cfg(test)]
             fail_waits: false,
+            told: None,
             #[cfg(windows)]
             reader: None,
         }
+    }
+
+    /// The same watch, telling `noticed` of its root each time its reads keep something.
+    pub(crate) fn telling(self, noticed: &Noticed) -> Self {
+        Self { told: Some(noticed.clone()), ..self }
+    }
+
+    /// Whether the watch's reads are running, so that what they keep will be told.
+    pub(crate) fn running(&self) -> bool {
+        #[cfg(windows)]
+        return self.reader.is_some();
+        #[cfg(not(windows))]
+        false
     }
 
     /// A watch whose every wait for notices fails, as when the system cannot wait on its handles.
@@ -89,7 +123,7 @@ impl Watch {
                 let fail_waits = self.fail_waits;
                 #[cfg(not(test))]
                 let fail_waits = false;
-                return match win::Reader::start(&self.root, self.buffer, self.subtree, self.keep, fail_waits) {
+                return match win::Reader::start(&self.root, self.buffer, self.subtree, self.keep, fail_waits, self.told.clone()) {
                     Ok(reader) => {
                         self.reader = Some(reader);
                         Changes::Started
@@ -108,7 +142,7 @@ impl Watch {
         }
         #[cfg(not(windows))]
         {
-            let _ = (self.buffer, self.subtree, self.keep);
+            let _ = (self.buffer, self.subtree, self.keep, &self.told);
             Changes::Lost(format!("no change notices for {} here", self.root.display()))
         }
     }
@@ -123,7 +157,7 @@ pub(crate) fn catch_up() {
 
 #[cfg(windows)]
 mod win {
-    use super::{Change, Changes, Keep};
+    use super::{Change, Changes, Keep, Noticed};
     use std::{
         collections::{BTreeMap, HashMap},
         ffi::OsString,
@@ -377,6 +411,7 @@ mod win {
             let failed = format!("waiting for change notices failed: {error}");
             for read in reads.values() {
                 read.kept.lock().unwrap_or_else(|e| e.into_inner()).failed = Some(failed.clone());
+                read.tell();
             }
             // Each read left running is cancelled and waited for as it drops.
             reads.clear();
@@ -406,7 +441,7 @@ mod win {
     impl Reader {
         /// Opens `root` and starts reading its changes; returns once the first read is waiting,
         /// so that no change after this call is missed.
-        pub(super) fn start(root: &Path, bytes: usize, subtree: bool, keep: Keep, fail_waits: bool) -> io::Result<Self> {
+        pub(super) fn start(root: &Path, bytes: usize, subtree: bool, keep: Keep, fail_waits: bool, told: Option<Noticed>) -> io::Result<Self> {
             let wide = verbatim(root)?;
             // SAFETY: `wide` is a NUL-terminated path; the handle is owned and closed by `Owned`.
             let dir = unsafe {
@@ -443,6 +478,7 @@ mod win {
                 subtree,
                 keep,
                 kept: kept.clone(),
+                told: told.map(|noticed| (noticed, root.to_path_buf())),
                 stopped: None,
             });
             let (answer, started) = mpsc::channel();
@@ -495,6 +531,8 @@ mod win {
         subtree: bool,
         keep: Keep,
         kept: Arc<Mutex<Kept>>,
+        /// Told of the watch's root each time the reads keep something.
+        told: Option<(Noticed, PathBuf)>,
         /// Who asked the reads to stop, answered once the cancelled read has completed.
         stopped: Option<mpsc::Sender<()>>,
     }
@@ -541,6 +579,8 @@ mod win {
                 Some(e) if e.raw_os_error() == Some(ERROR_NOTIFY_ENUM_DIR as i32) => kept.lost = true,
                 Some(e) => {
                     kept.failed = Some(e.to_string());
+                    drop(kept);
+                    self.tell();
                     return false;
                 }
                 None if bytes == 0 => kept.lost = true,
@@ -551,11 +591,24 @@ mod win {
                 }
                 None => {}
             }
+            let keeps = kept.lost || !kept.paths.is_empty();
+            drop(kept);
+            if keeps {
+                self.tell();
+            }
             true
         }
 
         fn fail(&self, error: io::Error) {
             self.kept.lock().unwrap_or_else(|e| e.into_inner()).failed = Some(error.to_string());
+            self.tell();
+        }
+
+        /// Tells whoever the watch tells that its reads kept something.
+        fn tell(&self) {
+            if let Some((noticed, root)) = &self.told {
+                noticed.tell(root);
+            }
         }
 
         /// The changes the first `len` bytes of the buffer name.

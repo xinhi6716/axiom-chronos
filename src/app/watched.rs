@@ -8,16 +8,18 @@
 //! buffer with them. Under the stores' root each directory a kept listing shows is watched by
 //! itself: a project's directory, a store's own and its reports, astra and briefs. A writer's
 //! worktree inside a store is listed by nobody, so however much a checkout writes there, none of
-//! it reaches a buffer the wishes' notices pass through (AM-2026-12-02-257 (7)).
+//! it reaches a buffer the wishes' notices pass through (AM-2026-12-02-257 (7)). A poll starts
+//! or stops only the watches whose listings were made or forgotten, and takes only those that
+//! kept something, so its work does not grow with the directories nothing changed in.
 // The desktop engine is the only poller that keeps its listings.
 #![cfg_attr(not(feature = "app"), allow(dead_code))]
 use super::poller::Dirty;
 use crate::base::{
     listing::Listings,
-    watch::{Change, Changes, Watch},
+    watch::{Change, Changes, Noticed, Watch},
 };
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
 };
 
@@ -44,6 +46,10 @@ pub(super) struct Watched {
     stores: PathBuf,
     /// A watch on each directory under the stores' root that a kept listing shows.
     dirs: BTreeMap<PathBuf, Watch>,
+    /// The directories whose watches kept something since they were last taken.
+    noticed: Noticed,
+    /// The directories whose watches are not running, taken on every poll until they are.
+    starting: BTreeSet<PathBuf>,
     /// The notice buffers' size, when a test makes them small.
     buffer: Option<usize>,
     /// Directory listings kept across polls.
@@ -73,6 +79,8 @@ impl Watched {
             watches,
             stores: home.join("orchestrate"),
             dirs: BTreeMap::new(),
+            noticed: Noticed::default(),
+            starting: BTreeSet::new(),
             buffer,
             listings: Listings::default(),
             lost: BTreeMap::new(),
@@ -84,11 +92,12 @@ impl Watched {
     /// the paths in the stores whose change forgot a kept listing. A root watch that has just
     /// started, or that may have lost notices, forgets every listing and makes the next poll read
     /// the whole home again; a directory's watch does the same for that directory's listing.
+    /// Only the directories' watches that kept something, or are not running, are taken.
     pub(super) fn notice(&mut self, dirty: &mut Dirty) {
         self.follow_listings();
         // A change made before this poll is taken by it.
         crate::base::watch::catch_up();
-        let Self { watches, dirs, listings, lost, rescans, .. } = self;
+        let Self { watches, dirs, noticed, starting, listings, lost, rescans, .. } = self;
         for (root, watch, kind) in watches.iter_mut() {
             match watch.take() {
                 Changes::Started => {
@@ -108,29 +117,37 @@ impl Watched {
                 }
             }
         }
-        for (dir, watch) in dirs.iter_mut() {
+        let due: BTreeSet<PathBuf> = noticed.take().into_iter().chain(starting.iter().cloned()).collect();
+        for dir in due {
+            let Some(watch) = dirs.get_mut(&dir) else { continue };
+            crate::base::listing::note_work("watch taken");
             match watch.take() {
                 // What changed before the watch started is not known: the directory is listed
                 // again.
                 Changes::Started => {
-                    if listings.forget_listing(dir) {
+                    if listings.forget_listing(&dir) {
                         dirty.changed.push(dir.clone());
                     }
                 }
                 Changes::Lost(reason) => {
-                    listings.forget_listing(dir);
+                    listings.forget_listing(&dir);
                     dirty.changed.push(dir.clone());
                     // A directory removed ends its watch; its parent's watch tells of that.
                     if dir.is_dir() {
-                        record(lost, rescans, dir, reason, &format!("{} is listed again", dir.display()));
+                        record(lost, rescans, &dir, reason, &format!("{} is listed again", dir.display()));
                     }
                 }
                 Changes::Paths(changes) => {
                     lost.remove(dir.as_path());
                     for change in changes {
-                        file(Kind::Stores, dir, change, listings, dirty);
+                        file(Kind::Stores, &dir, change, listings, dirty);
                     }
                 }
+            }
+            if watch.running() {
+                starting.remove(&dir);
+            } else {
+                starting.insert(dir);
             }
         }
     }
@@ -148,6 +165,7 @@ impl Watched {
             let stores = &self.stores;
             self.lost.retain(|dir, _| !dir.starts_with(stores) || dir == stores);
             self.dirs.clear();
+            self.starting.clear();
         }
         let stores = self.stores.clone();
         let under = |dir: &PathBuf| dir.starts_with(&stores) && *dir != stores;
@@ -159,7 +177,8 @@ impl Watched {
             match (self.listings.lists(&dir), self.dirs.contains_key(&dir)) {
                 (true, false) => {
                     crate::base::listing::note_work("watch followed");
-                    let watch = Watch::with_buffer(&dir, false, every, bytes);
+                    let watch = Watch::with_buffer(&dir, false, every, bytes).telling(&self.noticed);
+                    self.starting.insert(dir.clone());
                     self.dirs.insert(dir, watch);
                 }
                 (false, true) => {
@@ -174,6 +193,7 @@ impl Watched {
     /// Stops watching `dir`, and forgets why its watch last lost notices.
     fn unwatch(&mut self, dir: &Path) {
         self.dirs.remove(dir);
+        self.starting.remove(dir);
         self.lost.remove(dir);
     }
 }
