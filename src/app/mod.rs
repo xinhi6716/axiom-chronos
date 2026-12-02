@@ -43,7 +43,7 @@ pub struct Stage {
     pub status: Status,
     pub detail: Option<String>,
 }
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct MemoryEntry {
     pub id: i64,
     pub unit: String,

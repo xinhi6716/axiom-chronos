@@ -310,6 +310,28 @@ impl Shown {
             .iter()
             .all(|(_, stamp)| stamp.as_ref().is_none_or(|stamp| stamp.settled_at(read_at)))
     }
+
+    /// `settled_at` now.
+    pub(crate) fn settled(&self) -> bool {
+        self.settled_at(SystemTime::now())
+    }
+}
+
+/// An SQLite database and its write-ahead log, when it has frames, as measured now; `None`
+/// without the database. A process holding the database open writes through a handle it keeps, so
+/// the files are measured themselves rather than by their directory listing; an empty write-ahead
+/// log holds nothing, so only one with frames counts.
+pub(crate) fn database(db: &Path) -> Option<Shown> {
+    let meta = std::fs::metadata(db).ok().filter(|meta| meta.is_file())?;
+    let mut shown = Shown::default();
+    shown.add(db.to_path_buf(), Some(Stamp::of(&meta)));
+    let mut wal = db.to_path_buf().into_os_string();
+    wal.push("-wal");
+    let wal = PathBuf::from(wal);
+    if let Some(meta) = std::fs::metadata(&wal).ok().filter(|meta| meta.len() > 0) {
+        shown.add(wal, Some(Stamp::of(&meta)));
+    }
+    Some(shown)
 }
 
 /// What was read from some files, with what they showed then.

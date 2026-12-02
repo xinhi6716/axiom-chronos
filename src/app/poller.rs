@@ -34,6 +34,9 @@ pub(super) struct Dirty {
     pub(super) stores: BTreeSet<PathBuf>,
     /// Sessions built again besides, their logs looked at too.
     pub(super) sessions: BTreeSet<String>,
+    /// memory.db may have changed: each wish's memory entries are asked again, and only the
+    /// wishes whose entries changed are built again (AM-2026-12-02-257 (2)).
+    pub(super) memory: bool,
 }
 
 impl Dirty {
@@ -44,12 +47,13 @@ impl Dirty {
             && self.changed.is_empty()
             && self.stores.is_empty()
             && self.sessions.is_empty()
+            && !self.memory
     }
 }
 
 /// Which wishes a refresh built again.
 #[derive(Debug, PartialEq)]
-pub(crate) enum Refreshed {
+enum Built {
     /// None: nothing shown may have changed.
     Nothing,
     /// These sessions' wishes, each built again or gone; the warnings may have changed besides.
@@ -58,24 +62,38 @@ pub(crate) enum Refreshed {
     All,
 }
 
+/// What a refresh built again, and whether memory.db, which also holds the graph, may have
+/// changed.
+#[derive(Debug, PartialEq)]
+pub(crate) struct Refreshed {
+    built: Built,
+    memory: bool,
+}
+
 impl Refreshed {
     /// Whether anything shown may have changed.
     #[cfg_attr(not(feature = "app"), allow(dead_code))]
     pub(crate) fn any(&self) -> bool {
-        *self != Refreshed::Nothing
+        self.built != Built::Nothing || self.memory
     }
 
     /// Whether every wish was built again.
     #[cfg_attr(not(feature = "app"), allow(dead_code))]
     pub(crate) fn whole(&self) -> bool {
-        *self == Refreshed::All
+        self.built == Built::All
+    }
+
+    /// Whether memory.db may have changed since the last refresh, and the graph it holds with it.
+    #[cfg_attr(not(feature = "app"), allow(dead_code))]
+    pub(crate) fn memory(&self) -> bool {
+        self.memory || self.whole()
     }
 
     /// The wishes built again, short of all of them.
     #[cfg_attr(not(feature = "app"), allow(dead_code))]
     pub(crate) fn sessions(&self) -> impl Iterator<Item = &str> {
-        match self {
-            Refreshed::Sessions(sessions) => Some(sessions),
+        match &self.built {
+            Built::Sessions(sessions) => Some(sessions),
             _ => None,
         }
         .into_iter()
@@ -179,19 +197,24 @@ impl Poller {
         // again now and then by itself, as are the goals or the logs with the whole home; nothing
         // is read again on every poll for it (AM-2026-12-02-257 (5)).
         dirty.changed.extend(watched.listings.retry_failed());
-        dirty.all |= self.unlisted.as_mut().is_some_and(cache::Backoff::due) || self.memory.changed(&self.home);
+        dirty.all |= self.unlisted.as_mut().is_some_and(cache::Backoff::due);
+        // A write to memory.db asks each wish's memory entries again; it reads no goal, log or
+        // store again (AM-2026-12-02-257 (2)).
+        dirty.memory = self.memory.changed(&self.home);
+        let memory = dirty.memory;
         dirty.sessions.extend(self.follow.difference(&self.followed).cloned());
         dirty.logs.extend(log::live_changed(&self.logs));
-        let refreshed = match snapshot {
+        let built = match snapshot {
             Some(snapshot) if !dirty.all => match dirty.is_empty() {
-                true => Refreshed::Nothing,
-                false => self.poll_some(snapshot, dirty, &mut watched.listings).map_or(Refreshed::Nothing, Refreshed::Sessions),
+                true => Built::Nothing,
+                false => self.poll_some(snapshot, dirty, &mut watched.listings).map_or(Built::Nothing, Built::Sessions),
             },
             _ => {
                 *snapshot = Some(self.poll_listed(&mut watched.listings));
-                Refreshed::All
+                Built::All
             }
         };
+        let refreshed = Refreshed { built, memory };
         self.record_unlisted(&mut watched);
         self.watched = Some(watched);
         refreshed
@@ -286,6 +309,7 @@ impl Poller {
         self.memory.retain(|session| loaded.contains_key(session));
         let store_sessions = &self.store_sessions;
         self.stores.retain(|path, _| store_sessions.contains_key(path));
+        self.memory.end();
         wishes.sort_by(|a, b| self.order(a, b));
         self.again = again;
         self.warn_unlisted(listings);
@@ -317,6 +341,10 @@ impl Poller {
             touched.extend(self.store_sessions.get(store).into_iter().flatten().cloned());
         }
         touched.extend(dirty.sessions);
+        if dirty.memory {
+            self.memory.begin(&self.home);
+            touched.extend(self.memory_changed(snapshot, &touched));
+        }
         self.followed = self.follow.clone();
         snapshot.wishes.retain(|wish| !touched.contains(&wish.session));
         for session in &touched {
@@ -325,6 +353,7 @@ impl Poller {
                 snapshot.wishes.insert(at, wish);
             }
         }
+        self.memory.end();
         self.again = again;
         self.warn_unlisted(listings);
         if touched.is_empty() && warned == self.warned {
@@ -498,6 +527,24 @@ impl Poller {
         sessions
     }
 
+    /// The wishes shown, besides those in `touched`, whose memory entries read differently now,
+    /// or could not be read, or could not be read before.
+    fn memory_changed(&mut self, snapshot: &Snapshot, touched: &BTreeSet<String>) -> Vec<String> {
+        let mut changed = Vec::new();
+        for wish in snapshot.wishes.iter().filter(|wish| !touched.contains(&wish.session)) {
+            let Some((goal, modified)) = self.loaded.get(&wish.session) else { continue };
+            let Some(project) = goal.project.clone() else { continue };
+            let (text, window) = (goal.wish.clone(), window(&wish.runs, *modified));
+            let mut warnings = Vec::new();
+            let entries = self.memory.of(&wish.session, &project, &text, window, &mut warnings);
+            let warned = self.warned.contains_key(&Source::Memory(wish.session.clone()));
+            if entries.as_deref() != Some(wish.memory.as_slice()) || warned {
+                changed.push(wish.session.clone());
+            }
+        }
+        changed
+    }
+
     /// Builds the wish of `session` from its goal, its logs' runs and its store as last read;
     /// `None` when it has no goal.
     fn build(&mut self, session: &str, listings: &mut cache::Listings, again: &mut Dirty) -> Option<Wish> {
@@ -532,9 +579,7 @@ impl Poller {
         };
         let runs: Vec<Run> = self.session_logs.get(session).into_iter().flatten().filter_map(|path| self.runs.get(path).cloned()).collect();
         let scan = runs.last().and_then(|r| r.scan.as_ref());
-        let start = runs.iter().filter_map(|r| r.started_unix).min();
-        let end = runs.iter().filter_map(|r| r.modified_unix).chain(modified.and_then(unix)).max();
-        let window = start.zip(end).map(|(s, e)| (s as f64 - 60.0, e as f64 + 60.0));
+        let window = window(&runs, modified);
         let mut warnings = Vec::new();
         let memory = goal.project.as_deref().and_then(|project| self.memory.of(session, project, &goal.wish, window, &mut warnings));
         set_warned(&mut self.warned, Source::Memory(session.to_owned()), warnings);
@@ -559,6 +604,14 @@ impl Poller {
             runs,
         })
     }
+}
+
+/// The window of a wish's runs, a minute wider each side, for its memory query: from its first
+/// run's start to the last change of its runs or its goal file.
+fn window(runs: &[Run], modified: Option<SystemTime>) -> Option<(f64, f64)> {
+    let start = runs.iter().filter_map(|r| r.started_unix).min();
+    let end = runs.iter().filter_map(|r| r.modified_unix).chain(modified.and_then(unix)).max();
+    start.zip(end).map(|(s, e)| (s as f64 - 60.0, e as f64 + 60.0))
 }
 
 /// The store's view, read again only when a file it reads shows a change: the store's files and

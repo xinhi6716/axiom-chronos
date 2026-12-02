@@ -84,11 +84,14 @@ impl Due {
         self.rows.mark(session);
     }
 
-    /// What a poll built again is shown again: every wish when it read the whole home, which may
-    /// have read a changed memory.db and the graph with it, or else the `sessions` it built.
-    pub(super) fn refreshed<'a>(&mut self, whole: bool, sessions: impl Iterator<Item = &'a str>) {
+    /// What a poll built again is shown again: every wish when it read the whole home, or else
+    /// the `sessions` it built. When memory.db may have changed, the graph it holds is read again
+    /// (AM-2026-12-02-257 (2)).
+    pub(super) fn refreshed<'a>(&mut self, whole: bool, memory: bool, sessions: impl Iterator<Item = &'a str>) {
         if whole {
             self.all();
+        }
+        if memory {
             self.graph = None;
         }
         sessions.for_each(|session| self.mark(session));

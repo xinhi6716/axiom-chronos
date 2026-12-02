@@ -181,7 +181,7 @@ impl Engine {
         let refreshed = self.poller.refreshed(&mut self.snapshot);
         let changed = refreshed.any();
         // Only the wishes it built again are composed and fed again.
-        self.due.refreshed(refreshed.whole(), refreshed.sessions());
+        self.due.refreshed(refreshed.whole(), refreshed.memory(), refreshed.sessions());
         for rescan in self.poller.take_rescans() {
             crate::desktop::perf::rescan(&rescan);
         }

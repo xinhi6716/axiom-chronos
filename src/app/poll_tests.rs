@@ -237,6 +237,48 @@ fn poll_until(poller: &mut Poller, snapshot: &mut Option<Snapshot>, shown: impl 
     })
 }
 
+/// memory.db with its entries table and one entry for each of `wishes`.
+fn memory_db(home: &Path, wishes: &[&str]) -> rusqlite::Connection {
+    let db = home.join("memory/memory.db");
+    std::fs::create_dir_all(db.parent().unwrap()).unwrap();
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    conn.execute_batch("CREATE TABLE entries (id INTEGER PRIMARY KEY, project TEXT, unit TEXT, title TEXT, created REAL, wish TEXT)").unwrap();
+    for wish in wishes {
+        remember(&conn, wish, "kept before");
+    }
+    conn
+}
+
+fn remember(conn: &rusqlite::Connection, wish: &str, title: &str) {
+    conn.execute("INSERT INTO entries (project, unit, title, created, wish) VALUES ('proj', 'u1', ?1, 1762682400, ?2)", [title, wish]).unwrap();
+}
+
+/// A write to memory.db reads again only what reads memory.db, each wish's memory entries, and
+/// builds again only the wishes whose entries changed; it reads no goal, log or store again
+/// (AM-2026-12-02-257 (2)).
+#[cfg(windows)]
+#[test]
+fn a_memory_db_write_builds_again_only_the_wishes_whose_entries_changed() {
+    let home = tempfile::tempdir().unwrap();
+    for i in 0..4 {
+        write(&home.path().join(format!("goals/s{i}.json")), &format!(r#"{{"wish":"wish {i}","project":"proj","status":"done"}}"#));
+    }
+    let conn = memory_db(home.path(), &["wish 0"]);
+    settle();
+    let mut poller = Poller::new(home.path());
+    let mut snapshot = None;
+    idle(&mut poller, &mut snapshot);
+    crate::base::listing::take_test_listings();
+    crate::base::listing::take_test_work();
+    remember(&conn, "wish 1", "written just now");
+    let shown = |s: &Snapshot| s.wishes.iter().any(|w| w.session == "s1" && w.memory.iter().any(|entry| entry.title == "written just now"));
+    assert!(poll_until(&mut poller, &mut snapshot, shown), "the entry written to memory.db is shown with its wish");
+    let listed = crate::base::listing::take_test_listings();
+    let work = crate::base::listing::take_test_work();
+    assert!(listed.is_empty(), "a write to memory.db listed {listed:?}");
+    assert_eq!(work.get("wish built"), Some(&1), "a write to memory.db for one wish did {work:?}");
+}
+
 /// Goals written, changed and removed after the first poll are shown as they are, each by a poll
 /// that builds only the wishes they concern: a new wish, a status that makes its log read deep,
 /// one that asks for the user, and a wish gone.
