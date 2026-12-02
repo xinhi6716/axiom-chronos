@@ -660,13 +660,14 @@ fn worker(
     let scratch = orch::scratch_dir(store, &[unit, &attempt]);
     let mut roots = vec![scratch.clone()];
     let mut env = base::proc::scratch_env(&scratch).map_err(io)?;
-    if let Some(lane) = orch::unit_lane(store, unit, repo)? {
+    let lane = orch::unit_lane(store, unit, repo)?;
+    if let Some(lane) = &lane {
         env.extend(lane.env());
         roots.push(lane.dir.clone());
     }
     let implementation = cycle::tests_first(store, unit, &attempt, repo, &mut req, |req| {
         let report =
-            server.run_unit_turns(req, store, Some(stop), &env, &roots, &mut |report| {
+            cycle::run_worker_turns(&server, req, store, Some(stop), &env, &roots, lane.as_ref(), &mut |report| {
                 if report.is_none() {
                     before_turn()?;
                 }
@@ -677,7 +678,7 @@ fn worker(
     })
     .and_then(|()| {
         *usage = Usage::default();
-        cycle::implementation_with_lint(&server, &req, store, Some(stop), &env, &roots,
+        cycle::implementation_with_lint(&server, &req, store, Some(stop), &env, &roots, lane.as_ref(),
             &mut before_turn, &mut || (resources.lint)(store, unit, repo))
     });
     if let Err(error) = &implementation {

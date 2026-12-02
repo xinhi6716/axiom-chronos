@@ -104,6 +104,14 @@ fn fixture_lock_order_follows_d1_and_broken_variants_fail() {
 }
 
 #[test]
+fn build_lock_order_detects_the_reverse_merge_slot_order() {
+    use lock_order::{LockOrder, Variant};
+    assert_holds(&LockOrder { variant: Variant::Correct });
+    let trace = assert_breaks(&LockOrder { variant: Variant::ReversedMergeSlot }, "NoWaitCycle");
+    assert_eq!(trace, ["RecordBuildDependencies"], "reversing slot 0 and axiom-merge.lock must create a build lock cycle");
+}
+
+#[test]
 fn steer_handover_broken_variant_counterexample() {
     use steer::{SteerControl, Variant};
     assert_holds(&SteerControl { variant: Variant::Correct });

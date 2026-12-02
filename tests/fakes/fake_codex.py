@@ -168,6 +168,13 @@ for line in sys.stdin:
             servers['codegraph'] = {'command': 'codegraph'}
         send({'id': message['id'], 'result': {'config': {'mcp_servers': servers}, 'origins': {}}})
     elif method == 'thread/start':
+        if option('thread-start-gate'):
+            from pathlib import Path
+            gate = Path(option('thread-start-gate'))
+            gate.with_suffix('.entered').touch()
+            deadline = time.monotonic() + 35
+            while not gate.exists() and time.monotonic() < deadline:
+                time.sleep(0.025)
         threads += 1
         thread_id = str(uuid4()) if os.getenv('AXIOM_FAKE_CONFINED') else f'thread-{threads}'
         models[thread_id] = params.get('model')
@@ -312,6 +319,20 @@ for line in sys.stdin:
                 message = f'sandbox denied write: {target}'
                 item(thread_id, turn_id, {'type': 'commandExecution', 'id': 'c', 'command': 'pytest -q', 'status': 'failed', 'exitCode': 1})
                 complete(thread_id, turn_id, 'failed', {'message': message})
+            lane_probe = directive(text, 'FAKE_LANE_PROBE')
+            if lane_probe:
+                target = cwd / lane_probe
+                if not permitted(target):
+                    denied(target)
+                    return
+                env = dict(os.environ, **(configs[thread_id].get('shell_environment_policy') or {}).get('set', {}))
+                os.utime(cwd / 'tests/probe.rs', None)
+                probe = subprocess.run(['cargo', 'test', '--offline', '--test', 'probe', '--', '--nocapture'],
+                                       cwd=cwd, env=env, capture_output=True, text=True, timeout=120)
+                target.write_text(probe.stdout + probe.stderr, encoding='utf-8')
+                if probe.returncode != 0:
+                    complete(thread_id, turn_id, 'failed', {'message': 'worker lane probe failed'})
+                    return
             # Additive phase7 tests-first scenario: stable tests, separate stub.
             if text.startswith('TESTS-FIRST\n'):
                 for test, source in re.findall(r'^\s*FAKE_MATRIX_STUB[ \t]+(\S+)[ \t]+(\S+)', text, flags=re.M):

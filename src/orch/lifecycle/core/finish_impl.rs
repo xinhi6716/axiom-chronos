@@ -353,6 +353,13 @@ fn finish_body(
             .rev()
             .find(|r| r.kind == "verify" && r.command == brief.verify && r.commit == verified_tree);
         let output_path = dir.join(format!("{unit}.verify.txt"));
+        let publish_quality = |check: &Evidence, rows: &[Evidence]| with_lock(store, false, || {
+            check_owner(store, unit, attempt_id)?;
+            if evidence(store, unit)?.iter().rfind(|row| row.kind == "verify") != Some(check) {
+                return Err(Failure::new("conflict", "VERIFY changed before recording its quality rows"));
+            }
+            rows.iter().try_for_each(|row| super::evidence::append_evidence_locked(store, unit, row))
+        });
         if let Some(check) = existing.filter(|_| output_path.is_file()) {
             if let Some(writer) = super::worktrees::verified_writer(store, repo, unit, &check)? {
                 with_lock(store, false, || {
@@ -365,10 +372,7 @@ fn finish_body(
             }
             if check.exit_code == 0 {
                 // A finish cut after its VERIFY row ran only part of that VERIFY's quality runs.
-                super::evidence::record_quality(store, unit, repo, &check.commit, &|rows| with_lock(store, false, || {
-                    check_owner(store, unit, attempt_id)?;
-                    rows.iter().try_for_each(|row| super::evidence::append_evidence_locked(store, unit, row))
-                }))?;
+                super::evidence::record_quality(store, unit, repo, &check.commit, &|rows| publish_quality(&check, rows))?;
             }
             verify_exit = Some(check.exit_code);
             verify_tail = std::fs::read_to_string(&output_path).unwrap_or_default();
@@ -383,42 +387,27 @@ fn finish_body(
                 crate::storage::Class::Scratch,
                 &owner,
             )?;
-            let verify_cleanup =
+            let _verify_cleanup =
                 ScratchCleanup(verify_scratch.clone(), home.clone(), owner.clone());
-            let lease = crate::storage::Ledger::open(&home)?.lease(&verify_scratch)?;
+            let _lease = crate::storage::Ledger::open(&home)?.lease(&verify_scratch)?;
             let mut verify_env = base::proc::scratch_env(&verify_scratch)
                 .map_err(|e| Failure::new("io", e.to_string()))?;
             let lane = super::evidence::unit_lane(store, unit, repo)?;
             // The hold keeps other evidence runs out of the lane from its clean through the
             // type check, which builds where VERIFY built.
-            let verified: Res<(base::proc::ShellRun, String, Res<Vec<_>>)> = (|| {
-                let _hold = lane
-                    .as_ref()
-                    .map(|lane| lane.hold(repo, crate::storage::lane::Clean::Always))
-                    .transpose()?;
+            let held = lane.as_ref().map(|lane| lane.hold(store, repo)).transpose();
+            let verified = held.and_then(|hold| {
                 verify_env.extend(lane.iter().flat_map(|l| l.env()));
                 let result = if proof_inputs::surface_required(&brief) {
                     proof_inputs::run_journey(store, unit, repo, &brief)?
                 } else {
                     base::proc::run_shell_env(&brief.verify, repo, Duration::from_secs(1800), &verify_env)?
                 };
-                let tree = snapshot(repo, &brief.scope);
-                let produced = if result.exit_code == 0 && !result.timed_out {
-                    let (name, sub) = super::evidence::CACHE_ENV;
-                    let mut env = verify_env.clone();
-                    env.push((name.to_owned(), verify_scratch.join(sub).to_string_lossy().into_owned()));
-                    let run = |command: &str| base::proc::run_shell_env(command, repo, Duration::from_secs(1800), &env);
-                    super::evidence::quality_rows(store, unit, repo, &tree, &run)
-                } else {
-                    Ok(Vec::new())
-                };
-                Ok((result, tree, produced))
-            })();
-            drop(lane);
-            drop(lease);
-            drop(verify_cleanup);
+                Ok((result, hold))
+            });
             match verified {
-                Ok((result, post_verify_tree, produced)) => {
+                Ok((result, _hold)) => {
+                    let post_verify_tree = snapshot(repo, &brief.scope);
                     verify_exit = Some(result.exit_code);
                     let path = dir.join(format!("{unit}.verify.txt"));
                     with_lock(store, false, || {
@@ -436,14 +425,15 @@ fn finish_body(
                         .chars()
                         .rev()
                         .collect();
-                    let produced = produced?;
-                    super::evidence::append_check_with(
-                        store,
-                        unit,
-                        repo,
-                        &mk("verify", &brief.verify, result.exit_code, post_verify_tree.clone()),
-                        &produced,
-                    )?;
+                    let check = mk("verify", &brief.verify, result.exit_code, post_verify_tree.clone());
+                    super::evidence::append_check_with_requirements(store, unit, repo, &check, &[], || {
+                        if result.exit_code != 0 || result.timed_out {
+                            return Ok(Vec::new());
+                        }
+                        verify_env.extend(super::evidence::type_environment(&verify_scratch));
+                        let run = |command: &str| base::proc::run_shell_env(command, repo, Duration::from_secs(1800), &verify_env);
+                        super::evidence::quality_rows(store, unit, repo, &post_verify_tree, &run)
+                    })?;
                     verify_tree = Some(post_verify_tree);
                 }
                 Err(e) => verify_error = Some(e.message),

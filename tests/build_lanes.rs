@@ -1,4 +1,6 @@
 mod common;
+#[path = "build_lanes/worker.rs"]
+mod worker;
 use axiom::{
     base::Res,
     orch,
@@ -70,6 +72,8 @@ impl Fixture {
         )
         .unwrap();
         fs::write(repo.join(".gitignore"), "/target/\n").unwrap();
+        fs::create_dir(repo.join("src")).unwrap();
+        fs::write(repo.join("src/lib.rs"), "").unwrap();
         git(&repo, &["init", "-q"]);
         git(&repo, &["add", "."]);
         git(&repo, &["commit", "-qm", "init"]);
@@ -650,8 +654,9 @@ fn a_manifest_cargo_cannot_load_cleans_nothing_and_leaves_the_lane_unclaimed() {
     for unit in ["a", "b"] {
         verify_unit(&f.store, unit, &checkout, true);
     }
-    let run = orch::record_verify(&f.store, "a", &checkout).unwrap();
-    assert_ne!(run.exit_code, 0, "the VERIFY reports Cargo's own manifest error: {}", run.output);
+    let run = orch::record_verify(&f.store, "a", &checkout);
+    assert!(matches!(&run, Err(error) if error.message.contains("metadata")),
+        "VERIFY must stop explicitly when the workspace package listing fails: {:?}", run.as_ref().map(|r| &r.output));
     for path in &foreign {
         assert!(
             path.exists(),

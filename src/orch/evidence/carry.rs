@@ -321,28 +321,16 @@ pub fn append_check(
     repo: &Path,
     check: &Evidence,
 ) -> Res<Option<Vec<String>>> {
-    append_check_with_requirements(store, unit, repo, check, &[], &[])
+    append_check_with_requirements(store, unit, repo, check, &[], || Ok(Vec::new()))
 }
 
-/// `append_check` with the rows the check's own run produced (its quality runs), recorded right
-/// after it.
-pub(in crate::orch) fn append_check_with(
+pub(in crate::orch) fn append_check_with_requirements(
     store: &Path,
     unit: &str,
     repo: &Path,
     check: &Evidence,
-    produced: &[Evidence],
-) -> Res<Option<Vec<String>>> {
-    append_check_with_requirements(store, unit, repo, check, produced, &[])
-}
-
-pub(super) fn append_check_with_requirements(
-    store: &Path,
-    unit: &str,
-    repo: &Path,
-    check: &Evidence,
-    produced: &[Evidence],
     required: &[&str],
+    produce: impl FnOnce() -> Res<Vec<Evidence>>,
 ) -> Res<Option<Vec<String>>> {
     if !["accept", "verify"].contains(&check.kind.as_str()) {
         return Err(invalid("expected an accept or verify row"));
@@ -375,6 +363,7 @@ pub(super) fn append_check_with_requirements(
     };
     let snapshot = with_lock(store, false, capture)?;
     let writer = crate::orch::worktrees::verified_writer(store, repo, unit, check)?;
+    let produced = produce();
     let (_, rs, peers) = &snapshot;
     let carried = plan_carried_review(
         repo,
@@ -384,7 +373,7 @@ pub(super) fn append_check_with_requirements(
             .iter()
             .map(|(id, rows)| (id.as_str(), rows.as_slice(), latest_tree(rows))),
     );
-    with_lock(store, false, || {
+    let carried = with_lock(store, false, || {
         if capture()? != snapshot {
             return Err(Failure::new(
                 "conflict",
@@ -392,8 +381,10 @@ pub(super) fn append_check_with_requirements(
             ));
         }
         append_evidence_locked(store, unit, check)?;
-        for row in produced {
-            append_evidence_locked(store, unit, row)?;
+        if let Ok(rows) = &produced {
+            for row in rows {
+                append_evidence_locked(store, unit, row)?;
+            }
         }
         for reviewer in required {
             append_evidence_locked(
@@ -408,5 +399,6 @@ pub(super) fn append_check_with_requirements(
         }
         super::update_unit_state_with_writer_locked(store, unit, writer)?;
         Ok(carried.map(|(ids, _)| ids))
-    })
+    })?;
+    produced.map(|_| carried)
 }

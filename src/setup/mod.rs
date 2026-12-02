@@ -385,7 +385,14 @@ pub fn start_with_clock(
         crate::storage::ensure_dir(&home, &scratch, crate::storage::Class::Scratch, &owner)?;
         let lease = crate::storage::Ledger::open(&home)?.lease(&scratch)?;
         let mut env = proc::scratch_env(&scratch).map_err(failure)?;
-        env.extend(crate::storage::worktree::worker_env(&home, &repo, &owner)?);
+        let build_env = crate::storage::worktree::worker_env(&home, &repo, &owner)?;
+        let build = build_env.first().map(|(_, target)| {
+            let target = Path::new(target);
+            let lease = crate::storage::Ledger::open(&home)?.lease(target)?;
+            let hold = crate::storage::lane::hold_worker_target(&store, &repo, target)?;
+            Ok::<_, crate::base::Failure>((hold, lease))
+        }).transpose()?;
+        env.extend(build_env);
         let mut command = proc::cmd(&step.argv[0]);
         command
             .args(&step.argv[1..])
@@ -438,6 +445,7 @@ pub fn start_with_clock(
                 step.timeout_s,
                 index_file,
                 lease,
+                build,
                 reservation,
                 worker_clock,
                 started,
@@ -455,6 +463,7 @@ fn supervise(
     timeout: u64,
     index_file: Option<fs::File>,
     lease: crate::storage::Lease,
+    build: Option<(crate::storage::lane::Hold, crate::storage::Lease)>,
     reservation: crate::storage::preflight::Reservation,
     clock: Arc<dyn Fn() -> Instant + Send + Sync>,
     started: Instant,
@@ -499,6 +508,7 @@ fn supervise(
         .and_then(Result::err)
         .map(|e| e.to_string());
     drop(lease);
+    drop(build);
     drop(reservation);
     if let Ok(_guard) = lock(&store, &state.id) {
         if let Ok(Some(mut current)) = read_state(&store, &state.id) {

@@ -10,14 +10,24 @@ const MANIFESTS: &str = "Cargo.toml, pyproject.toml, setup.py, setup.cfg, requir
 /// packages.
 const PYTHON_SKIP: &str = r"[\\/](\.|venv[\\/]|node_modules[\\/]|site-packages[\\/])";
 
-/// The variable a type check gets for its byte-code cache, a directory under the run's scratch,
-/// so the check never writes into the checkout.
-pub(in crate::orch) const CACHE_ENV: (&str, &str) = ("PYTHONPYCACHEPREFIX", "pycache");
+const TYPES_SCRATCH: &str = if cfg!(windows) { "%AXIOM_TYPES_SCRATCH%" } else { "$AXIOM_TYPES_SCRATCH" };
+
+pub(in crate::orch) fn type_environment(dir: &Path) -> Vec<(String, String)> {
+    [
+        ("AXIOM_TYPES_SCRATCH", dir.to_string_lossy().into_owned()),
+        ("GOPROXY", "off".into()),
+        ("GONOPROXY", "none".into()),
+        ("GOSUMDB", "off".into()),
+        ("GOTOOLCHAIN", "local".into()),
+        ("GOFLAGS", "-mod=readonly".into()),
+        ("npm_config_update_notifier", "false".into()),
+    ].into_iter().map(|(key, value)| (key.to_owned(), value)).collect()
+}
 
 /// The installed rules of `axiom lint --code` (brief_gate::code_lint).
 type Lint = fn(&Path, &str, &str, Option<&serde_json::Value>, Option<&std::collections::BTreeSet<String>>) -> Res<Vec<serde_json::Value>>;
 
-/// Runs the type check where the VERIFY that produced the tree built, with `CACHE_ENV` set.
+/// Runs the type check where the VERIFY that produced the tree built, with the type environment.
 pub(in crate::orch) type RunTypes<'a> = &'a dyn Fn(&str) -> Res<ShellRun>;
 
 /// The interpreter of the checkout's own `.venv` when it has one, else the one on PATH.
@@ -41,7 +51,7 @@ fn type_check(repo: &Path) -> Res<Option<String>> {
         checks.push("cargo check --locked --offline".to_owned());
     }
     if has("pyproject.toml")? || has("setup.py")? || has("setup.cfg")? || has("requirements.txt")? {
-        checks.push(format!("{} -m compileall -q -x \"{PYTHON_SKIP}\" .", python(repo)?));
+        checks.push(format!("{} -I -X \"pycache_prefix={TYPES_SCRATCH}/pycache\" -m compileall -q -x \"{PYTHON_SKIP}\" .", python(repo)?));
     }
     if has("package.json")? {
         let typecheck = std::fs::read(repo.join("package.json"))
@@ -49,13 +59,13 @@ fn type_check(repo: &Path) -> Res<Option<String>> {
             .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
             .is_some_and(|manifest| manifest["scripts"]["typecheck"].is_string());
         if typecheck {
-            checks.push("npm run --silent typecheck".to_owned());
+            checks.push("npm --offline run --silent typecheck".to_owned());
         } else if has("tsconfig.json")? {
-            checks.push("npx --no-install tsc --noEmit".to_owned());
+            checks.push("npx --offline --no-install tsc --noEmit".to_owned());
         }
     }
     if has("go.mod")? {
-        checks.push("go build ./...".to_owned());
+        checks.push(format!("go build -o \"{TYPES_SCRATCH}/\" ./..."));
     }
     Ok((!checks.is_empty()).then(|| checks.join(" && ")))
 }
@@ -99,17 +109,20 @@ fn code_lint(repo: &Path, rows: &[Evidence], tree: &str, lint: Option<Lint>) -> 
     }))
 }
 
-/// The rows a passing VERIFY of `unit` on `tree` records with its own row: the checks the
-/// proof gate reads, run now (see `quality_runs`), with `run` running the type check.
-pub(in crate::orch) fn quality_rows(store: &Path, unit: &str, repo: &Path, tree: &str, run: RunTypes) -> Res<Vec<Evidence>> {
-    quality_runs(store, unit, repo, tree, &evidence(store, unit)?, &|_| false, run, crate::orch::brief_gate::code_lint())
-}
-
 /// The type check in a numbered pool lane, as `orch verify` runs its VERIFY.
-pub(in crate::orch) fn pool_types(store: &Path, unit: &str, repo: &Path, command: &str) -> Res<ShellRun> {
+fn pool_types(store: &Path, unit: &str, repo: &Path, command: &str) -> Res<ShellRun> {
     let dir = scratch_dir(store, &[unit, &format!("types-{}", base::unique())]);
     let module = unit_module(store, unit)?;
-    run_scratch_with(store, command, repo, &dir, Build::Lane(&module), &[CACHE_ENV]).map(|(result, _)| result)
+    run_scratch_with(store, command, repo, &dir, Build::Lane(&module), &type_environment(&dir)).map(|(result, _)| result)
+}
+
+pub(super) fn pool_quality_rows(store: &Path, unit: &str, repo: &Path, tree: &str) -> Res<Vec<Evidence>> {
+    let run = |command: &str| pool_types(store, unit, repo, command);
+    quality_rows(store, unit, repo, tree, &run)
+}
+
+pub(in crate::orch) fn quality_rows(store: &Path, unit: &str, repo: &Path, tree: &str, run: RunTypes) -> Res<Vec<Evidence>> {
+    quality_runs(store, unit, repo, tree, &evidence(store, unit)?, &|_| false, run, crate::orch::brief_gate::code_lint())
 }
 
 /// Recovery for a VERIFY row recorded without its quality rows (recorded before they existed,
@@ -127,7 +140,7 @@ pub(in crate::orch) fn record_quality(
     record_quality_with(store, unit, repo, tree, append, &run, crate::orch::brief_gate::code_lint())
 }
 
-fn record_quality_with(
+pub(in crate::orch) fn record_quality_with(
     store: &Path,
     unit: &str,
     repo: &Path,
@@ -171,14 +184,21 @@ fn quality_runs(
     }
     let reports = store.join("reports");
     let mut found = Vec::new();
-    let mut built = false;
     if !done("types") {
         let report = reports.join(format!("{unit}.types.txt"));
         match type_check(repo)? {
             Some(command) => {
-                let result = run(&command)?;
-                built = true;
-                let exit = if result.timed_out && result.exit_code == 0 { 124 } else { result.exit_code };
+                let scope = &[".".to_owned()];
+                let before_check = required_snapshot(repo, scope)?;
+                if required_snapshot(repo, &unit_brief(store, unit)?.scope)? != tree {
+                    return Err(Failure::new("validation_key_stale", "candidate changed before the type check"));
+                }
+                let mut result = run(&command)?;
+                let mut exit = if result.timed_out && result.exit_code == 0 { 124 } else { result.exit_code };
+                if required_snapshot(repo, scope)? != before_check {
+                    exit = 1;
+                    result.output.push_str("\nThe working tree changed during the type check.\n");
+                }
                 base::atomic_write(&report, result.output.as_bytes()).map_err(io)?;
                 found.push(row("types", &command, exit, tree.to_owned()));
             }
@@ -193,11 +213,6 @@ fn quality_runs(
             base::atomic_write(&reports.join(format!("{unit}.lint.txt")), text.as_bytes()).map_err(io)?;
             found.push(row("lint", CODE_LINT, exit, tree.to_owned()));
         }
-    }
-    // The lint reads stored trees; only the build reads the working tree, so only it can see a
-    // candidate that moved on.
-    if built && required_snapshot(repo, &unit_brief(store, unit)?.scope)? != tree {
-        return Err(Failure::new("validation_key_stale", "candidate changed during the quality runs"));
     }
     Ok(found)
 }
@@ -318,10 +333,11 @@ mod tests {
         };
         let store = unit_store(temp.path(), "m");
         let rows = quality_runs(&store, "one", &repo, &tree, &[], &|_| false, &run, None).unwrap();
-        assert_eq!(*ran.borrow(), ["go build ./..."], "the type check runs through the VERIFY's runner");
+        let go = format!("go build -o \"{TYPES_SCRATCH}/\" ./...");
+        assert_eq!(*ran.borrow(), [go.clone()], "the type check runs through the VERIFY's runner");
         assert_eq!(
             rows.iter().map(|r| (r.kind.as_str(), r.command.as_str(), r.exit_code)).collect::<Vec<_>>(),
-            [("types", "go build ./...", 2)]
+            [("types", go.as_str(), 2)]
         );
         assert_eq!(std::fs::read_to_string(store.join("reports/one.types.txt")).unwrap(), "build failed\n");
         let perf = unit_store(&temp.path().join("perf"), "perf");
@@ -338,14 +354,14 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let repo = temp.path();
         let python = if cfg!(windows) { "python" } else { "python3" };
-        let compile = |python: &str| format!("{python} -m compileall -q -x \"{PYTHON_SKIP}\" .");
+        let compile = |python: &str| format!("{python} -I -X \"pycache_prefix={TYPES_SCRATCH}/pycache\" -m compileall -q -x \"{PYTHON_SKIP}\" .");
         assert_eq!(type_check(repo).unwrap(), None, "no manifest, no known check");
         std::fs::write(repo.join("package.json"), "{\"scripts\":{\"test\":\"jest\"}}").unwrap();
         assert_eq!(type_check(repo).unwrap(), None, "plain JavaScript has no known type check");
         std::fs::write(repo.join("tsconfig.json"), "{}").unwrap();
-        assert_eq!(type_check(repo).unwrap().as_deref(), Some("npx --no-install tsc --noEmit"));
+        assert_eq!(type_check(repo).unwrap().as_deref(), Some("npx --offline --no-install tsc --noEmit"));
         std::fs::write(repo.join("package.json"), "{\"scripts\":{\"typecheck\":\"tsc -b\"}}").unwrap();
-        assert_eq!(type_check(repo).unwrap().as_deref(), Some("npm run --silent typecheck"), "the project's own script wins");
+        assert_eq!(type_check(repo).unwrap().as_deref(), Some("npm --offline run --silent typecheck"), "the project's own script wins");
         std::fs::remove_file(repo.join("package.json")).unwrap();
         std::fs::remove_file(repo.join("tsconfig.json")).unwrap();
         for manifest in ["requirements.txt", "setup.cfg", "setup.py", "pyproject.toml"] {
@@ -362,7 +378,7 @@ mod tests {
         std::fs::write(repo.join("go.mod"), "").unwrap();
         assert_eq!(
             type_check(repo).unwrap(),
-            Some(format!("cargo check --locked --offline && {} && go build ./...", compile(venv))),
+            Some(format!("cargo check --locked --offline && {} && go build -o \"{TYPES_SCRATCH}/\" ./...", compile(venv))),
             "every toolchain of a mixed repository is checked"
         );
     }

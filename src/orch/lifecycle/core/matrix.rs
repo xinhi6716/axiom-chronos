@@ -72,7 +72,7 @@ fn matrix_command(store: &Path, unit: &str, attempt: &str, row: &TestRow, repo: 
     let lease = crate::storage::Ledger::open(&home)?.lease(&scratch)?;
     let held = lane
         .as_ref()
-        .map(|lane| lane.hold(cwd, crate::storage::lane::Clean::AfterAnotherCheckout))
+        .map(|lane| lane.hold(store, cwd))
         .transpose();
     let result = held.and_then(|_hold| base::proc::run_shell_env(&row.command, cwd, Duration::from_secs(1800), &env));
     drop(lease);
