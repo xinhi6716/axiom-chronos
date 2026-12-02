@@ -1,5 +1,6 @@
-//! D1 final, T11. Two finite projections: lock contention across processes, and
-//! serializable store transactions interleaved with unlocked baseline sampling.
+//! D1 contention, store reservations and the lock dependency graph of build lanes.
+#[path = "build_lock_order.rs"]
+mod builds;
 #[path = "reservation.rs"]
 pub mod reservation;
 use crate::checker::{Model, Rule};
@@ -10,19 +11,32 @@ pub const COVERED: &[&str] = &[
     "src/base/events.rs",
     "src/base/locks.rs",
     "src/base/proc.rs",
+    "src/bridge/codex_tool.rs",
+    "src/orch/evidence/carry.rs",
+    "src/orch/evidence/full.rs",
+    "src/orch/evidence/runner.rs",
     "src/orch/lifecycle.rs",
     "src/orch/lifecycle/core/claims_impl.rs",
     "src/orch/lifecycle/core/claims_leaf.rs",
     "src/orch/lifecycle/core/finish_impl.rs",
+    "src/orch/lifecycle/core/matrix.rs",
     "src/orch/lifecycle/core/reservation.rs",
     "src/orch/receipts.rs",
     "src/orch/store.rs",
     "src/orch/store/locking.rs",
+    "src/orch/supervise/cycle.rs",
+    "src/orch/supervise/pool.rs",
+    "src/orch/validation.rs",
+    "src/orch/worktrees/queue.rs",
+    "src/setup/mod.rs",
+    "src/storage/lane.rs",
+    "src/storage/lane/builds.rs",
 ];
 pub const LEAVES_OUT: &[&str] = &[
     "Two processes, one store and unit, and one successor. Each reservation transaction is atomic under store; the claims leaf only copies or changes one entry.",
     "The store gate and file lock are one rank. Time is discrete; only waiting consumes time. The peer can retain events across the deadline.",
     "Holder-file I/O, OS scheduling, crash/event replay and ACCEPT single-flight are outside this model. The live claims leaf has a separate Loom check.",
+    "The build projection covers lock nesting in the engine, including Cargo's profile lock. It assumes child build commands do not re-enter engine operations on their own lane.",
 ];
 pub const IDENTIFIERS: &[&str] = &["pc", "held"];
 
@@ -44,6 +58,7 @@ pub enum Variant {
     NoEventsDeadline,
     ChildUnderLock,
     MissingFence,
+    ReversedMergeSlot,
 }
 
 pub fn t11_controls() -> Vec<(Variant, &'static str)> {
@@ -92,6 +107,7 @@ pub struct Locks {
 pub enum State {
     Locks(Locks),
     Transaction(Tx),
+    BuildOrder(bool),
 }
 
 pub struct LockOrder {
@@ -233,10 +249,11 @@ impl Model for LockOrder {
             NoEventsDeadline => "NoEventsDeadline",
             ChildUnderLock => "ChildUnderLock",
             MissingFence => "MissingFence",
+            ReversedMergeSlot => "ReversedMergeSlot",
         }
     }
     fn init(&self) -> Vec<State> {
-        let mut out = vec![State::Transaction(Tx::default())];
+        let mut out = vec![State::Transaction(Tx::default()), State::BuildOrder(false)];
         for peer_lock in STORE..=CLAIMS {
             for outer in [2, 12] {
                 let call = Call {
@@ -264,6 +281,8 @@ impl Model for LockOrder {
                 .into_iter()
                 .map(|(a, t)| (a, State::Transaction(t)))
                 .collect(),
+            State::BuildOrder(false) => vec![("RecordBuildDependencies", State::BuildOrder(true))],
+            State::BuildOrder(true) => Vec::new(),
         }
     }
     fn rules(&self) -> Vec<Rule<State>> {
@@ -271,8 +290,11 @@ impl Model for LockOrder {
         vec![
             Rule {
                 name: "NoWaitCycle",
-                reader: "The callers cannot both wait for locks held by each other.",
+                reader: "Store callers and build lanes cannot form a circular wait.",
                 holds: Box::new(move |s| {
+                    if matches!(s, State::BuildOrder(true)) {
+                        return builds::acyclic(variant == Variant::ReversedMergeSlot);
+                    }
                     let State::Locks(locks) = s else { return true };
                     !(0..2).all(|actor| {
                         let call = locks.calls[actor];
@@ -317,6 +339,8 @@ impl Model for LockOrder {
             State::Locks(l) if l.calls.iter().any(|c| c.wait.is_some()) => "Waiting for a peer",
             State::Locks(l) if l.calls.iter().any(|c| c.held != 0) => "Inside a critical section",
             State::Locks(_) => "Outside the locks",
+            State::BuildOrder(false) => "Build lock order",
+            State::BuildOrder(true) => "Build lock dependencies recorded",
             State::Transaction(t) => match t.phase {
                 Phase::Ready => "Ready to resume",
                 Phase::Reserved => "Reservation written",
@@ -348,6 +372,7 @@ pub fn view() -> View<'static> {
                     "Wait" => "wait for a lock [another process owns it]",
                     "Clock" => "time passes [a caller waits]",
                     "LockTimeout" => "unwind the call [deadline reached]",
+                    "RecordBuildDependencies" => "record nesting of build locks",
                     "Reserve" => "save a reservation [unit is free]",
                     "SampleDirty" => "read the dirty files [outside the locks]",
                     "SampleUnavailable" => "sampling failed [outside the locks]",
