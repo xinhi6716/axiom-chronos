@@ -1,7 +1,7 @@
 use crate::{
     base::{Failure, Res},
     paper::{
-        http::{HttpRequest, Pause, Transport},
+        http::{HttpRequest, OpenAlexCredentials, Pause, Transport},
         model::SourceKind,
     },
     seams::{sha256_hex, Clock},
@@ -159,6 +159,34 @@ impl Cache {
         mode: FetchMode,
         t: &dyn Transport,
     ) -> Res<Fetched> {
+        self.get_request(
+            kind,
+            HttpRequest::new(url, Duration::from_secs(30)),
+            mode,
+            t,
+        )
+    }
+
+    pub(super) fn get_openalex(
+        &self,
+        url: &str,
+        mode: FetchMode,
+        t: &dyn Transport,
+        credentials: &OpenAlexCredentials,
+    ) -> Res<Fetched> {
+        let req =
+            HttpRequest::new(url, Duration::from_secs(30)).with_openalex_credentials(credentials);
+        self.get_request(SourceKind::Openalex, req, mode, t)
+    }
+
+    fn get_request(
+        &self,
+        kind: SourceKind,
+        req: HttpRequest,
+        mode: FetchMode,
+        t: &dyn Transport,
+    ) -> Res<Fetched> {
+        let url = req.url.as_str();
         let (name, days, interval) = kind_info(&kind);
         let locator = format!("{name}/{}.json", sha256_hex(url.as_bytes()));
         let path = self.root.join(&locator);
@@ -200,11 +228,6 @@ impl Cache {
             .map(|(_, s)| s.split('/').next().unwrap_or(s))
             .unwrap_or(url)
             .to_ascii_lowercase();
-        let req = HttpRequest {
-            url: url.into(),
-            headers: vec![],
-            timeout: Duration::from_secs(30),
-        };
         for attempt in 0..4 {
             {
                 let mut hosts = self.hosts.lock().unwrap();
@@ -217,7 +240,15 @@ impl Cache {
                 }
                 hosts.insert(host.clone(), self.clock.now_ms());
             }
-            let response = t.get(&req)?;
+            let response = t.get(&req).map_err(|error| {
+                if req.contains_credentials(error.kind.as_bytes())
+                    || req.contains_credentials(error.message.as_bytes())
+                {
+                    Failure::new("http", "OpenAlex request failed")
+                } else {
+                    error
+                }
+            })?;
             if response.status == 429 || response.status == 503 {
                 if attempt == 3 {
                     return Err(Failure::new(
@@ -246,6 +277,12 @@ impl Cache {
                         "http"
                     },
                     format!("HTTP {}", response.status),
+                ));
+            }
+            if req.contains_credentials(&response.body) {
+                return Err(Failure::new(
+                    "http",
+                    "OpenAlex response contained credentials",
                 ));
             }
             let now = self.clock.now_ms();

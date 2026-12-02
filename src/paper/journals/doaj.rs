@@ -28,7 +28,7 @@ pub fn journal(
 ) -> Res<Option<DoajRecord>> {
     let url = format!(
         "https://doaj.org/api/search/journals/issn%3A{}",
-        super::openalex::encode_component(issn)
+        crate::paper::locator::encode_component(issn)
     );
     let f = cache.get(SourceKind::Doaj, &url, mode, t)?;
     let v: serde_json::Value =

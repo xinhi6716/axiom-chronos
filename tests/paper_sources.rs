@@ -328,11 +328,9 @@ fn per_host_interval_advances_fake_clock() {
     assert!(r.clock.now_ms() - then >= 100);
 }
 #[test]
-fn mailto_only_from_settings() {
+fn configured_email_reuses_the_anonymous_cache_key() {
     let r = Rig::new();
     r.api().search_works("cancer", 2020, 1).unwrap();
-    assert_eq!(r.transport.requests(), vec![PAGE1]);
-    let r = Rig::new();
     fs::create_dir_all(r.home.join("paper")).unwrap();
     fs::write(
         r.home.join("paper/settings.json"),
@@ -342,16 +340,66 @@ fn mailto_only_from_settings() {
     r.api().search_works("cancer", 2020, 1).unwrap();
     assert_eq!(
         r.transport.requests(),
-        vec![format!("{PAGE1}&mailto=test%40example.org")]
+        vec![PAGE1],
+        "configuring an email must still hit the canonical cache entry"
+    );
+}
+
+#[test]
+fn legacy_cache_pointer_remains_readable_and_online_lookup_refetches() {
+    let r = Rig::new();
+    let legacy_url = format!("{SOURCE}?mailto=test%40example.org");
+    let legacy_locator = format!(
+        "openalex/{}.json",
+        axiom::seams::sha256_hex(legacy_url.as_bytes())
+    );
+    fs::create_dir_all(r.root.join("openalex")).unwrap();
+    fs::write(
+        r.root.join(&legacy_locator),
+        json!({
+            "url": legacy_url,
+            "fetched_ms": r.clock.now_ms(),
+            "fetched_at": "2023-11-14T22:13:20Z",
+            "body": r#"{"display_name":"Legacy Journal"}"#,
+            "encoding": "utf8"
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let legacy_tag = SourceTag {
+        kind: SourceKind::Openalex,
+        url: Some(legacy_url),
+        fetched_at: "2023-11-14T22:13:20Z".into(),
+        data_year: None,
+        raw: format!("{legacy_locator}#/display_name"),
+    };
+    assert_eq!(
+        provenance::resolve(&r.root, &legacy_tag).unwrap(),
+        "Legacy Journal"
+    );
+    let mut saved = serde_json::to_value(&legacy_tag).unwrap();
+    assert_eq!(saved["url"], SOURCE);
+    saved["url"] = json!(legacy_tag.url);
+    let reloaded: SourceTag = serde_json::from_value(saved).unwrap();
+    assert_eq!(reloaded.url.as_deref(), Some(SOURCE));
+    assert_eq!(reloaded.raw, legacy_tag.raw);
+    let fetched = r
+        .get(
+            &format!("{SOURCE}?mailto=test%40example.org&API_KEY=k&%65mail=e&token=t"),
+            FetchMode::Online,
+        )
+        .expect("legacy lookup must refetch using the canonical locator");
+    assert!(!fetched.from_cache);
+    assert_eq!(r.transport.requests(), vec![SOURCE]);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&fs::read(r.root.join(&fetched.locator)).unwrap()).unwrap()
+            ["url"],
+        SOURCE
     );
 }
 #[test]
 fn offline_transport_returns_offline_kind() {
-    let request = http::HttpRequest {
-        url: SOURCE.into(),
-        headers: vec![],
-        timeout: Duration::from_secs(30),
-    };
+    let request = http::HttpRequest::new(SOURCE, Duration::from_secs(30));
     assert_eq!(http::Offline.get(&request).err().unwrap().kind, "offline");
 }
 #[test]

@@ -4,6 +4,7 @@ pub mod csv;
 pub mod evidence;
 pub mod state;
 pub mod http;
+mod locator;
 pub mod cache;
 pub mod provenance;
 pub mod journals;

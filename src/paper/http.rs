@@ -1,11 +1,14 @@
 use crate::{
     base::{Failure, Res},
+    paper::locator::{canonical, encode_component},
     seams::FakeClock,
 };
 use serde::Deserialize;
 use std::{
     collections::HashMap,
+    io::Write,
     path::{Path, PathBuf},
+    process::Stdio,
     sync::{
         atomic::{AtomicU64, Ordering},
         Arc, Mutex,
@@ -17,6 +20,48 @@ pub struct HttpRequest {
     pub url: String,
     pub headers: Vec<(String, String)>,
     pub timeout: Duration,
+    openalex_credentials: OpenAlexCredentials,
+}
+impl HttpRequest {
+    pub fn new(url: &str, timeout: Duration) -> Self {
+        Self {
+            url: canonical(url).into_owned(),
+            headers: Vec::new(),
+            timeout,
+            openalex_credentials: OpenAlexCredentials::default(),
+        }
+    }
+
+    pub(super) fn with_openalex_credentials(mut self, credentials: &OpenAlexCredentials) -> Self {
+        self.openalex_credentials = credentials.clone();
+        self
+    }
+
+    pub(super) fn contains_credentials(&self, bytes: &[u8]) -> bool {
+        self.openalex_credentials.params().any(|(_, value)| {
+            let encoded = encode_component(value);
+            bytes.windows(value.len()).any(|w| w == value.as_bytes())
+                || bytes
+                    .windows(encoded.len())
+                    .any(|w| w.eq_ignore_ascii_case(encoded.as_bytes()))
+        })
+    }
+}
+
+#[derive(Clone, Default)]
+pub(super) struct OpenAlexCredentials {
+    pub mailto: Option<String>,
+    pub api_key: Option<String>,
+}
+impl OpenAlexCredentials {
+    fn params(&self) -> impl Iterator<Item = (&'static str, &str)> {
+        [
+            ("mailto", self.mailto.as_deref()),
+            ("api_key", self.api_key.as_deref()),
+        ]
+        .into_iter()
+        .filter_map(|(name, value)| value.filter(|v| !v.is_empty()).map(|v| (name, v)))
+    }
 }
 pub struct HttpResponse {
     pub status: u16,
@@ -38,9 +83,46 @@ impl CurlTransport {
 }
 impl Transport for CurlTransport {
     fn get(&self, req: &HttpRequest) -> Res<HttpResponse> {
-        let headers_file = HeadersFile::new()?;
+        let headers_file = ScratchFile::new("headers", b"")?;
+        let locator = canonical(&req.url);
+        let mut params = req.openalex_credentials.params().peekable();
+        let authenticated = params.peek().is_some();
+        let mut config = String::new();
+        if authenticated {
+            if !locator.starts_with("https://api.openalex.org/") {
+                return Err(Failure::new("http", "invalid OpenAlex API origin"));
+            }
+            let (base, fragment) = locator.split_once('#').unwrap_or((&locator, ""));
+            let mut url = base.to_owned();
+            let mut separator = if base.contains('?') { '&' } else { '?' };
+            for (name, value) in params {
+                url.push(separator);
+                url.push_str(name);
+                url.push('=');
+                url.push_str(&encode_component(value));
+                separator = '&';
+            }
+            if !fragment.is_empty() {
+                url.push('#');
+                url.push_str(fragment);
+            }
+            config.push_str(&format!("url = {}\n", curl_quote(&url)));
+        }
+        for (name, value) in &req.headers {
+            config.push_str(&format!(
+                "header = {}\n",
+                curl_quote(&format!("{name}: {value}"))
+            ));
+        }
+        let config_file = if config.is_empty() {
+            None
+        } else {
+            Some(ScratchFile::new("config", config.as_bytes())?)
+        };
         let mut cmd = crate::base::proc::command(&self.command);
         cmd.args([
+            "--disable",
+            "--globoff",
             "-sS",
             "-L",
             "--max-time",
@@ -49,18 +131,21 @@ impl Transport for CurlTransport {
         .arg("-D")
         .arg(&headers_file.0)
         .args(["-w", "\nAXIOM_CURL_STATUS:%{http_code}"]);
-        for (name, value) in &req.headers {
-            cmd.arg("-H").arg(format!("{name}: {value}"));
+        if let Some(file) = &config_file {
+            cmd.arg("--config").arg(&file.0);
         }
+        if !authenticated {
+            cmd.arg("--").arg(locator.as_ref());
+        }
+        // Curl diagnostics can include the authenticated URL.
         let out = cmd
-            .arg("--")
-            .arg(&req.url)
+            .stderr(Stdio::null())
             .output()
             .map_err(|e| Failure::new("http", e.to_string()))?;
         if !out.status.success() {
             return Err(Failure::new(
                 "http",
-                String::from_utf8_lossy(&out.stderr).to_string(),
+                format!("curl failed ({})", out.status),
             ));
         }
         let (body, status) = curl_body(&out.stdout)?;
@@ -81,6 +166,10 @@ impl Transport for CurlTransport {
             body: body.to_vec(),
         })
     }
+}
+
+fn curl_quote(value: &str) -> String {
+    serde_json::to_string(value).expect("string serializes")
 }
 
 impl CurlTransport {
@@ -184,29 +273,38 @@ fn curl_body(output: &[u8]) -> Res<(&[u8], u16)> {
     Ok((body, status))
 }
 
-struct HeadersFile(PathBuf);
-impl HeadersFile {
-    fn new() -> Res<Self> {
+struct ScratchFile(PathBuf);
+impl ScratchFile {
+    fn new(extension: &str, contents: &[u8]) -> Res<Self> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         loop {
             let path = std::env::temp_dir().join(format!(
-                "axiom-curl-{}-{}.headers",
+                "axiom-curl-{}-{}.{extension}",
                 std::process::id(),
                 NEXT.fetch_add(1, Ordering::Relaxed)
             ));
-            match std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&path)
+            let mut options = std::fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
             {
-                Ok(_) => return Ok(Self(path)),
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            match options.open(&path) {
+                Ok(mut file) => {
+                    let scratch = Self(path);
+                    let write = file.write_all(contents);
+                    drop(file);
+                    write.map_err(|e| Failure::new("http", e.to_string()))?;
+                    return Ok(scratch);
+                }
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
                 Err(e) => return Err(Failure::new("http", e.to_string())),
             }
         }
     }
 }
-impl Drop for HeadersFile {
+impl Drop for ScratchFile {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.0);
     }
@@ -289,62 +387,4 @@ impl Pause for ClockPause {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{CurlTransport, HttpRequest, Transport};
-    use std::{
-        io::{Read, Write},
-        net::TcpListener,
-        time::Duration,
-    };
-
-    #[test]
-    fn curl_follows_redirect_and_preserves_body_and_final_headers() {
-        let Some(curl) = crate::base::on_path("curl") else {
-            return;
-        };
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = listener.local_addr().unwrap();
-        let server = std::thread::spawn(move || {
-            for step in 0..2 {
-                let (mut stream, _) = listener.accept().unwrap();
-                stream
-                    .set_read_timeout(Some(Duration::from_secs(5)))
-                    .unwrap();
-                let mut request = Vec::new();
-                let mut buf = [0; 1024];
-                while !request.windows(4).any(|w| w == b"\r\n\r\n") {
-                    let n = stream.read(&mut buf).unwrap();
-                    assert_ne!(n, 0);
-                    request.extend_from_slice(&buf[..n]);
-                }
-                assert!(String::from_utf8_lossy(&request)
-                    .to_ascii_lowercase()
-                    .contains("x-test: value"));
-                if step == 0 {
-                    write!(stream, "HTTP/1.1 302 Found\r\nLocation: http://{address}/final\r\nRetry-After: 99\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
-                } else {
-                    let body = b"\0body\r\n\r\n\nAXIOM_CURL_STATUS:123\xff";
-                    write!(stream, "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 2\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).unwrap();
-                    stream.write_all(body).unwrap();
-                }
-            }
-        });
-        let response = CurlTransport {
-            command: vec![curl],
-        }
-        .get(&HttpRequest {
-            url: format!("http://{address}/start"),
-            headers: vec![("X-Test".into(), "value".into())],
-            timeout: Duration::from_secs(5),
-        })
-        .unwrap();
-        server.join().unwrap();
-        assert_eq!(response.status, 429);
-        assert_eq!(response.body, b"\0body\r\n\r\n\nAXIOM_CURL_STATUS:123\xff");
-        assert!(response
-            .headers
-            .iter()
-            .any(|(k, v)| k.eq_ignore_ascii_case("retry-after") && v == "2"));
-        assert!(!response.headers.iter().any(|(_, v)| v == "99"));
-    }
-}
+mod tests;

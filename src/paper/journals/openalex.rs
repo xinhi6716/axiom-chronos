@@ -1,8 +1,9 @@
 use crate::{
     base::{Failure, Res},
     paper::{
-        cache::{Cache, FetchMode},
-        http::Transport,
+        cache::{Cache, FetchMode, Fetched},
+        http::{OpenAlexCredentials, Transport},
+        locator::encode_component,
         model::{Access, JournalRecord, Known, SourceKind, SourceTag, Sourced},
         provenance,
     },
@@ -13,7 +14,7 @@ pub struct OpenAlex<'a> {
     cache: &'a Cache,
     transport: &'a dyn Transport,
     mode: FetchMode,
-    mailto: Option<String>,
+    credentials: OpenAlexCredentials,
 }
 #[derive(Debug)]
 pub struct WorkHit {
@@ -39,17 +40,6 @@ pub struct WorkMeta {
     pub last_page: Option<String>,
     pub article_number: Option<String>,
     pub source: SourceTag,
-}
-pub(crate) fn encode_component(s: &str) -> String {
-    let mut out = String::new();
-    for b in s.bytes() {
-        if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
-            out.push(b as char)
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
-    }
-    out
 }
 fn string(v: &Value, p: &str) -> Option<String> {
     v.pointer(p)
@@ -85,35 +75,35 @@ impl<'a> OpenAlex<'a> {
         data_home: &Path,
     ) -> Res<Self> {
         let path = data_home.join("paper/settings.json");
-        let mailto = match std::fs::read(path) {
+        let credentials = match std::fs::read(path) {
             Ok(b) => {
                 let v: Value =
                     serde_json::from_slice(&b).map_err(|e| Failure::new("json", e.to_string()))?;
-                v.get("contact_email")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_owned)
+                let setting = |name| {
+                    v.get(name)
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned)
+                };
+                OpenAlexCredentials {
+                    mailto: setting("contact_email"),
+                    api_key: setting("openalex_api_key"),
+                }
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => OpenAlexCredentials::default(),
             Err(e) => return Err(Failure::new("io", e.to_string())),
         };
         Ok(Self {
             cache,
             transport,
             mode,
-            mailto,
+            credentials,
         })
     }
-    fn url(&self, url: String) -> String {
-        match &self.mailto {
-            Some(m) => format!(
-                "{url}{}mailto={}",
-                if url.contains('?') { '&' } else { '?' },
-                encode_component(m)
-            ),
-            None => url,
-        }
+    fn get(&self, url: &str) -> Res<Fetched> {
+        self.cache
+            .get_openalex(url, self.mode, self.transport, &self.credentials)
     }
     pub fn search_works(&self, query: &str, from_year: i32, max: usize) -> Res<Vec<WorkHit>> {
         let mut hits = Vec::new();
@@ -128,10 +118,8 @@ impl<'a> OpenAlex<'a> {
             } else {
                 encode_component(&cursor)
             };
-            let url=self.url(format!("https://api.openalex.org/works?search={}&filter=from_publication_date:{from_year}-01-01&per-page=200&cursor={encoded_cursor}",encode_component(query)));
-            let f = self
-                .cache
-                .get(SourceKind::Openalex, &url, self.mode, self.transport)?;
+            let url = format!("https://api.openalex.org/works?search={}&filter=from_publication_date:{from_year}-01-01&per-page=200&cursor={encoded_cursor}", encode_component(query));
+            let f = self.get(&url)?;
             let v: Value =
                 serde_json::from_slice(&f.body).map_err(|e| Failure::new("json", e.to_string()))?;
             let results = v
@@ -175,13 +163,8 @@ impl<'a> OpenAlex<'a> {
     }
     pub fn source(&self, id: &str) -> Res<JournalRecord> {
         let id = id.trim_end_matches('/').rsplit('/').next().unwrap_or(id);
-        let url = self.url(format!(
-            "https://api.openalex.org/sources/{}",
-            encode_component(id)
-        ));
-        let f = self
-            .cache
-            .get(SourceKind::Openalex, &url, self.mode, self.transport)?;
+        let url = format!("https://api.openalex.org/sources/{}", encode_component(id));
+        let f = self.get(&url)?;
         let v: Value =
             serde_json::from_slice(&f.body).map_err(|e| Failure::new("json", e.to_string()))?;
         let tag = |p| provenance::tag(SourceKind::Openalex, &f, &url, p, None);
@@ -256,11 +239,8 @@ impl<'a> OpenAlex<'a> {
         } else {
             encode_component(id_or_doi)
         };
-        let url = self.url(format!("https://api.openalex.org/works/{id}"));
-        let f = match self
-            .cache
-            .get(SourceKind::Openalex, &url, self.mode, self.transport)
-        {
+        let url = format!("https://api.openalex.org/works/{id}");
+        let f = match self.get(&url) {
             Ok(f) => f,
             Err(e) if e.kind == "not_found" => return Ok(None),
             Err(e) => return Err(e),
