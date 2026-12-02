@@ -92,6 +92,20 @@ fn unrouted_store_needs_no_matrix() {
 }
 
 #[test]
+fn invalid_red_reports_the_tests_first_turn_usage() {
+    let f = RunFixture::matrix("passing");
+    let reply = f.run("terra");
+    assert_eq!(reply["status"], "bridge_error", "{reply}");
+    assert_eq!(reply["error"]["kind"], "red_invalid", "{reply}");
+    let event = axiom::orch::events::read_events(&f.store, 0).unwrap()
+        .into_iter().find(|event| event.kind == "tests_first_usage").unwrap();
+    assert!(event.data["usage"]["inputTokens"].as_u64().is_some(), "{event:?}");
+    assert_eq!(reply["usage"], event.data["usage"], "the refusal must report the completed tests-first turn's usage");
+    assert_eq!(reply["attempt_id"], event.data["attempt_id"], "{reply}");
+    assert!(reply["model"].as_str().is_some_and(|model| !model.is_empty()), "{reply}");
+}
+
+#[test]
 fn checkpointed_worker_keeps_its_lease_through_automatic_accept() {
     let f = RunFixture::new("", "");
     let result = f.run("terra");

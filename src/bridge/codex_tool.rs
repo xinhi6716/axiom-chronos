@@ -368,6 +368,7 @@ fn run(b: &Bridge, a: &Value) -> Res<Value> {
         }
     }
     let mut resolved = explicit.unwrap_or("").to_owned();
+    let mut tests_first_usage = None;
     let result = (|| -> Res<(String, Value)> {
         let server = b.codex()?;
         let model = if let Some(snapshot) = &routing_snapshot {
@@ -414,13 +415,16 @@ fn run(b: &Bridge, a: &Value) -> Res<Value> {
             unit_cycle::add_skills(&mut req, &matrix, role.unwrap_or_default(), false)?;
             unit_cycle::request_preflight(&req)?;
             unit_cycle::tests_first(root, u, &attempt_id, Path::new(cwd), &mut req, |req| {
-                if lane.is_some() {
+                let report = if lane.is_some() {
                     unit_cycle::run_worker_turns(&server, req, root, None, &lane_env, &lane_roots,
                         lane.as_ref(), &mut |_| Ok(None))
                 } else {
                     server.run(req)
-                }
+                }?;
+                tests_first_usage = Some(report["usage"].clone());
+                Ok(report)
             })?;
+            tests_first_usage = None;
         } else {
             unit_cycle::request_preflight(&req)?;
         }
@@ -489,9 +493,15 @@ fn run(b: &Bridge, a: &Value) -> Res<Value> {
     let (model, mut report) = match result {
         Ok(r) => r,
         Err(e) => {
-            if resumable_cut(&e.kind) { guard.suspend()?; }
+            let resumable = resumable_cut(&e.kind);
+            if resumable { guard.suspend()?; }
             if dest.is_some() {
                 let _ = orch::record_stage(store.as_ref().unwrap(), "astra", &resolved, false);
+            }
+            // A resumed attempt rolls its recorded tests-first usage into its final report.
+            if let Some(usage) = tests_first_usage.filter(|_| !resumable) {
+                return Ok(json!({"status":"bridge_error","error":e.to_json(),"unit":unit,
+                    "attempt":attempt,"attempt_id":attempt_id,"model":resolved,"usage":usage}));
             }
             return Err(e);
         }

@@ -18,7 +18,6 @@ fn command_and_message() {
         "Read",
         "Glob",
         "Grep",
-        "Bash",
         "mcp__plugin_chronos_bridge__codex_run",
         "mcp__plugin_chronos_bridge__run_on_linux",
         "mcp__plugin_chronos_bridge__orch",
@@ -51,7 +50,7 @@ fn command_and_message() {
         "--allowedTools",
         &tools.join(","),
         "--disallowedTools",
-        "PowerShell,ScheduleWakeup,CronCreate",
+        "Bash,PowerShell,ScheduleWakeup,CronCreate",
         "--model",
         "opus",
         "--max-turns",
@@ -67,6 +66,23 @@ fn command_and_message() {
     );
     let msg: Value = serde_json::from_str(&user_message("中文\r\n")).unwrap();
     assert_eq!(msg["message"]["content"][0]["text"], "中文\r\n");
+}
+
+#[test]
+fn headless_dispatch_uses_bridge_and_read_tools_without_shell_permissions() {
+    let config = Config {
+        claude: Ok(vec!["claude".into()]),
+        home: PathBuf::from("home"),
+        bin: PathBuf::new(),
+        clock: Clock::system(),
+    };
+    let args = command(&config, Path::new("plugin"), None, false).unwrap();
+    let tools = |flag: &str| args.windows(2).find(|p| p[0] == flag).unwrap()[1].as_str();
+    assert!(tools("--disallowedTools").split(',').any(|tool| tool == "Bash"),
+        "headless Bash cannot fall back to project settings");
+    for tool in ["Read", "Glob", "Grep", "mcp__plugin_chronos_bridge__orch"] {
+        assert!(tools("--allowedTools").split(',').any(|allowed| allowed == tool));
+    }
 }
 #[test]
 fn not_installed_message() {

@@ -1,4 +1,4 @@
-use super::{absolute, normalize, real, resolved_path, same_path};
+use super::{absolute, comparison_path, normalize, real, resolved_path, same_path};
 use crate::{base, goal::Goal};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -11,21 +11,13 @@ use std::{
 /// Goals, units, claims and evidence change only through the engine's own gates, under the
 /// path as written or the one a link leads to.
 pub(super) fn engine_state(home: &Path, path: &str, cwd: Option<&str>) -> bool {
-    let Some(path) = absolute(path, cwd) else {
-        return false;
-    };
-    let home = normalize(home);
-    state_file(&home, &path) || state_file(&real(&home), &real(&path))
+    absolute(path, cwd).is_some_and(|p| state_file(home, &p))
+        || resolved_path(path, cwd).is_some_and(|p| state_file(&real(home), &p))
 }
 fn state_file(home: &Path, path: &Path) -> bool {
-    let fold = |p: &Path| -> PathBuf {
-        if cfg!(windows) {
-            p.to_string_lossy().to_lowercase().into()
-        } else {
-            p.to_path_buf()
-        }
-    };
-    let Ok(rest) = fold(path).strip_prefix(fold(home)).map(Path::to_path_buf) else {
+    let path = comparison_path(path);
+    let home = comparison_path(home);
+    let Ok(rest) = path.strip_prefix(home) else {
         return false;
     };
     let parts: Vec<_> = rest.iter().map(|c| c.to_string_lossy()).collect();
@@ -161,10 +153,9 @@ pub fn read_only_bash(command: &str) -> bool {
 
 pub(super) fn store_path(home: &Path, path: &str, cwd: Option<&str>) -> bool {
     let root = home.join("orchestrate");
-    absolute(path, cwd).is_some_and(|path| {
-        path.ancestors().any(|part| same_path(part, &root))
-            || real(&path).ancestors().any(|part| same_path(part, &real(&root)))
-    })
+    let under = |path: PathBuf, root: &Path| comparison_path(&path).starts_with(comparison_path(root));
+    absolute(path, cwd).is_some_and(|p| under(p, &root))
+        || resolved_path(path, cwd).is_some_and(|p| under(p, &real(&root)))
 }
 
 pub(super) fn planning_artifact(store: &Path, file: &str, path: &str, cwd: Option<&str>) -> bool {
@@ -175,14 +166,15 @@ pub(super) fn planning_artifact(store: &Path, file: &str, path: &str, cwd: Optio
 
 pub(super) fn dispatcher_brief(store: &Path, path: &str, cwd: Option<&str>) -> bool {
     let briefs = store.join("briefs");
-    let resolved_briefs = real(&briefs);
-    if !resolved_briefs.parent().is_some_and(|parent| same_path(parent, &real(store))) {
+    let resolved_briefs = real(store).join("briefs");
+    if !same_path(&real(&briefs), &resolved_briefs) {
         return false;
     }
-    absolute(path, cwd).is_some_and(|path| {
-        path.parent().is_some_and(|p| same_path(p, &briefs))
-            && real(&path).parent().is_some_and(|p| same_path(p, &resolved_briefs))
-            && path.extension().is_some_and(|ext| ext == "md")
+    absolute(path, cwd).is_some_and(|p| {
+        p.parent().is_some_and(|parent| same_path(parent, &briefs))
+            && p.extension().is_some_and(|ext| ext == "md")
+    }) && resolved_path(path, cwd).is_some_and(|p| {
+        p.parent().is_some_and(|parent| same_path(parent, &resolved_briefs))
     })
 }
 
