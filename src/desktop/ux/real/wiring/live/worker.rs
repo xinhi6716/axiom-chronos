@@ -52,7 +52,7 @@ impl Engine {
                 )
             }),
             // The open wishes typed into Claude Code are seen at work by their transcripts.
-            poller: Poller::new(&home).with_transcripts(projects.clone(), QUIET_LIMIT),
+            poller: Poller::new(&home).with_transcripts(projects.clone(), QUIET_LIMIT, IDLE_POLL),
             home,
             projects,
             config,

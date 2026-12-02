@@ -20,6 +20,9 @@ pub(super) type Size = (u64, Option<SystemTime>);
 pub(super) struct Transcripts {
     pub(super) projects: PathBuf,
     pub(super) quiet: Duration,
+    /// The engine's poll while nothing runs: a transcript found and quiet is measured at least
+    /// this often (AM-2026-12-02-258 (7)).
+    pub(super) idle: Duration,
 }
 
 /// One typed wish's transcript: where it was found, and what it measured.
@@ -30,6 +33,8 @@ pub(super) struct Typed {
     pub(super) seen: Option<Size>,
     /// While the transcript is quiet, or not found, when it is measured or looked for again.
     backoff: Backoff,
+    /// When it was last measured.
+    measured: Option<std::time::Instant>,
 }
 
 impl Typed {
@@ -37,11 +42,16 @@ impl Typed {
     /// was last measured. It is measured on every poll while it was written within the time a
     /// session's process may go quiet; one quiet for longer, or not found, is measured or looked
     /// for again after waits that double, up to the longest, a look listing every project
-    /// directory at worst.
+    /// directory at worst. One found is measured at least once an idle poll, however long its
+    /// wait: a session quiet for long that resumes (a long tool call ended) is seen as at work
+    /// again within that, not after the longest wait (AM-2026-12-02-258 (7)). Open typed wishes
+    /// are few, so this costs a look each at most.
     pub(super) fn changed(&mut self, transcripts: &Transcripts, session: &str, cwd: &str) -> bool {
-        if self.quiet(transcripts.quiet) && !self.backoff.due() {
+        let idle = self.path.is_some() && self.measured.is_none_or(|at| at.elapsed() >= transcripts.idle);
+        if self.quiet(transcripts.quiet) && !self.backoff.due() && !idle {
             return false;
         }
+        self.measured = Some(std::time::Instant::now());
         let now = self.measure(&transcripts.projects, session, cwd);
         if now == self.seen {
             return false;

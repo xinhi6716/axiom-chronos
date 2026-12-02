@@ -191,8 +191,8 @@ impl Poller {
     /// longer than `quiet`, the time the session's process may go quiet and live, is measured on
     /// a backoff.
     #[cfg_attr(not(feature = "app"), allow(dead_code))]
-    pub(crate) fn with_transcripts(mut self, projects: PathBuf, quiet: std::time::Duration) -> Self {
-        self.transcripts = Some(Transcripts { projects, quiet });
+    pub(crate) fn with_transcripts(mut self, projects: PathBuf, quiet: std::time::Duration, idle: std::time::Duration) -> Self {
+        self.transcripts = Some(Transcripts { projects, quiet, idle });
         self
     }
     /// `refreshed`, saying only whether anything shown may have changed.
