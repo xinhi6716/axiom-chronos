@@ -100,7 +100,7 @@ fn astra_summary_only_from_own_home() {
     assert!(!summary.contains(marker));
     let b = bridge(&w, "planning.log");
     let r = invoke(&b, "codex_run", json!({"project":w.project,"cwd":w.repo,"role":"astra",
-        "sandbox":"read-only","brief":"PHASE7 PLANNING BRIEF","output_schema":{"type":"object"},
+        "sandbox":"read-only","brief":"PHASE7 PLANNING BRIEF","output_schema":{"type":"object","properties":{"answer":{"type":"string"}}},
         "save_to":w.store.join("astra/acceptance-plan.json")}));
     assert_eq!(r["status"], "completed", "{r}");
     let log = turns(&w.home.path().join("planning.log"));

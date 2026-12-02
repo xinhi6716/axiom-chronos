@@ -366,7 +366,7 @@ fn stale_review(unit: &str) -> Failure {
     Failure::new("stale_review", format!("the reviewed attempt or tree changed for {unit}"))
 }
 
-fn review_schema() -> Value {
+pub(crate) fn review_schema() -> Value {
     json!({
         "type":"object",
         "required":["verdict","findings"],

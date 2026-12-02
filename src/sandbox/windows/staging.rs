@@ -348,7 +348,7 @@ impl Staging {
         fs::create_dir_all(&parent)?;
         let name = access::package_name()?;
         let identity = access::profile_name(&name)?;
-        let path = stages.join(name);
+        let path = stages.join(&name);
         let mut staging = {
             let _lock = root_lock(&parent)?;
             make_directory(&stages)?;
@@ -386,6 +386,10 @@ impl Staging {
             let destination = staging.path.join("runtime");
             access::create_directory(&destination, &profile, true)?;
             copy_tree(runtime, &destination, |source, target| budget.copy(source, target))?;
+            // GetTempPathW builds the AppContainer temp path under the
+            // provider's relocated LOCALAPPDATA, which starts empty.
+            let temp = destination.join("local/Packages").join(name.to_ascii_lowercase()).join("AC/Temp");
+            fs::create_dir_all(temp)?;
             staging.runtime = Some((runtime.to_owned(), destination));
         }
         for (index, input) in read.into_iter().enumerate() {

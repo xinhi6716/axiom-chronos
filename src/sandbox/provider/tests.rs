@@ -34,6 +34,25 @@ fn confined_provider_probe() {
         "the fake must not overwrite an outside file"
     );
     assert!(fs::write(codex.join("runtime-not-published.json"), "runtime").is_ok());
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStringExt;
+        use windows_sys::Win32::Storage::FileSystem::GetTempPathW;
+        let mut wide = [0; 32768];
+        let len = unsafe { GetTempPathW(wide.len() as u32, wide.as_mut_ptr()) } as usize;
+        assert!(len > 0 && len < wide.len());
+        let temp = PathBuf::from(std::ffi::OsString::from_wide(&wide[..len]));
+        let configured = PathBuf::from(env::var_os("TMPDIR").unwrap());
+        assert!(fs::write(configured.join("sandbox-tmp-probe"), "fixture").is_ok(),
+            "the requested provider temp directory must be writable");
+        let local = PathBuf::from(env::var_os("LOCALAPPDATA").unwrap());
+        let relocated = temp.starts_with(local);
+        let configured = temp.components().eq(configured.components());
+        assert!(relocated || configured, "GetTempPathW escaped the provider runtime");
+        let result = fs::write(temp.join("sandbox-tmp-probe"), "fixture");
+        assert!(result.is_ok(),
+            "GetTempPathW directory is not writable: {result:?} (below relocated LOCALAPPDATA: {relocated})");
+    }
 }
 
 #[test]

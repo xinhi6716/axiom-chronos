@@ -23,7 +23,8 @@ use std::{
 
 mod comments;
 const PROOF_DEADLINE: Duration = Duration::from_secs(120);
-use comments::{comment_findings, comment_schema};
+use comments::comment_findings;
+pub(crate) use comments::comment_schema;
 pub use comments::validate_comment_finding;
 pub(crate) use comments::review_candidate_comments;
 
@@ -424,14 +425,7 @@ fn run_seat(store: &Path, scope: &proc::ReadScope, lane: Lane, model: &str, effo
     let (schema, fields) = if lane == Lane::CommentSicko {
         (comment_schema(), "Return comments with file, line, exact snippet, verdict, directive, and encoding when required.")
     } else {
-        (json!({"type":"object","required":["findings"],"properties":{"findings":{"type":"array","items":{
-        "type":"object","required":["lane","severity","location","command","output","expected","confidence","text"],
-        "properties":{
-            "lane":{"type":"string"},"severity":{"type":"string"},"location":{"type":["string","null"]},
-            "command":{"type":["string","null"]},"output":{"type":["string","null"]},"expected":{"type":["string","null"]},
-            "confidence":{"enum":["direct","inferred","unknown"]},"text":{"type":"string"}
-        },"additionalProperties":false
-        }}},"additionalProperties":false}), "Return findings with lane, severity, location, command (JSON argv), output, expected, confidence and text.")
+        (findings_schema(), "Return findings with lane, severity, location, command (JSON argv), output, expected, confidence and text.")
     };
     let instructions = super::pstack::role(lane.role())
         .or_else(|_| super::pstack::skill(lane.role()))?;
@@ -720,4 +714,15 @@ pub(crate) fn validate_audit(record: &Value, decisions: &str, history: &[events:
         }
     }
     Ok(())
+}
+
+pub(crate) fn findings_schema() -> Value {
+    json!({"type":"object","required":["findings"],"properties":{"findings":{"type":"array","items":{
+        "type":"object","required":["lane","severity","location","command","output","expected","confidence","text"],
+        "properties":{
+            "lane":{"type":"string"},"severity":{"type":"string"},"location":{"type":["string","null"]},
+            "command":{"type":["string","null"]},"output":{"type":["string","null"]},"expected":{"type":["string","null"]},
+            "confidence":{"enum":["direct","inferred","unknown"]},"text":{"type":"string"}
+        },"additionalProperties":false
+        }}},"additionalProperties":false})
 }

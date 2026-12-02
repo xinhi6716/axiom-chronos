@@ -10,6 +10,7 @@ before reading anything, as when the `app-server` command line is rejected.
 --fake-interrupt-gate=<path> acknowledges an interrupt but waits for that file before
 sending turn/completed; other callers keep the existing interrupt-delay behaviour.
 --fake-script=<path> selects replies by prompt substring; --fake-log=<path> logs requests.
+--fake-allow-invalid-output-schema skips the strict schema check for error-path fixtures.
 """
 import json
 import os
@@ -109,6 +110,60 @@ def complete(thread_id, turn_id, status='completed', error=None):
     send({'method': 'turn/completed', 'params': {'threadId': thread_id, 'turn': turn}})
 
 
+def strict_schema_error(schema, path=(), root=True):
+    context = f'In context={path!r}, '
+    if not isinstance(schema, dict):
+        return context + 'a schema must be an object.'
+    for key in schema:
+        if key not in {'type', 'properties', 'required', 'additionalProperties', 'items',
+                       'anyOf', 'enum', 'const', 'title', 'description', '$defs', '$ref',
+                       'minLength', 'maxLength', 'pattern', 'format', 'minimum', 'maximum',
+                       'exclusiveMinimum', 'exclusiveMaximum', 'multipleOf', 'minItems', 'maxItems'}:
+            return context + f"'schema.{key}' is not permitted when strict is true."
+    types = schema.get('type', [])
+    if isinstance(types, str):
+        types = [types]
+    if not isinstance(types, list) or any(kind not in {
+        'object', 'array', 'boolean', 'integer', 'number', 'string', 'null'
+    } for kind in types):
+        return context + 'invalid type.'
+    if root and (types != ['object'] or 'anyOf' in schema):
+        return context + 'the root must have type object without anyOf.'
+    if 'object' in types:
+        props = schema.get('properties', {})
+        required = schema.get('required')
+        if not isinstance(props, dict):
+            return context + "'properties' must be an object."
+        required_names = required if isinstance(required, list) else []
+        if (not isinstance(required, list) or not all(isinstance(key, str) for key in required_names)
+                or sorted(required_names) != sorted(props)):
+            missing = next((key for key in props if key not in required_names), None)
+            detail = f" Missing '{missing}'." if missing else ''
+            return context + "'required' is required to be supplied and to be an array including every key in properties." + detail
+        if schema.get('additionalProperties') is not False:
+            return context + "'additionalProperties' is required to be supplied and to be false."
+    if 'array' in types and 'items' not in schema:
+        return context + "'items' is required for arrays."
+    if not types and not any(key in schema for key in ('anyOf', '$ref')):
+        return context + 'a schema needs a type, anyOf or $ref.'
+    for keyword in ('properties', '$defs'):
+        children = schema.get(keyword, {})
+        if not isinstance(children, dict):
+            return context + f"'{keyword}' must be an object."
+        for key, child in children.items():
+            if message := strict_schema_error(child, (*path, keyword, key), False):
+                return message
+    branches = schema.get('anyOf', [])
+    if 'anyOf' in schema and (not isinstance(branches, list) or not branches):
+        return context + "'anyOf' must be a nonempty array."
+    for index, child in enumerate(branches):
+        if message := strict_schema_error(child, (*path, 'anyOf', index), False):
+            return message
+    if 'items' in schema:
+        return strict_schema_error(schema['items'], (*path, 'items'), False)
+    return None
+
+
 threads = 0
 models = {}
 configs = {}
@@ -205,6 +260,20 @@ for line in sys.stdin:
         if script_entry is None and not selfcheck and 'HANGREQ' in text:
             continue
         send({'id': message['id'], 'result': {'turn': {'id': turn_id, 'status': 'inProgress'}}})
+        if 'outputSchema' in params and '--fake-allow-invalid-output-schema' not in sys.argv:
+            detail = strict_schema_error(params['outputSchema'])
+            if detail:
+                error = {
+                    'message': json.dumps({
+                        'error': {'message': "Invalid schema for response_format 'codex_output_schema': " + detail,
+                                  'type': 'invalid_request_error', 'param': 'text.format.schema',
+                                  'code': 'invalid_json_schema'}, 'status': 400}),
+                    'codexErrorInfo': 'other',
+                }
+                # App-server forwards the HTTP failure as a turn error, after turn/start succeeds.
+                send({'method': 'error', 'params': {'threadId': thread_id, 'turnId': turn_id, 'willRetry': False, 'error': error}})
+                complete(thread_id, turn_id, 'failed', error)
+                continue
         if os.getenv('FAKE_USAGE_LIMIT'):
             error = {'message': 'You have hit your usage limit.', 'codexErrorInfo': 'usageLimitExceeded'}
             send({'method': 'error', 'params': {'threadId': thread_id, 'turnId': turn_id, 'willRetry': False, 'error': error}})
