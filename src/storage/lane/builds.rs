@@ -220,7 +220,14 @@ fn lockfile_packages(repo: &Path, packages: &mut BTreeSet<String>) -> Res<()> {
                 continue;
             };
             match key.trim() {
-                "name" => name = value.trim().split('"').nth(1),
+                "name" => {
+                    let mut value = value.trim().chars();
+                    name = value
+                        .next()
+                        .filter(|quote| matches!(quote, '"' | '\''))
+                        .and_then(|quote| value.as_str().split_once(quote))
+                        .map(|(name, _)| name);
+                }
                 "source" => source = true,
                 _ => {}
             }
