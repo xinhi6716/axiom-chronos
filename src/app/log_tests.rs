@@ -19,7 +19,7 @@ fn closed_log(dir: &Path) -> std::path::PathBuf {
 /// The length a poll gives the log.
 fn poll(states: &mut HashMap<std::path::PathBuf, super::log::State>, dir: &Path) -> u64 {
     let mut warnings = Vec::new();
-    let runs = refresh(states, dir, &|_| false, BUDGET, &mut warnings);
+    let runs = refresh(states, dir, &|_| false, BUDGET, &mut warnings, &mut false);
     assert!(warnings.is_empty(), "{warnings:?}");
     runs[0].bytes
 }

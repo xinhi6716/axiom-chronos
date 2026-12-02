@@ -75,10 +75,10 @@ pub(crate) fn note_listing(dir: &Path) {
 }
 
 impl Listing {
-    fn of(dir: &Path) -> Option<Self> {
+    fn of(dir: &Path) -> std::io::Result<Self> {
         note_listing(dir);
         let mut listing = Self::default();
-        for entry in std::fs::read_dir(dir).ok()?.flatten() {
+        for entry in std::fs::read_dir(dir)?.flatten() {
             let Ok(kind) = entry.file_type() else { continue };
             // A link is told by what it points to, as reading through it would.
             let (is_dir, meta) = if kind.is_symlink() {
@@ -93,7 +93,7 @@ impl Listing {
                 listing.files.insert(entry.file_name(), Stamp::of(&meta));
             }
         }
-        Some(listing)
+        Ok(listing)
     }
 
     pub(crate) fn files(&self) -> impl Iterator<Item = (&OsStr, &Stamp)> {
@@ -101,16 +101,38 @@ impl Listing {
     }
 }
 
-/// One poll's directory listings; a directory that cannot be listed counts as missing.
+/// Directory listings; a directory that cannot be listed counts as missing. One that could not be
+/// listed for a reason other than its being missing (a share that did not answer, access denied
+/// for a while) is recorded, so that a poller keeping listings lists it again.
 #[derive(Default)]
-pub(crate) struct Listings(HashMap<PathBuf, Option<Listing>>);
+pub(crate) struct Listings(HashMap<PathBuf, Option<Listing>>, Vec<PathBuf>);
 
 impl Listings {
     pub(crate) fn of(&mut self, dir: &Path) -> Option<&Listing> {
+        let failed = &mut self.1;
         self.0
             .entry(dir.to_path_buf())
-            .or_insert_with(|| Listing::of(dir))
+            .or_insert_with(|| match Listing::of(dir) {
+                Ok(listing) => Some(listing),
+                Err(e) => {
+                    if e.kind() != std::io::ErrorKind::NotFound {
+                        failed.push(dir.to_path_buf());
+                    }
+                    None
+                }
+            })
             .as_ref()
+    }
+
+    /// Forgets the listings that failed other than by the directory being missing, so that they
+    /// are made again when next asked for; says whether there were any.
+    #[cfg_attr(not(feature = "app"), allow(dead_code))]
+    pub(crate) fn forget_failed(&mut self) -> bool {
+        let failed = std::mem::take(&mut self.1);
+        for dir in &failed {
+            self.0.remove(dir);
+        }
+        !failed.is_empty()
     }
 
     /// The file's stamp as its directory's listing shows it; `None` when it is not there.
@@ -157,6 +179,7 @@ impl Listings {
     #[cfg_attr(not(feature = "app"), allow(dead_code))]
     pub(crate) fn clear(&mut self) {
         self.0.clear();
+        self.1.clear();
     }
 }
 

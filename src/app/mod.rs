@@ -14,6 +14,8 @@ mod log;
 #[cfg(test)]
 mod log_tests;
 mod memory;
+#[cfg(test)]
+mod poll_tests;
 mod store;
 mod watched;
 pub use log::{AgentView, ModelUsage, OpenCall, Run, Scan, Summary, Tokens};
@@ -137,7 +139,11 @@ impl Poller {
     pub(crate) fn refresh(&mut self, snapshot: &mut Option<Snapshot>) -> bool {
         let mut watched = self.watched.take().unwrap_or_else(|| self.watch(None));
         let noticed = watched.notice(&self.home);
+        // A directory that could not be listed, by this poll or by a reader after it, is listed
+        // again rather than kept as missing.
+        let unlisted = watched.listings.forget_failed();
         let changed = noticed
+            || unlisted
             || snapshot.is_none()
             || self.pending
             || self.followed != self.follow.len()
@@ -154,6 +160,15 @@ impl Poller {
     pub(crate) fn listings(&mut self) -> &mut cache::Listings {
         let watched = self.watched.get_or_insert_with(|| watched::Watched::new(base::watch::Watch::new(&self.home)));
         &mut watched.listings
+    }
+    /// Makes the next `refresh` list and read the whole home again, as the user asked, whatever
+    /// the change notices showed.
+    #[cfg_attr(not(feature = "app"), allow(dead_code))]
+    pub(crate) fn rescan(&mut self) {
+        if let Some(watched) = &mut self.watched {
+            watched.listings.clear();
+        }
+        self.pending = true;
     }
     /// Why change notices were lost since the last call; each loss made the poll after it read
     /// every wish again.
@@ -187,7 +202,8 @@ impl Poller {
     /// that a reader of the same stores later in the tick lists none of them again.
     pub(crate) fn poll_listed(&mut self, listings: &mut cache::Listings) -> Snapshot {
         let mut warnings = Vec::new();
-        let goals = goals(&self.home, &mut self.goals, &mut warnings);
+        let mut again = false;
+        let goals = goals(&self.home, &mut self.goals, &mut warnings, &mut again);
         let live = goals
             .iter()
             .find(|g| g.goal.status == "active")
@@ -204,6 +220,7 @@ impl Poller {
             &|s| deep.contains(s),
             self.budget,
             &mut warnings,
+            &mut again,
         );
         let mut by_session: HashMap<String, Vec<Run>> = HashMap::new();
         for run in runs {
@@ -268,7 +285,8 @@ impl Poller {
         }
         self.memory.end();
         self.stores.retain(|path, _| stores.contains_key(path));
-        self.pending = !self.memory.settled()
+        self.pending = again
+            || !self.memory.settled()
             || self.goals.values().any(|kept| !kept.settled())
             || self.stores.values().any(|kept| !kept.settled());
         self.followed = self.follow.len();
@@ -318,11 +336,13 @@ struct Loaded {
     modified: Option<SystemTime>,
 }
 /// Every goal in the home, newest first. A goal file is read again only when its listing shows
-/// a change, or when it had changed too recently for that to be sure.
+/// a change, or when it had changed too recently for that to be sure. `again` is set when the
+/// goals could not be listed: the next poll lists them again.
 fn goals(
     home: &Path,
     kept: &mut HashMap<PathBuf, cache::Kept<Result<Option<Goal>, String>>>,
     warnings: &mut Vec<String>,
+    again: &mut bool,
 ) -> Vec<Loaded> {
     cache::note_listing(&home.join("goals"));
     let entries = match std::fs::read_dir(home.join("goals")) {
@@ -333,6 +353,7 @@ fn goals(
         }
         Err(e) => {
             warnings.push(format!("goals: {e}"));
+            *again = true;
             return vec![];
         }
     };

@@ -288,8 +288,13 @@ impl Engine {
                 self.restore_memory(id, prior);
                 false
             }
+            // The user asked for the runs again: the home is read whole, whatever the change
+            // notices showed.
             Command::Reload(kind) => match kind {
-                FeedKind::Runs => true,
+                FeedKind::Runs => {
+                    self.poller.rescan();
+                    true
+                }
                 FeedKind::Quota => {
                     self.schedule_quota(true);
                     true
@@ -313,7 +318,10 @@ impl Engine {
                     false
                 }
             },
-            Command::Refresh => true,
+            Command::Refresh => {
+                self.poller.rescan();
+                true
+            }
             Command::Recheck => {
                 self.recheck();
                 false

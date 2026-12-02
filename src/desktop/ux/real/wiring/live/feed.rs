@@ -262,11 +262,15 @@ impl Feed {
                     if seen.due(&shown) {
                         let read_at = SystemTime::now();
                         files::note_read();
-                        if let Ok(events) = source.events(store, projection.last_seq) {
-                            note_received(&events, projection.last_seq);
-                            projection.apply(&events);
-                            activity = events;
-                            seen.read(shown, read_at, true);
+                        // Events that could not be read are read again on the next poll.
+                        match source.events(store, projection.last_seq) {
+                            Ok(events) => {
+                                note_received(&events, projection.last_seq);
+                                projection.apply(&events);
+                                activity = events;
+                                seen.read(shown, read_at, true);
+                            }
+                            Err(_) => seen.read(shown, read_at, false),
                         }
                     }
                 }

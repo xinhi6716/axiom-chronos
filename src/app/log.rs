@@ -258,30 +258,9 @@ fn summary(event: &Value) -> Summary {
         models,
     }
 }
-fn head(path: &Path, archived: Option<&[u8]>, size: u64, label: &str, warnings: &mut Vec<String>) -> Head {
+/// The log's session and directory from its first lines; `None` when it could not be read.
+fn head(path: &Path, archived: Option<&[u8]>, size: u64, label: &str, warnings: &mut Vec<String>) -> Option<Head> {
     let bytes = match read_range(path, archived, 0, size.min(HEAD)) {
-        Ok(b) => b,
-        Err(e) => {
-            warnings.push(format!("{label}: {e}"));
-            return Head::default();
-        }
-    };
-    let text = String::from_utf8_lossy(&bytes);
-    for line in text.split('\n').filter(|l| !l.trim().is_empty()) {
-        if let Ok(v) = serde_json::from_str::<Value>(line) {
-            if let Some(session) = s(&v["session_id"]) {
-                return Head {
-                    session: Some(session),
-                    cwd: s(&v["cwd"]),
-                };
-            }
-        }
-    }
-    Head::default()
-}
-fn tail(path: &Path, archived: Option<&[u8]>, size: u64, label: &str, warnings: &mut Vec<String>) -> Option<Summary> {
-    let start = size.saturating_sub(TAIL);
-    let bytes = match read_range(path, archived, start, size - start) {
         Ok(b) => b,
         Err(e) => {
             warnings.push(format!("{label}: {e}"));
@@ -289,8 +268,34 @@ fn tail(path: &Path, archived: Option<&[u8]>, size: u64, label: &str, warnings: 
         }
     };
     let text = String::from_utf8_lossy(&bytes);
+    for line in text.split('\n').filter(|l| !l.trim().is_empty()) {
+        if let Ok(v) = serde_json::from_str::<Value>(line) {
+            if let Some(session) = s(&v["session_id"]) {
+                return Some(Head {
+                    session: Some(session),
+                    cwd: s(&v["cwd"]),
+                });
+            }
+        }
+    }
+    Some(Head::default())
+}
+/// The summary of the last result in the log's tail; `Err` when the tail could not be read.
+fn tail(path: &Path, archived: Option<&[u8]>, size: u64, label: &str, warnings: &mut Vec<String>) -> Result<Option<Summary>, ()> {
+    let start = size.saturating_sub(TAIL);
+    let bytes = match read_range(path, archived, start, size - start) {
+        Ok(b) => b,
+        Err(e) => {
+            warnings.push(format!("{label}: {e}"));
+            return Err(());
+        }
+    };
+    let text = String::from_utf8_lossy(&bytes);
     let text = if start > 0 {
-        &text[text.find('\n')? + 1..]
+        match text.find('\n') {
+            Some(at) => &text[at + 1..],
+            None => return Ok(None),
+        }
     } else {
         &text
     };
@@ -302,7 +307,7 @@ fn tail(path: &Path, archived: Option<&[u8]>, size: u64, label: &str, warnings: 
             }
         }
     }
-    found
+    Ok(found)
 }
 impl ScanState {
     fn advance(&mut self, path: &Path, archived: Option<&[u8]>, size: u64, budget: u64, label: &str, warnings: &mut Vec<String>) {
@@ -586,13 +591,16 @@ pub(crate) fn live_changed(states: &HashMap<PathBuf, State>) -> bool {
 /// Brings each log in `dir` up to date and returns them as runs. A log is read only when its
 /// stamp changed, and then only what is new; an archived log is unpacked only then. Stamps come
 /// from the directory listing, except for a log a writer holds open, which is measured itself
-/// (`State::size`).
+/// (`State::size`). `again` is set when the next poll must read on although nothing shows a
+/// change: the directory, a log's head or tail, or an archive could not be read, or a deep scan
+/// stopped at its budget.
 pub(crate) fn refresh(
     states: &mut HashMap<PathBuf, State>,
     dir: &Path,
     deep: &dyn Fn(&str) -> bool,
     budget: u64,
     warnings: &mut Vec<String>,
+    again: &mut bool,
 ) -> Vec<Run> {
     crate::base::listing::note_listing(dir);
     let entries = match crate::storage::archive::list_listed(dir, ".jsonl") {
@@ -600,6 +608,7 @@ pub(crate) fn refresh(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return vec![],
         Err(e) => {
             warnings.push(format!("logs: {e}"));
+            *again = true;
             return vec![];
         }
     };
@@ -632,6 +641,7 @@ pub(crate) fn refresh(
                 Ok(bytes) => Some(bytes),
                 Err(e) => {
                     warnings.push(format!("logs/{}: {e}", path.file_name().unwrap_or_default().to_string_lossy()));
+                    *again = true;
                     continue;
                 }
             }
@@ -652,8 +662,12 @@ pub(crate) fn refresh(
             (None, false) => len,
         };
         state.size = Some(size);
+        // A head or tail that could not be read is read again next poll: the log is taken as
+        // not yet seen as it is now.
+        let mut whole = true;
         if reread_head {
-            state.head = Some(head(&path, archived.as_deref(), size, &label, warnings));
+            state.head = head(&path, archived.as_deref(), size, &label, warnings);
+            whole &= state.head.is_some();
         }
         let session = state.head.as_ref().and_then(|h| h.session.clone());
         if session.as_deref().is_some_and(deep) {
@@ -666,18 +680,26 @@ pub(crate) fn refresh(
             if scan.offset < size || !scan.complete {
                 scan.advance(&path, archived.as_deref(), size, if entry.archived { size } else { budget }, &label, warnings);
             }
+            // A scan stopped at its budget, or by a failed read, goes on next poll.
+            *again |= scan.offset < size || !scan.complete;
             if scan.summary.is_some() {
                 state.summary = scan.summary.clone();
             }
         } else if changed {
-            state.summary = tail(&path, archived.as_deref(), size, &label, warnings);
+            match tail(&path, archived.as_deref(), size, &label, warnings) {
+                Ok(summary) => state.summary = summary,
+                Err(()) => whole = false,
+            }
         }
         if let Some(scan) = &state.scan {
             if scan.malformed > 0 {
                 warnings.push(format!("{label}: {} malformed line(s) skipped", scan.malformed));
             }
         }
-        state.seen = Some(fingerprint);
+        if whole {
+            state.seen = Some(fingerprint);
+        }
+        *again |= !whole;
         runs.push(Run {
             log: path,
             archived: entry.archived,

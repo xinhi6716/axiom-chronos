@@ -169,3 +169,52 @@ fn notices_lost_to_an_overflow_are_recorded_and_the_home_read_again() {
     }
     panic!("an overflow was not recorded ({lost:?}) or the home was not read again");
 }
+
+/// One orchestration event line with sequence number `seq`.
+fn event(seq: u64) -> String {
+    format!("{}\n", json!({"seq":seq,"ts":"2026-11-09T10:00:00.000Z","ts_ms":1762682400000i64 + seq as i64,"kind":"activity_start","wish":"w-1762682400000-b00000","module":"m1","unit":null,"data":{"activity":"a","actor":"core","phase":"brief"}}))
+}
+
+/// Events the feed could not read are read once they can be, though nothing on disk shows a
+/// change by then.
+#[cfg(windows)]
+#[test]
+fn events_that_could_not_be_read_are_read_again() {
+    let mut rig = quiet_rig(|home| finished_wishes(home, 1));
+    let events = rig.engine.home.join("orchestrate/proj/w-1762682400000-b00000/events.jsonl");
+    write(&events, &event(1));
+    assert!(tick_until(&mut rig, |rig| rig.engine.ux_feed.last_seq("s0") == Some(1)), "the first event is shown");
+    std::thread::sleep(settle() + Duration::from_millis(500));
+    rig.engine.tick();
+    let held = deny_reads(&events);
+    fs::OpenOptions::new().append(true).open(&events).unwrap().write_all(event(2).as_bytes()).unwrap();
+    let until = Instant::now() + settle() + Duration::from_secs(2);
+    while Instant::now() < until {
+        rig.engine.tick();
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    drop(held);
+    for _ in 0..5 {
+        rig.engine.tick();
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(rig.engine.ux_feed.last_seq("s0"), Some(2), "the event unreadable on earlier polls is shown once it can be read");
+}
+
+/// What the tick after `command` lists, over a home where nothing changed.
+fn listed_after(command: Command) -> usize {
+    let mut rig = quiet_rig(|home| finished_wishes(home, 2));
+    rig.engine.tick();
+    cost();
+    rig.engine.handle(command);
+    rig.engine.tick();
+    take_wish_listings().len()
+}
+
+/// The user's Refresh, and Try again on the runs, read the home again rather than trusting what
+/// the engine kept.
+#[test]
+fn a_refresh_the_user_asks_for_reads_the_home_again() {
+    assert!(listed_after(Command::Refresh) > 0, "the tick after the user asked to refresh listed nothing");
+    assert!(listed_after(Command::Reload(FeedKind::Runs)) > 0, "the tick after the user asked to load the runs again listed nothing");
+}
