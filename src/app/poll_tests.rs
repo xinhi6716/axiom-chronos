@@ -374,3 +374,37 @@ fn files_read_before_they_settled_are_read_once_more_after_they_have() {
     let built = work.get("wish built").copied().unwrap_or(0);
     assert_eq!((reads, built), (2, 1), "three polls after the files settled read {reads} files and built the wish {built} times, not the goal and the store once each");
 }
+
+/// The stats three idle polls make over one open wish and `done` finished ones on a file system
+/// that cannot name the processes holding a file.
+#[cfg(windows)]
+fn stats_where_holders_cannot_be_named(done: usize) -> usize {
+    let home = tempfile::tempdir().unwrap();
+    open_wish(home.path(), &init());
+    for i in 0..done {
+        write(&home.path().join(format!("goals/d{i}.json")), r#"{"wish":"w","project":"proj","status":"done"}"#);
+        let line = serde_json::json!({"type":"system","subtype":"init","session_id":format!("d{i}")});
+        write(&home.path().join(format!("logs/20261109-1001{i:02}-wish.jsonl")), &format!("{line}\n"));
+    }
+    settle();
+    crate::storage::archive::cannot_name_holders(true);
+    let mut poller = Poller::new(home.path());
+    let mut snapshot = None;
+    idle(&mut poller, &mut snapshot);
+    crate::base::listing::take_test_stats();
+    polls(&mut poller, &mut snapshot, 3);
+    let stats = crate::base::listing::take_test_stats();
+    crate::storage::archive::cannot_name_holders(false);
+    stats
+}
+
+/// Where the file system cannot name a log's holders, every log may be held; only an open wish's
+/// is measured on every poll, so the polls cost the same beside 8 finished wishes as beside 2
+/// (AM-2026-12-02-258 (6)).
+#[cfg(windows)]
+#[test]
+fn logs_that_may_be_held_are_measured_each_poll_only_while_their_wish_is_open() {
+    let (few, many) = (stats_where_holders_cannot_be_named(2), stats_where_holders_cannot_be_named(8));
+    assert_eq!(many, few, "three idle polls looked at logs {few} times beside 2 finished wishes and {many} times beside 8");
+    assert!(few > 0, "the open wish's log, which may be held, is measured on every poll");
+}

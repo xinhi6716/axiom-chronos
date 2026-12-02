@@ -221,7 +221,12 @@ impl Poller {
         let memory = dirty.memory;
         dirty.sessions.extend(self.follow.difference(&self.followed).cloned());
         dirty.sessions.extend(self.transcripts_changed());
-        dirty.logs.extend(log::live_changed(&self.logs));
+        let (runs, loaded, follow) = (&self.runs, &self.loaded, &self.follow);
+        let open = |path: &Path| {
+            let session = runs.get(path).and_then(|run| run.session.as_deref());
+            session.is_some_and(|session| follow.contains(session) || loaded.get(session).is_some_and(|(goal, _)| goal.status == "active"))
+        };
+        dirty.logs.extend(log::live_changed(&self.logs, open));
         let built = match snapshot {
             Some(snapshot) if !dirty.all => match dirty.is_empty() {
                 true => Built::Nothing,
