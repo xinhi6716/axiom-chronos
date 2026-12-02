@@ -10,7 +10,7 @@ use std::{
     path::{Path, PathBuf},
     process::Stdio,
     sync::{
-        atomic::{AtomicU64, Ordering},
+        atomic::Ordering,
         Arc, Mutex,
     },
     time::Duration,
@@ -93,7 +93,6 @@ impl CurlTransport {
 }
 impl Transport for CurlTransport {
     fn get(&self, req: &HttpRequest) -> Res<HttpResponse> {
-        let headers_file = ScratchFile::new()?;
         let locator = canonical(&req.url);
         let mut params = req.openalex_credentials.params().peekable();
         let authenticated = params.peek().is_some();
@@ -133,9 +132,12 @@ impl Transport for CurlTransport {
             "--max-time",
             &req.timeout.as_secs_f64().to_string(),
         ])
-        .arg("-D")
-        .arg(&headers_file.0)
-        .args(["-w", "\nAXIOM_CURL_STATUS:%{http_code}"])
+        .args([
+            "-D",
+            "-",
+            "-w",
+            "\n%{size_header}:%{size_download}\nAXIOM_CURL_STATUS:%{http_code}",
+        ])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
@@ -165,23 +167,7 @@ impl Transport for CurlTransport {
             ));
         }
         config_written.map_err(|_| Failure::new("http", "could not send curl configuration"))?;
-        let (body, status) = curl_body(&out.stdout)?;
-        let header_bytes =
-            std::fs::read(&headers_file.0).map_err(|e| Failure::new("http", e.to_string()))?;
-        let head = String::from_utf8_lossy(&header_bytes);
-        let mut headers = Vec::new();
-        for line in head.lines() {
-            if line.starts_with("HTTP/") {
-                headers.clear();
-            } else if let Some((name, value)) = line.split_once(':') {
-                headers.push((name.trim().to_string(), value.trim().to_string()));
-            }
-        }
-        Ok(HttpResponse {
-            status,
-            headers,
-            body: body.to_vec(),
-        })
+        curl_response(&out.stdout)
     }
 }
 
@@ -290,35 +276,37 @@ fn curl_body(output: &[u8]) -> Res<(&[u8], u16)> {
     Ok((body, status))
 }
 
-struct ScratchFile(PathBuf);
-impl ScratchFile {
-    fn new() -> Res<Self> {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        loop {
-            let path = std::env::temp_dir().join(format!(
-                "axiom-curl-{}-{}.headers",
-                std::process::id(),
-                NEXT.fetch_add(1, Ordering::Relaxed)
-            ));
-            let mut options = std::fs::OpenOptions::new();
-            options.write(true).create_new(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                options.mode(0o600);
-            }
-            match options.open(&path) {
-                Ok(_) => return Ok(Self(path)),
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(e) => return Err(Failure::new("http", e.to_string())),
-            }
+fn curl_response(output: &[u8]) -> Res<HttpResponse> {
+    let (output, status) = curl_body(output)?;
+    let invalid_sizes = || Failure::new("http", "invalid curl response sizes");
+    let mut parts = output.rsplitn(2, |&byte| byte == b'\n');
+    let (header_len, body_len) = parts
+        .next()
+        .and_then(|line| std::str::from_utf8(line).ok())
+        .and_then(|line| line.split_once(':'))
+        .and_then(|(head, body)| Some((head.parse::<usize>().ok()?, body.parse::<usize>().ok()?)))
+        .ok_or_else(invalid_sizes)?;
+    // curl emits all status lines and headers before the final body, then any trailers.
+    let (head, rest) = parts
+        .next()
+        .and_then(|bytes| bytes.split_at_checked(header_len))
+        .ok_or_else(invalid_sizes)?;
+    let (body, trailers) = rest.split_at_checked(body_len).ok_or_else(invalid_sizes)?;
+    let head = String::from_utf8_lossy(head);
+    let trailers = String::from_utf8_lossy(trailers);
+    let mut headers = Vec::new();
+    for line in head.lines().chain(trailers.lines()) {
+        if line.starts_with("HTTP/") {
+            headers.clear();
+        } else if let Some((name, value)) = line.split_once(':') {
+            headers.push((name.trim().to_string(), value.trim().to_string()));
         }
     }
-}
-impl Drop for ScratchFile {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
-    }
+    Ok(HttpResponse {
+        status,
+        headers,
+        body: body.to_vec(),
+    })
 }
 pub struct Offline;
 impl Transport for Offline {
@@ -447,7 +435,7 @@ mod tests {
         let transport = fake_curl(
             &scratch.path().join("curl.py"),
             r#"
-import json, pathlib, sys
+import json, os, pathlib, sys
 
 root = pathlib.Path(__file__).parent
 args = sys.argv[1:]
@@ -463,41 +451,57 @@ if '--config' in args:
 else:
     from_stdin = False
     url = args[-1]
-headers = pathlib.Path(args[args.index('-D') + 1])
-headers.write_text('HTTP/1.1 200 OK\n')
-prefix = headers.name.rsplit('-', 1)[0]
-files = list(headers.parent.glob(prefix + '-*'))
-sentinels = [b'sentinel@invalid', b'sentinel%40invalid', b'SENTINEL-KEY-123']
+destination = args[args.index('-D') + 1]
+status = ['200','500','404','000','200','200'][step]
+header_bytes = b''
+if step == 0:
+    header_bytes += ('HTTP/1.1 301 Moved Permanently\r\nLocation: ' + url + '\r\n\r\n').encode()
+header_bytes += ('HTTP/1.1 ' + status + '\r\n\r\n').encode()
+request_files = []
+if destination == '-':
+    sys.stdout.buffer.write(header_bytes)
+else:
+    headers = pathlib.Path(destination)
+    headers.write_bytes(header_bytes)
+    request_files.append(destination)
+if '--config' in args and not from_stdin:
+    request_files.append(config_arg)
+files = list(root.parent.glob(f'axiom-curl-{os.getppid()}-*'))
+files += list(root.rglob('*')) + [pathlib.Path(path) for path in request_files]
+sentinels = [b'sentinel' + b'@invalid', b'sentinel' + b'%40invalid', b'SENTINEL-' + b'KEY-123']
 has_credentials = False
 for path in files:
+    if not path.is_file():
+        continue
     try:
         contents = path.read_bytes()
     except FileNotFoundError:
         continue
     has_credentials |= any(credential in contents for credential in sentinels)
 with (root / 'requests.jsonl').open('a', encoding='utf-8') as f:
-    request_files = [str(headers)]
-    if '--config' in args and not from_stdin:
-        request_files.append(config_arg)
     f.write(json.dumps([from_stdin, has_credentials,
-                        'mailto=sentinel%40invalid' in url, 'api_key=SENTINEL-KEY-123' in url,
+                        'mailto=' + sentinels[1].decode() in url, 'api_key=' + sentinels[2].decode() in url,
                         request_files]) + '\n')
 if step == 3:
     print(url, file=sys.stderr)
     sys.exit(7)
 if step == 0:
-    print('{"results":[{"id":"https://openalex.org/W1"}]}', end='')
+    body = b'{"results":[{"id":"https://openalex.org/W1"}]}'
 elif step == 4:
-    print('{"id":"https://openalex.org/W1","display_name":"Work 1"}', end='')
+    body = b'{"id":"https://openalex.org/W1","display_name":"Work 1"}'
 else:
-    print(url, end='')
-print('\nAXIOM_CURL_STATUS:' + ['200','500','404','000','200','200'][step], end='')
+    body = url.encode()
+write_out = args[args.index('-w') + 1]
+for name, value in [('size_header', len(header_bytes)), ('size_download', len(body)), ('http_code', status)]:
+    write_out = write_out.replace('%{' + name + '}', str(value))
+sys.stdout.buffer.write(body + write_out.encode())
 "#,
         );
         let home = scratch.path().join("home");
         fs::create_dir_all(home.join("paper")).unwrap();
+        let settings = home.join("paper/settings.json");
         fs::write(
-            home.join("paper/settings.json"),
+            &settings,
             serde_json::json!({"contact_email": EMAIL, "openalex_api_key": KEY}).to_string(),
         )
         .unwrap();
@@ -505,6 +509,7 @@ print('\nAXIOM_CURL_STATUS:' + ['200','500','404','000','200','200'][step], end=
         let clock = Arc::new(FakeClock::new(1_700_000_000_000));
         let cache = Cache::open(&root, clock.clone(), Arc::new(ClockPause(clock))).unwrap();
         let api = OpenAlex::new(&cache, &transport, FetchMode::Online, &home).unwrap();
+        fs::remove_file(settings).unwrap();
 
         assert_eq!(api.search_works("success", 2020, 1).unwrap().len(), 1);
         assert_clean(
@@ -550,7 +555,7 @@ print('\nAXIOM_CURL_STATUS:' + ['200','500','404','000','200','200'][step], end=
             ) = serde_json::from_str(request).unwrap();
             assert!(
                 !has_credentials,
-                "curl scratch files must not contain credentials"
+                "curl scratch files must not contain credentials from redirect headers or config"
             );
             assert!(from_stdin, "curl must receive its config on stdin");
             assert!(sent_email && sent_key, "curl must receive both credentials");
@@ -562,6 +567,19 @@ print('\nAXIOM_CURL_STATUS:' + ['200','500','404','000','200','200'][step], end=
             "curl argv",
             &fs::read_to_string(scratch.path().join("argv.jsonl")).unwrap(),
         );
+        let curl_file_prefix = format!("axiom-curl-{}-", std::process::id());
+        for entry in fs::read_dir(scratch.path().parent().unwrap()).unwrap() {
+            let entry = entry.unwrap();
+            if entry.file_name().to_string_lossy().starts_with(&curl_file_prefix) {
+                assert_clean("curl temp file", &fs::read_to_string(entry.path()).unwrap());
+            }
+        }
+        for entry in fs::read_dir(scratch.path()).unwrap() {
+            let entry = entry.unwrap();
+            if entry.file_type().unwrap().is_file() {
+                assert_clean("scratch file", &fs::read_to_string(entry.path()).unwrap());
+            }
+        }
     }
 
     #[test]
@@ -633,7 +651,7 @@ print('\nAXIOM_CURL_STATUS:' + ['200','500','404','000','200','200'][step], end=
         let Some(curl) = crate::base::on_path("curl") else {
             return;
         };
-        const BODY: &[u8] = b"\0body\r\n\r\n\nAXIOM_CURL_STATUS:123\xff";
+        const BODY: &[u8] = b"HTTP/1.1 200 OK\r\n\r\n\0body\nAXIOM_CURL_STATUS:123\xff";
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let server = std::thread::spawn(move || {
@@ -658,10 +676,11 @@ print('\nAXIOM_CURL_STATUS:' + ['200','500','404','000','200','200'][step], end=
                 }
                 headers_received.push(has_header);
                 if path == "/start" {
-                    write!(stream, "HTTP/1.1 302 Found\r\nLocation: http://{address}/final\r\nRetry-After: 99\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+                    write!(stream, "HTTP/1.1 302 Found\r\nLocation: http://{address}/final\r\nRetry-After: 99\r\nContent-Length: 7\r\nConnection: close\r\n\r\nignored").unwrap();
                 } else {
-                    write!(stream, "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 2\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", BODY.len()).unwrap();
+                    write!(stream, "HTTP/1.1 103 Early Hints\r\nLink: </hint>\r\n\r\nHTTP/1.1 429 Too Many Requests\r\nRetry-After: 2\r\nTransfer-Encoding: chunked\r\nTrailer: X-Trailer\r\nConnection: close\r\n\r\n{:x}\r\n", BODY.len()).unwrap();
                     stream.write_all(BODY).unwrap();
+                    stream.write_all(b"\r\n0\r\nX-Trailer: done\r\n\r\n").unwrap();
                 }
             }
             headers_received
@@ -690,5 +709,13 @@ print('\nAXIOM_CURL_STATUS:' + ['200','500','404','000','200','200'][step], end=
             .find(|(k, _)| k.eq_ignore_ascii_case("retry-after"));
         assert_eq!(retry_after.map(|(_, v)| v.as_str()), Some("2"));
         assert!(!response.headers.iter().any(|(_, v)| v == "99"));
+        assert!(!response
+            .headers
+            .iter()
+            .any(|(k, _)| k == "Location" || k == "Link"));
+        assert!(response
+            .headers
+            .iter()
+            .any(|(k, v)| k == "X-Trailer" && v == "done"));
     }
 }
