@@ -117,39 +117,97 @@ impl Listing {
     }
 }
 
+/// How often something that keeps failing is tried again: on the next poll after it first fails,
+/// then after waits that double, up to `Backoff::LONGEST` polls (AM-2026-12-02-257 (5)).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Backoff {
+    tries: u32,
+    wait: u32,
+}
+
+impl Backoff {
+    const LONGEST: u32 = 64;
+
+    /// Counts one poll; true when it is to try again, and the wait after it starts.
+    pub(crate) fn due(&mut self) -> bool {
+        if self.wait > 0 {
+            self.wait -= 1;
+            return false;
+        }
+        self.wait = (1u32 << self.tries.min(6)).min(Self::LONGEST);
+        self.tries += 1;
+        true
+    }
+}
+
+/// A directory that could not be listed for a reason other than its being missing, why, and when
+/// it is tried again.
+struct Failed {
+    error: String,
+    backoff: Backoff,
+}
+
 /// Directory listings; a directory that cannot be listed counts as missing. One that could not be
 /// listed for a reason other than its being missing (a share that did not answer, access denied
-/// for a while) is recorded, so that a poller keeping listings lists it again. Ordered by path, so
-/// a directory's listing and those under it are found together.
+/// for a while) is recorded, so that a poller keeping listings lists it again now and then, and
+/// warns of it once. Ordered by path, so a directory's listing and those under it are found
+/// together.
 #[derive(Default)]
-pub(crate) struct Listings(BTreeMap<PathBuf, Option<Listing>>, Vec<PathBuf>);
+pub(crate) struct Listings(BTreeMap<PathBuf, Option<Listing>>, BTreeMap<PathBuf, Failed>, BTreeSet<PathBuf>);
 
 impl Listings {
     pub(crate) fn of(&mut self, dir: &Path) -> Option<&Listing> {
-        let failed = &mut self.1;
+        let (failed, told) = (&mut self.1, &mut self.2);
         self.0
             .entry(dir.to_path_buf())
             .or_insert_with(|| match Listing::of(dir) {
-                Ok(listing) => Some(listing),
-                Err(e) => {
-                    if e.kind() != std::io::ErrorKind::NotFound {
-                        failed.push(dir.to_path_buf());
-                    }
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    let failure = failed.entry(dir.to_path_buf()).or_insert(Failed { error: String::new(), backoff: Backoff::default() });
+                    failure.error = e.to_string();
                     None
+                }
+                listed => {
+                    failed.remove(dir);
+                    told.remove(dir);
+                    listed.ok()
                 }
             })
             .as_ref()
     }
 
-    /// Forgets the listings that failed other than by the directory being missing, so that they
-    /// are made again when next asked for; says whether there were any.
+    /// Counts one poll for each directory that could not be listed, and forgets the listing of
+    /// each whose wait is over, so that it is made again when next asked for; gives those
+    /// directories. One nobody asked for since its last try is no longer tried, nor warned of.
     #[cfg_attr(not(feature = "app"), allow(dead_code))]
-    pub(crate) fn forget_failed(&mut self) -> bool {
-        let failed = std::mem::take(&mut self.1);
-        for dir in &failed {
-            self.0.remove(dir);
+    pub(crate) fn retry_failed(&mut self) -> Vec<PathBuf> {
+        let listings = &mut self.0;
+        self.1.retain(|dir, _| listings.contains_key(dir));
+        let mut due = Vec::new();
+        for (dir, failed) in &mut self.1 {
+            if failed.backoff.due() {
+                listings.remove(dir);
+                due.push(dir.clone());
+            }
         }
-        !failed.is_empty()
+        due
+    }
+
+    /// Each directory that cannot be listed now, with why.
+    #[cfg_attr(not(feature = "app"), allow(dead_code))]
+    pub(crate) fn failed(&self) -> impl Iterator<Item = (&Path, &str)> {
+        self.1.iter().map(|(dir, failed)| (dir.as_path(), failed.error.as_str()))
+    }
+
+    /// The directories that started failing since the last call, with why, so that each failure
+    /// is recorded once while it lasts.
+    #[cfg_attr(not(feature = "app"), allow(dead_code))]
+    pub(crate) fn take_new_failures(&mut self) -> Vec<(PathBuf, String)> {
+        let told = &mut self.2;
+        self.1
+            .iter()
+            .filter(|(dir, _)| told.insert((*dir).clone()))
+            .map(|(dir, failed)| (dir.clone(), failed.error.clone()))
+            .collect()
     }
 
     /// The file's stamp as its directory's listing shows it; `None` when it is not there.

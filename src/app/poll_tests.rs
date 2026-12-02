@@ -104,6 +104,32 @@ fn a_store_whose_project_could_not_be_listed_is_listed_again() {
     assert_eq!(shown.wishes[0].units.len(), 1, "the store unlisted on an earlier poll is shown once it can be listed: {:?}", shown.warnings);
 }
 
+/// A directory that keeps failing to list is warned of and recorded once, then listed again now
+/// and then by itself rather than by reading the whole home on every poll (AM-2026-12-02-257 (5)).
+#[cfg(windows)]
+#[test]
+fn a_directory_that_keeps_failing_to_list_is_warned_of_once_and_tried_again_by_itself() {
+    let home = tempfile::tempdir().unwrap();
+    open_wish(home.path(), &init());
+    settle();
+    let mut poller = Poller::new(home.path());
+    let mut snapshot = None;
+    let project = home.path().join("orchestrate/proj");
+    let _held = deny_listing(&project);
+    polls(&mut poller, &mut snapshot, 1);
+    crate::base::listing::take_test_listings();
+    polls(&mut poller, &mut snapshot, 8);
+    let listed = crate::base::listing::take_test_listings();
+    let whole = listed.iter().filter(|dir| **dir == home.path().join("goals")).count();
+    let tried = listed.iter().filter(|dir| **dir == project).count();
+    assert_eq!(whole, 0, "eight polls read the whole home {whole} times while orchestrate/proj could not be listed");
+    assert!((1..8).contains(&tried), "orchestrate/proj was tried {tried} times in eight polls");
+    let warned = snapshot.unwrap().warnings;
+    assert!(warned.iter().any(|warning| warning.contains("proj")), "the directory that cannot be listed is warned of: {warned:?}");
+    let rescans = poller.take_rescans();
+    assert_eq!(rescans.iter().filter(|event| event.contains("proj")).count(), 1, "it is recorded once: {rescans:?}");
+}
+
 /// Polls until a poll reads nothing, as the notices of the poller's own listings may come late.
 #[cfg(windows)]
 fn idle(poller: &mut Poller, snapshot: &mut Option<Snapshot>) {

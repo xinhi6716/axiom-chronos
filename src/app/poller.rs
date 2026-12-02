@@ -93,6 +93,8 @@ enum Source {
     Log(PathBuf),
     Store(PathBuf),
     Memory(String),
+    /// A directory that cannot be listed.
+    Listing(PathBuf),
 }
 
 fn set_warned(warned: &mut BTreeMap<Source, Vec<String>>, source: Source, warnings: Vec<String>) {
@@ -129,6 +131,8 @@ pub struct Poller {
     store_sessions: BTreeMap<PathBuf, BTreeSet<String>>,
     /// The warnings of each source that has any.
     warned: BTreeMap<Source, Vec<String>>,
+    /// While the goals or the logs cannot be listed, when the whole home is read again.
+    unlisted: Option<cache::Backoff>,
 }
 
 impl Poller {
@@ -154,6 +158,7 @@ impl Poller {
             session_store: HashMap::new(),
             store_sessions: BTreeMap::new(),
             warned: BTreeMap::new(),
+            unlisted: None,
         }
     }
     /// `refreshed`, saying only whether anything shown may have changed.
@@ -171,8 +176,10 @@ impl Poller {
         let mut dirty = std::mem::take(&mut self.again);
         watched.notice(&mut dirty);
         // A directory that could not be listed, by the last poll or a reader after it, is listed
-        // again rather than kept as missing.
-        dirty.all |= watched.listings.forget_failed() || self.memory.changed(&self.home);
+        // again now and then by itself, as are the goals or the logs with the whole home; nothing
+        // is read again on every poll for it (AM-2026-12-02-257 (5)).
+        dirty.changed.extend(watched.listings.retry_failed());
+        dirty.all |= self.unlisted.as_mut().is_some_and(cache::Backoff::due) || self.memory.changed(&self.home);
         dirty.sessions.extend(self.follow.difference(&self.followed).cloned());
         dirty.logs.extend(log::live_changed(&self.logs));
         let refreshed = match snapshot {
@@ -185,8 +192,33 @@ impl Poller {
                 Refreshed::All
             }
         };
+        self.record_unlisted(&mut watched);
         self.watched = Some(watched);
         refreshed
+    }
+
+    /// Records once each directory that started failing to list, the goals and the logs among
+    /// them, and starts waiting to read the whole home again while those two cannot be listed.
+    fn record_unlisted(&mut self, watched: &mut watched::Watched) {
+        let mut failures: Vec<String> = watched.listings.take_new_failures().into_iter().map(|(dir, error)| format!("{}: {error}", dir.display())).collect();
+        let roots: Vec<String> = [Source::Goals, Source::Logs].iter().filter_map(|source| self.warned.get(source)).flatten().cloned().collect();
+        match (roots.is_empty(), &self.unlisted) {
+            (true, _) => self.unlisted = None,
+            (false, None) => {
+                self.unlisted = Some(cache::Backoff::default());
+                failures.extend(roots);
+            }
+            (false, Some(_)) => {}
+        }
+        watched.rescans.extend(failures.into_iter().map(|failure| format!("cannot list {failure}; it is listed again now and then")));
+    }
+
+    /// Warns of each directory that cannot be listed now.
+    fn warn_unlisted(&mut self, listings: &cache::Listings) {
+        self.warned.retain(|source, _| !matches!(source, Source::Listing(_)));
+        for (dir, error) in listings.failed() {
+            self.warned.insert(Source::Listing(dir.to_path_buf()), vec![format!("{}: {error}", dir.display())]);
+        }
     }
     /// The listings the last `refresh` kept, for a reader of the same stores in the same tick.
     #[cfg_attr(not(feature = "app"), allow(dead_code))]
@@ -241,7 +273,6 @@ impl Poller {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => {
                 self.warned.insert(Source::Logs, vec![format!("logs: {e}")]);
-                again.all = true;
             }
         }
         let runs = &self.runs;
@@ -257,6 +288,7 @@ impl Poller {
         self.stores.retain(|path, _| store_sessions.contains_key(path));
         wishes.sort_by(|a, b| self.order(a, b));
         self.again = again;
+        self.warn_unlisted(listings);
         self.snapshot(wishes)
     }
 
@@ -294,6 +326,7 @@ impl Poller {
             }
         }
         self.again = again;
+        self.warn_unlisted(listings);
         if touched.is_empty() && warned == self.warned {
             return None;
         }
@@ -338,7 +371,6 @@ impl Poller {
             }
             Err(e) => {
                 self.warned.insert(Source::Goals, vec![format!("goals: {e}")]);
-                again.all = true;
                 return;
             }
         };
