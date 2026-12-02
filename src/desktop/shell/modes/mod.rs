@@ -157,6 +157,13 @@ impl PanelGuard {
 mod tests {
     use super::*;
     use std::prelude::v1::test;
+
+    #[test]
+    fn every_speaker_glyph_is_monochrome_text() {
+        let glyphs = [Speaker::You, Speaker::Core, Speaker::Astra, Speaker::Fable, Speaker::Argon];
+        crate::desktop::glyph_test::assert_monochrome(&glyphs.map(glyph));
+    }
+
     #[test]
     fn mode_copy_is_bilingual_and_unique() {
         let mut keys = std::collections::HashSet::new();
