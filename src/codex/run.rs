@@ -1,5 +1,5 @@
 use super::{request_usage, slots, AppServer, SANDBOXES};
-use crate::{base::{self, Failure, Res}, storage::lane::Lane};
+use crate::base::{self, Failure, Res};
 use serde_json::{json, Map, Value};
 use std::sync::OnceLock;
 use std::{
@@ -27,7 +27,10 @@ pub struct IsolatedSlotRun {
     root: PathBuf,
 }
 
-type UnitTurns<'a> = (Option<&'a Lane>, &'a mut dyn FnMut(Option<&Value>) -> Res<Option<String>>);
+type UnitTurns<'a> = (
+    &'a dyn Fn(&Path) -> Res<Option<Box<dyn Send>>>,
+    &'a mut dyn FnMut(Option<&Value>) -> Res<Option<String>>,
+);
 
 impl IsolatedSlotRun {
     pub fn run(&self, req: &RunRequest) -> Res<Value> {
@@ -349,7 +352,7 @@ impl AppServer {
             .and_then(Value::as_str)
             .ok_or_else(|| with_wait(self.protocol_failure("thread/start: missing thread id")))?
             .to_owned();
-        let (lane, mut next) = turns.map_or((None, None), |(lane, next)| (lane, Some(next)));
+        let (lock_turn, mut next) = turns.map_or((None, None), |(lock, next)| (Some(lock), Some(next)));
         let events = self.subscribe(&thread_id);
         let mut input = req.brief.clone();
         let mut usage = Vec::new();
@@ -371,8 +374,8 @@ impl AppServer {
             }
             // A submitted turn can launch Cargo at any point. Slot admission, thread
             // startup and lint between turns cannot build in this checkout.
-            let hold = store.zip(lane).map(|(store, lane)| lane.hold_worker(store, cwd))
-                .transpose().inspect_err(|_| self.unsubscribe(&thread_id))?;
+            let hold = lock_turn.map_or(Ok(None), |lock| lock(cwd))
+                .inspect_err(|_| self.unsubscribe(&thread_id))?;
             if let Err(e) = stopped() {
                 self.unsubscribe(&thread_id);
                 let mut report =

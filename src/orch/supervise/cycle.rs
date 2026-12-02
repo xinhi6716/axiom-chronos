@@ -243,6 +243,23 @@ pub(super) fn reported_worker_failure(report: &Value) -> Failure {
     }
 }
 
+pub(crate) fn run_worker_turns(
+    server: &AppServer,
+    req: &RunRequest,
+    store: &Path,
+    stop: Option<&AtomicBool>,
+    env: &[(String, String)],
+    roots: &[PathBuf],
+    lane: Option<&crate::storage::lane::Lane>,
+    next: &mut dyn FnMut(Option<&Value>) -> Res<Option<String>>,
+) -> Res<Value> {
+    let lock_turn = |cwd: &Path| {
+        lane.map(|lane| lane.hold_worker(store, cwd).map(|hold| Box::new(hold) as Box<dyn Send>))
+            .transpose()
+    };
+    server.run_unit_turns(req, store, stop, env, roots, (&lock_turn, next))
+}
+
 pub(crate) fn implement(
     server: &AppServer,
     req: &RunRequest,
@@ -273,7 +290,7 @@ pub(super) fn implementation_with_lint(
     request_preflight(req)?;
     progress("worker started");
     let mut previous = None;
-    server.run_unit_turns(req, store, stop, env, roots, (lane, &mut |report: Option<&Value>| {
+    run_worker_turns(server, req, store, stop, env, roots, lane, &mut |report| {
         if report.is_none() {
             before_turn()?;
             return Ok(None);
@@ -305,7 +322,7 @@ pub(super) fn implementation_with_lint(
         ])?;
         previous = Some(text.clone());
         Ok(Some(text))
-    }))
+    })
 }
 
 pub(crate) fn finish(

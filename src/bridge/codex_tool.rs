@@ -415,8 +415,8 @@ fn run(b: &Bridge, a: &Value) -> Res<Value> {
             unit_cycle::request_preflight(&req)?;
             unit_cycle::tests_first(root, u, &attempt_id, Path::new(cwd), &mut req, |req| {
                 if lane.is_some() {
-                    server.run_unit_turns(req, root, None, &lane_env, &lane_roots,
-                        (lane.as_ref(), &mut |_: Option<&Value>| Ok(None)))
+                    unit_cycle::run_worker_turns(&server, req, root, None, &lane_env, &lane_roots,
+                        lane.as_ref(), &mut |_| Ok(None))
                 } else {
                     server.run(req)
                 }

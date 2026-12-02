@@ -667,12 +667,12 @@ fn worker(
     }
     let implementation = cycle::tests_first(store, unit, &attempt, repo, &mut req, |req| {
         let report =
-            server.run_unit_turns(req, store, Some(stop), &env, &roots, (lane.as_ref(), &mut |report: Option<&Value>| {
+            cycle::run_worker_turns(&server, req, store, Some(stop), &env, &roots, lane.as_ref(), &mut |report| {
                 if report.is_none() {
                     before_turn()?;
                 }
                 Ok(None)
-            }))?;
+            })?;
         *usage = meter(&req.model, &report, price);
         Ok(report)
     })
