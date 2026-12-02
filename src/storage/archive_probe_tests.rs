@@ -13,6 +13,17 @@ use std::{
 thread_local! {
     static WHILE_PROBING: RefCell<Option<Box<dyn FnMut(&Path)>>> = const { RefCell::new(None) };
     static SESSION_REPORTED: Cell<Option<u32>> = const { Cell::new(None) };
+    static NAMES_NO_HOLDERS: Cell<bool> = const { Cell::new(false) };
+}
+
+/// What the file system answers, on this thread, when asked which processes hold a file: as a
+/// test makes it, a file system that cannot name them (STATUS_INVALID_INFO_CLASS).
+pub(super) fn answered(status: i32) -> i32 {
+    if NAMES_NO_HOLDERS.get() {
+        0xC000_0003_u32 as i32
+    } else {
+        status
+    }
 }
 
 /// The desktop session a test makes the system report, on this thread, for a process other than
@@ -121,4 +132,22 @@ fn a_log_a_writer_of_this_user_holds_from_another_session_is_held() {
     SESSION_REPORTED.set(None);
     writer.wait().unwrap();
     assert!(matches!(held, Ok(None)), "a log a writer of this user holds from session {other} was {held:?}, not held");
+}
+
+/// On a file system that cannot name the processes holding a file (a network share may not), a
+/// log is held while a writer can write to it, and free once it cannot, as its share mode tells:
+/// were every log taken as held, every run would show as live and every log be measured on
+/// every poll.
+#[test]
+fn a_log_on_a_file_system_that_cannot_name_its_holders_is_held_only_while_a_writer_has_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = log(dir.path());
+    NAMES_NO_HOLDERS.set(true);
+    let free = metadata_unless_held(&path);
+    let writer = fs::OpenOptions::new().append(true).open(&path).unwrap();
+    let held = metadata_unless_held(&path);
+    drop(writer);
+    NAMES_NO_HOLDERS.set(false);
+    assert!(matches!(free, Ok(Some(_))), "a log no writer holds was {free:?}");
+    assert!(matches!(held, Ok(None)), "a log a writer holds was {held:?}, not held");
 }

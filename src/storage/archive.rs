@@ -137,8 +137,9 @@ pub fn list_listed(dir: &Path, suffix: &str) -> io::Result<Vec<Listed>> {
 /// (AM-2026-12-02-257 (4)); the system then names the processes that hold the file open for its
 /// data. Any of the user's own, in whatever desktop session, may be writing; a system service that
 /// holds the file a moment (a virus scan, the search indexer) writes no log, and a reader of the
-/// user's own only makes the log measured once more. Elsewhere a file's listing shows every
-/// write, so no writer needs telling apart.
+/// user's own only makes the log measured once more. A file system that cannot name them (a
+/// network share may not) is asked by the file's share mode instead. Elsewhere a file's listing
+/// shows every write, so no writer needs telling apart.
 pub fn metadata_unless_held(path: &Path) -> io::Result<Option<fs::Metadata>> {
     #[cfg(windows)]
     {
@@ -152,7 +153,11 @@ pub fn metadata_unless_held(path: &Path) -> io::Result<Option<fs::Metadata>> {
             .open(path)?;
         #[cfg(test)]
         probe_tests::while_probing(path);
-        if held::by_a_writer(&file)? {
+        let held = match held::by_a_writer(&file) {
+            Err(e) if e.kind() == io::ErrorKind::Unsupported => held::by_sharing(path)?,
+            held => held?,
+        };
+        if held {
             return Ok(None);
         }
         file.metadata().map(Some)
@@ -174,6 +179,11 @@ mod held {
     const PROCESS_IDS_USING_FILE: u32 = 47;
     const STATUS_BUFFER_OVERFLOW: i32 = 0x8000_0005_u32 as i32;
     const STATUS_INFO_LENGTH_MISMATCH: i32 = 0xC000_0004_u32 as i32;
+    /// What a file system that does not answer the question says: STATUS_NOT_IMPLEMENTED,
+    /// STATUS_INVALID_INFO_CLASS, STATUS_INVALID_PARAMETER, STATUS_INVALID_DEVICE_REQUEST and
+    /// STATUS_NOT_SUPPORTED.
+    const CANNOT_NAME: [i32; 5] =
+        [0xC000_0002_u32 as i32, 0xC000_0003_u32 as i32, 0xC000_000D_u32 as i32, 0xC000_0010_u32 as i32, 0xC000_00BB_u32 as i32];
 
     #[link(name = "ntdll")]
     extern "system" {
@@ -214,6 +224,21 @@ mod held {
         })
     }
 
+    /// Whether a handle can write to the file at `path`, on a file system that cannot name the
+    /// processes holding it: opening it shared for reading and deleting but not for writing then
+    /// fails with a sharing violation. The open is closed at once; a writer opening the file in
+    /// that moment would fail, which only such a file system risks.
+    pub(super) fn by_sharing(path: &std::path::Path) -> io::Result<bool> {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_DELETE, FILE_SHARE_READ};
+        const ERROR_SHARING_VIOLATION: i32 = 32;
+        match File::options().read(true).share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE).open(path) {
+            Ok(_) => Ok(false),
+            Err(e) if e.raw_os_error() == Some(ERROR_SHARING_VIOLATION) => Ok(true),
+            Err(e) => Err(e),
+        }
+    }
+
     /// The processes that hold `file` open for its data; `None` when more do than are asked for.
     fn holders(file: &File) -> io::Result<Option<Vec<u32>>> {
         // FILE_PROCESS_IDS_USING_FILE_INFORMATION: a ULONG count, then that many ULONG_PTR ids.
@@ -231,12 +256,18 @@ mod held {
                 PROCESS_IDS_USING_FILE,
             )
         };
+        #[cfg(test)]
+        let result = super::probe_tests::answered(result);
         match result {
             0 => {
                 let count = (ids[0] as u32 as usize).min(ids.len() - 1);
                 Ok(Some(ids[1..=count].iter().map(|&pid| pid as u32).collect()))
             }
             STATUS_BUFFER_OVERFLOW | STATUS_INFO_LENGTH_MISMATCH => Ok(None),
+            status if CANNOT_NAME.contains(&status) => Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                format!("the file system cannot name the processes that hold the file (NTSTATUS {:#010x})", status as u32),
+            )),
             status => Err(io::Error::other(format!(
                 "cannot tell which processes hold the file (NTSTATUS {:#010x})",
                 status as u32
