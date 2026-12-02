@@ -177,6 +177,8 @@ enum Command {
 
 enum Update {
     Ux(Vec<feed::Row>),
+    /// The feed rows that show something new, and the wishes gone (AM-2026-12-02-258 (2)).
+    UxChanged(Vec<feed::Row>, Vec<String>),
     Board {
         session: String,
         entry: BoardEntry,
@@ -188,8 +190,10 @@ enum Update {
         runs: Res<Vec<PastEvolve>>,
     },
     EvolveBusy,
+    /// The runs that changed, and every run's session in order when that changed.
     Runs {
         runs: Vec<Run>,
+        order: Option<Vec<SharedString>>,
         renamed: Vec<(String, String)>,
         open: Option<String>,
     },

@@ -266,6 +266,7 @@ fn the_provisional_run_takes_the_real_id_on_started() {
                 runs,
                 renamed,
                 open,
+                ..
             } => Some((runs, renamed, open)),
             _ => None,
         })

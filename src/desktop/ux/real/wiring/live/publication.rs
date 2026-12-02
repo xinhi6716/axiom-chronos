@@ -58,8 +58,9 @@ pub(super) struct Due {
     /// What every run was last composed with: the warnings, and the language of the data.
     warnings: Vec<String>,
     lang: Option<crate::desktop::i18n::Lang>,
-    /// A run composed since the last publish shows something new.
-    changed: bool,
+    /// The runs composed since the last publish that read differently, by session: only these are
+    /// sent (AM-2026-12-02-258 (2)).
+    fresh: BTreeSet<String>,
     /// Each store's modules as the graph had them, read since memory.db, which holds the graph,
     /// last changed; `None` until read again after it changed.
     graph: Option<HashMap<PathBuf, BTreeMap<String, GraphRef>>>,
@@ -68,6 +69,11 @@ pub(super) struct Due {
 }
 
 impl Due {
+    /// The run of `session` as last composed: one started here with no goal yet, or a wish's.
+    fn run(&self, session: &str) -> Option<&Run> {
+        self.early.iter().find(|run| run.session.as_ref() == session).or_else(|| self.composed.get(session).map(|(run, _)| run))
+    }
+
     pub(super) fn compose_by(&self, now: SystemTime) -> bool {
         self.compose.is_some_and(|at| at <= now)
     }
@@ -257,14 +263,22 @@ impl Engine {
         });
     }
 
-    /// The runs as they read now. A wish's run is composed again only when it is stale, when its
-    /// status turns with the clock alone by now, or when the warnings or the language of the data
-    /// changed; otherwise the run last composed is reused. It also notes when the first of them
-    /// turns with the clock alone, and whether any reads differently than when last composed.
+    /// The runs as they read now, composed as `compose_order` composes them.
+    #[cfg(test)]
     pub(super) fn compose(&mut self) -> Vec<Run> {
+        let order = self.compose_order();
+        order.iter().filter_map(|session| self.due.run(session)).cloned().collect()
+    }
+
+    /// The sessions of the runs as they read now, in order. A wish's run is composed again only
+    /// when it is stale, when its status turns with the clock alone by now, or when the warnings
+    /// or the language of the data changed; otherwise the run last composed is reused, and not
+    /// copied. It also notes when the first of them turns with the clock alone, and which read
+    /// differently than when last composed.
+    pub(super) fn compose_order(&mut self) -> Vec<SharedString> {
         let now = SystemTime::now();
         let mut stale = std::mem::take(&mut self.due.runs);
-        let mut runs = Vec::new();
+        let mut order = Vec::new();
         let mut known = HashSet::new();
         if let Some(snapshot) = &self.snapshot {
             // A store's warnings show on the run of every store whose path starts the same, and a
@@ -292,10 +306,12 @@ impl Engine {
                         turns: Default::default(),
                     };
                     let run = map_wish(wish, &sources, &mut self.titles);
-                    self.due.changed |= kept.is_none_or(|(old, _)| *old != run);
+                    if kept.is_none_or(|(old, _)| *old != run) {
+                        self.due.fresh.insert(wish.session.clone());
+                    }
                     self.due.composed.insert(wish.session.clone(), (run, sources.turns.get()));
                 }
-                runs.push(self.due.composed[&wish.session].0.clone());
+                order.push(self.due.composed[&wish.session].0.session.clone());
             }
             if self.due.composed.len() != snapshot.wishes.len() {
                 self.due.composed.retain(|session, _| known.contains(session.as_str()));
@@ -313,17 +329,21 @@ impl Engine {
             .into_iter()
             .map(|(key, entry)| early_run(key, entry))
             .collect();
-        self.due.changed |= self.due.early != early;
-        self.due.early = early.clone();
-        runs.splice(0..0, early);
-        runs
+        for run in &early {
+            if !self.due.early.contains(run) {
+                self.due.fresh.insert(run.session.to_string());
+            }
+        }
+        order.splice(0..0, early.iter().map(|run| run.session.clone()));
+        self.due.early = early;
+        order
     }
 
-    /// Sends the models running now if they changed: the runs' own, as `runs` show them or as
-    /// last composed, and the council members whose locks are held, which no file change shows, so
-    /// this is asked on every tick.
-    pub(super) fn live_models(&mut self, runs: Option<&[Run]>) {
-        if let (Some(runs), Some(snapshot)) = (runs, &self.snapshot) {
+    /// Sends the models running now if they changed: the runs' own, as the runs sent show them
+    /// when `composed`, or as last composed, and the council members whose locks are held, which
+    /// no file change shows, so this is asked on every tick.
+    pub(super) fn live_models(&mut self, composed: bool) {
+        if let (true, Some(snapshot), Some(runs)) = (composed, &self.snapshot, &self.sent) {
             self.due.models = snapshot_models(snapshot, runs);
         }
         let mut live = self.due.models.clone();
@@ -375,12 +395,25 @@ impl Engine {
         }
     }
 
-    /// Sends the runs if anything about them changed.
+    /// Sends the runs that changed, and their order when it changed (AM-2026-12-02-258 (2)): a
+    /// live writer's run alone is copied and sent, not every run. The runs sent are kept as the
+    /// screen has them; only when their order moved are they all laid out again.
     pub(super) fn publish(&mut self) {
-        let runs = self.compose();
-        self.live_models(Some(&runs));
-        let order = |sent: &Vec<Run>| sent.len() != runs.len() || sent.iter().zip(&runs).any(|(a, b)| a.session != b.session);
-        let changed = std::mem::take(&mut self.due.changed) || self.sent.as_ref().is_none_or(order);
+        let order = self.compose_order();
+        let fresh = std::mem::take(&mut self.due.fresh);
+        let moved = self.sent.as_ref().is_none_or(|sent| sent.len() != order.len() || sent.iter().zip(&order).any(|(run, session)| run.session != *session));
+        let Self { sent, due, .. } = self;
+        if moved {
+            *sent = Some(order.iter().filter_map(|session| due.run(session)).cloned().collect());
+        } else if let Some(sent) = sent.as_mut() {
+            for run in sent.iter_mut().filter(|run| fresh.contains(run.session.as_ref())) {
+                if let Some(composed) = due.run(&run.session) {
+                    *run = composed.clone();
+                }
+            }
+        }
+        self.live_models(true);
+        let changed = moved || !fresh.is_empty();
         if changed || self.due.graph.is_none() {
             self.publish_graph();
         }
@@ -393,11 +426,12 @@ impl Engine {
         if changed {
             self.runs_revision = self.runs_revision.wrapping_add(1);
         }
-        self.sent = Some(runs.clone());
+        let runs = self.sent.iter().flatten().filter(|run| fresh.contains(run.session.as_ref())).cloned().collect();
         // ux: begin feed rename
         self.ux_feed.rename(&self.renamed);
         self.inbox.push(Update::Runs {
             runs,
+            order: moved.then_some(order),
             renamed: std::mem::take(&mut self.renamed),
             open: self.open.take(),
         });

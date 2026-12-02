@@ -435,7 +435,7 @@ fn an_idle_tick_over_an_unchanged_wish_does_not_wake_the_ui() {
     let pushed = rig.inbox.lock().pushed;
     rig.engine.tick();
     assert!(
-        !rig.updates().iter().any(|update| matches!(update, Update::Ux(_))),
+        !rig.updates().iter().any(|update| matches!(update, Update::Ux(_) | Update::UxChanged(..))),
         "a second tick over an unchanged wish woke the UI"
     );
     // Any update wakes the UI and redraws the whole window, not only a feed batch.

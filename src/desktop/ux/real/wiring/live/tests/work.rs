@@ -40,6 +40,7 @@ fn counted(rig: &Rig) -> Work {
         match update {
             Update::Runs { runs, .. } => *work.entry("run sent").or_default() += runs.len(),
             Update::Ux(rows) => *work.entry("row sent").or_default() += rows.len(),
+            Update::UxChanged(rows, _) => *work.entry("row sent").or_default() += rows.len(),
             _ => {}
         }
     }
@@ -118,4 +119,43 @@ fn ticks_after_a_home_written_just_now_is_shown_read_each_wish_at_most_once_more
     assert!(!window.contains_key("run sent") && !window.contains_key("row sent"), "what showed the same was sent again: {window:?}");
     let last = total(&ticks[3..]);
     assert!(last.keys().all(|kind| WATCHING.contains(kind)), "ticks after the files settled still did {last:?}");
+}
+
+/// The runs and feed rows sent over three ticks while one writer adds a line to its log before
+/// each, moving its cost, beside `n` mixed wishes nobody works on, shown and settled.
+fn sent_beside_a_live_writer(n: usize) -> Work {
+    use std::io::Write as _;
+    let mut rig = rig();
+    let home = rig.engine.home.clone();
+    mixed(&home, n);
+    goal_file(&home, "live", json!({"wish":"live wish","project":"proj","status":"active"}));
+    let path = home.join("logs/20261202-110000-wish.jsonl");
+    let mut writer = fs::File::create(&path).unwrap();
+    writer.write_all(format!("{}\n", json!({"type":"system","subtype":"init","session_id":"live"})).as_bytes()).unwrap();
+    let no_codex = Err(Failure::new("not_installed", "no codex in tests"));
+    *rig.engine.codex.resolve_override.lock().unwrap() = Some(no_codex);
+    rig.engine.memory_busy = true;
+    rig.engine.tick();
+    std::thread::sleep(settle() + Duration::from_millis(500));
+    rig.engine.tick();
+    rig.engine.tick();
+    counted(&rig);
+    // Each line moves the run's cost, which its run and its feed row show.
+    for turn in 1..=3 {
+        writer.write_all(format!("{}\n", json!({"type":"result","total_cost_usd":0.25 * f64::from(turn),"num_turns":turn})).as_bytes()).unwrap();
+        rig.engine.tick();
+    }
+    let mut work = counted(&rig);
+    work.retain(|kind, _| ["run sent", "row sent"].contains(kind));
+    work
+}
+
+/// With one live writer, each tick sends its run and its feed row, not every wish's: as many runs
+/// and rows beside 32 mixed wishes as beside 8 (AM-2026-12-02-258 (2)).
+#[cfg(windows)]
+#[test]
+fn a_live_writer_sends_its_own_run_and_row_not_every_wishs() {
+    let (few, many) = (sent_beside_a_live_writer(8), sent_beside_a_live_writer(32));
+    assert_eq!(many, few, "three ticks with one live writer sent {few:?} beside 8 mixed wishes and {many:?} beside 32");
+    assert!(few.get("run sent").is_some_and(|sent| *sent > 0), "the live writer's run is sent: {few:?}");
 }
