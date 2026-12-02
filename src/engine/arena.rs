@@ -539,17 +539,21 @@ pub fn start_subject(store: &Path, subject: &str, spec: &ArenaSpec, models: Aren
         candidates.push(Candidate { label: "candidate-0".into(), status: "incumbent".into(), artifact: Some(artifact.clone()), ..Candidate::default() });
     }
     let map_context = if frame.kind == "map" {
+        let task = map_plan.as_deref()
+            .and_then(|plan| frame.task.brief.strip_suffix(plan))
+            .unwrap_or(&frame.task.brief)
+            .trim_end();
         format!(
             "{}\nSAVED PLAN BEGIN\n{}\nSAVED PLAN END\nTask and references: {}",
             crate::orch::map_template(),
             map_plan.as_deref().unwrap_or("(no saved plan)"),
-            json!({"task":frame.task.brief, "references":frame.references}),
+            json!({"task":task, "references":frame.references}),
         )
     } else { String::new() };
     let prompt = if frame.kind == "map" {
         format!(
             "{}\n{}\n{map_context}\nYour read access is limited to this packet. Use the saved plan and supplied code facts. \
-             Return the raw module map in artifact, with no enclosing fence, and return rationale and red_flags as strings.",
+             Return artifact, rationale and red_flags strings. Put the raw module map in artifact with no enclosing fence.",
             super::pstack::role("architect-runner")?,
             super::pstack::skill("architect")?
         )
