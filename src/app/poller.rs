@@ -191,8 +191,8 @@ impl Poller {
     /// longer than `quiet`, the time the session's process may go quiet and live, is measured on
     /// a backoff.
     #[cfg_attr(not(feature = "app"), allow(dead_code))]
-    pub(crate) fn with_transcripts(mut self, projects: PathBuf, quiet: std::time::Duration) -> Self {
-        self.transcripts = Some(Transcripts { projects, quiet });
+    pub(crate) fn with_transcripts(mut self, projects: PathBuf, quiet: std::time::Duration, idle: std::time::Duration) -> Self {
+        self.transcripts = Some(Transcripts { projects, quiet, idle });
         self
     }
     /// `refreshed`, saying only whether anything shown may have changed.
@@ -208,6 +208,7 @@ impl Poller {
     pub(crate) fn refreshed(&mut self, snapshot: &mut Option<Snapshot>) -> Refreshed {
         let mut watched = self.watched.take().unwrap_or_else(|| watched::Watched::new(&self.home, None));
         let mut dirty = std::mem::take(&mut self.again);
+        let waiting = self.waiting(&mut dirty);
         watched.notice(&mut dirty);
         // A directory that could not be listed, by the last poll or a reader after it, is listed
         // again now and then by itself, as are the goals or the logs with the whole home; nothing
@@ -220,7 +221,12 @@ impl Poller {
         let memory = dirty.memory;
         dirty.sessions.extend(self.follow.difference(&self.followed).cloned());
         dirty.sessions.extend(self.transcripts_changed());
-        dirty.logs.extend(log::live_changed(&self.logs));
+        let (runs, loaded, follow) = (&self.runs, &self.loaded, &self.follow);
+        let open = |path: &Path| {
+            let session = runs.get(path).and_then(|run| run.session.as_deref());
+            session.is_some_and(|session| follow.contains(session) || loaded.get(session).is_some_and(|(goal, _)| goal.status == "active"))
+        };
+        dirty.logs.extend(log::live_changed(&self.logs, open));
         let built = match snapshot {
             Some(snapshot) if !dirty.all => match dirty.is_empty() {
                 true => Built::Nothing,
@@ -232,9 +238,28 @@ impl Poller {
             }
         };
         let refreshed = Refreshed { built, memory };
+        self.again.goals.extend(waiting.goals);
+        self.again.stores.extend(waiting.stores);
         self.record_unlisted(&mut watched);
         self.watched = Some(watched);
         refreshed
+    }
+
+    /// Takes out of `dirty` the goals and stores read before their files settled, which wait for
+    /// them to: each is read again once they have, not on every poll before then, so a home
+    /// written just before the engine started is read once more, not once per poll
+    /// (AM-2026-12-02-258 (1)).
+    fn waiting(&self, dirty: &mut Dirty) -> Dirty {
+        fn waits<T>(kept: Option<&cache::Kept<T>>) -> bool {
+            kept.is_some_and(|kept| !kept.settled() && !kept.ripe())
+        }
+        let goals = self.home.join("goals");
+        let (goals, due): (BTreeSet<String>, _) =
+            std::mem::take(&mut dirty.goals).into_iter().partition(|session| waits(self.goals.get(&goals.join(format!("{session}.json")))));
+        dirty.goals = due;
+        let (stores, due): (BTreeSet<PathBuf>, _) = std::mem::take(&mut dirty.stores).into_iter().partition(|store| waits(self.stores.get(store)));
+        dirty.stores = due;
+        Dirty { goals, stores, ..Dirty::default() }
     }
 
     /// Records once each directory that started failing to list, the goals and the logs among

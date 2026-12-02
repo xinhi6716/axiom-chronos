@@ -68,13 +68,15 @@ pub(super) fn apply(state: &mut AppState, updates: Vec<Update>) -> Vec<crate::bo
             }
             // ux: begin feed apply
             Update::Ux(rows) => feed::apply(&mut state.ux, rows),
+            Update::UxChanged(rows, gone) => feed::apply_changed(&mut state.ux, rows, &gone),
             Update::Runs {
                 runs,
+                order,
                 renamed,
                 open,
             } => {
                 feed::rename(&mut state.ux, &renamed);
-                state.replace_runs(runs, &renamed, open.as_deref());
+                state.merge_runs(runs, order.as_deref(), &renamed, open.as_deref());
             }
             // ux: end
             Update::Memory(memory) => state.memory = memory,

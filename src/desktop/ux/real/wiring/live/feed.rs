@@ -84,20 +84,28 @@ impl Shown {
     }
 }
 
-/// What the last pushed batch of rows left on screen.
+/// What the rows pushed left on screen, by wish.
 #[derive(Default)]
-pub(super) struct Pushed(Option<Vec<Shown>>);
+pub(super) struct Pushed(HashMap<String, Shown>);
 
 impl Pushed {
-    /// Whether pushing `rows` would change anything on screen; if it would, they are now the last
-    /// batch pushed. An idle tick compares its rows in place and copies them only when they change.
-    pub(super) fn changes(&mut self, rows: &[Row]) -> bool {
-        let same = |shown: &Vec<Shown>| shown.len() == rows.len() && shown.iter().zip(rows).all(|(shown, row)| shown.shows(row));
-        if rows.iter().all(|row| row.activity.is_empty()) && self.0.as_ref().is_some_and(same) {
-            return false;
+    /// The rows that would change something on screen, each now the last pushed of its wish; a
+    /// row with no new events that shows the same as the last pushed of its wish changes nothing
+    /// (AM-2026-12-02-258 (2)). The wishes `gone` are forgotten.
+    pub(super) fn changes(&mut self, rows: Vec<Row>, gone: &[String]) -> Vec<Row> {
+        for session in gone {
+            self.0.remove(session);
         }
-        self.0 = Some(rows.iter().map(Shown::of).collect());
-        true
+        let pushed = &mut self.0;
+        rows.into_iter()
+            .filter(|row| {
+                let same = row.activity.is_empty() && pushed.get(&row.session).is_some_and(|shown| shown.shows(row));
+                if !same {
+                    pushed.insert(row.session.clone(), Shown::of(row));
+                }
+                !same
+            })
+            .collect()
     }
 }
 
@@ -238,6 +246,18 @@ impl Feed {
         !self.stale.is_empty() || !self.retry.is_empty()
     }
 
+    /// Whether a read of the wish's row is still to do although nothing it reads shows a change,
+    /// as `due` tells of each file read: one that failed, or had not settled; and a log read only
+    /// up to its budget, or not yet.
+    fn again<'a>(&self, session: &str, store: Option<&PathBuf>, mut logs: impl Iterator<Item = &'a PathBuf>, due: fn(&files::Seen) -> bool) -> bool {
+        self.events.get(session).is_some_and(due)
+            || store.is_some_and(|store| {
+                self.facts.get(store).is_some_and(|(seen, _)| due(seen))
+                    || self.councils.get(store).is_some_and(|(seen, _)| due(seen))
+            })
+            || logs.any(|log| self.logs.get(log).is_some_and(|log| log.more || log.seen.is_none()))
+    }
+
     pub(super) fn rename(&mut self, renames: &[(String, String)]) {
         for (old, new) in renames {
             if let Some(p) = self.projections.remove(old) {
@@ -249,24 +269,32 @@ impl Feed {
         }
     }
 
-    /// Every wish's row: made again for the wishes marked stale and those with a read to do
-    /// again, and as last made for the rest, which show no new events.
+    /// The rows made again, for the wishes marked stale and those with a read to do again, and
+    /// with `all` every other wish's row as last made, which shows no new events; and the wishes
+    /// gone since the last poll. The engine asks for the rows made again alone, so the rest are not
+    /// copied (AM-2026-12-02-258 (2)).
     pub(super) fn poll(
         &mut self,
         snapshot: &Snapshot,
         hosted: &HashMap<String, Hosted>,
         ledgers: &HashMap<String, LedgerEntry>,
         listings: &mut files::Listings,
-    ) -> Vec<Row> {
+        all: bool,
+    ) -> (Vec<Row>, Vec<String>) {
         let stale = std::mem::take(&mut self.stale);
         let mut rows = Vec::with_capacity(snapshot.wishes.len());
         let source = OrchActivitySource;
         let (mut paths, mut stores) = (HashSet::new(), HashSet::new());
         for wish in &snapshot.wishes {
             let session = &wish.session;
-            let kept = self.rows.get(session).filter(|_| !stale.has(session) && !self.retry.contains(session));
+            // A read still to do waits for its files to settle; the row is made again then.
+            let logs = || wish.runs.iter().map(|run| &run.log);
+            let retry = self.retry.contains(session) && self.again(session, wish.store.as_ref(), logs(), files::Seen::ripe);
+            let kept = self.rows.get(session).filter(|_| !stale.has(session) && !retry);
             if let Some(row) = kept {
-                rows.push(row.clone());
+                if all {
+                    rows.push(row.clone());
+                }
                 continue;
             }
             let mut activity = Vec::new();
@@ -396,13 +424,7 @@ impl Feed {
                 amendments: Some(wish.goal.amendments.clone()),
                 launch,
             };
-            let again = self.events.get(session).is_some_and(files::Seen::pending)
-                || wish.store.as_ref().is_some_and(|store| {
-                    self.facts.get(store).is_some_and(|(seen, _)| seen.pending())
-                        || self.councils.get(store).is_some_and(|(seen, _)| seen.pending())
-                })
-                || wish.runs.iter().any(|run| self.logs.get(&run.log).is_some_and(|log| log.more || log.seen.is_none()));
-            match again {
+            match self.again(session, wish.store.as_ref(), logs(), files::Seen::pending) {
                 true => self.retry.insert(session.clone()),
                 false => self.retry.remove(session),
             };
@@ -421,8 +443,15 @@ impl Feed {
             self.facts.retain(|store, _| stores.contains(store));
             self.councils.retain(|store, _| stores.contains(store));
         }
+        let mut gone = Vec::new();
         if self.rows.len() != snapshot.wishes.len() {
-            self.rows.retain(|session, _| sessions.contains(session.as_str()));
+            self.rows.retain(|session, _| {
+                let present = sessions.contains(session.as_str());
+                if !present {
+                    gone.push(session.clone());
+                }
+                present
+            });
             self.events.retain(|session, _| sessions.contains(session.as_str()));
             self.retry.retain(|session| sessions.contains(session.as_str()));
         }
@@ -438,7 +467,7 @@ impl Feed {
                 launch: None,
             });
         }
-        rows
+        (rows, gone)
     }
 }
 
@@ -517,7 +546,7 @@ mod tests {
         }
         let snapshot = rig.engine.poller.poll();
         let mut feed = Feed::default();
-        let poll = |feed: &mut Feed| feed.poll(&snapshot, &HashMap::new(), &HashMap::new(), &mut files::Listings::default()).remove(0);
+        let poll = |feed: &mut Feed| feed.poll(&snapshot, &HashMap::new(), &HashMap::new(), &mut files::Listings::default(), true).0.remove(0);
         let held = super::super::tests::deny_reads(&store.join(file));
         let unread = poll(&mut feed);
         drop(held);
@@ -585,6 +614,19 @@ pub(super) fn apply(ux: &mut ux::UxState, rows: Vec<Row>) {
     let mut seen = HashSet::new();
     ux.usage_sessions
         .retain(|u| sessions.contains(&u.session) && seen.insert(u.session.clone()));
+    apply_rows(ux, rows);
+}
+
+/// Applies the rows that show something new, and forgets the usage of the wishes `gone`; every
+/// other wish's stays as it was, nothing rebuilt (AM-2026-12-02-258 (2)).
+pub(super) fn apply_changed(ux: &mut ux::UxState, rows: Vec<Row>, gone: &[String]) {
+    if !gone.is_empty() {
+        ux.usage_sessions.retain(|u| !gone.iter().any(|session| session.as_str() == u.session.as_ref()));
+    }
+    apply_rows(ux, rows);
+}
+
+fn apply_rows(ux: &mut ux::UxState, rows: Vec<Row>) {
     for row in rows {
         let key: SharedString = row.session.into();
         if !row.activity.is_empty() {

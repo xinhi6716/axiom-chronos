@@ -52,7 +52,7 @@ impl Engine {
                 )
             }),
             // The open wishes typed into Claude Code are seen at work by their transcripts.
-            poller: Poller::new(&home).with_transcripts(projects.clone(), QUIET_LIMIT),
+            poller: Poller::new(&home).with_transcripts(projects.clone(), QUIET_LIMIT, IDLE_POLL),
             home,
             projects,
             config,
@@ -198,7 +198,7 @@ impl Engine {
         if changed || events || stale || self.due.compose_by(SystemTime::now()) {
             self.publish();
         } else {
-            self.live_models(None);
+            self.live_models(false);
         }
         // ux: begin feed poll
         // Each push redraws the whole window, and rows with no new events that show the same as the
@@ -210,10 +210,13 @@ impl Engine {
         // when something it shows may have changed or its last read must be done again.
         self.ux_feed.mark(std::mem::take(&mut self.due.rows));
         let feed_due = self.ux_feed.pending();
+        // Only the rows made again, and of them only those that show something new, are sent,
+        // with the wishes gone: a live writer's row alone, not every wish's (AM-2026-12-02-258 (2)).
         if let Some(snapshot) = self.snapshot.as_ref().filter(|_| feed_due) {
-            let rows = self.ux_feed.poll(snapshot, &self.hosted, &self.ledgers, self.poller.listings());
-            if self.ux_pushed.changes(&rows) {
-                self.inbox.push(Update::Ux(rows));
+            let (rows, gone) = self.ux_feed.poll(snapshot, &self.hosted, &self.ledgers, self.poller.listings(), false);
+            let rows = self.ux_pushed.changes(rows, &gone);
+            if !rows.is_empty() || !gone.is_empty() {
+                self.inbox.push(Update::UxChanged(rows, gone));
             }
         }
         // ux: end

@@ -46,7 +46,14 @@ impl Engine {
     }
 
     pub(super) fn observe_board(&mut self, now: Instant) {
-        let runs = self.sent.clone().unwrap_or_default();
+        // The runs sent are looked at in place, not copied (AM-2026-12-02-258 (2)).
+        let sent = self.sent.take();
+        self.observe_runs(sent.as_deref().unwrap_or_default(), now);
+        self.sent = sent;
+        self.board_due(now);
+    }
+
+    fn observe_runs(&mut self, runs: &[Run], now: Instant) {
         let active: HashSet<String> = runs
             .iter()
             .filter(|run| run.status != RunStatus::Done)
@@ -82,7 +89,6 @@ impl Engine {
                 );
             }
         }
-        self.board_due(now);
     }
 
     pub(super) fn board_due(&mut self, now: Instant) {

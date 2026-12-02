@@ -1,6 +1,6 @@
 //! The probe that asks whether a writer holds a log keeps no writer from opening it
 //! (AM-2026-12-02-257 (4)): a writer that opened the log while the probe held it would fail.
-use super::metadata_unless_held;
+use super::{metadata_unless_held, probe_held, Held};
 use std::{
     cell::{Cell, RefCell},
     fs,
@@ -134,20 +134,44 @@ fn a_log_a_writer_of_this_user_holds_from_another_session_is_held() {
     assert!(matches!(held, Ok(None)), "a log a writer of this user holds from session {other} was {held:?}, not held");
 }
 
-/// On a file system that cannot name the processes holding a file (a network share may not), a
-/// log is held while a writer can write to it, and free once it cannot, as its share mode tells:
-/// were every log taken as held, every run would show as live and every log be measured on
-/// every poll.
+/// On a file system that cannot name the processes holding a file (SMB, FAT, exFAT), a log may
+/// be held whether or not a writer has it: asking its share mode instead would open its data and
+/// keep a writer out meanwhile (AM-2026-12-02-258 (6)). Its metadata is as the probe's own open
+/// reads it, so the poller measures it through that, on each poll only while its wish is open.
 #[test]
-fn a_log_on_a_file_system_that_cannot_name_its_holders_is_held_only_while_a_writer_has_it() {
+fn a_log_on_a_file_system_that_cannot_name_its_holders_may_be_held_and_is_measured_through_the_probe() {
     let dir = tempfile::tempdir().unwrap();
     let path = log(dir.path());
     NAMES_NO_HOLDERS.set(true);
-    let free = metadata_unless_held(&path);
-    let writer = fs::OpenOptions::new().append(true).open(&path).unwrap();
-    let held = metadata_unless_held(&path);
+    let free = probe_held(&path);
+    let mut writer = fs::OpenOptions::new().append(true).open(&path).unwrap();
+    writer.write_all(b"{}\n").unwrap();
+    let held = probe_held(&path);
     drop(writer);
+    let unless_held = metadata_unless_held(&path);
     NAMES_NO_HOLDERS.set(false);
-    assert!(matches!(free, Ok(Some(_))), "a log no writer holds was {free:?}");
-    assert!(matches!(held, Ok(None)), "a log a writer holds was {held:?}, not held");
+    let len = fs::metadata(&path).unwrap().len();
+    assert!(matches!(free, Ok(Held::Unknown(_))), "a log no writer holds was {free:?}, not one that may be held");
+    assert!(matches!(&held, Ok(Held::Unknown(meta)) if meta.len() == len), "a log a writer holds was {held:?}, not one that may be held, {len} bytes long");
+    assert!(matches!(unless_held, Ok(None)), "a log that may be held gave its metadata as if free: {unless_held:?}");
+}
+
+/// Makes the file system, on this thread, one that cannot name the processes holding a file, as
+/// a network share may be, for a reader of logs elsewhere to see.
+pub(crate) fn cannot_name_holders(on: bool) {
+    NAMES_NO_HOLDERS.set(on);
+}
+
+/// On a file system that cannot name the processes holding a file (SMB, FAT, exFAT), the probe
+/// still keeps no writer from opening the log while it looks (AM-2026-12-02-258 (6)).
+#[test]
+fn a_writer_can_open_a_log_for_writing_while_the_probe_holds_it_where_holders_cannot_be_named() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = log(dir.path());
+    NAMES_NO_HOLDERS.set(true);
+    let opened = probed(&path, |path| {
+        fs::OpenOptions::new().append(true).open(path).and_then(|mut f| f.write_all(b"{}\n")).map_err(|e| e.to_string())
+    });
+    NAMES_NO_HOLDERS.set(false);
+    assert_eq!(opened, Some(Ok(())), "a writer could not open the log for writing while the probe held it, on a file system that cannot name its holders");
 }

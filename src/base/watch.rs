@@ -25,6 +25,9 @@ pub(crate) enum Changes {
     /// Notices may have been lost: the notice buffer overflowed, the watch failed, or no notices
     /// can be had. The reason says which.
     Lost(String),
+    /// The watch could not start: its root is there but cannot be watched now. Nothing was being
+    /// watched, so nothing was lost; the next `take` tries again (AM-2026-12-02-258 (4)).
+    Unwatched(String),
 }
 
 /// One change: the path, relative to the root, and whether only what is kept about it changed
@@ -55,6 +58,9 @@ impl Noticed {
         self.0.lock().unwrap_or_else(|e| e.into_inner()).insert(root.to_path_buf());
     }
 }
+
+#[cfg(test)]
+thread_local!(static UNWATCHABLE: std::cell::RefCell<Vec<PathBuf>> = const { std::cell::RefCell::new(Vec::new()) });
 
 /// Notices of changes in one directory, and under it when `subtree`.
 pub(crate) struct Watch {
@@ -111,10 +117,17 @@ impl Watch {
         Self { fail_waits: true, ..Self::new(root, subtree, keep) }
     }
 
+    /// Makes `dir` one that can be listed but not watched, on this thread, as a share with notices off is.
+    #[cfg(test)]
+    pub(crate) fn cannot_watch(dir: &Path) {
+        UNWATCHABLE.with(|dirs| dirs.borrow_mut().push(dir.to_path_buf()));
+    }
+
     /// What changed since the last call. A watch that is not running is started (again), and
     /// says `Started` when it could be. A root that is not there has nothing to watch: nothing
     /// changed, and the watch is tried again at the next call, which says `Started` once the
-    /// root is there. A failed watch says `Lost` and starts again next time.
+    /// root is there. A failed watch says `Lost` and starts again next time; one that cannot
+    /// start says `Unwatched`.
     pub(crate) fn take(&mut self) -> Changes {
         #[cfg(windows)]
         {
@@ -123,13 +136,17 @@ impl Watch {
                 let fail_waits = self.fail_waits;
                 #[cfg(not(test))]
                 let fail_waits = false;
+                #[cfg(test)]
+                if UNWATCHABLE.with(|dirs| dirs.borrow().contains(&self.root)) {
+                    return Changes::Unwatched(format!("cannot watch {}: no notices here", self.root.display()));
+                }
                 return match win::Reader::start(&self.root, self.buffer, self.subtree, self.keep, fail_waits, self.told.clone()) {
                     Ok(reader) => {
                         self.reader = Some(reader);
                         Changes::Started
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => Changes::Paths(Vec::new()),
-                    Err(e) => Changes::Lost(format!("cannot watch {}: {e}", self.root.display())),
+                    Err(e) => Changes::Unwatched(format!("cannot watch {}: {e}", self.root.display())),
                 };
             };
             match reader.take() {

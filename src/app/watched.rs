@@ -15,7 +15,7 @@
 #![cfg_attr(not(feature = "app"), allow(dead_code))]
 use super::poller::Dirty;
 use crate::base::{
-    listing::Listings,
+    listing::{Backoff, Listings},
     watch::{Change, Changes, Noticed, Watch},
 };
 use std::{
@@ -31,6 +31,22 @@ fn every(_: &Path) -> bool {
     true
 }
 
+/// The names of the roots, which the home's own watch keeps.
+const ROOTS: [&str; 3] = ["goals", "logs", "orchestrate"];
+
+fn roots(path: &Path) -> bool {
+    ROOTS.iter().any(|root| path == Path::new(root))
+}
+
+/// A watch of `root`, its subtree left out, with notice buffers of `buffer` when a test makes
+/// them small.
+fn watch_of(root: &Path, keep: fn(&Path) -> bool, buffer: Option<usize>) -> Watch {
+    match buffer {
+        Some(bytes) => Watch::with_buffer(root, false, keep, bytes),
+        None => Watch::new(root, false, keep),
+    }
+}
+
 /// What a watch's root holds.
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
@@ -40,8 +56,14 @@ enum Kind {
 }
 
 pub(super) struct Watched {
-    /// The goals', the logs' and the stores' root watches, each with its root.
-    watches: Vec<(PathBuf, Watch, Kind)>,
+    /// The goals', the logs' and the stores' root watches, each with its root, and, while it
+    /// cannot be watched, when it is tried again.
+    watches: Vec<(PathBuf, Watch, Kind, Option<Backoff>)>,
+    /// The home, a watch of its own entries named as the roots, and, while it cannot be watched,
+    /// when it is tried again. A watch follows the directory it opened wherever it goes, so a
+    /// root renamed, removed or made again (a sync tool restoring it) has its watch started anew
+    /// (AM-2026-12-02-258 (8)).
+    home: (PathBuf, Watch, Option<Backoff>),
     /// The stores' root.
     stores: PathBuf,
     /// A watch on each directory under the stores' root that a kept listing shows.
@@ -50,6 +72,9 @@ pub(super) struct Watched {
     noticed: Noticed,
     /// The directories whose watches are not running, taken on every poll until they are.
     starting: BTreeSet<PathBuf>,
+    /// The directories that can be listed but not watched (a share with notices off), each with
+    /// when its watch is tried again; it is listed again at each try.
+    unwatched: BTreeMap<PathBuf, Backoff>,
     /// The notice buffers' size, when a test makes them small.
     buffer: Option<usize>,
     /// Directory listings kept across polls.
@@ -64,23 +89,23 @@ impl Watched {
     /// Watches the goals, logs and stores of `home`; `buffer` makes the notice buffers small,
     /// for a test to see them overflow.
     pub(super) fn new(home: &Path, buffer: Option<usize>) -> Self {
-        let watches = [("goals", Kind::Goals), ("logs", Kind::Logs), ("orchestrate", Kind::Stores)]
+        let watches = ROOTS
             .into_iter()
+            .zip([Kind::Goals, Kind::Logs, Kind::Stores])
             .map(|(dir, kind)| {
                 let root = home.join(dir);
-                let watch = match buffer {
-                    Some(bytes) => Watch::with_buffer(&root, false, every, bytes),
-                    None => Watch::new(&root, false, every),
-                };
-                (root, watch, kind)
+                let watch = watch_of(&root, every, buffer);
+                (root, watch, kind, None)
             })
             .collect();
         Self {
             watches,
+            home: (home.to_path_buf(), watch_of(home, roots, buffer), None),
             stores: home.join("orchestrate"),
             dirs: BTreeMap::new(),
             noticed: Noticed::default(),
             starting: BTreeSet::new(),
+            unwatched: BTreeMap::new(),
             buffer,
             listings: Listings::default(),
             lost: BTreeMap::new(),
@@ -92,17 +117,47 @@ impl Watched {
     /// the paths in the stores whose change forgot a kept listing. A root watch that has just
     /// started, or that may have lost notices, forgets every listing and makes the next poll read
     /// the whole home again; a directory's watch does the same for that directory's listing.
-    /// Only the directories' watches that kept something, or are not running, are taken.
+    /// Only the directories' watches that kept something, or are not running, are taken. A root
+    /// that cannot be watched is recorded once and tried again after waits that double, the goals
+    /// or the logs read whole at each try; meanwhile no poll reads the whole home for it, nor
+    /// starts the stores' watches again (AM-2026-12-02-258 (4)); at each try of the stores' root
+    /// the projects kept as missing are listed again. So is a directory under the stores' root
+    /// that can be listed but not watched, listed again at each try (AM-2026-12-02-260 (1)).
     pub(super) fn notice(&mut self, dirty: &mut Dirty) {
         self.follow_listings();
         // A change made before this poll is taken by it.
         crate::base::watch::catch_up();
-        let Self { watches, dirs, noticed, starting, listings, lost, rescans, .. } = self;
-        for (root, watch, kind) in watches.iter_mut() {
+        let Self { watches, home, dirs, noticed, starting, unwatched, listings, lost, rescans, buffer, .. } = self;
+        let anew = roots_anew(home, lost, rescans);
+        for (root, watch, kind, down) in watches.iter_mut() {
+            if anew.contains(root) {
+                *watch = watch_of(root, every, *buffer);
+                *down = None;
+            }
+            if down.as_mut().is_some_and(|backoff| !backoff.due()) {
+                continue;
+            }
             match watch.take() {
                 Changes::Started => {
+                    *down = None;
                     listings.clear();
                     dirty.all = true;
+                }
+                // Not watched, nothing was lost: the stores keep their listings and watches, and
+                // what the goals or the logs hold is read whole at each try. Nothing tells of a
+                // project made, so at each try the stores' root is listed again where a store
+                // without a wish id keeps its listing, and the projects kept as missing are
+                // (AM-2026-12-02-260 (1)).
+                Changes::Unwatched(reason) => {
+                    record(lost, rescans, root, reason, "it is tried again now and then");
+                    dirty.all |= down.is_some() && *kind != Kind::Stores;
+                    if *kind == Kind::Stores {
+                        if listings.relist(root) {
+                            dirty.changed.push(root.clone());
+                        }
+                        dirty.changed.extend(listings.relist_missing(root));
+                    }
+                    down.get_or_insert_with(Backoff::default);
                 }
                 Changes::Lost(reason) => {
                     listings.clear();
@@ -120,17 +175,37 @@ impl Watched {
         let due: BTreeSet<PathBuf> = noticed.take().into_iter().chain(starting.iter().cloned()).collect();
         for dir in due {
             let Some(watch) = dirs.get_mut(&dir) else { continue };
+            if unwatched.get_mut(&dir).is_some_and(|backoff| !backoff.due()) {
+                continue;
+            }
             crate::base::listing::note_work("watch taken");
             match watch.take() {
                 // What changed before the watch started is not known: the directory is listed
-                // again.
+                // again, and its wishes built again only if that shows a change, so the watches
+                // started for a home just shown build nothing again (AM-2026-12-02-258 (1)).
                 Changes::Started => {
-                    if listings.forget_listing(&dir) {
+                    unwatched.remove(&dir);
+                    if listings.relist(&dir) {
                         dirty.changed.push(dir.clone());
                     }
                 }
+                // Not watched, nothing was lost: the directory keeps its listing, those under it
+                // and its watch, is recorded once, and is listed again at each try, after waits
+                // that double, its wishes built again only if that shows a change (review of
+                // AM-2026-12-02-258 (4)); a directory made in it forgets what was kept as missing
+                // there (AM-2026-12-02-260 (1)).
+                Changes::Unwatched(reason) => {
+                    if listings.relist(&dir) {
+                        dirty.changed.push(dir.clone());
+                    }
+                    record(lost, rescans, &dir, reason, "it is listed again now and then");
+                    unwatched.entry(dir.clone()).or_default();
+                }
                 Changes::Lost(reason) => {
-                    listings.forget_listing(&dir);
+                    // Notices lost may have told of a directory under it replaced, whose watch
+                    // follows the old one: every listing under it is made again, and watched anew
+                    // (AM-2026-12-02-258 (8)).
+                    listings.forget(&dir, false);
                     dirty.changed.push(dir.clone());
                     // A directory removed ends its watch; its parent's watch tells of that.
                     if dir.is_dir() {
@@ -166,6 +241,7 @@ impl Watched {
             self.lost.retain(|dir, _| !dir.starts_with(stores) || dir == stores);
             self.dirs.clear();
             self.starting.clear();
+            self.unwatched.clear();
         }
         let stores = self.stores.clone();
         let under = |dir: &PathBuf| dir.starts_with(&stores) && *dir != stores;
@@ -190,11 +266,41 @@ impl Watched {
         }
     }
 
-    /// Stops watching `dir`, and forgets why its watch last lost notices.
+    /// Stops watching `dir`, and forgets why its watch last lost notices or could not start.
     fn unwatch(&mut self, dir: &Path) {
         self.dirs.remove(dir);
         self.starting.remove(dir);
+        self.unwatched.remove(dir);
         self.lost.remove(dir);
+    }
+}
+
+/// The roots whose watches are to start anew, as the home's own watch tells: those whose names
+/// were made, removed or renamed, or every one when its notices were lost. Its watch that cannot
+/// start is recorded once and tried again after waits that double.
+fn roots_anew(home: &mut (PathBuf, Watch, Option<Backoff>), lost: &mut BTreeMap<PathBuf, String>, rescans: &mut Vec<String>) -> Vec<PathBuf> {
+    let (dir, watch, down) = home;
+    if down.as_mut().is_some_and(|backoff| !backoff.due()) {
+        return Vec::new();
+    }
+    match watch.take() {
+        Changes::Started => {
+            *down = None;
+            Vec::new()
+        }
+        Changes::Unwatched(reason) => {
+            record(lost, rescans, dir, reason, "it is tried again now and then");
+            down.get_or_insert_with(Backoff::default);
+            Vec::new()
+        }
+        Changes::Lost(reason) => {
+            record(lost, rescans, dir, reason, "the goals, logs and stores are watched anew");
+            ROOTS.iter().map(|root| dir.join(root)).collect()
+        }
+        Changes::Paths(changes) => {
+            lost.remove(dir.as_path());
+            changes.into_iter().filter(|change| !change.modified).map(|change| dir.join(change.path)).collect()
+        }
     }
 }
 

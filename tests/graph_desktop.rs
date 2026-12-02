@@ -1,11 +1,17 @@
 use axiom::graph::{
-    desktop::{memory_refs, module_refs, reads, MAX_NEIGHBOURS},
+    desktop::{memory_refs, reads, MAX_NEIGHBOURS},
     ingest::sync_orch,
     keys, Batch, EdgeSpec, GraphStore, NodeRef, NodeSpec, SourceSpec,
 };
 use rusqlite::Connection;
 use serde_json::json;
 use std::fs;
+
+/// The references of the modules of the store `wish`, as the desktop asks for them, a store
+/// at a time.
+fn module_refs(home: &std::path::Path, wish: &std::path::Path) -> std::collections::BTreeMap<String, axiom::graph::desktop::GraphRef> {
+    axiom::graph::desktop::module_refs(home, &[wish]).remove(wish).unwrap_or_default()
+}
 
 fn has_polling(source: &str) -> bool {
     ["thread::", "sleep", "Instant", "SystemTime", "spawn"]

@@ -74,6 +74,11 @@ impl Stamp {
             .and_then(|modified| read_at.duration_since(modified).ok())
             .is_some_and(|age| age > SETTLE)
     }
+
+    /// The first moment from which `settled_at` holds; `None` when the file's time is not known.
+    pub(crate) fn settles(&self) -> Option<SystemTime> {
+        self.modified?.checked_add(SETTLE + std::time::Duration::from_millis(1))
+    }
 }
 
 /// Removes the entry of type `T` for `path`. `None` means no view is open.

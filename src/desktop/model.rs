@@ -350,6 +350,33 @@ impl AppState {
     /// Takes a fresh list of runs. The poller re-sorts runs and units may be added, so the
     /// open run and its selection are carried over by session and unit id, never by position.
     pub fn replace_runs(&mut self, runs: Vec<Run>, renamed: &[(String, String)], open: Option<&str>) {
+        self.put_runs(renamed, open, |kept| *kept = runs);
+    }
+
+    /// Takes the runs that changed, by session, and every run's session in `order` when that
+    /// changed; the runs that did not change stay as they are, none copied or rebuilt
+    /// (AM-2026-12-02-258 (2)). The open run and its selection are carried over as `replace_runs`
+    /// carries them.
+    pub fn merge_runs(&mut self, changed: Vec<Run>, order: Option<&[SharedString]>, renamed: &[(String, String)], open: Option<&str>) {
+        self.put_runs(renamed, open, |kept| match order {
+            Some(order) => {
+                let mut by_session: std::collections::HashMap<SharedString, Run> =
+                    std::mem::take(kept).into_iter().chain(changed).map(|run| (run.session.clone(), run)).collect();
+                *kept = order.iter().filter_map(|session| by_session.remove(session)).collect();
+            }
+            None => {
+                for run in changed {
+                    match kept.iter_mut().find(|kept| kept.session == run.session) {
+                        Some(kept) => *kept = run,
+                        None => kept.push(run),
+                    }
+                }
+            }
+        });
+    }
+
+    /// Puts the runs in place with `put`, carrying the open run and its selection over.
+    fn put_runs(&mut self, renamed: &[(String, String)], open: Option<&str>, put: impl FnOnce(&mut Vec<Run>)) {
         let current_id = |session: &SharedString| -> SharedString {
             renamed
                 .iter()
@@ -369,7 +396,7 @@ impl AppState {
         for (old, new) in renamed {
             self.renames.insert(new.clone().into(), old.clone().into());
         }
-        self.runs = runs;
+        put(&mut self.runs);
         let target: Option<SharedString> = open.map(|s| s.to_owned().into()).or_else(|| viewing.clone());
         let same_run = target.is_some() && target == viewing;
         let found = target.and_then(|session| self.runs.iter().position(|run| run.session == session));

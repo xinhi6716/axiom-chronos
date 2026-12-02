@@ -130,17 +130,29 @@ pub fn list_listed(dir: &Path, suffix: &str) -> io::Result<Vec<Listed>> {
     Ok(listed.into_values().collect())
 }
 
-/// The file's metadata, or `None` while a writer may hold it open. A run's process holds its log
-/// for the whole run, and NTFS keeps a held file's listing as a reader last saw it, so the listing
-/// does not show it grow. On Windows the file is opened for its attributes alone, shared for
-/// reading, writing and deleting, so the probe never keeps a writer from opening the file
-/// (AM-2026-12-02-257 (4)); the system then names the processes that hold the file open for its
-/// data. Any of the user's own, in whatever desktop session, may be writing; a system service that
-/// holds the file a moment (a virus scan, the search indexer) writes no log, and a reader of the
-/// user's own only makes the log measured once more. A file system that cannot name them (a
-/// network share may not) is asked by the file's share mode instead. Elsewhere a file's listing
-/// shows every write, so no writer needs telling apart.
-pub fn metadata_unless_held(path: &Path) -> io::Result<Option<fs::Metadata>> {
+/// Whether a writer may hold a log open, as the probe finds it.
+#[derive(Debug)]
+pub enum Held {
+    /// No process that may write it holds it: its metadata.
+    Free(fs::Metadata),
+    /// A process that may write it holds it open for its data.
+    Held,
+    /// The file system cannot name the processes holding it (SMB, FAT, exFAT), so a writer may:
+    /// its metadata as the probe's own open reads it.
+    Unknown(fs::Metadata),
+}
+
+/// Whether a writer may hold the file open. A run's process holds its log for the whole run, and
+/// NTFS keeps a held file's listing as a reader last saw it, so the listing does not show it grow.
+/// On Windows the file is opened for its attributes alone, shared for reading, writing and
+/// deleting, so the probe never keeps a writer from opening the file (AM-2026-12-02-257 (4)), on
+/// any file system (AM-2026-12-02-258 (6)); the system then names the processes that hold the
+/// file open for its data. Any of the user's own, in whatever desktop session, may be writing; a
+/// system service that holds the file a moment (a virus scan, the search indexer) writes no log,
+/// and a reader of the user's own only makes the log measured once more. Where the file system
+/// cannot name them, the log may be held. Elsewhere a file's listing shows every write, so no
+/// writer needs telling apart.
+pub fn probe_held(path: &Path) -> io::Result<Held> {
     #[cfg(windows)]
     {
         use std::os::windows::fs::OpenOptionsExt;
@@ -153,19 +165,25 @@ pub fn metadata_unless_held(path: &Path) -> io::Result<Option<fs::Metadata>> {
             .open(path)?;
         #[cfg(test)]
         probe_tests::while_probing(path);
-        let held = match held::by_a_writer(&file) {
-            Err(e) if e.kind() == io::ErrorKind::Unsupported => held::by_sharing(path)?,
-            held => held?,
-        };
-        if held {
-            return Ok(None);
+        match held::by_a_writer(&file) {
+            Err(e) if e.kind() == io::ErrorKind::Unsupported => file.metadata().map(Held::Unknown),
+            Err(e) => Err(e),
+            Ok(true) => Ok(Held::Held),
+            Ok(false) => file.metadata().map(Held::Free),
         }
-        file.metadata().map(Some)
     }
     #[cfg(not(windows))]
     {
-        fs::metadata(path).map(Some)
+        fs::metadata(path).map(Held::Free)
     }
+}
+
+/// The file's metadata, or `None` while a writer may hold it open (`probe_held`).
+pub fn metadata_unless_held(path: &Path) -> io::Result<Option<fs::Metadata>> {
+    probe_held(path).map(|held| match held {
+        Held::Free(metadata) => Some(metadata),
+        Held::Held | Held::Unknown(_) => None,
+    })
 }
 
 #[cfg(windows)]
@@ -224,21 +242,6 @@ mod held {
         })
     }
 
-    /// Whether a handle can write to the file at `path`, on a file system that cannot name the
-    /// processes holding it: opening it shared for reading and deleting but not for writing then
-    /// fails with a sharing violation. The open is closed at once; a writer opening the file in
-    /// that moment would fail, which only such a file system risks.
-    pub(super) fn by_sharing(path: &std::path::Path) -> io::Result<bool> {
-        use std::os::windows::fs::OpenOptionsExt;
-        use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_DELETE, FILE_SHARE_READ};
-        const ERROR_SHARING_VIOLATION: i32 = 32;
-        match File::options().read(true).share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE).open(path) {
-            Ok(_) => Ok(false),
-            Err(e) if e.raw_os_error() == Some(ERROR_SHARING_VIOLATION) => Ok(true),
-            Err(e) => Err(e),
-        }
-    }
-
     /// The processes that hold `file` open for its data; `None` when more do than are asked for.
     fn holders(file: &File) -> io::Result<Option<Vec<u32>>> {
         // FILE_PROCESS_IDS_USING_FILE_INFORMATION: a ULONG count, then that many ULONG_PTR ids.
@@ -279,6 +282,8 @@ mod held {
 #[cfg(all(test, windows))]
 #[path = "archive_probe_tests.rs"]
 mod probe_tests;
+#[cfg(all(test, windows))]
+pub(crate) use probe_tests::cannot_name_holders;
 
 #[derive(Debug)]
 pub struct Compressed {

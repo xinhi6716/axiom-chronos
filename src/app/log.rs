@@ -1,5 +1,5 @@
 use crate::usage::quota::{self, Provider, ProviderQuota, Quotas};
-use crate::storage::archive::Listed;
+use crate::storage::archive::{Held, Listed};
 use serde::Serialize;
 use serde_json::Value;
 use std::{
@@ -106,7 +106,15 @@ pub(crate) struct State {
     scan: Option<ScanState>,
     /// What the log's listing showed when it was last asked whether a writer holds it, and the
     /// answer.
-    writer: Option<(Size, bool)>,
+    writer: Option<(Size, Holding)>,
+}
+/// Whether a writer holds a log, as last asked.
+#[derive(Clone, Copy, PartialEq)]
+enum Holding {
+    Free,
+    Held,
+    /// The file system cannot tell (SMB, FAT, exFAT): a writer may hold it (AM-2026-12-02-258 (6)).
+    Unknown,
 }
 /// A log's length and modification time.
 type Size = (u64, Option<SystemTime>);
@@ -118,15 +126,21 @@ impl State {
     /// a log no writer holds changes only by being created, renamed, removed or closed, which its
     /// listing shows (AM-2026-12-02-256 (2)). `None` when the log is gone.
     fn size(&mut self, path: &Path, listed: Size) -> Option<Size> {
-        if self.writer.as_ref().is_some_and(|(at, held)| !held && *at == listed) {
+        if self.writer.as_ref().is_some_and(|(at, holding)| *holding == Holding::Free && *at == listed) {
             return Some(listed);
         }
         let size = |meta: std::fs::Metadata| (meta.len(), meta.modified().ok());
         crate::base::listing::note_stat();
-        let unheld = crate::storage::archive::metadata_unless_held(path);
-        self.writer = Some((listed, !matches!(unheld, Ok(Some(_)))));
-        match unheld {
-            Ok(Some(meta)) => Some(size(meta)),
+        let probed = crate::storage::archive::probe_held(path);
+        let holding = match &probed {
+            Ok(Held::Free(_)) => Holding::Free,
+            Ok(Held::Unknown(_)) => Holding::Unknown,
+            Ok(Held::Held) | Err(_) => Holding::Held,
+        };
+        self.writer = Some((listed, holding));
+        match probed {
+            // A log that may be held is measured by the probe's own open, which reads it as it is.
+            Ok(Held::Free(meta) | Held::Unknown(meta)) => Some(size(meta)),
             // Held, or it could not be told: the log is measured itself.
             _ => {
                 crate::base::listing::note_stat();
@@ -573,18 +587,28 @@ impl ScanState {
 /// them, so a poll that is told of no change in the logs directory has nothing new to read from
 /// the others (AM-2026-12-02-256 (3)).
 #[cfg_attr(not(feature = "app"), allow(dead_code))]
-pub(crate) fn live_changed(states: &HashMap<PathBuf, State>) -> Vec<PathBuf> {
+pub(crate) fn live_changed(states: &HashMap<PathBuf, State>, open: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
     let size = |meta: std::fs::Metadata| (meta.len(), meta.modified().ok());
     states
         .iter()
-        .filter(|(_, state)| state.writer.as_ref().is_some_and(|(_, held)| *held))
+        .filter(|(path, state)| match state.writer {
+            Some((_, Holding::Held)) => true,
+            // Where no writer can be named every log may be held: only an open wish's is
+            // measured on every poll, so the polls cost what the open wishes do
+            // (AM-2026-12-02-258 (6)).
+            Some((_, Holding::Unknown)) => open(path),
+            _ => false,
+        })
         .filter(|(path, state)| {
             crate::base::listing::note_stat();
-            if !matches!(crate::storage::archive::metadata_unless_held(path), Ok(None)) {
-                return true;
-            }
-            crate::base::listing::note_stat();
-            let now = std::fs::metadata(path).ok().map(size);
+            let now = match crate::storage::archive::probe_held(path) {
+                Ok(Held::Unknown(meta)) => Some(size(meta)),
+                Ok(Held::Held) => {
+                    crate::base::listing::note_stat();
+                    std::fs::metadata(path).ok().map(size)
+                }
+                _ => return true,
+            };
             now.is_none_or(|(len, modified)| state.seen != Some((len, modified, false)))
         })
         .map(|(path, _)| path.clone())
@@ -740,7 +764,7 @@ pub(crate) fn refresh_one(
     Some(Run {
         log: path,
         archived: entry.archived,
-        live: !entry.archived && state.writer.as_ref().is_some_and(|(_, held)| *held),
+        live: !entry.archived && state.writer.as_ref().is_some_and(|(_, holding)| *holding != Holding::Free),
         skill,
         started_unix,
         started,

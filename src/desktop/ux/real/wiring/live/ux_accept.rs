@@ -200,7 +200,8 @@ fn resumed_sessions_share_wish_and_missing_figures_are_incomplete() {
     let rows = rig
         .engine
         .ux_feed
-        .poll(&snapshot, &rig.engine.hosted, &rig.engine.ledgers, &mut Default::default());
+        .poll(&snapshot, &rig.engine.hosted, &rig.engine.ledgers, &mut Default::default(), true)
+        .0;
     apply(&mut state, vec![Update::Ux(rows)]);
     assert_eq!(
         state
@@ -215,7 +216,8 @@ fn resumed_sessions_share_wish_and_missing_figures_are_incomplete() {
     let rows = rig
         .engine
         .ux_feed
-        .poll(&snapshot, &rig.engine.hosted, &rig.engine.ledgers, &mut Default::default());
+        .poll(&snapshot, &rig.engine.hosted, &rig.engine.ledgers, &mut Default::default(), true)
+        .0;
     apply(&mut state, vec![Update::Ux(rows)]);
     assert_eq!(state.ux.usage_sessions.len(), 1);
     assert_eq!(state.ux.usage_sessions[0].session, before[1]);
@@ -223,7 +225,8 @@ fn resumed_sessions_share_wish_and_missing_figures_are_incomplete() {
     let rows = rig
         .engine
         .ux_feed
-        .poll(&snapshot, &rig.engine.hosted, &rig.engine.ledgers, &mut Default::default());
+        .poll(&snapshot, &rig.engine.hosted, &rig.engine.ledgers, &mut Default::default(), true)
+        .0;
     apply(&mut state, vec![Update::Ux(rows)]);
     assert!(state.ux.usage_sessions.is_empty());
 }
@@ -435,7 +438,7 @@ fn an_idle_tick_over_an_unchanged_wish_does_not_wake_the_ui() {
     let pushed = rig.inbox.lock().pushed;
     rig.engine.tick();
     assert!(
-        !rig.updates().iter().any(|update| matches!(update, Update::Ux(_))),
+        !rig.updates().iter().any(|update| matches!(update, Update::Ux(_) | Update::UxChanged(..))),
         "a second tick over an unchanged wish woke the UI"
     );
     // Any update wakes the UI and redraws the whole window, not only a feed batch.
@@ -516,4 +519,38 @@ fn ticks_send_the_disk_only_when_the_low_disk_notice_changes() {
     reach(&mut rig, &mut state, 512 << 20, "a new amount on the notice must reach the UI");
     quiet(&mut rig, (512 << 20) + (1 << 10), "a reading with the same notice woke the UI");
     reach(&mut rig, &mut state, 64 << 30, "the notice going away must reach the UI");
+}
+
+/// A wish gone from disk leaves the usage shown through the push the engine makes, which sends
+/// the rows made again and the wishes gone rather than every row (review of AM-2026-12-02-258 (2)).
+#[cfg(windows)]
+#[test]
+fn a_wish_gone_from_disk_leaves_the_usage_the_engine_pushes() {
+    let (mut rig, mut state) = setup();
+    let home = rig._dir.path().to_path_buf();
+    goal(&home, "s1");
+    goal(&home, "s2");
+    log(&home, "s1", "100000", true, &[]);
+    log(&home, "s2", "110000", true, &[]);
+    poll(&mut rig, &mut state);
+    assert_eq!(state.ux.usage_sessions.len(), 2, "both wishes' usage is shown");
+    fs::remove_file(home.join("goals/s1.json")).unwrap();
+    let mut gone = Vec::new();
+    for _ in 0..50 {
+        std::thread::sleep(Duration::from_millis(100));
+        rig.engine.tick();
+        let updates = rig.updates();
+        assert!(!updates.iter().any(|update| matches!(update, Update::Ux(_))), "the engine pushed every row");
+        gone.extend(updates.iter().filter_map(|update| match update {
+            Update::UxChanged(_, gone) => Some(gone.clone()),
+            _ => None,
+        }).flatten());
+        apply(&mut state, updates);
+        if !gone.is_empty() {
+            break;
+        }
+    }
+    assert_eq!(gone, ["s1"], "the wish removed was not pushed as gone");
+    let shown: Vec<String> = state.ux.usage_sessions.iter().map(|usage| usage.session.to_string()).collect();
+    assert_eq!(shown, ["s2"], "the usage of the wish removed stayed shown");
 }

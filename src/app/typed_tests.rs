@@ -23,6 +23,9 @@ fn typed_goal(home: &Path) {
 /// takes it.
 const QUIET: Duration = Duration::from_secs(30 * 60);
 
+/// The engine's poll while nothing runs, as the desktop takes it.
+const IDLE: Duration = Duration::from_secs(5);
+
 const USER: &str = "{\"type\":\"user\",\"sessionId\":\"typed\"}\n";
 const ASSISTANT: &str = "{\"type\":\"assistant\",\"sessionId\":\"typed\"}\n";
 
@@ -41,7 +44,7 @@ fn a_typed_wish_moves_with_its_transcript_kept_where_claude_code_was_started() {
     // Claude Code was started in E:\codex; the session moved to E:\codex\proj before the wish.
     let transcript = projects.path().join("E--codex").join("typed.jsonl");
     write(&transcript, USER);
-    let mut poller = Poller::new(home.path()).with_transcripts(projects.path().to_path_buf(), QUIET);
+    let mut poller = Poller::new(home.path()).with_transcripts(projects.path().to_path_buf(), QUIET, IDLE);
     let mut snapshot = None;
     poller.refresh(&mut snapshot);
     let before = activity(&snapshot);
@@ -80,7 +83,7 @@ fn left_open(home: &Path, projects: &Path) -> std::path::PathBuf {
 fn a_transcript_quiet_for_longer_than_its_process_lives_is_measured_less_and_less_often() {
     let (home, projects) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     left_open(home.path(), projects.path());
-    let mut poller = Poller::new(home.path()).with_transcripts(projects.path().to_path_buf(), QUIET);
+    let mut poller = Poller::new(home.path()).with_transcripts(projects.path().to_path_buf(), QUIET, IDLE);
     let mut snapshot = None;
     poller.refresh(&mut snapshot);
     assert!(activity(&snapshot).is_some(), "the typed wish is shown");
@@ -98,7 +101,7 @@ fn a_transcript_quiet_for_longer_than_its_process_lives_is_measured_less_and_les
 fn a_transcript_quiet_for_long_that_is_written_again_moves_its_wish() {
     let (home, projects) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let transcript = left_open(home.path(), projects.path());
-    let mut poller = Poller::new(home.path()).with_transcripts(projects.path().to_path_buf(), QUIET);
+    let mut poller = Poller::new(home.path()).with_transcripts(projects.path().to_path_buf(), QUIET, IDLE);
     let mut snapshot = None;
     for _ in 0..10 {
         poller.refresh(&mut snapshot);
@@ -110,4 +113,25 @@ fn a_transcript_quiet_for_long_that_is_written_again_moves_its_wish() {
         activity(&snapshot) != before
     });
     assert!(moved, "the wish's last activity stayed {before:?} though its transcript, quiet for an hour, was written again");
+}
+
+/// A typed wish quiet for longer than its process may be that is written again (a long tool call
+/// ended) is seen within the engine's poll while nothing runs, not after the longest backoff of
+/// polls, during which it would show as interrupted (AM-2026-12-02-258 (7)).
+#[test]
+fn a_transcript_quiet_for_long_that_is_written_again_is_seen_within_the_idle_poll() {
+    let (home, projects) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let transcript = left_open(home.path(), projects.path());
+    let idle = Duration::from_millis(300);
+    let mut poller = Poller::new(home.path()).with_transcripts(projects.path().to_path_buf(), QUIET, idle);
+    let mut snapshot = None;
+    // The waits between looks have grown to the longest.
+    for _ in 0..72 {
+        poller.refresh(&mut snapshot);
+    }
+    let before = activity(&snapshot);
+    append(&transcript, ASSISTANT);
+    std::thread::sleep(idle + Duration::from_millis(50));
+    poller.refresh(&mut snapshot);
+    assert_ne!(activity(&snapshot), before, "a transcript quiet for an hour, written again, was not seen a whole idle poll later");
 }

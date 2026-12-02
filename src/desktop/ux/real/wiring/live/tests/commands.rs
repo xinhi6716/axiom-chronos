@@ -266,6 +266,7 @@ fn the_provisional_run_takes_the_real_id_on_started() {
                 runs,
                 renamed,
                 open,
+                ..
             } => Some((runs, renamed, open)),
             _ => None,
         })
@@ -361,4 +362,30 @@ fn resume_failures_reach_the_screen() {
         rig.engine.hosted.is_empty(),
         "no goal was reopened, so nothing is held"
     );
+}
+
+/// The control bar logs a message, or a resume reply, before the engine answers; one the engine
+/// refuses leaves the screen's log at the next publish, though every run composed again reads as
+/// it did, so none is sent as changed (review of AM-2026-12-02-258 (2)).
+#[test]
+fn a_refused_message_leaves_the_screens_log() {
+    let refused = [
+        Command::Interject { session: "s".into(), text: "hello".into() },
+        Command::Resume { session: "s".into(), note: Some("hello".into()) },
+    ];
+    for command in refused {
+        let mut rig = rig();
+        rig.engine.hosted.insert("s".into(), Hosted::new(false, "w".into(), PathBuf::from("proj")));
+        rig.engine.publish();
+        let mut state = state_with(vec![]);
+        apply(&mut state, rig.updates());
+        let log = |state: &AppState| state.runs.iter().find(|run| run.session.as_ref() == "s").map(|run| run.log.clone());
+        let before = log(&state).expect("the run is shown");
+        let you = LogLine { time: "10:00".into(), source: "You".into(), text: "hello".into(), level: LogLevel::Info };
+        state.runs.iter_mut().find(|run| run.session.as_ref() == "s").unwrap().log.push(you);
+        rig.engine.handle(command);
+        rig.engine.publish();
+        apply(&mut state, rig.updates());
+        assert_eq!(log(&state), Some(before), "the refused message stayed in the screen's log");
+    }
 }
