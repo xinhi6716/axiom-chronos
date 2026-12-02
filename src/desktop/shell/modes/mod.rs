@@ -84,10 +84,10 @@ fn display_name(s: Speaker, lang: Lang) -> &'static str {
 fn glyph(s: Speaker) -> &'static str {
     match s {
         Speaker::You => "•",
-        Speaker::Core => "⌛",
+        Speaker::Core => "⧖",
         Speaker::Astra => "✦",
         Speaker::Fable => "♃",
-        Speaker::Argon => "♊",
+        Speaker::Argon => "∥",
     }
 }
 pub(super) fn seat_label(s: Speaker) -> String {
@@ -160,8 +160,14 @@ mod tests {
 
     #[test]
     fn every_speaker_glyph_is_monochrome_text() {
-        let glyphs = [Speaker::You, Speaker::Core, Speaker::Astra, Speaker::Fable, Speaker::Argon];
-        crate::desktop::glyph_test::assert_monochrome(&glyphs.map(glyph));
+        let speakers = [
+            Speaker::You,
+            Speaker::Core,
+            Speaker::Astra,
+            Speaker::Fable,
+            Speaker::Argon,
+        ];
+        theme::tests::assert_monochrome(&speakers.map(glyph));
     }
 
     #[test]

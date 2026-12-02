@@ -111,7 +111,7 @@ impl CouncilView {
     pub fn moving(&self) -> bool { self.active }
 
     fn lightning_glyph(&self, extreme_flash: bool) -> Option<&'static str> {
-        (self.active && extreme_flash).then_some("⚡")
+        (self.active && extreme_flash).then_some("↯")
     }
 
     /// The caller derives `extreme_flash` from `state.ux.extreme_flash`
@@ -200,7 +200,7 @@ mod tests {
     fn lightning_glyph_is_monochrome_text() {
         let council = CouncilView { active: true, ..CouncilView::default() };
         let glyph = council.lightning_glyph(true).expect("active council flash");
-        crate::desktop::glyph_test::assert_monochrome(&[glyph]);
+        theme::tests::assert_monochrome(&[glyph]);
     }
 
     #[test]

@@ -235,10 +235,10 @@ fn plaza_seat_labels_include_visible_glyph_and_name() {
     use super::modes::seat_label;
     use crate::desktop::ux::seams::Speaker;
     for (speaker, expected) in [
-        (Speaker::Core, "⌛ Core"),
+        (Speaker::Core, "⧖ Core"),
         (Speaker::Astra, "✦ Astra"),
         (Speaker::Fable, "♃ Fable"),
-        (Speaker::Argon, "♊ Argon"),
+        (Speaker::Argon, "∥ Argon"),
     ] {
         assert_eq!(seat_label(speaker), expected);
     }

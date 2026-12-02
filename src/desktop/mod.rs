@@ -15,8 +15,6 @@ mod detail;
 pub mod demo;
 mod doctor;
 mod evolve;
-#[cfg(test)]
-mod glyph_test;
 pub mod i18n;
 mod launch;
 mod live;
