@@ -180,6 +180,27 @@ fn open_map_fails_before_the_child_can_start() {
 }
 
 #[test]
+fn pattern_constraints_require_a_finite_set_of_wire_keys() {
+    let mut shape = json!({
+        "type":"object","properties":{"x":{"type":"string"}},
+        "additionalProperties":false,"patternProperties":{"^x":{"minLength":2}}
+    });
+    let result = strict(&shape);
+    assert!(
+        result.is_err(),
+        "pattern-defined maps must fail before sending"
+    );
+    assert!(result.unwrap_err().message.contains("$/patternProperties"));
+    shape["propertyNames"] = json!({"enum":["x"]});
+    let sent = strict(&shape).unwrap();
+    assert!(sent.get("patternProperties").is_none());
+    assert!(decode(&shape, &sent, &mut json!({"x":"a"}))
+        .unwrap_err()
+        .contains("minLength"));
+    decode(&shape, &sent, &mut json!({"x":"ab"})).unwrap();
+}
+
+#[test]
 fn stripped_constraints_still_validate_the_original() {
     let shape = json!({
         "type":"object","properties":{

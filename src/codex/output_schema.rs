@@ -4,6 +4,17 @@ use serde_json::{json, Map, Value};
 const TYPES: &[&str] = &[
     "object", "array", "string", "integer", "number", "boolean", "null",
 ];
+const FORMATS: &[&str] = &[
+    "date-time",
+    "time",
+    "date",
+    "duration",
+    "email",
+    "hostname",
+    "ipv4",
+    "ipv6",
+    "uuid",
+];
 
 pub(super) fn strict(original: &Value) -> Res<Value> {
     let name = original["title"].as_str().unwrap_or("Codex outputSchema");
@@ -97,7 +108,10 @@ fn prepare(original: &Value, path: &str, send: bool) -> Result<Value, String> {
             "enum" if value.as_array().is_some_and(|v| !v.is_empty()) => {
                 sent.insert(key.clone(), value.clone());
             }
-            "const" | "title" | "description" => {
+            "const" => {
+                sent.insert(key.clone(), value.clone());
+            }
+            "title" | "description" if value.is_string() => {
                 sent.insert(key.clone(), value.clone());
             }
             "pattern"
@@ -107,7 +121,11 @@ fn prepare(original: &Value, path: &str, send: bool) -> Result<Value, String> {
             {
                 sent.insert(key.clone(), value.clone());
             }
-            "format" if value.is_string() => {
+            "format"
+                if value
+                    .as_str()
+                    .is_some_and(|format| FORMATS.contains(&format)) =>
+            {
                 sent.insert(key.clone(), value.clone());
             }
             "minLength" | "maxLength" | "minItems" | "maxItems" if value.is_u64() => {
@@ -181,6 +199,22 @@ fn prepare(original: &Value, path: &str, send: bool) -> Result<Value, String> {
             .or_insert_with(|| json!({}))
             .as_object_mut()
             .unwrap();
+        if original["patternProperties"]
+            .as_object()
+            .is_some_and(|patterns| !patterns.is_empty())
+            && !original["propertyNames"]["enum"]
+                .as_array()
+                .is_some_and(|names| {
+                    names
+                        .iter()
+                        .all(|name| name.as_str().is_some_and(|name| props.contains_key(name)))
+                })
+        {
+            return Err(fail(
+                "patternProperties",
+                "a pattern-defined map requires a finite propertyNames enum covered by properties",
+            ));
+        }
         let required = original["required"].as_array();
         if required
             .into_iter()
