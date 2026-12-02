@@ -334,7 +334,7 @@ mod tests {
         let store = unit_store(temp.path(), "m");
         let rows = quality_runs(&store, "one", &repo, &tree, &[], &|_| false, &run, None).unwrap();
         let go = format!("go build -o \"{TYPES_SCRATCH}/\" ./...");
-        assert_eq!(*ran.borrow(), [&go], "the type check runs through the VERIFY's runner");
+        assert_eq!(*ran.borrow(), [go.clone()], "the type check runs through the VERIFY's runner");
         assert_eq!(
             rows.iter().map(|r| (r.kind.as_str(), r.command.as_str(), r.exit_code)).collect::<Vec<_>>(),
             [("types", go.as_str(), 2)]
