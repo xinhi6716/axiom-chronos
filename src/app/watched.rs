@@ -86,6 +86,8 @@ impl Watched {
     /// the whole home again; a directory's watch does the same for that directory's listing.
     pub(super) fn notice(&mut self, dirty: &mut Dirty) {
         self.follow_listings();
+        // A change made before this poll is taken by it.
+        crate::base::watch::catch_up();
         let Self { watches, dirs, listings, lost, rescans, .. } = self;
         for (root, watch, kind) in watches.iter_mut() {
             match watch.take() {

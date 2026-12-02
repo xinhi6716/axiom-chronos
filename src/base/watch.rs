@@ -114,6 +114,13 @@ impl Watch {
     }
 }
 
+/// Waits until every watch has kept what it noticed before this call, so that a poll made right
+/// after a change in a watched directory sees it rather than the poll after.
+pub(crate) fn catch_up() {
+    #[cfg(windows)]
+    win::catch_up();
+}
+
 #[cfg(windows)]
 mod win {
     use super::{Change, Changes, Keep};
@@ -130,7 +137,7 @@ mod win {
         },
     };
     use windows_sys::Win32::{
-        Foundation::{CloseHandle, ERROR_NOTIFY_ENUM_DIR, HANDLE, INVALID_HANDLE_VALUE},
+        Foundation::{CloseHandle, ERROR_NOTIFY_ENUM_DIR, HANDLE, INVALID_HANDLE_VALUE, WAIT_TIMEOUT},
         Storage::FileSystem::{
             CreateFileW, ReadDirectoryChangesW, FILE_ACTION_MODIFIED, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OVERLAPPED,
             FILE_LIST_DIRECTORY, FILE_NOTIFY_CHANGE_CREATION, FILE_NOTIFY_CHANGE_DIR_NAME,
@@ -205,6 +212,8 @@ mod win {
         Start(Box<Reads>, mpsc::Sender<io::Result<()>>),
         /// Stop reading; answered once no read is left running and the directory is closed.
         Stop(usize, mpsc::Sender<()>),
+        /// Answered once what every read noticed before it is kept.
+        Flush(mpsc::Sender<()>),
     }
 
     /// A thread and the completion port it waits on for every read of the watches it serves.
@@ -231,7 +240,6 @@ mod win {
 
         /// The hub every watch of the process shares, started again should its thread end.
         fn shared() -> io::Result<Arc<Hub>> {
-            static SHARED: Mutex<Option<Arc<Hub>>> = Mutex::new(None);
             let mut shared = SHARED.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(hub) = shared.as_ref().filter(|hub| !hub.ended()) {
                 return Ok(hub.clone());
@@ -262,6 +270,18 @@ mod win {
         }
     }
 
+    /// The hub every watch of the process shares, once one has started.
+    static SHARED: Mutex<Option<Arc<Hub>>> = Mutex::new(None);
+
+    /// Waits until the shared hub has kept what each of its reads noticed before this call.
+    pub(super) fn catch_up() {
+        let Some(hub) = SHARED.lock().unwrap_or_else(|e| e.into_inner()).clone() else { return };
+        let (answer, flushed) = mpsc::channel();
+        if hub.send(Request::Flush(answer)).is_ok() {
+            let _ = flushed.recv();
+        }
+    }
+
     /// Marks the hub ended when its thread leaves `serve`, however it leaves: requests not yet
     /// taken are dropped, so that no watch waits for an answer that will not come.
     struct Ending<'a>(&'a Hub);
@@ -281,6 +301,7 @@ mod win {
         let mut reads: HashMap<usize, Box<Reads>> = HashMap::new();
         loop {
             let requests = std::mem::take(&mut hub.requests.lock().unwrap_or_else(|e| e.into_inner()).1);
+            let mut flushed = Vec::new();
             for request in requests {
                 match request {
                     Request::Start(mut started, answer) => {
@@ -302,35 +323,77 @@ mod win {
                             let _ = answer.send(());
                         }
                     },
+                    Request::Flush(answer) => flushed.push(answer),
                 }
             }
-            let port = if hub.fail_waits && !reads.is_empty() { null_mut() } else { hub.port.0 };
-            let (mut bytes, mut key, mut overlapped) = (0u32, 0usize, null_mut::<OVERLAPPED>());
-            // SAFETY: the out-parameters live for the call.
-            let ok = unsafe { GetQueuedCompletionStatus(port, &mut bytes, &mut key, &mut overlapped, INFINITE) };
-            if overlapped.is_null() {
-                if ok != 0 {
-                    continue;
+            // A flush is answered once every read completed before it was asked is kept: such a
+            // read's completion is at the port by the time this thread runs again.
+            let waiting = if flushed.is_empty() { INFINITE } else { 0 };
+            loop {
+                match next(hub, &mut reads, waiting) {
+                    Next::Handled => {}
+                    Next::Idle => break,
+                    Next::Woken => {
+                        if waiting == INFINITE {
+                            break;
+                        }
+                    }
+                    Next::Failed => return,
                 }
-                let failed = format!("waiting for change notices failed: {}", io::Error::last_os_error());
-                for read in reads.values() {
-                    read.kept.lock().unwrap_or_else(|e| e.into_inner()).failed = Some(failed.clone());
-                }
-                // Each read left running is cancelled and waited for as it drops.
-                return;
             }
-            let Some(read) = reads.get_mut(&key) else { continue };
-            read.reading = false;
-            if let Some(answer) = read.stopped.take() {
-                reads.remove(&key);
+            for answer in flushed {
                 let _ = answer.send(());
-                continue;
-            }
-            let error = (ok == 0).then(io::Error::last_os_error);
-            if !read.complete(bytes, error) || read.read().map_err(|e| read.fail(e)).is_err() {
-                reads.remove(&key);
             }
         }
+    }
+
+    /// What taking the next completion did.
+    enum Next {
+        /// A read completed and was dealt with.
+        Handled,
+        /// Nothing was at the port within the wait.
+        Idle,
+        /// A wake: requests may be waiting.
+        Woken,
+        /// The wait itself failed; every watch has been told.
+        Failed,
+    }
+
+    /// Takes the next completion at the hub's port, waiting up to `waiting` milliseconds, and deals
+    /// with it.
+    fn next(hub: &Hub, reads: &mut HashMap<usize, Box<Reads>>, waiting: u32) -> Next {
+        let port = if hub.fail_waits && !reads.is_empty() { null_mut() } else { hub.port.0 };
+        let (mut bytes, mut key, mut overlapped) = (0u32, 0usize, null_mut::<OVERLAPPED>());
+        // SAFETY: the out-parameters live for the call.
+        let ok = unsafe { GetQueuedCompletionStatus(port, &mut bytes, &mut key, &mut overlapped, waiting) };
+        if overlapped.is_null() {
+            if ok != 0 {
+                return Next::Woken;
+            }
+            let error = io::Error::last_os_error();
+            if waiting != INFINITE && error.raw_os_error() == Some(WAIT_TIMEOUT as i32) {
+                return Next::Idle;
+            }
+            let failed = format!("waiting for change notices failed: {error}");
+            for read in reads.values() {
+                read.kept.lock().unwrap_or_else(|e| e.into_inner()).failed = Some(failed.clone());
+            }
+            // Each read left running is cancelled and waited for as it drops.
+            reads.clear();
+            return Next::Failed;
+        }
+        let Some(read) = reads.get_mut(&key) else { return Next::Handled };
+        read.reading = false;
+        if let Some(answer) = read.stopped.take() {
+            reads.remove(&key);
+            let _ = answer.send(());
+            return Next::Handled;
+        }
+        let error = (ok == 0).then(io::Error::last_os_error);
+        if !read.complete(bytes, error) || read.read().map_err(|e| read.fail(e)).is_err() {
+            reads.remove(&key);
+        }
+        Next::Handled
     }
 
     /// One watch, as its callers hold it: dropping it stops its reads.
