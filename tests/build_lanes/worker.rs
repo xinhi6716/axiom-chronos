@@ -26,6 +26,12 @@ fn checkouts(f: &Fixture, lockfile: bool) -> (PathBuf, PathBuf) {
 }
 
 fn worker(f: &Fixture, repo: &Path, unit: &str, verify: &str) -> std::thread::JoinHandle<Value> {
+    worker_with_options(f, repo, unit, verify, &[])
+}
+
+fn worker_with_options(
+    f: &Fixture, repo: &Path, unit: &str, verify: &str, options: &[String],
+) -> std::thread::JoinHandle<Value> {
     let home = f.home.clone();
     let store = orch::store_for(&home, "worker").unwrap();
     if !store.is_dir() {
@@ -47,9 +53,11 @@ fn worker(f: &Fixture, repo: &Path, unit: &str, verify: &str) -> std::thread::Jo
     )
     .unwrap();
     let args = json!({"project":"worker","unit":unit,"role":"terra","cwd":repo});
+    let mut command = common::fake("fake_codex");
+    command.extend_from_slice(options);
     std::thread::spawn(move || {
         let mut config = Config::from_home(Some(home));
-        config.codex = Ok(common::fake("fake_codex"));
+        config.codex = Ok(command);
         config.wsl = None;
         config.on_windows = false;
         call(&Bridge::new(config), "codex_run", &args)["structuredContent"].clone()
@@ -89,6 +97,46 @@ fn finish(store: &Path, unit: &str, attempt: &str, repo: &Path) -> String {
 fn init() {
     axiom::cli::compose::compose();
     common::enable_sandbox_fixtures();
+}
+
+#[test]
+fn verify_can_build_while_a_foreign_worker_is_waiting_to_start_its_thread() {
+    if !common::in_isolated_member_home() {
+        return;
+    }
+    init();
+    let f = Fixture::new();
+    let (a, b) = checkouts(&f, true);
+    let gate = f.home.join("thread-gate");
+    let entered = f.home.join("verify-entered");
+    unit_with_verify(
+        &f.store,
+        "a",
+        &format!(
+            "\"{}\" -I -c \"import pathlib,sys; pathlib.Path(sys.argv[1]).touch()\" \"{}\" && {CARGO}",
+            common::python(),
+            entered.display()
+        ),
+    );
+    let attempt = begin(&f.store, "a", &a);
+    let worker = worker_with_options(
+        &f, &b, "b", "echo ok", &[format!("--fake-thread-start-gate={}", gate.display())],
+    );
+    let at_gate = wait_for(&gate.with_extension("entered"), Duration::from_secs(20));
+    let verify = std::thread::spawn({
+        let store = f.store.clone();
+        move || finish(&store, "a", &attempt, &a)
+    });
+    let verified_while_waiting = wait_for(&entered, Duration::from_secs(8));
+    fs::write(&gate, "").unwrap();
+    let verified = verify.join().unwrap();
+    let reply = worker.join().unwrap();
+    let waits: Vec<_> = axiom::base::events::read_events(&f.store, 0).unwrap()
+        .into_iter().filter(|event| event.kind == "build_lane_wait")
+        .map(|event| event.data).collect();
+    assert!(at_gate, "foreign worker must reach the thread/start gate: {reply}");
+    assert!(verified_while_waiting && waits.is_empty() && verified.contains("CANDIDATE-BODY"),
+        "VERIFY must run while an unrelated worker is waiting for thread/start: waits={waits:?}; {verified}");
 }
 
 #[test]

@@ -414,9 +414,9 @@ fn run(b: &Bridge, a: &Value) -> Res<Value> {
             unit_cycle::add_skills(&mut req, &matrix, role.unwrap_or_default(), false)?;
             unit_cycle::request_preflight(&req)?;
             unit_cycle::tests_first(root, u, &attempt_id, Path::new(cwd), &mut req, |req| {
-                if let Some(lane) = &lane {
-                    let _hold = lane.hold_worker(root, Path::new(cwd))?;
-                    server.run_with_scratch(req, &lane_env, &lane_roots)
+                if lane.is_some() {
+                    server.run_unit_turns(req, root, None, &lane_env, &lane_roots,
+                        (lane.as_ref(), &mut |_: Option<&Value>| Ok(None)))
                 } else {
                     server.run(req)
                 }
@@ -457,8 +457,7 @@ fn run(b: &Bridge, a: &Value) -> Res<Value> {
                 }
                 match unit {
                     Some(u) => {
-                        let _hold = lane.as_ref().map(|lane| lane.hold_worker(root, Path::new(cwd))).transpose()?;
-                        unit_cycle::implement(&server, &req, root, u, Path::new(cwd), None, &env, &roots)
+                        unit_cycle::implement(&server, &req, root, u, Path::new(cwd), None, &env, &roots, lane.as_ref())
                     }
                     None => server.run_with_store(&req, Some(root), Some(&env), &roots),
                 }

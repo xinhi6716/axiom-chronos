@@ -168,6 +168,13 @@ for line in sys.stdin:
             servers['codegraph'] = {'command': 'codegraph'}
         send({'id': message['id'], 'result': {'config': {'mcp_servers': servers}, 'origins': {}}})
     elif method == 'thread/start':
+        if option('thread-start-gate'):
+            from pathlib import Path
+            gate = Path(option('thread-start-gate'))
+            gate.with_suffix('.entered').touch()
+            deadline = time.monotonic() + 35
+            while not gate.exists() and time.monotonic() < deadline:
+                time.sleep(0.025)
         threads += 1
         thread_id = str(uuid4()) if os.getenv('AXIOM_FAKE_CONFINED') else f'thread-{threads}'
         models[thread_id] = params.get('model')

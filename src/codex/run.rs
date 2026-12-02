@@ -1,5 +1,5 @@
 use super::{request_usage, slots, AppServer, SANDBOXES};
-use crate::base::{self, Failure, Res};
+use crate::{base::{self, Failure, Res}, storage::lane::Lane};
 use serde_json::{json, Map, Value};
 use std::sync::OnceLock;
 use std::{
@@ -26,6 +26,8 @@ pub struct IsolatedSlotRun {
     server: AppServer,
     root: PathBuf,
 }
+
+type UnitTurns<'a> = (Option<&'a Lane>, &'a mut dyn FnMut(Option<&Value>) -> Res<Option<String>>);
 
 impl IsolatedSlotRun {
     pub fn run(&self, req: &RunRequest) -> Res<Value> {
@@ -118,18 +120,7 @@ impl AppServer {
         token_cap: Option<u64>,
         stop: Option<&AtomicBool>,
     ) -> Res<Value> {
-        self.run_internal(
-            req,
-            token_cap,
-            stop,
-            &[],
-            false,
-            &[],
-            None,
-            None,
-            None,
-            None,
-        )
+        self.run_internal(req, token_cap, stop, &[], false, &[], None, None, None, None)
     }
 
     pub(crate) fn run_unit_turns(
@@ -139,7 +130,7 @@ impl AppServer {
         stop: Option<&AtomicBool>,
         env: &[(String, String)],
         writable_roots: &[PathBuf],
-        next: &mut dyn FnMut(Option<&Value>) -> Res<Option<String>>,
+        turns: UnitTurns<'_>,
     ) -> Res<Value> {
         self.run_internal(
             req,
@@ -151,7 +142,7 @@ impl AppServer {
             None,
             Some(store),
             None,
-            Some(next),
+            Some(turns),
         )
     }
     /// Restricted, read-only evidence access. The named profile is selected on
@@ -187,7 +178,7 @@ impl AppServer {
         read_access: Option<(&[PathBuf], &[PathBuf])>,
         store: Option<&Path>,
         slots_root: Option<&Path>,
-        mut next: Option<&mut dyn FnMut(Option<&Value>) -> Res<Option<String>>>,
+        turns: Option<UnitTurns<'_>>,
     ) -> Res<Value> {
         base::require_directory(&req.cwd)?;
         if !SANDBOXES.contains(&req.sandbox.as_str())
@@ -358,9 +349,7 @@ impl AppServer {
             .and_then(Value::as_str)
             .ok_or_else(|| with_wait(self.protocol_failure("thread/start: missing thread id")))?
             .to_owned();
-        if let Some(next) = next.as_deref_mut() {
-            next(None)?;
-        }
+        let (lane, mut next) = turns.map_or((None, None), |(lane, next)| (lane, Some(next)));
         let events = self.subscribe(&thread_id);
         let mut input = req.brief.clone();
         let mut usage = Vec::new();
@@ -380,6 +369,10 @@ impl AppServer {
             if !disabled.is_null() {
                 turn["disabledPluginIds"] = disabled["plugins"].clone();
             }
+            // A submitted turn can launch Cargo at any point. Slot admission, thread
+            // startup and lint between turns cannot build in this checkout.
+            let hold = store.zip(lane).map(|(store, lane)| lane.hold_worker(store, cwd))
+                .transpose().inspect_err(|_| self.unsubscribe(&thread_id))?;
             if let Err(e) = stopped() {
                 self.unsubscribe(&thread_id);
                 let mut report =
@@ -387,6 +380,9 @@ impl AppServer {
                 slot_wait(&mut report, &wait, limit);
                 run_times(&mut report, run_started_ms, base::clock::now_ms(store)?);
                 return Ok(report);
+            }
+            if let Some(next) = next.as_deref_mut().filter(|_| usage.is_empty()) {
+                next(None).inspect_err(|_| self.unsubscribe(&thread_id))?;
             }
             // extreme-mode begin
             let extreme = slots_root.is_none() && super::extreme::load(slots_home).on;
@@ -636,6 +632,7 @@ impl AppServer {
                     _ => {}
                 }
             }
+            drop(hold);
             let run_ended_ms = base::clock::now_ms(store);
             self.unregister_turn(&thread_id, turn_id);
             let ended_ms = run_ended_ms.inspect_err(|_| self.unsubscribe(&thread_id))?;
