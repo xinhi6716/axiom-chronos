@@ -1,8 +1,9 @@
 use crate::usage::quota::{self, Provider, ProviderQuota, Quotas};
+use crate::storage::archive::Listed;
 use serde::Serialize;
 use serde_json::Value;
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, HashMap},
     io::{Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     time::SystemTime,
@@ -567,17 +568,17 @@ impl ScanState {
         }
     }
 }
-/// Whether a log a writer held on the last poll shows a change since: it grew or changed time,
-/// its writer let it go, or it could not be measured. Only such logs change without their listing
-/// showing it, so a poll that notices no change in the logs directory and gets `false` here has
-/// nothing new to read from the logs (AM-2026-12-02-256 (3)).
+/// The held logs that show a change since the last poll: each grew or changed time, its writer
+/// let it go, or it could not be measured. Only such logs change without a change notice for
+/// them, so a poll that is told of no change in the logs directory has nothing new to read from
+/// the others (AM-2026-12-02-256 (3)).
 #[cfg_attr(not(feature = "app"), allow(dead_code))]
-pub(crate) fn live_changed(states: &HashMap<PathBuf, State>) -> bool {
+pub(crate) fn live_changed(states: &HashMap<PathBuf, State>) -> Vec<PathBuf> {
     let size = |meta: std::fs::Metadata| (meta.len(), meta.modified().ok());
     states
         .iter()
         .filter(|(_, state)| state.writer.as_ref().is_some_and(|(_, held)| *held))
-        .any(|(path, state)| {
+        .filter(|(path, state)| {
             crate::base::listing::note_stat();
             if !matches!(crate::storage::archive::metadata_unless_held(path), Ok(None)) {
                 return true;
@@ -586,14 +587,33 @@ pub(crate) fn live_changed(states: &HashMap<PathBuf, State>) -> bool {
             let now = std::fs::metadata(path).ok().map(size);
             now.is_none_or(|(len, modified)| state.seen != Some((len, modified, false)))
         })
+        .map(|(path, _)| path.clone())
+        .collect()
 }
 
-/// Brings each log in `dir` up to date and returns them as runs. A log is read only when its
-/// stamp changed, and then only what is new; an archived log is unpacked only then. Stamps come
-/// from the directory listing, except for a log a writer holds open, which is measured itself
-/// (`State::size`). `again` is set when the next poll must read on although nothing shows a
-/// change: the directory, a log's head or tail, or an archive could not be read, or a deep scan
-/// stopped at its budget.
+/// Every log in `dir` as its listing gives it, one entry for a log and its archived form.
+pub(crate) fn list(dir: &Path) -> std::io::Result<Vec<Listed>> {
+    crate::base::listing::note_listing(dir);
+    crate::storage::archive::list_listed(dir, ".jsonl")
+}
+
+/// The log at `path` as a listing of its directory would give it: its plain form, or else its
+/// archived form; `None` when neither is there.
+pub(crate) fn listed_one(path: &Path) -> Option<Listed> {
+    let file = |path: &Path| {
+        crate::base::listing::note_stat();
+        std::fs::metadata(path).ok().filter(std::fs::Metadata::is_file)
+    };
+    if let Some(metadata) = file(path) {
+        return Some(Listed { path: path.to_path_buf(), archived: false, metadata });
+    }
+    let mut archive = path.as_os_str().to_owned();
+    archive.push(crate::storage::archive::SUFFIX);
+    file(Path::new(&archive)).map(|metadata| Listed { path: path.to_path_buf(), archived: true, metadata })
+}
+
+/// Brings each log in `dir` up to date and returns them as runs (`refresh_one`).
+#[cfg(test)]
 pub(crate) fn refresh(
     states: &mut HashMap<PathBuf, State>,
     dir: &Path,
@@ -602,8 +622,7 @@ pub(crate) fn refresh(
     warnings: &mut Vec<String>,
     again: &mut bool,
 ) -> Vec<Run> {
-    crate::base::listing::note_listing(dir);
-    let entries = match crate::storage::archive::list_listed(dir, ".jsonl") {
+    let entries = match list(dir) {
         Ok(e) => e,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return vec![],
         Err(e) => {
@@ -613,109 +632,124 @@ pub(crate) fn refresh(
         }
     };
     let mut runs = Vec::new();
-    let mut present = HashSet::new();
+    let mut present = std::collections::HashSet::new();
     for entry in entries {
-        let path = entry.path;
-        let listed: Size = (entry.metadata.len(), entry.metadata.modified().ok());
-        let state = states.entry(path.clone()).or_default();
-        // An archived log was closed before it was packed, and its listing shows the archive.
-        let (len, modified) = if entry.archived {
-            listed
-        } else {
-            let Some(size) = state.size(&path, listed) else { continue };
-            size
-        };
-        let fingerprint = (len, modified, entry.archived);
-        let changed = state.seen != Some(fingerprint);
-        if entry.archived && changed {
-            *state = State::default();
+        let path = entry.path.clone();
+        if let Some(run) = refresh_one(states.entry(path.clone()).or_default(), entry, deep, budget, warnings, again) {
+            present.insert(path);
+            runs.push(run);
         }
-        let reread_head = state.head.is_none() || (changed && state.head.as_ref().is_some_and(|h| h.session.is_none()));
-        let session = state.head.as_ref().and_then(|h| h.session.clone());
-        let scan_due = |size: u64| state.scan.as_ref().is_none_or(|scan| scan.offset < size || !scan.complete);
-        let archived = if entry.archived
-            && (reread_head || state.size.is_none_or(|size| session.as_deref().is_some_and(deep) && scan_due(size)))
-        {
-            crate::base::listing::note_read();
-            match crate::storage::archive::read(&path) {
-                Ok(bytes) => Some(bytes),
-                Err(e) => {
-                    warnings.push(format!("logs/{}: {e}", path.file_name().unwrap_or_default().to_string_lossy()));
-                    *again = true;
-                    continue;
-                }
-            }
-        } else {
-            None
-        };
-        present.insert(path.clone());
-        let name = path
-            .file_name()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let label = format!("logs/{name}");
-        let (skill, started) = name_parts(&name);
-        let started_unix = started.as_deref().and_then(stamp_unix);
-        let size = match (&archived, entry.archived) {
-            (Some(bytes), _) => bytes.len() as u64,
-            (None, true) => state.size.unwrap_or_default(),
-            (None, false) => len,
-        };
-        state.size = Some(size);
-        // A head or tail that could not be read is read again next poll: the log is taken as
-        // not yet seen as it is now.
-        let mut whole = true;
-        if reread_head {
-            state.head = head(&path, archived.as_deref(), size, &label, warnings);
-            whole &= state.head.is_some();
-        }
-        let session = state.head.as_ref().and_then(|h| h.session.clone());
-        if session.as_deref().is_some_and(deep) {
-            let scan = state.scan.get_or_insert_with(ScanState::default);
-            if size < scan.offset {
-                warnings.push(format!("{label}: log shrank; rescanning"));
-                *scan = ScanState::default();
-            }
-            scan.log_start_unix = started_unix;
-            if scan.offset < size || !scan.complete {
-                scan.advance(&path, archived.as_deref(), size, if entry.archived { size } else { budget }, &label, warnings);
-            }
-            // A scan stopped at its budget, or by a failed read, goes on next poll.
-            *again |= scan.offset < size || !scan.complete;
-            if scan.summary.is_some() {
-                state.summary = scan.summary.clone();
-            }
-        } else if changed {
-            match tail(&path, archived.as_deref(), size, &label, warnings) {
-                Ok(summary) => state.summary = summary,
-                Err(()) => whole = false,
-            }
-        }
-        if let Some(scan) = &state.scan {
-            if scan.malformed > 0 {
-                warnings.push(format!("{label}: {} malformed line(s) skipped", scan.malformed));
-            }
-        }
-        if whole {
-            state.seen = Some(fingerprint);
-        }
-        *again |= !whole;
-        runs.push(Run {
-            log: path,
-            archived: entry.archived,
-            live: !entry.archived && state.writer.as_ref().is_some_and(|(_, held)| *held),
-            skill,
-            started_unix,
-            started,
-            session,
-            cwd: state.head.as_ref().and_then(|h| h.cwd.clone()),
-            bytes: size,
-            modified: modified.map(super::iso),
-            modified_unix: modified.and_then(super::unix),
-            summary: state.summary.clone(),
-            scan: state.scan.as_ref().map(ScanState::view),
-        });
     }
     states.retain(|p, _| present.contains(p));
     runs
+}
+
+/// Brings one log, as `entry` lists it, up to date and gives it as a run; `None` when it is gone
+/// or its archive could not be read. A log is read only when its stamp changed, and then only
+/// what is new; an archived log is unpacked only then. Stamps come from the listing, except for a
+/// log a writer holds open, which is measured itself (`State::size`). `again` is set when the
+/// next poll must read on although nothing shows a change: a log's head or tail, or an archive,
+/// could not be read, or a deep scan stopped at its budget.
+pub(crate) fn refresh_one(
+    state: &mut State,
+    entry: Listed,
+    deep: &dyn Fn(&str) -> bool,
+    budget: u64,
+    warnings: &mut Vec<String>,
+    again: &mut bool,
+) -> Option<Run> {
+    crate::base::listing::note_work("log entry");
+    let path = entry.path;
+    let listed: Size = (entry.metadata.len(), entry.metadata.modified().ok());
+    // An archived log was closed before it was packed, and its listing shows the archive.
+    let (len, modified) = if entry.archived { listed } else { state.size(&path, listed)? };
+    let fingerprint = (len, modified, entry.archived);
+    let changed = state.seen != Some(fingerprint);
+    if entry.archived && changed {
+        *state = State::default();
+    }
+    let reread_head = state.head.is_none() || (changed && state.head.as_ref().is_some_and(|h| h.session.is_none()));
+    let session = state.head.as_ref().and_then(|h| h.session.clone());
+    let scan_due = |size: u64| state.scan.as_ref().is_none_or(|scan| scan.offset < size || !scan.complete);
+    let archived = if entry.archived
+        && (reread_head || state.size.is_none_or(|size| session.as_deref().is_some_and(deep) && scan_due(size)))
+    {
+        crate::base::listing::note_read();
+        match crate::storage::archive::read(&path) {
+            Ok(bytes) => Some(bytes),
+            Err(e) => {
+                warnings.push(format!("logs/{}: {e}", path.file_name().unwrap_or_default().to_string_lossy()));
+                *again = true;
+                return None;
+            }
+        }
+    } else {
+        None
+    };
+    let name = path
+        .file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let label = format!("logs/{name}");
+    let (skill, started) = name_parts(&name);
+    let started_unix = started.as_deref().and_then(stamp_unix);
+    let size = match (&archived, entry.archived) {
+        (Some(bytes), _) => bytes.len() as u64,
+        (None, true) => state.size.unwrap_or_default(),
+        (None, false) => len,
+    };
+    state.size = Some(size);
+    // A head or tail that could not be read is read again next poll: the log is taken as
+    // not yet seen as it is now.
+    let mut whole = true;
+    if reread_head {
+        state.head = head(&path, archived.as_deref(), size, &label, warnings);
+        whole &= state.head.is_some();
+    }
+    let session = state.head.as_ref().and_then(|h| h.session.clone());
+    if session.as_deref().is_some_and(deep) {
+        let scan = state.scan.get_or_insert_with(ScanState::default);
+        if size < scan.offset {
+            warnings.push(format!("{label}: log shrank; rescanning"));
+            *scan = ScanState::default();
+        }
+        scan.log_start_unix = started_unix;
+        if scan.offset < size || !scan.complete {
+            scan.advance(&path, archived.as_deref(), size, if entry.archived { size } else { budget }, &label, warnings);
+        }
+        // A scan stopped at its budget, or by a failed read, goes on next poll.
+        *again |= scan.offset < size || !scan.complete;
+        if scan.summary.is_some() {
+            state.summary = scan.summary.clone();
+        }
+    } else if changed {
+        match tail(&path, archived.as_deref(), size, &label, warnings) {
+            Ok(summary) => state.summary = summary,
+            Err(()) => whole = false,
+        }
+    }
+    if let Some(scan) = &state.scan {
+        if scan.malformed > 0 {
+            warnings.push(format!("{label}: {} malformed line(s) skipped", scan.malformed));
+        }
+    }
+    if whole {
+        state.seen = Some(fingerprint);
+    }
+    *again |= !whole;
+    Some(Run {
+        log: path,
+        archived: entry.archived,
+        live: !entry.archived && state.writer.as_ref().is_some_and(|(_, held)| *held),
+        skill,
+        started_unix,
+        started,
+        session,
+        cwd: state.head.as_ref().and_then(|h| h.cwd.clone()),
+        bytes: size,
+        modified: modified.map(super::iso),
+        modified_unix: modified.and_then(super::unix),
+        summary: state.summary.clone(),
+        scan: state.scan.as_ref().map(ScanState::view),
+    })
 }

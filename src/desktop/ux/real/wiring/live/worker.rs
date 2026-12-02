@@ -113,9 +113,8 @@ impl Engine {
                         poll_now |= self.handle(command);
                     }
                     self.drain_events();
-                    // A command or an event can change what the feed's rows show (a hosted run,
-                    // a ledger); the next tick reads them again.
-                    self.due.feed = true;
+                    // A command or an event marks the runs and rows it can change (`touch`,
+                    // `on_event`); they are made again now, and the rows at the next tick.
                     self.publish();
                     if poll_now {
                         next_poll = Instant::now();
@@ -128,7 +127,6 @@ impl Engine {
                         next_poll = Instant::now() + self.interval();
                     } else {
                         if self.drain_events() {
-                            self.due.feed = true;
                             self.publish();
                         }
                         self.board_due(now);
@@ -180,7 +178,10 @@ impl Engine {
         // The poller lists and reads only what a change notice, a live writer or memory.db shows
         // changed; when nothing did, it leaves the snapshot as it is, and the tick composes and
         // reads nothing per wish (AM-2026-12-02-256 (3)). Lost notices are recorded.
-        let changed = self.poller.refresh(&mut self.snapshot);
+        let refreshed = self.poller.refreshed(&mut self.snapshot);
+        let changed = refreshed != crate::app::Refreshed::Nothing;
+        // Only the wishes it built again are composed and fed again.
+        self.due.refreshed(&refreshed);
         for rescan in self.poller.take_rescans() {
             crate::desktop::perf::rescan(&rescan);
         }
@@ -192,7 +193,8 @@ impl Engine {
         }
         self.schedule_ledger();
         self.schedule_memory();
-        if changed || events || self.due.compose_by(SystemTime::now()) {
+        let stale = !self.due.runs.is_empty() || self.due.language_changed();
+        if changed || events || stale || self.due.compose_by(SystemTime::now()) {
             self.publish();
         } else {
             self.live_models(None);
@@ -203,9 +205,10 @@ impl Engine {
         // stays off the UI thread (AM-2026-12-01-246 F5, review of r14/idle-d). Labels that read
         // the clock have their own redraws (quota and run clocks in live.rs). Receipts are stamped
         // in `poll`.
-        // The feed reads its files through the same listings, and only when something its rows
-        // show may have changed or its last read must be done again.
-        let feed_due = changed || events || std::mem::take(&mut self.due.feed) || self.ux_feed.pending();
+        // The feed reads its files through the same listings, and makes a wish's row again only
+        // when something it shows may have changed or its last read must be done again.
+        self.ux_feed.mark(std::mem::take(&mut self.due.rows));
+        let feed_due = self.ux_feed.pending();
         if let Some(snapshot) = self.snapshot.as_ref().filter(|_| feed_due) {
             let rows = self.ux_feed.poll(snapshot, &self.hosted, &self.ledgers, self.poller.listings());
             if self.ux_pushed.changes(&rows) {
@@ -225,6 +228,7 @@ impl Engine {
 
     /// Runs one command. Returns whether the disk should be read again right away.
     pub(super) fn handle(&mut self, command: Command) -> bool {
+        self.touch(&command);
         match command {
             Command::Board { choice, lang } => {
                 self.set_board(choice, lang, Instant::now());
@@ -293,6 +297,7 @@ impl Engine {
             Command::Reload(kind) => match kind {
                 FeedKind::Runs => {
                     self.poller.rescan();
+                    self.due.report_again();
                     true
                 }
                 FeedKind::Quota => {
@@ -320,6 +325,7 @@ impl Engine {
             },
             Command::Refresh => {
                 self.poller.rescan();
+                self.due.report_again();
                 true
             }
             Command::Recheck => {

@@ -213,6 +213,7 @@ pub(super) fn map_wish(
     sources: &Sources<'_>,
     titles: &mut Titles,
 ) -> Run {
+    crate::base::listing::note_work("run composed");
     let (status, hosted) = status_of(wish, sources.hosted, sources.now);
     // An active run with no process of this app behind it turns interrupted once it has been quiet
     // for its limit, with no new data: the engine composes again then, and not on every tick

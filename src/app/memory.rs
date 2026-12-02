@@ -3,7 +3,7 @@ use super::{iso, unmarked, MemoryEntry};
 use crate::base::listing::{note_read, Shown};
 use crate::base::read_view::Stamp;
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     path::{Path, PathBuf},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -14,14 +14,14 @@ type Query = (String, String, Option<(u64, u64)>);
 /// The entries each wish's query gave, kept while memory.db and its write-ahead log show the
 /// same stamps (AM-2026-12-02-252). A process holding the database open writes through a handle
 /// it keeps, so the files are measured themselves rather than by their directory listing; an
-/// empty write-ahead log holds nothing, so only one with frames counts.
+/// empty write-ahead log holds nothing, so only one with frames counts. Each session keeps its
+/// last query only: a live run's window moves on with each poll that builds its wish again.
 #[derive(Default)]
 pub(super) struct Recorded {
     db: Option<PathBuf>,
     shown: Option<Shown>,
     settled: bool,
-    kept: HashMap<Query, Vec<MemoryEntry>>,
-    asked: HashSet<Query>,
+    kept: HashMap<String, (Query, Vec<MemoryEntry>)>,
 }
 
 /// memory.db and a write-ahead log with frames, as measured now; `None` without a database.
@@ -40,18 +40,15 @@ fn measure(db: &Path) -> Option<Shown> {
 
 impl Recorded {
     /// Whether a poll now could read entries other than those kept: the database shows a change
-    /// since the last poll, or had not settled by then.
+    /// since the last poll that read it whole, or had not settled by then.
     #[cfg_attr(not(feature = "app"), allow(dead_code))]
     pub(super) fn changed(&self, home: &Path) -> bool {
         !self.settled || measure(&home.join("memory").join("memory.db")) != self.shown
     }
 
-    /// Whether the entries kept stand while the database shows no change.
-    pub(super) fn settled(&self) -> bool {
-        self.settled
-    }
-
-    /// Starts a poll: forgets every entry read if the database changed since.
+    /// Starts a poll that builds every wish: forgets every entry read if the database changed
+    /// since. A poll that builds only some wishes does not start here, so that a change it does
+    /// not see shows to the next one.
     pub(super) fn begin(&mut self, home: &Path) {
         let db = home.join("memory").join("memory.db");
         let Some(shown) = measure(&db) else {
@@ -73,6 +70,7 @@ impl Recorded {
     /// (or is contained in) this wish; None when memory.db cannot be read.
     pub(super) fn of(
         &mut self,
+        session: &str,
         project: &str,
         wish: &str,
         window: Option<(f64, f64)>,
@@ -86,26 +84,32 @@ impl Recorded {
             wish.to_owned(),
             window.map(|(from, to)| (from.to_bits(), to.to_bits())),
         );
-        self.asked.insert(query.clone());
-        if let Some(entries) = self.kept.get(&query) {
-            return Some(entries.clone());
+        if let Some((asked, entries)) = self.kept.get(session) {
+            if *asked == query {
+                return Some(entries.clone());
+            }
         }
         match recorded(db, project, wish, window) {
             Ok(entries) => {
-                self.kept.insert(query, entries.clone());
+                self.kept.insert(session.to_owned(), (query, entries.clone()));
                 Some(entries)
             }
             Err(e) => {
+                self.kept.remove(session);
                 warnings.push(format!("memory.db: {e}"));
                 None
             }
         }
     }
 
-    /// Ends a poll: drops what no wish asked for this time.
-    pub(super) fn end(&mut self) {
-        let asked = std::mem::take(&mut self.asked);
-        self.kept.retain(|query, _| asked.contains(query));
+    /// Drops what was kept for the sessions `present` does not hold.
+    pub(super) fn retain(&mut self, present: impl Fn(&str) -> bool) {
+        self.kept.retain(|session, _| present(session));
+    }
+
+    /// Drops what was kept for `session`, whose wish is gone.
+    pub(super) fn forget(&mut self, session: &str) {
+        self.kept.remove(session);
     }
 }
 

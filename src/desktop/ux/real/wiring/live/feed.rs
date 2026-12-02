@@ -2,7 +2,9 @@ use super::{
     activity::{ActivitySource, OrchActivitySource},
     council, events, *,
 };
+use super::publication::Stale;
 use crate::base::listing as files;
+use std::collections::BTreeSet;
 use crate::base::events::Event as OrchEvent;
 use crate::desktop::ux::{
     self, activity::Projection, celestial::CouncilView, events::Notice, usage::UsageSession,
@@ -29,6 +31,7 @@ fn note_received(events: &[OrchEvent], after_seq: u64) {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct Row {
     session: String,
     activity: Vec<OrchEvent>,
@@ -194,8 +197,14 @@ pub(super) struct Feed {
     events: HashMap<String, files::Seen>,
     facts: HashMap<PathBuf, (files::Seen, ux::seams::launch::LaunchFacts)>,
     councils: HashMap<PathBuf, (files::Seen, Option<CouncilView>)>,
-    /// The last poll left something to read again with no change shown.
-    pending: bool,
+    /// Each wish's row as last made, with no new events: a wish's row is made again only when
+    /// something it shows may have changed (AM-2026-12-02-256 (3)).
+    rows: HashMap<String, Row>,
+    /// The wishes whose rows are to be made again.
+    stale: Stale,
+    /// The wishes whose last read must be done again with no change shown: a read failed, a file
+    /// read had not settled, or a log was read only up to its budget.
+    retry: BTreeSet<String>,
 }
 
 impl Feed {
@@ -215,10 +224,18 @@ impl Feed {
         self.councils.get(store).and_then(|(_, view)| view.clone())
     }
 
-    /// Whether the next poll must read again although nothing it reads shows a change: a read
-    /// failed, a file read had not settled, or a log was read only up to its budget.
+    /// The wishes `stale` names show something new: their rows are made again at the next poll.
+    pub(super) fn mark(&mut self, stale: Stale) {
+        match stale.is_all() {
+            true => self.stale.all(),
+            false => stale.sessions().for_each(|session| self.stale.mark(session)),
+        }
+    }
+
+    /// Whether the next poll has rows to make again: a wish shows something new, or a read must
+    /// be done again although nothing it reads shows a change.
     pub(super) fn pending(&self) -> bool {
-        self.pending
+        !self.stale.is_empty() || !self.retry.is_empty()
     }
 
     pub(super) fn rename(&mut self, renames: &[(String, String)]) {
@@ -227,8 +244,13 @@ impl Feed {
                 self.projections.entry(new.clone()).or_insert(p);
             }
         }
+        if !renames.is_empty() {
+            self.stale.all();
+        }
     }
 
+    /// Every wish's row: made again for the wishes marked stale and those with a read to do
+    /// again, and as last made for the rest, which show no new events.
     pub(super) fn poll(
         &mut self,
         snapshot: &Snapshot,
@@ -236,153 +258,38 @@ impl Feed {
         ledgers: &HashMap<String, LedgerEntry>,
         listings: &mut files::Listings,
     ) -> Vec<Row> {
-        let mut rows = Vec::new();
-        let source = OrchActivitySource;
-        let mut paths = HashSet::new();
-        let mut stores = HashSet::new();
+        let stale = std::mem::take(&mut self.stale);
+        let mut rows = Vec::with_capacity(snapshot.wishes.len());
+        let (mut paths, mut stores) = (HashSet::new(), HashSet::new());
         for wish in &snapshot.wishes {
             let session = &wish.session;
-            let mut activity = Vec::new();
-            let mut council_view = None;
-            let mut launch = None;
-            if let Some(store) = &wish.store {
-                stores.insert(store.clone());
-                let first = !self.projections.contains_key(session);
-                let projection = self.projections.entry(session.clone()).or_default();
-                // A missing store is seen in its parent's listing, without listing the store.
-                let present = listings.has_dir(store);
-                let file = |listings: &mut files::Listings, name: &str| {
-                    present.then(|| listings.stamp(&store.join(name))).flatten()
-                };
-                // The upstream reader loads the file at once; bound that read on this thread.
-                if let Some(stamp) = file(listings, "events.jsonl").filter(|s| s.len <= READ_BUDGET) {
-                    let mut shown = files::Shown::default();
-                    shown.add(store.join("events.jsonl"), Some(stamp));
-                    let seen = self.events.entry(session.clone()).or_default();
-                    if seen.due(&shown) {
-                        let read_at = SystemTime::now();
-                        files::note_read();
-                        // Events that could not be read are read again on the next poll.
-                        match source.events(store, projection.last_seq) {
-                            Ok(events) => {
-                                note_received(&events, projection.last_seq);
-                                projection.apply(&events);
-                                activity = events;
-                                seen.read(shown, read_at, true);
-                            }
-                            Err(_) => seen.read(shown, read_at, false),
-                        }
-                    }
-                }
-                let mut shown = files::Shown::default();
-                for name in ["modules.md", "claims.tsv"] {
-                    shown.add(store.join(name), file(listings, name));
-                }
-                let (seen, facts) = self.facts.entry(store.clone()).or_default();
-                if seen.due(&shown) {
-                    let read_at = SystemTime::now();
-                    files::note_read();
-                    let (read, whole) = self.maps.facts(store);
-                    *facts = read;
-                    seen.read(shown, read_at, whole);
-                }
-                launch = Some(ux::seams::launch::Seen {
-                    facts: facts.clone(),
-                    claimed: activity.iter().any(|e| e.kind == crate::base::events::MODULE_CLAIMED),
-                    first,
-                });
-                let astra = store.join("astra");
-                let mut shown = files::Shown::default();
-                if present && listings.has_dir(&astra) {
-                    shown.add_dir(&astra, listings);
-                }
-                let (seen, view) = self.councils.entry(store.clone()).or_default();
-                if seen.due(&shown) {
-                    let read_at = SystemTime::now();
-                    files::note_read();
-                    let (read, whole) = council::council_read(&astra);
-                    *view = read;
-                    seen.read(shown, read_at, whole);
-                }
-                council_view = view.clone();
+            let kept = self.rows.get(session).filter(|_| !stale.has(session) && !self.retry.contains(session));
+            if let Some(row) = kept {
+                rows.push(row.clone());
+                continue;
             }
-            let mut notices = Vec::new();
-            for run in &wish.runs {
-                paths.insert(run.log.clone());
-                let log = self.logs.entry(run.log.clone()).or_default();
-                log.follow(&run.log, run.bytes, run.modified.as_deref(), run.archived);
-                merge_notices(&mut notices, log.notices.clone());
+            let row = self.row(wish, hosted, ledgers, listings, &mut paths, &mut stores);
+            let mut kept = row.clone();
+            kept.activity.clear();
+            if let Some(seen) = &mut kept.launch {
+                (seen.claimed, seen.first) = (false, false);
             }
-            if let Some(h) = hosted.get(session) {
-                merge_notices(&mut notices, events::notices_from_log(&h.log));
-            }
-            let id = wish
-                .goal
-                .wish_id
-                .as_deref()
-                .filter(|s| !s.is_empty())
-                .unwrap_or(session);
-            let usage = usage_of(wish, ledgers.get(session).and_then(|e| e.ledger.as_ref()));
-            let complete = usage.total_usd.is_some()
-                && !usage.models.is_empty()
-                && usage.models.iter().all(|m| {
-                    m.usd.is_some()
-                        && m.input.is_some()
-                        && m.cached.is_some()
-                        && m.output.is_some()
-                        && m.total.is_some()
-                })
-                && !wish.runs.is_empty()
-                && wish.runs.iter().all(|r| {
-                    r.scan.as_ref().is_some_and(|s| {
-                        s.complete && s.codex.values().all(|t| !t.missing.iter().any(|m| *m))
-                    }) && r.summary.as_ref().is_some_and(|s| {
-                        s.total_cost_usd.is_some()
-                            && s.models.values().all(|m| {
-                                m.input.is_some()
-                                    && m.output.is_some()
-                                    && m.cache_read.is_some()
-                                    && m.cache_creation.is_some()
-                                    && m.cost_usd.is_some()
-                            })
-                    })
-                });
-            rows.push(Row {
-                session: session.clone(),
-                activity,
-                notices,
-                council: council_view,
-                usage: Some(UsageSession {
-                    wish: id.to_owned().into(),
-                    session: session.clone().into(),
-                    label: wish.goal.wish.clone().into(),
-                    usage,
-                    complete,
-                    started_at: wish
-                        .runs
-                        .iter()
-                        .filter_map(|r| r.started_unix.and_then(|n| u64::try_from(n).ok()))
-                        .min(),
-                }),
-                wish_id: Some(id.to_owned()),
-                amendments: Some(wish.goal.amendments.clone()),
-                launch,
-            });
+            self.rows.insert(session.clone(), kept);
+            rows.push(row);
         }
-        self.logs.retain(|path, _| paths.contains(path));
-        self.maps.retain(&stores);
-        self.facts.retain(|store, _| stores.contains(store));
-        self.councils.retain(|store, _| stores.contains(store));
         let sessions: HashSet<&str> = snapshot.wishes.iter().map(|w| w.session.as_str()).collect();
-        self.events.retain(|session, _| sessions.contains(session.as_str()));
-        self.pending = self.events.values().any(files::Seen::pending)
-            || self.facts.values().any(|(seen, _)| seen.pending())
-            || self.councils.values().any(|(seen, _)| seen.pending())
-            || self.logs.values().any(|log| log.more || log.seen.is_none());
-        for (session, h) in hosted
-            .iter()
-            .filter(|(s, _)| !snapshot.wishes.iter().any(|w| &w.session == *s))
-        {
+        if stale.is_all() {
+            self.logs.retain(|path, _| paths.contains(path));
+            self.maps.retain(&stores);
+            self.facts.retain(|store, _| stores.contains(store));
+            self.councils.retain(|store, _| stores.contains(store));
+        }
+        if self.rows.len() != snapshot.wishes.len() {
+            self.rows.retain(|session, _| sessions.contains(session.as_str()));
+            self.events.retain(|session, _| sessions.contains(session.as_str()));
+            self.retry.retain(|session| sessions.contains(session.as_str()));
+        }
+        for (session, h) in hosted.iter().filter(|(s, _)| !sessions.contains(s.as_str())) {
             rows.push(Row {
                 session: session.clone(),
                 activity: vec![],
@@ -395,6 +302,158 @@ impl Feed {
             });
         }
         rows
+    }
+
+    /// The row of `wish` as its files show it now; notes whether a read of it must be done again.
+    fn row(
+        &mut self,
+        wish: &app::Wish,
+        hosted: &HashMap<String, Hosted>,
+        ledgers: &HashMap<String, LedgerEntry>,
+        listings: &mut files::Listings,
+        paths: &mut HashSet<PathBuf>,
+        stores: &mut HashSet<PathBuf>,
+    ) -> Row {
+        let source = OrchActivitySource;
+        let session = &wish.session;
+        let mut activity = Vec::new();
+        let mut council_view = None;
+        let mut launch = None;
+        if let Some(store) = &wish.store {
+            stores.insert(store.clone());
+            let first = !self.projections.contains_key(session);
+            let projection = self.projections.entry(session.clone()).or_default();
+            // A missing store is seen in its parent's listing, without listing the store.
+            let present = listings.has_dir(store);
+            let file = |listings: &mut files::Listings, name: &str| {
+                present.then(|| listings.stamp(&store.join(name))).flatten()
+            };
+            // The upstream reader loads the file at once; bound that read on this thread.
+            if let Some(stamp) = file(listings, "events.jsonl").filter(|s| s.len <= READ_BUDGET) {
+                let mut shown = files::Shown::default();
+                shown.add(store.join("events.jsonl"), Some(stamp));
+                let seen = self.events.entry(session.clone()).or_default();
+                if seen.due(&shown) {
+                    let read_at = SystemTime::now();
+                    files::note_read();
+                    // Events that could not be read are read again on the next poll.
+                    match source.events(store, projection.last_seq) {
+                        Ok(events) => {
+                            note_received(&events, projection.last_seq);
+                            projection.apply(&events);
+                            activity = events;
+                            seen.read(shown, read_at, true);
+                        }
+                        Err(_) => seen.read(shown, read_at, false),
+                    }
+                }
+            }
+            let mut shown = files::Shown::default();
+            for name in ["modules.md", "claims.tsv"] {
+                shown.add(store.join(name), file(listings, name));
+            }
+            let (seen, facts) = self.facts.entry(store.clone()).or_default();
+            if seen.due(&shown) {
+                let read_at = SystemTime::now();
+                files::note_read();
+                let (read, whole) = self.maps.facts(store);
+                *facts = read;
+                seen.read(shown, read_at, whole);
+            }
+            launch = Some(ux::seams::launch::Seen {
+                facts: facts.clone(),
+                claimed: activity.iter().any(|e| e.kind == crate::base::events::MODULE_CLAIMED),
+                first,
+            });
+            let astra = store.join("astra");
+            let mut shown = files::Shown::default();
+            if present && listings.has_dir(&astra) {
+                shown.add_dir(&astra, listings);
+            }
+            let (seen, view) = self.councils.entry(store.clone()).or_default();
+            if seen.due(&shown) {
+                let read_at = SystemTime::now();
+                files::note_read();
+                let (read, whole) = council::council_read(&astra);
+                *view = read;
+                seen.read(shown, read_at, whole);
+            }
+            council_view = view.clone();
+        }
+        let mut notices = Vec::new();
+        for run in &wish.runs {
+            paths.insert(run.log.clone());
+            let log = self.logs.entry(run.log.clone()).or_default();
+            log.follow(&run.log, run.bytes, run.modified.as_deref(), run.archived);
+            merge_notices(&mut notices, log.notices.clone());
+        }
+        if let Some(h) = hosted.get(session) {
+            merge_notices(&mut notices, events::notices_from_log(&h.log));
+        }
+        let id = wish
+            .goal
+            .wish_id
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(session);
+        let usage = usage_of(wish, ledgers.get(session).and_then(|e| e.ledger.as_ref()));
+        let complete = usage.total_usd.is_some()
+            && !usage.models.is_empty()
+            && usage.models.iter().all(|m| {
+                m.usd.is_some()
+                    && m.input.is_some()
+                    && m.cached.is_some()
+                    && m.output.is_some()
+                    && m.total.is_some()
+            })
+            && !wish.runs.is_empty()
+            && wish.runs.iter().all(|r| {
+                r.scan.as_ref().is_some_and(|s| {
+                    s.complete && s.codex.values().all(|t| !t.missing.iter().any(|m| *m))
+                }) && r.summary.as_ref().is_some_and(|s| {
+                    s.total_cost_usd.is_some()
+                        && s.models.values().all(|m| {
+                            m.input.is_some()
+                                && m.output.is_some()
+                                && m.cache_read.is_some()
+                                && m.cache_creation.is_some()
+                                && m.cost_usd.is_some()
+                        })
+                })
+            });
+        files::note_work("feed row");
+        let row = Row {
+            session: session.clone(),
+            activity,
+            notices,
+            council: council_view,
+            usage: Some(UsageSession {
+                wish: id.to_owned().into(),
+                session: session.clone().into(),
+                label: wish.goal.wish.clone().into(),
+                usage,
+                complete,
+                started_at: wish
+                    .runs
+                    .iter()
+                    .filter_map(|r| r.started_unix.and_then(|n| u64::try_from(n).ok()))
+                    .min(),
+            }),
+            wish_id: Some(id.to_owned()),
+            amendments: Some(wish.goal.amendments.clone()),
+            launch,
+        };
+        let again = self.events.get(session).is_some_and(files::Seen::pending)
+            || wish.store.as_ref().is_some_and(|store| {
+                self.facts.get(store).is_some_and(|(seen, _)| seen.pending())
+                    || self.councils.get(store).is_some_and(|(seen, _)| seen.pending())
+            })
+            || wish.runs.iter().any(|run| self.logs.get(&run.log).is_some_and(|log| log.more || log.seen.is_none()));
+        match again {
+            true => self.retry.insert(session.clone()),
+            false => self.retry.remove(session),
+        };
+        row
     }
 }
 

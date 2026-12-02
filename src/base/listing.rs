@@ -13,6 +13,21 @@ thread_local! {
     static STATS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static OPENS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static LISTED: std::cell::RefCell<Vec<std::path::PathBuf>> = const { std::cell::RefCell::new(Vec::new()) };
+    static WORK: std::cell::RefCell<std::collections::BTreeMap<&'static str, usize>> = const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
+}
+/// Counts one piece of work done for one wish on this thread, of the kind named: a wish built, a
+/// store's view taken, a run composed, a feed row made, a graph read, an entry of a directory
+/// looked at. A test sees from these whether a tick's work grows with the wishes.
+pub(crate) fn note_work(kind: &'static str) {
+    #[cfg(test)]
+    WORK.with_borrow_mut(|work| *work.entry(kind).or_default() += 1);
+    let _ = kind;
+}
+/// The work counted on this thread since the last call, by kind.
+#[cfg_attr(not(feature = "app"), allow(dead_code))]
+#[cfg(test)]
+pub(crate) fn take_test_work() -> std::collections::BTreeMap<&'static str, usize> {
+    WORK.take()
 }
 /// Counts one attempt to open a wish file to read it on this thread, whether or not it opens.
 // Counted by the desktop feed only.
@@ -79,6 +94,7 @@ impl Listing {
         note_listing(dir);
         let mut listing = Self::default();
         for entry in std::fs::read_dir(dir)?.flatten() {
+            note_work("listed entry");
             let Ok(kind) = entry.file_type() else { continue };
             // A link is told by what it points to, as reading through it would.
             let (is_dir, meta) = if kind.is_symlink() {

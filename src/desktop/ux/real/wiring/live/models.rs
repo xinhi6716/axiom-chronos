@@ -2,11 +2,13 @@ use super::*;
 
 pub(super) fn snapshot_models(snapshot: &Snapshot, runs: &[Run]) -> Vec<RunningModel> {
     let mut counts = std::collections::BTreeMap::<String, u64>::new();
+    let active: HashSet<&str> = runs
+        .iter()
+        .filter(|r| r.status == RunStatus::Active)
+        .map(|r| r.session.as_ref())
+        .collect();
     for wish in &snapshot.wishes {
-        if !runs
-            .iter()
-            .any(|r| r.session.as_ref() == wish.session && r.status == RunStatus::Active)
-        {
+        if !active.contains(wish.session.as_str()) {
             continue;
         }
         let Some(log) = wish.runs.iter().max_by_key(|r| r.modified_unix) else {

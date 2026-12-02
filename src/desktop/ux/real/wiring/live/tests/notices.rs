@@ -218,3 +218,30 @@ fn a_refresh_the_user_asks_for_reads_the_home_again() {
     assert!(listed_after(Command::Refresh) > 0, "the tick after the user asked to refresh listed nothing");
     assert!(listed_after(Command::Reload(FeedKind::Runs)) > 0, "the tick after the user asked to load the runs again listed nothing");
 }
+
+/// The work three ticks do for the wishes while one writer adds a line to its log before each:
+/// wishes built, store views taken, runs composed, feed rows made, graph reads and entries of
+/// directories looked at.
+fn live_work(finished: usize) -> std::collections::BTreeMap<&'static str, usize> {
+    let mut writer = None;
+    let mut rig = quiet_rig(|home| {
+        finished_wishes(home, finished);
+        writer = Some(live_wish(home));
+    });
+    crate::base::listing::take_test_work();
+    let writer = writer.as_mut().unwrap();
+    for _ in 0..3 {
+        writer.write_all(format!("{}\n", json!({"type":"assistant","message":{"model":"claude-opus-5-5","content":[]}})).as_bytes()).unwrap();
+        rig.engine.tick();
+    }
+    crate::base::listing::take_test_work()
+}
+
+/// Per-tick work with a live writer does not grow with the wishes nobody works on, counted per
+/// wish and per directory entry, not per directory.
+#[cfg(windows)]
+#[test]
+fn per_wish_work_with_a_live_writer_does_not_grow_with_the_wishes_nobody_works_on() {
+    let (few, many) = (live_work(4), live_work(16));
+    assert_eq!(many, few, "three ticks with one live writer did {few:?} beside 4 finished wishes and {many:?} beside 16");
+}

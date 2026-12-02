@@ -169,3 +169,38 @@ fn goals_logs_and_stores_made_after_the_first_poll_are_shown() {
     }
     assert_eq!(shown(&snapshot), Some((1, 1)), "the wish written after the first poll is shown with its run and its unit");
 }
+
+/// Polls until `shown` holds of the snapshot, as a change notice may come a moment after a write.
+#[cfg(windows)]
+fn poll_until(poller: &mut Poller, snapshot: &mut Option<Snapshot>, shown: impl Fn(&Snapshot) -> bool) -> bool {
+    (0..50).any(|_| {
+        poller.refresh(snapshot);
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        snapshot.as_ref().is_some_and(&shown)
+    })
+}
+
+/// Goals written, changed and removed after the first poll are shown as they are, each by a poll
+/// that builds only the wishes they concern: a new wish, a status that makes its log read deep,
+/// one that asks for the user, and a wish gone.
+#[cfg(windows)]
+#[test]
+fn goals_written_changed_and_removed_after_the_first_poll_are_shown_as_they_are() {
+    let home = tempfile::tempdir().unwrap();
+    open_wish(home.path(), &init());
+    write(&home.path().join("logs/20261109-110000-wish.jsonl"), &format!("{}\n", serde_json::json!({"type":"system","subtype":"init","session_id":"s1"})));
+    settle();
+    let mut poller = Poller::new(home.path());
+    let mut snapshot = None;
+    idle(&mut poller, &mut snapshot);
+    let wish = |snapshot: &Snapshot, session: &str| snapshot.wishes.iter().find(|w| w.session == session).cloned();
+    write(&home.path().join("goals/s1.json"), r#"{"wish":"second","project":"proj","status":"done"}"#);
+    assert!(poll_until(&mut poller, &mut snapshot, |s| wish(s, "s1").is_some_and(|w| w.runs.len() == 1 && w.runs[0].scan.is_none())), "a goal written after the first poll is shown with its log, not read deep while done");
+    write(&home.path().join("goals/s1.json"), r#"{"wish":"second","project":"proj","status":"active"}"#);
+    assert!(poll_until(&mut poller, &mut snapshot, |s| wish(s, "s1").is_some_and(|w| w.runs[0].scan.is_some())), "the log of a goal opened again is read deep");
+    write(&home.path().join("goals/s0.json"), &format!(r#"{{"wish":"w","wish_id":"{WISH}","project":"proj","status":"blocked","note":"needs a key"}}"#));
+    assert!(poll_until(&mut poller, &mut snapshot, |s| s.needs_you.iter().any(|a| a.session == "s0" && a.note == "needs a key")), "a goal that turned blocked asks for the user");
+    std::fs::remove_file(home.path().join("goals/s1.json")).unwrap();
+    assert!(poll_until(&mut poller, &mut snapshot, |s| wish(s, "s1").is_none() && s.wishes.len() == 1), "a goal removed is no longer shown");
+    assert_eq!(snapshot.unwrap().wishes[0].units.len(), 1, "the wish left keeps its store");
+}

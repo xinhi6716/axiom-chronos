@@ -1,29 +1,137 @@
 use super::*;
+use crate::app::Refreshed;
+use std::collections::BTreeSet;
+
+/// The wishes whose shown parts are to be made again, or all of them.
+#[derive(Default)]
+pub(super) struct Stale {
+    all: bool,
+    sessions: BTreeSet<String>,
+}
+
+impl Stale {
+    pub(super) fn all(&mut self) {
+        self.all = true;
+        self.sessions.clear();
+    }
+
+    pub(super) fn mark(&mut self, session: &str) {
+        if !self.all {
+            self.sessions.insert(session.to_owned());
+        }
+    }
+
+    pub(super) fn has(&self, session: &str) -> bool {
+        self.all || self.sessions.contains(session)
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        !self.all && self.sessions.is_empty()
+    }
+
+    pub(super) fn is_all(&self) -> bool {
+        self.all
+    }
+
+    /// The wishes marked, short of all of them.
+    pub(super) fn sessions(&self) -> impl Iterator<Item = &str> {
+        self.sessions.iter().map(String::as_str)
+    }
+
+    /// Marks the wishes a poll built again.
+    pub(super) fn refreshed(&mut self, refreshed: &Refreshed) {
+        match refreshed {
+            Refreshed::Nothing => {}
+            Refreshed::Sessions(sessions) => sessions.iter().for_each(|session| self.mark(session)),
+            Refreshed::All => self.all(),
+        }
+    }
+}
 
 /// What a tick on which nothing on disk changed still has to do, and what it reuses from the last
-/// compose (AM-2026-12-02-256 (3)).
+/// compose: a wish's run and its feed row are made again only when something they show may have
+/// changed (AM-2026-12-02-256 (3)).
 #[derive(Default)]
 pub(super) struct Due {
     /// A run's status turns with the clock alone at this time: compose again.
     pub(super) compose: Option<SystemTime>,
-    /// Something the feed's rows show changed outside the snapshot: a ledger, a hosted run.
-    pub(super) feed: bool,
+    /// The runs to compose again.
+    pub(super) runs: Stale,
+    /// The feed rows to make again.
+    pub(super) rows: Stale,
     /// The models the runs themselves were using when last composed.
     pub(super) models: Vec<RunningModel>,
+    /// Each wish's run as last composed, with when its status next turns with the clock alone.
+    composed: HashMap<String, (Run, Option<SystemTime>)>,
+    /// The runs started here with no goal yet, as last composed.
+    early: Vec<Run>,
+    /// What every run was last composed with: the warnings, and the language of the data.
+    warnings: Vec<String>,
+    lang: Option<crate::desktop::i18n::Lang>,
+    /// A run composed since the last publish shows something new.
+    changed: bool,
+    /// Each store's modules as the graph had them, read since memory.db, which holds the graph,
+    /// last changed; `None` until read again after it changed.
+    graph: Option<HashMap<PathBuf, BTreeMap<String, GraphRef>>>,
+    /// The warnings last reported, and whether there were no wishes then.
+    reported: Option<(Vec<String>, bool)>,
 }
 
 impl Due {
     pub(super) fn compose_by(&self, now: SystemTime) -> bool {
         self.compose.is_some_and(|at| at <= now)
     }
+
+    /// Every run and every feed row is made again.
+    pub(super) fn all(&mut self) {
+        self.runs.all();
+        self.rows.all();
+    }
+
+    /// The wish of `session` shows something new: its run and its row are made again.
+    pub(super) fn mark(&mut self, session: &str) {
+        self.runs.mark(session);
+        self.rows.mark(session);
+    }
+
+    /// What a poll built again is shown again; a poll that read the whole home may have read a
+    /// changed memory.db, and the graph with it.
+    pub(super) fn refreshed(&mut self, refreshed: &Refreshed) {
+        match refreshed {
+            Refreshed::All => {
+                self.all();
+                self.graph = None;
+            }
+            _ => {
+                self.runs.refreshed(refreshed);
+                self.rows.refreshed(refreshed);
+            }
+        }
+    }
+
+    /// Whether the language of the data changed since the runs were last composed.
+    pub(super) fn language_changed(&self) -> bool {
+        self.lang != Some(crate::desktop::i18n::data_lang())
+    }
+
+    /// The warnings are reported again after the user asked for the runs again.
+    pub(super) fn report_again(&mut self) {
+        self.reported = None;
+    }
 }
 
 impl Engine {
-    /// Warnings a run owns are shown on that run; the rest are reported once.
+    /// Warnings a run owns are shown on that run; the rest are reported once. Nothing is done
+    /// while the warnings, and whether there are wishes, are as last reported.
     pub(super) fn report_warnings(&mut self) {
         let Some(snapshot) = &self.snapshot else {
             return;
         };
+        let seen = (snapshot.warnings.clone(), snapshot.wishes.is_empty());
+        if self.due.reported.as_ref() == Some(&seen) {
+            return;
+        }
+        self.due.reported = Some(seen);
         let stores: Vec<String> = snapshot.wishes.iter().filter_map(store_prefix).collect();
         let loose: Vec<String> = snapshot
             .warnings
@@ -50,6 +158,31 @@ impl Engine {
         self.feed(FeedKind::Runs, error);
         for warning in loose {
             self.warn_once(warning);
+        }
+    }
+
+    /// Marks what `command` can change of what the runs and the feed's rows show: a ledger read
+    /// changes its wishes'; quotas, memory, checks, the board and evolution change none; any
+    /// other command may change any.
+    pub(super) fn touch(&mut self, command: &Command) {
+        match command {
+            Command::Ledger(read) => read.iter().for_each(|reply| self.due.mark(&reply.session)),
+            Command::Board { .. }
+            | Command::BoardDone { .. }
+            | Command::EvolveCheck
+            | Command::EvolveChecked(_)
+            | Command::EvolveStart(_)
+            | Command::EvolveStarted { .. }
+            | Command::Memory(_)
+            | Command::DeleteMemory(_)
+            | Command::CorrectMemory(..)
+            | Command::RestoreMemory { .. }
+            | Command::Checks(_)
+            | Command::Recheck
+            | Command::CodexRead { .. }
+            | Command::CodexUpdate { .. }
+            | Command::Quit => {}
+            _ => self.due.all(),
         }
     }
 
@@ -136,30 +269,51 @@ impl Engine {
         });
     }
 
-    /// The runs as they read now. It also notes when the first of them turns with the clock alone.
+    /// The runs as they read now. A wish's run is composed again only when it is stale, when its
+    /// status turns with the clock alone by now, or when the warnings or the language of the data
+    /// changed; otherwise the run last composed is reused. It also notes when the first of them
+    /// turns with the clock alone, and whether any reads differently than when last composed.
     pub(super) fn compose(&mut self) -> Vec<Run> {
         let now = SystemTime::now();
+        let mut stale = std::mem::take(&mut self.due.runs);
         let mut runs = Vec::new();
         let mut known = HashSet::new();
-        self.due.compose = None;
         if let Some(snapshot) = &self.snapshot {
+            // A store's warnings show on the run of every store whose path starts the same, and a
+            // run's notes are in the language of the data.
+            let lang = crate::desktop::i18n::data_lang();
+            if self.due.lang != Some(lang) || self.due.warnings != snapshot.warnings {
+                stale.all();
+                self.due.lang = Some(lang);
+                self.due.warnings = snapshot.warnings.clone();
+            }
             for wish in &snapshot.wishes {
-                known.insert(wish.session.clone());
-                let sources = Sources {
-                    needs: &snapshot.needs_you,
-                    warnings: &snapshot.warnings,
-                    hosted: self.hosted.get(&wish.session).map(Hosted::view),
-                    ledger: self
-                        .ledgers
-                        .get(&wish.session)
-                        .and_then(|e| e.ledger.as_ref()),
-                    now,
-                    turns: Default::default(),
-                };
-                runs.push(map_wish(wish, &sources, &mut self.titles));
-                self.due.compose = self.due.compose.into_iter().chain(sources.turns.get()).min();
+                known.insert(wish.session.as_str());
+                let kept = self.due.composed.get(&wish.session);
+                let turned = kept.and_then(|(_, turns)| *turns).is_some_and(|at| at <= now);
+                if kept.is_none() || turned || stale.has(&wish.session) {
+                    let sources = Sources {
+                        needs: &snapshot.needs_you,
+                        warnings: &snapshot.warnings,
+                        hosted: self.hosted.get(&wish.session).map(Hosted::view),
+                        ledger: self
+                            .ledgers
+                            .get(&wish.session)
+                            .and_then(|e| e.ledger.as_ref()),
+                        now,
+                        turns: Default::default(),
+                    };
+                    let run = map_wish(wish, &sources, &mut self.titles);
+                    self.due.changed |= kept.is_none_or(|(old, _)| *old != run);
+                    self.due.composed.insert(wish.session.clone(), (run, sources.turns.get()));
+                }
+                runs.push(self.due.composed[&wish.session].0.clone());
+            }
+            if self.due.composed.len() != snapshot.wishes.len() {
+                self.due.composed.retain(|session, _| known.contains(session.as_str()));
             }
         }
+        self.due.compose = self.due.composed.values().filter_map(|(_, turns)| *turns).min();
         // Started here but with no goal on disk yet.
         let mut early: Vec<(&String, &Hosted)> = self
             .hosted
@@ -171,6 +325,8 @@ impl Engine {
             .into_iter()
             .map(|(key, entry)| early_run(key, entry))
             .collect();
+        self.due.changed |= self.due.early != early;
+        self.due.early = early.clone();
         runs.splice(0..0, early);
         runs
     }
@@ -200,26 +356,47 @@ impl Engine {
         }
     }
 
+    /// The modules of every store in the graph, read for a store only when it is new or memory.db
+    /// changed; sent when they changed.
+    fn publish_graph(&mut self) {
+        let Some(snapshot) = &self.snapshot else {
+            return;
+        };
+        let stores: HashSet<&Path> = snapshot.wishes.iter().filter_map(|wish| wish.store.as_deref()).collect();
+        let fresh = self.due.graph.is_none();
+        let graph = self.due.graph.get_or_insert_with(HashMap::new);
+        let before = graph.len();
+        graph.retain(|store, _| stores.contains(store.as_path()));
+        let mut read = fresh || graph.len() != before;
+        for store in stores {
+            if !graph.contains_key(store) {
+                crate::base::listing::note_work("graph read");
+                let refs = crate::graph::desktop::module_refs(&self.home, store);
+                graph.insert(store.to_path_buf(), refs.into_iter().map(|(key, read)| (key, super::graph_view(read))).collect());
+                read = true;
+            }
+        }
+        if !read {
+            return;
+        }
+        let graph: BTreeMap<String, GraphRef> = graph.values().flatten().map(|(key, view)| (key.clone(), view.clone())).collect();
+        if self.mesh_graph_sent != graph {
+            self.mesh_graph_sent = graph;
+            self.inbox.push(Update::MeshGraph(self.mesh_graph_sent.clone()));
+        }
+    }
+
     /// Sends the runs if anything about them changed.
     pub(super) fn publish(&mut self) {
         let runs = self.compose();
         self.live_models(Some(&runs));
-        let changed = self.sent.as_ref() != Some(&runs);
+        let order = |sent: &Vec<Run>| sent.len() != runs.len() || sent.iter().zip(&runs).any(|(a, b)| a.session != b.session);
+        let changed = std::mem::take(&mut self.due.changed) || self.sent.as_ref().is_none_or(order);
+        if changed || self.due.graph.is_none() {
+            self.publish_graph();
+        }
         if changed {
             self.refresh_codex_models();
-            let graph = self
-                .snapshot
-                .iter()
-                .flat_map(|snapshot| &snapshot.wishes)
-                .filter_map(|wish| wish.store.as_deref())
-                .flat_map(|store| crate::graph::desktop::module_refs(&self.home, store))
-                .map(|(key, read)| (key, super::graph_view(read)))
-                .collect();
-            if self.mesh_graph_sent != graph {
-                self.mesh_graph_sent = graph;
-                self.inbox
-                    .push(Update::MeshGraph(self.mesh_graph_sent.clone()));
-            }
         }
         if !changed && self.renamed.is_empty() && self.open.is_none() {
             return;
