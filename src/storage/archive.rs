@@ -135,7 +135,7 @@ pub fn list_listed(dir: &Path, suffix: &str) -> io::Result<Vec<Listed>> {
 /// does not show it grow. On Windows the file is opened for its attributes alone, shared for
 /// reading, writing and deleting, so the probe never keeps a writer from opening the file
 /// (AM-2026-12-02-257 (4)); the system then names the processes that hold the file open for its
-/// data. One of the user's own, in this desktop session, may be writing; a system service that
+/// data. Any of the user's own, in whatever desktop session, may be writing; a system service that
 /// holds the file a moment (a virus scan, the search indexer) writes no log, and a reader of the
 /// user's own only makes the log measured once more. Elsewhere a file's listing shows every
 /// write, so no writer needs telling apart.
@@ -191,21 +191,26 @@ mod held {
     }
 
     /// The desktop session of process `pid`; `None` when it cannot be asked.
-    fn session_of(pid: u32) -> Option<u32> {
+    pub(super) fn session_of(pid: u32) -> Option<u32> {
+        #[cfg(test)]
+        if let Some(session) = super::probe_tests::reported_session(pid) {
+            return Some(session);
+        }
         let mut session = 0u32;
         // SAFETY: `session` outlives the call.
         (unsafe { ProcessIdToSessionId(pid, &mut session) } != 0).then_some(session)
     }
 
     /// Whether a process that may write the log holds `file` open for its data: this process, or
-    /// another in its desktop session. Services (session 0, or one that cannot be asked) write no
-    /// log.
+    /// another this process may ask about, whatever its desktop session. The system lets a process
+    /// ask about the user's own processes in any session (a run started over SSH or by a scheduled
+    /// task runs in session 0), and not about a service or a system process (a virus scan, the
+    /// search indexer, csrss or dwm in the user's own session), which writes no log.
     pub(super) fn by_a_writer(file: &File) -> io::Result<bool> {
-        static OWN: std::sync::OnceLock<(u32, Option<u32>)> = std::sync::OnceLock::new();
-        let (own, session) = *OWN.get_or_init(|| (std::process::id(), session_of(std::process::id())));
+        let own = std::process::id();
         Ok(match holders(file)? {
             None => true,
-            Some(pids) => pids.into_iter().any(|pid| pid == own || (session.is_some() && session_of(pid) == session)),
+            Some(pids) => pids.into_iter().any(|pid| pid == own || session_of(pid).is_some()),
         })
     }
 
