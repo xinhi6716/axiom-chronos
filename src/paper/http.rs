@@ -1,11 +1,14 @@
 use crate::{
     base::{Failure, Res},
+    paper::locator::{canonical, encode_component},
     seams::FakeClock,
 };
 use serde::Deserialize;
 use std::{
     collections::HashMap,
+    io::Write,
     path::{Path, PathBuf},
+    process::Stdio,
     sync::{
         atomic::{AtomicU64, Ordering},
         Arc, Mutex,
@@ -17,6 +20,58 @@ pub struct HttpRequest {
     pub url: String,
     pub headers: Vec<(String, String)>,
     pub timeout: Duration,
+    openalex_credentials: OpenAlexCredentials,
+}
+impl HttpRequest {
+    pub fn new(url: &str, timeout: Duration) -> Self {
+        Self {
+            url: canonical(url).into_owned(),
+            headers: Vec::new(),
+            timeout,
+            openalex_credentials: OpenAlexCredentials::default(),
+        }
+    }
+
+    pub(super) fn with_openalex_credentials(mut self, credentials: &OpenAlexCredentials) -> Self {
+        self.openalex_credentials = credentials.clone();
+        self
+    }
+
+    pub(super) fn contains_credentials(&self, bytes: &[u8]) -> bool {
+        self.matches_credentials(bytes, "")
+    }
+
+    pub(super) fn echoes_credentials(&self, bytes: &[u8]) -> bool {
+        self.matches_credentials(bytes, "mailto=")
+    }
+
+    fn matches_credentials(&self, bytes: &[u8], mailto_prefix: &str) -> bool {
+        self.openalex_credentials.params().any(|(name, value)| {
+            let prefix = if name == "mailto" { mailto_prefix } else { "" };
+            let raw = format!("{prefix}{value}");
+            let encoded = format!("{prefix}{}", encode_component(value));
+            bytes.windows(raw.len()).any(|w| w == raw.as_bytes())
+                || bytes
+                    .windows(encoded.len())
+                    .any(|w| w.eq_ignore_ascii_case(encoded.as_bytes()))
+        })
+    }
+}
+
+#[derive(Clone, Default)]
+pub(super) struct OpenAlexCredentials {
+    pub mailto: Option<String>,
+    pub api_key: Option<String>,
+}
+impl OpenAlexCredentials {
+    fn params(&self) -> impl Iterator<Item = (&'static str, &str)> {
+        [
+            ("mailto", self.mailto.as_deref()),
+            ("api_key", self.api_key.as_deref()),
+        ]
+        .into_iter()
+        .filter_map(|(name, value)| value.filter(|v| !v.is_empty()).map(|v| (name, v)))
+    }
 }
 pub struct HttpResponse {
     pub status: u16,
@@ -38,9 +93,41 @@ impl CurlTransport {
 }
 impl Transport for CurlTransport {
     fn get(&self, req: &HttpRequest) -> Res<HttpResponse> {
-        let headers_file = HeadersFile::new()?;
+        let headers_file = ScratchFile::new()?;
+        let locator = canonical(&req.url);
+        let mut params = req.openalex_credentials.params().peekable();
+        let authenticated = params.peek().is_some();
+        let mut config = String::new();
+        if authenticated {
+            if !locator.starts_with("https://api.openalex.org/") {
+                return Err(Failure::new("http", "invalid OpenAlex API origin"));
+            }
+            let (base, fragment) = locator.split_once('#').unwrap_or((&locator, ""));
+            let mut url = base.to_owned();
+            let mut separator = if base.contains('?') { '&' } else { '?' };
+            for (name, value) in params {
+                url.push(separator);
+                url.push_str(name);
+                url.push('=');
+                url.push_str(&encode_component(value));
+                separator = '&';
+            }
+            if !fragment.is_empty() {
+                url.push('#');
+                url.push_str(fragment);
+            }
+            config.push_str(&format!("url = {}\n", curl_quote(&url)));
+        }
+        for (name, value) in &req.headers {
+            config.push_str(&format!(
+                "header = {}\n",
+                curl_quote(&format!("{name}: {value}"))
+            ));
+        }
         let mut cmd = crate::base::proc::command(&self.command);
         cmd.args([
+            "--disable",
+            "--globoff",
             "-sS",
             "-L",
             "--max-time",
@@ -48,21 +135,36 @@ impl Transport for CurlTransport {
         ])
         .arg("-D")
         .arg(&headers_file.0)
-        .args(["-w", "\nAXIOM_CURL_STATUS:%{http_code}"]);
-        for (name, value) in &req.headers {
-            cmd.arg("-H").arg(format!("{name}: {value}"));
+        .args(["-w", "\nAXIOM_CURL_STATUS:%{http_code}"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+        if !config.is_empty() {
+            cmd.args(["--config", "-"]).stdin(Stdio::piped());
         }
-        let out = cmd
-            .arg("--")
-            .arg(&req.url)
-            .output()
+        if !authenticated {
+            cmd.arg("--").arg(locator.as_ref());
+        }
+        // Curl diagnostics can include the authenticated URL.
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| Failure::new("http", e.to_string()))?;
+        // Curl reads the config to EOF before starting the transfer.
+        let config_written = child
+            .stdin
+            .take()
+            .map(|mut stdin| stdin.write_all(config.as_bytes()))
+            .transpose();
+        let out = child
+            .wait_with_output()
             .map_err(|e| Failure::new("http", e.to_string()))?;
         if !out.status.success() {
             return Err(Failure::new(
                 "http",
-                String::from_utf8_lossy(&out.stderr).to_string(),
+                format!("curl failed ({})", out.status),
             ));
         }
+        config_written.map_err(|_| Failure::new("http", "could not send curl configuration"))?;
         let (body, status) = curl_body(&out.stdout)?;
         let header_bytes =
             std::fs::read(&headers_file.0).map_err(|e| Failure::new("http", e.to_string()))?;
@@ -81,6 +183,10 @@ impl Transport for CurlTransport {
             body: body.to_vec(),
         })
     }
+}
+
+fn curl_quote(value: &str) -> String {
+    serde_json::to_string(value).expect("string serializes")
 }
 
 impl CurlTransport {
@@ -184,8 +290,8 @@ fn curl_body(output: &[u8]) -> Res<(&[u8], u16)> {
     Ok((body, status))
 }
 
-struct HeadersFile(PathBuf);
-impl HeadersFile {
+struct ScratchFile(PathBuf);
+impl ScratchFile {
     fn new() -> Res<Self> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         loop {
@@ -194,11 +300,14 @@ impl HeadersFile {
                 std::process::id(),
                 NEXT.fetch_add(1, Ordering::Relaxed)
             ));
-            match std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&path)
+            let mut options = std::fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
             {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            match options.open(&path) {
                 Ok(_) => return Ok(Self(path)),
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
                 Err(e) => return Err(Failure::new("http", e.to_string())),
@@ -206,7 +315,7 @@ impl HeadersFile {
         }
     }
 }
-impl Drop for HeadersFile {
+impl Drop for ScratchFile {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.0);
     }
@@ -290,61 +399,296 @@ impl Pause for ClockPause {
 
 #[cfg(test)]
 mod tests {
-    use super::{CurlTransport, HttpRequest, Transport};
+    use super::{CurlTransport, HttpRequest, HttpResponse, Offline, OpenAlexCredentials, Transport};
+    use crate::{
+        paper::{
+            cache::{Cache, FetchMode},
+            http::ClockPause,
+            journals::openalex::OpenAlex,
+        },
+        seams::FakeClock,
+    };
     use std::{
-        io::{Read, Write},
+        fs,
+        io::{BufRead, BufReader, Write},
         net::TcpListener,
+        path::Path,
+        sync::Arc,
         time::Duration,
     };
+
+    const EMAIL: &str = "sentinel@invalid";
+    const ENCODED_EMAIL: &str = "sentinel%40invalid";
+    const KEY: &str = "SENTINEL-KEY-123";
+
+    fn assert_clean(surface: &str, text: &str) {
+        assert!(
+            [EMAIL, ENCODED_EMAIL, KEY]
+                .iter()
+                .all(|s| !text.contains(s)),
+            "{surface} must not contain credentials"
+        );
+    }
+
+    fn fake_curl(script: &Path, source: &str) -> CurlTransport {
+        fs::write(script, source).unwrap();
+        let python = std::env::var("AXIOM_TEST_PYTHON")
+            .ok()
+            .or_else(|| crate::base::on_path("python"))
+            .expect("Python for fake curl");
+        CurlTransport {
+            command: vec![python, script.to_string_lossy().into_owned()],
+        }
+    }
+
+    #[test]
+    fn curl_search_keeps_credentials_off_public_surfaces() {
+        let scratch = tempfile::tempdir().unwrap();
+        let transport = fake_curl(
+            &scratch.path().join("curl.py"),
+            r#"
+import json, pathlib, sys
+
+root = pathlib.Path(__file__).parent
+args = sys.argv[1:]
+log = root / 'argv.jsonl'
+step = len(log.read_text().splitlines()) if log.exists() else 0
+with log.open('a') as f:
+    f.write(json.dumps(args) + '\n')
+if '--config' in args:
+    config_arg = args[args.index('--config') + 1]
+    from_stdin = config_arg == '-'
+    config = sys.stdin.read() if from_stdin else pathlib.Path(config_arg).read_text()
+    url = next(line.split('"', 2)[1] for line in config.splitlines() if line.startswith('url '))
+else:
+    from_stdin = False
+    url = args[-1]
+headers = pathlib.Path(args[args.index('-D') + 1])
+headers.write_text('HTTP/1.1 200 OK\n')
+prefix = headers.name.rsplit('-', 1)[0]
+files = list(headers.parent.glob(prefix + '-*'))
+sentinels = [b'sentinel@invalid', b'sentinel%40invalid', b'SENTINEL-KEY-123']
+has_credentials = False
+for path in files:
+    try:
+        contents = path.read_bytes()
+    except FileNotFoundError:
+        continue
+    has_credentials |= any(credential in contents for credential in sentinels)
+with (root / 'requests.jsonl').open('a', encoding='utf-8') as f:
+    request_files = [str(headers)]
+    if '--config' in args and not from_stdin:
+        request_files.append(config_arg)
+    f.write(json.dumps([from_stdin, has_credentials,
+                        'mailto=sentinel%40invalid' in url, 'api_key=SENTINEL-KEY-123' in url,
+                        request_files]) + '\n')
+if step == 3:
+    print(url, file=sys.stderr)
+    sys.exit(7)
+if step == 0:
+    print('{"results":[{"id":"https://openalex.org/W1"}]}', end='')
+elif step == 4:
+    print('{"id":"https://openalex.org/W1","display_name":"Work 1"}', end='')
+else:
+    print(url, end='')
+print('\nAXIOM_CURL_STATUS:' + ['200','500','404','000','200','200'][step], end='')
+"#,
+        );
+        let home = scratch.path().join("home");
+        fs::create_dir_all(home.join("paper")).unwrap();
+        fs::write(
+            home.join("paper/settings.json"),
+            serde_json::json!({"contact_email": EMAIL, "openalex_api_key": KEY}).to_string(),
+        )
+        .unwrap();
+        let root = scratch.path().join("cache");
+        let clock = Arc::new(FakeClock::new(1_700_000_000_000));
+        let cache = Cache::open(&root, clock.clone(), Arc::new(ClockPause(clock))).unwrap();
+        let api = OpenAlex::new(&cache, &transport, FetchMode::Online, &home).unwrap();
+
+        assert_eq!(api.search_works("success", 2020, 1).unwrap().len(), 1);
+        assert_clean(
+            "curl argv",
+            &fs::read_to_string(scratch.path().join("argv.jsonl")).unwrap(),
+        );
+        for (query, kind) in [
+            ("server error", "http"),
+            ("missing", "not_found"),
+            ("curl error", "http"),
+        ] {
+            let error = api.search_works(query, 2020, 1).unwrap_err();
+            assert_eq!(error.kind, kind);
+            assert_clean("error text", &error.to_string());
+        }
+        let work = api.work("W1").unwrap().unwrap();
+        let tag = serde_json::to_string(&work.source).unwrap();
+        assert_clean("provenance record", &tag);
+        assert_eq!(
+            work.source.url.as_deref(),
+            Some("https://api.openalex.org/works/W1")
+        );
+        let echoed = api.search_works("echo", 2020, 1).unwrap_err();
+        assert_eq!(echoed.message, "OpenAlex response contained credentials");
+        assert_clean("echo error text", &echoed.to_string());
+        let entries = fs::read_dir(root.join("openalex"))
+            .unwrap()
+            .map(|f| fs::read_to_string(f.unwrap().path()).unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(entries.len(), 2);
+        for entry in entries {
+            assert_clean("cache file", &entry);
+        }
+        let requests = fs::read_to_string(scratch.path().join("requests.jsonl")).unwrap();
+        assert_eq!(requests.lines().count(), 6);
+        for request in requests.lines() {
+            let (from_stdin, has_credentials, sent_email, sent_key, files): (
+                bool,
+                bool,
+                bool,
+                bool,
+                Vec<String>,
+            ) = serde_json::from_str(request).unwrap();
+            assert!(
+                !has_credentials,
+                "curl scratch files must not contain credentials"
+            );
+            assert!(from_stdin, "curl must receive its config on stdin");
+            assert!(sent_email && sent_key, "curl must receive both credentials");
+            for file in files {
+                assert!(!Path::new(&file).exists());
+            }
+        }
+        assert_clean(
+            "curl argv",
+            &fs::read_to_string(scratch.path().join("argv.jsonl")).unwrap(),
+        );
+    }
+
+    #[test]
+    fn openalex_caches_public_email_and_rejects_credential_echoes() {
+        struct Reply(String);
+        impl Transport for Reply {
+            fn get(&self, _: &HttpRequest) -> crate::base::Res<HttpResponse> {
+                Ok(HttpResponse {
+                    status: 200,
+                    headers: vec![],
+                    body: self.0.as_bytes().to_vec(),
+                })
+            }
+        }
+
+        let scratch = tempfile::tempdir().unwrap();
+        let clock = Arc::new(FakeClock::new(1_700_000_000_000));
+        let cache = Cache::open(scratch.path(), clock.clone(), Arc::new(ClockPause(clock))).unwrap();
+        let credentials = OpenAlexCredentials {
+            mailto: Some(EMAIL.into()),
+            api_key: Some(KEY.into()),
+        };
+        let url = "https://api.openalex.org/works/W1";
+        let body = serde_json::json!({
+            "id": "https://openalex.org/W1",
+            "authorships": [{
+                "raw_affiliation_strings": [format!("Electronic address: {EMAIL}")]
+            }]
+        })
+        .to_string();
+        let fetched = cache
+            .get_openalex(url, FetchMode::Online, &Reply(body.clone()), &credentials)
+            .expect("a public affiliation email must be accepted");
+        assert!(!fetched.from_cache);
+        let cached = cache
+            .get_openalex(url, FetchMode::OfflineOnly, &Offline, &credentials)
+            .expect("a response with a public affiliation email must be cached");
+        assert!(cached.from_cache);
+        assert_eq!(cached.body, body.as_bytes());
+
+        for (id, echo) in [
+            (
+                "W2",
+                format!("https://api.openalex.org/works?per_page=1&mailto={EMAIL}"),
+            ),
+            (
+                "W3",
+                format!("https://api.openalex.org/works?per_page=1&mailto={ENCODED_EMAIL}"),
+            ),
+            ("W4", format!("request contained {KEY}")),
+        ] {
+            let url = format!("https://api.openalex.org/works/{id}");
+            let reply = Reply(serde_json::json!({"message": echo}).to_string());
+            let failure = cache
+                .get_openalex(&url, FetchMode::Online, &reply, &credentials)
+                .err()
+                .expect("a credential echo must be rejected");
+            assert_eq!(failure.message, "OpenAlex response contained credentials");
+            let miss = cache
+                .get_openalex(&url, FetchMode::OfflineOnly, &Offline, &credentials)
+                .err()
+                .expect("a response echoing a credential must not be cached");
+            assert_eq!(miss.kind, "offline_miss");
+        }
+    }
 
     #[test]
     fn curl_follows_redirect_and_preserves_body_and_final_headers() {
         let Some(curl) = crate::base::on_path("curl") else {
             return;
         };
+        const BODY: &[u8] = b"\0body\r\n\r\n\nAXIOM_CURL_STATUS:123\xff";
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let server = std::thread::spawn(move || {
-            for step in 0..2 {
+            let mut headers_received = Vec::new();
+            for path in ["/start", "/final"] {
                 let (mut stream, _) = listener.accept().unwrap();
                 stream
                     .set_read_timeout(Some(Duration::from_secs(5)))
                     .unwrap();
-                let mut request = Vec::new();
-                let mut buf = [0; 1024];
-                while !request.windows(4).any(|w| w == b"\r\n\r\n") {
-                    let n = stream.read(&mut buf).unwrap();
-                    assert_ne!(n, 0);
-                    request.extend_from_slice(&buf[..n]);
+                let mut reader = BufReader::new(&stream);
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                assert!(line.starts_with(&format!("GET {path} ")));
+                let mut has_header = false;
+                loop {
+                    line.clear();
+                    assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+                    if line == "\r\n" {
+                        break;
+                    }
+                    has_header |= line.trim_end().eq_ignore_ascii_case("x-test: value");
                 }
-                assert!(String::from_utf8_lossy(&request)
-                    .to_ascii_lowercase()
-                    .contains("x-test: value"));
-                if step == 0 {
+                headers_received.push(has_header);
+                if path == "/start" {
                     write!(stream, "HTTP/1.1 302 Found\r\nLocation: http://{address}/final\r\nRetry-After: 99\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
                 } else {
-                    let body = b"\0body\r\n\r\n\nAXIOM_CURL_STATUS:123\xff";
-                    write!(stream, "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 2\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).unwrap();
-                    stream.write_all(body).unwrap();
+                    write!(stream, "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 2\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", BODY.len()).unwrap();
+                    stream.write_all(BODY).unwrap();
                 }
             }
+            headers_received
         });
-        let response = CurlTransport {
-            command: vec![curl],
-        }
-        .get(&HttpRequest {
-            url: format!("http://{address}/start"),
-            headers: vec![("X-Test".into(), "value".into())],
-            timeout: Duration::from_secs(5),
-        })
-        .unwrap();
-        server.join().unwrap();
+        let transport = CurlTransport {
+            command: vec![
+                curl,
+                "--disable".into(),
+                "--noproxy".into(),
+                "127.0.0.1".into(),
+            ],
+        };
+        let mut req = HttpRequest::new(&format!("http://{address}/start"), Duration::from_secs(5));
+        req.headers.push(("X-Test".into(), "value".into()));
+        let response = transport.get(&req).unwrap();
+        assert_eq!(
+            server.join().unwrap(),
+            [true, true],
+            "curl must send the configured X-Test header on both requests"
+        );
         assert_eq!(response.status, 429);
-        assert_eq!(response.body, b"\0body\r\n\r\n\nAXIOM_CURL_STATUS:123\xff");
-        assert!(response
+        assert_eq!(response.body, BODY);
+        let retry_after = response
             .headers
             .iter()
-            .any(|(k, v)| k.eq_ignore_ascii_case("retry-after") && v == "2"));
+            .find(|(k, _)| k.eq_ignore_ascii_case("retry-after"));
+        assert_eq!(retry_after.map(|(_, v)| v.as_str()), Some("2"));
         assert!(!response.headers.iter().any(|(_, v)| v == "99"));
     }
 }

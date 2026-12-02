@@ -66,7 +66,7 @@ pub struct Sourced<T> {
     pub source: SourceTag,
 }
 structs! {
-    SourceTag { kind: SourceKind, url: Option<String>, fetched_at: String, data_year: Option<i32>, raw: String }
+    SourceTag { kind: SourceKind, #[serde(default, deserialize_with = "read_source_url", serialize_with = "write_source_url")] url: Option<String>, fetched_at: String, data_year: Option<i32>, raw: String }
     QuartileValue { quartile: Quartile, scheme: QuartileScheme, category: String, year: i32 }
     Money { amount_minor: u64, currency: String }
     JournalRecord { id: String, title: String, issns: Vec<String>, issn_l: Option<String>, publisher: Known<String>, homepage: Known<String>, quartiles: Vec<Sourced<QuartileValue>>, sjr: Known<f64>, access: Known<Access>, apc: Known<Apc>, review_weeks: Known<u32>, topics: Vec<String>, works_count: Known<u64> }
@@ -104,6 +104,20 @@ structs! {
     ModelUse { pass: Option<PassId>, member: String, model: String, provider: String, purpose: String }
     Disclosure { text: String, placement: String, uses: Vec<ModelUse>, policy: AiPolicy }
     SpendEstimate { per_member: BTreeMap<String, Option<f64>>, priced_usd: Option<f64>, samples: usize, unpriced: Vec<String>, line: String, digest: String }
+}
+
+fn read_source_url<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    let url = Option::<String>::deserialize(deserializer)?;
+    Ok(url.as_deref().map(|url| super::locator::canonical(url).into_owned()))
+}
+
+fn write_source_url<S: serde::Serializer>(
+    url: &Option<String>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    url.as_deref().map(super::locator::canonical).serialize(serializer)
 }
 impl QuartileValue {
     pub fn label(&self) -> String {

@@ -3,6 +3,7 @@ use crate::{
     paper::{
         cache::{read_body, Fetched},
         csv,
+        locator::canonical,
         model::{SourceKind, SourceTag},
     },
 };
@@ -16,7 +17,7 @@ pub fn tag(
 ) -> SourceTag {
     SourceTag {
         kind,
-        url: Some(url.into()),
+        url: Some(canonical(url).into_owned()),
         fetched_at: fetched.fetched_at.clone(),
         data_year,
         raw: format!("{}#{pointer}", fetched.locator),
