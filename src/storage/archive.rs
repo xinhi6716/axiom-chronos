@@ -130,32 +130,93 @@ pub fn list_listed(dir: &Path, suffix: &str) -> io::Result<Vec<Listed>> {
     Ok(listed.into_values().collect())
 }
 
-/// The file's metadata, or `None` while a writer holds it open. A run's process holds its log for
-/// the whole run, and NTFS keeps a held file's listing as a reader last saw it, so the listing
-/// does not show it grow. On Windows, opening the file shared for reading and deleting but not for
-/// writing fails with a sharing violation while any handle can write to it; the open is closed at
-/// once. Elsewhere a file's listing shows every write, so no writer needs telling apart.
+/// The file's metadata, or `None` while a writer may hold it open. A run's process holds its log
+/// for the whole run, and NTFS keeps a held file's listing as a reader last saw it, so the listing
+/// does not show it grow. On Windows the file is opened for its attributes alone, shared for
+/// reading, writing and deleting, so the probe never keeps a writer from opening the file
+/// (AM-2026-12-02-257 (4)); the system then names the processes that hold the file open for its
+/// data. Any such process may be writing; a reader that holds the file a moment (a virus scan) only
+/// makes it measured once more. Elsewhere a file's listing shows every write, so no writer needs
+/// telling apart.
 pub fn metadata_unless_held(path: &Path) -> io::Result<Option<fs::Metadata>> {
     #[cfg(windows)]
     {
         use std::os::windows::fs::OpenOptionsExt;
-        use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_DELETE, FILE_SHARE_READ};
-        const ERROR_SHARING_VIOLATION: i32 = 32;
-        match File::options()
-            .read(true)
-            .share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE)
-            .open(path)
-        {
-            Ok(file) => file.metadata().map(Some),
-            Err(e) if e.raw_os_error() == Some(ERROR_SHARING_VIOLATION) => Ok(None),
-            Err(e) => Err(e),
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        };
+        let file = File::options()
+            .access_mode(FILE_READ_ATTRIBUTES)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+            .open(path)?;
+        #[cfg(test)]
+        probe_tests::while_probing(path);
+        if held::open_for_data(&file)? {
+            return Ok(None);
         }
+        file.metadata().map(Some)
     }
     #[cfg(not(windows))]
     {
         fs::metadata(path).map(Some)
     }
 }
+
+#[cfg(windows)]
+mod held {
+    use std::{fs::File, io, os::windows::io::AsRawHandle};
+    use windows_sys::Win32::{Foundation::HANDLE, System::IO::IO_STATUS_BLOCK};
+
+    /// FILE_INFORMATION_CLASS FileProcessIdsUsingFileInformation (ntifs.h): the processes that
+    /// hold the file open, by handles that may read or write its data. An open for attributes
+    /// alone, as the probe's, is not among them.
+    const PROCESS_IDS_USING_FILE: u32 = 47;
+    const STATUS_BUFFER_OVERFLOW: i32 = 0x8000_0005_u32 as i32;
+    const STATUS_INFO_LENGTH_MISMATCH: i32 = 0xC000_0004_u32 as i32;
+
+    #[link(name = "ntdll")]
+    extern "system" {
+        fn NtQueryInformationFile(
+            file: HANDLE,
+            status: *mut IO_STATUS_BLOCK,
+            information: *mut core::ffi::c_void,
+            length: u32,
+            class: u32,
+        ) -> i32;
+    }
+
+    /// Whether any process holds `file` open for its data.
+    pub(super) fn open_for_data(file: &File) -> io::Result<bool> {
+        // FILE_PROCESS_IDS_USING_FILE_INFORMATION: a ULONG count, then that many ULONG_PTR ids.
+        let mut ids = [0usize; 17];
+        // SAFETY: IO_STATUS_BLOCK is plain data; zero is a valid initial state.
+        let mut status: IO_STATUS_BLOCK = unsafe { std::mem::zeroed() };
+        // SAFETY: the handle is open for this call, and the buffer and status block outlive it;
+        // the length given is the buffer's.
+        let result = unsafe {
+            NtQueryInformationFile(
+                file.as_raw_handle() as HANDLE,
+                &mut status,
+                ids.as_mut_ptr().cast(),
+                std::mem::size_of_val(&ids) as u32,
+                PROCESS_IDS_USING_FILE,
+            )
+        };
+        match result {
+            0 => Ok(ids[0] as u32 != 0),
+            // More processes than the buffer holds: certainly some.
+            STATUS_BUFFER_OVERFLOW | STATUS_INFO_LENGTH_MISMATCH => Ok(true),
+            status => Err(io::Error::other(format!(
+                "cannot tell which processes hold the file (NTSTATUS {:#010x})",
+                status as u32
+            ))),
+        }
+    }
+}
+
+#[cfg(all(test, windows))]
+#[path = "archive_probe_tests.rs"]
+mod probe_tests;
 
 #[derive(Debug)]
 pub struct Compressed {
