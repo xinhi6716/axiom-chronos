@@ -4,7 +4,7 @@
 //! a newly followed session, or what the last poll left to read again. It then builds again only
 //! the wishes those concern, so the work of a poll for a live writer does not grow with the wishes
 //! nobody works on. The first poll, lost notices and memory.db changing read the whole home.
-use super::{attention, empty, iso, log, memory, stages, store, typed::Typed, unix, watched, Run, Snapshot, Wish};
+use super::{attention, empty, iso, log, memory, stages, store, typed::{Transcripts, Typed}, unix, watched, Run, Snapshot, Wish};
 use crate::{
     base::{self, listing as cache, read_view::Stamp},
     goal::{self, Goal},
@@ -152,7 +152,7 @@ pub struct Poller {
     /// While the goals or the logs cannot be listed, when the whole home is read again.
     unlisted: Option<cache::Backoff>,
     /// Claude Code's projects directory, where the transcripts of sessions typed into it are.
-    transcripts: Option<PathBuf>,
+    transcripts: Option<Transcripts>,
     /// Each open wish with no run log, a session typed into Claude Code, with its transcript.
     interactive: BTreeMap<String, Typed>,
 }
@@ -187,10 +187,12 @@ impl Poller {
     }
     /// Measures the transcripts in Claude Code's `projects` directory of the open wishes with no
     /// run log, which only their transcripts show at work, so that a change to one builds its
-    /// wish again and moves its last activity (AM-2026-12-02-257 (8)).
+    /// wish again and moves its last activity (AM-2026-12-02-257 (8)). One not written for
+    /// longer than `quiet`, the time the session's process may go quiet and live, is measured on
+    /// a backoff.
     #[cfg_attr(not(feature = "app"), allow(dead_code))]
-    pub(crate) fn with_transcripts(mut self, projects: PathBuf) -> Self {
-        self.transcripts = Some(projects);
+    pub(crate) fn with_transcripts(mut self, projects: PathBuf, quiet: std::time::Duration) -> Self {
+        self.transcripts = Some(Transcripts { projects, quiet });
         self
     }
     /// `refreshed`, saying only whether anything shown may have changed.
@@ -545,10 +547,10 @@ impl Poller {
     /// The length and time of the transcript of `session`, typed into Claude Code in `cwd`, as last
     /// measured; it is measured when the wish is first built. `None` while it has none.
     fn typed(&mut self, session: &str, cwd: &str) -> Option<(u64, Option<SystemTime>)> {
-        let projects = self.transcripts.as_ref()?;
+        let transcripts = self.transcripts.as_ref()?;
         let typed = self.interactive.entry(session.to_owned()).or_insert_with(|| {
             let mut typed = Typed::default();
-            typed.changed(projects, session, cwd);
+            typed.changed(transcripts, session, cwd);
             typed
         });
         typed.seen
@@ -556,12 +558,12 @@ impl Poller {
 
     /// The sessions typed into Claude Code whose transcripts changed since they were measured.
     fn transcripts_changed(&mut self) -> Vec<String> {
-        let (Some(projects), loaded) = (&self.transcripts, &self.loaded) else { return Vec::new() };
+        let (Some(transcripts), loaded) = (&self.transcripts, &self.loaded) else { return Vec::new() };
         self.interactive
             .iter_mut()
             .filter_map(|(session, typed)| {
                 let cwd = loaded.get(session)?.0.cwd.as_deref()?;
-                typed.changed(projects, session, cwd).then(|| session.clone())
+                typed.changed(transcripts, session, cwd).then(|| session.clone())
             })
             .collect()
     }
