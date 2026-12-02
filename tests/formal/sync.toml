@@ -35,11 +35,11 @@ InterruptedNeverRetried = "breaks"
 [[model]]
 name = "LockOrder"
 covered = ["src/base/events.rs", "src/base/locks.rs", "src/base/proc.rs", "src/bridge/codex_tool.rs", "src/codex/run.rs", "src/codex/slots.rs", "src/orch/evidence/carry.rs", "src/orch/evidence/full.rs", "src/orch/evidence/runner.rs", "src/orch/lifecycle.rs", "src/orch/lifecycle/core/claims_impl.rs", "src/orch/lifecycle/core/claims_leaf.rs", "src/orch/lifecycle/core/finish_impl.rs", "src/orch/lifecycle/core/matrix.rs", "src/orch/lifecycle/core/reservation.rs", "src/orch/receipts.rs", "src/orch/store.rs", "src/orch/store/locking.rs", "src/orch/supervise/cycle.rs", "src/orch/supervise/pool.rs", "src/orch/validation.rs", "src/orch/worktrees/queue.rs", "src/setup/mod.rs", "src/storage/lane.rs", "src/storage/lane/builds.rs"]
-sync_commit = "17b166e6b24c3042c4aac4c60d67df50d51e0922"
-previous_sync = "e71da5c5a50168b96a6ef857fd62985c881daf85"
+sync_commit = "3dbecc35e54e738a45e1ac500704b58f2480b05c"
+previous_sync = "17b166e6b24c3042c4aac4c60d67df50d51e0922"
 outcomes = ["in_sync"]
-commits_read = ["b616fe12186f1116ac70d0d7cd5777440fae2048", "08dd1fb8d1664f00e82488a1f6f3639e46925dc9", "17b166e6b24c3042c4aac4c60d67df50d51e0922"]
-note = "AM-2026-12-02-261. The two importing merges bring the covered files from e71da5c5. In run.rs, output schema preparation runs before Codex seat admission. Reply normalization and validation operate on in-memory JSON in the completed-turn branch. The model orders the seat and shared module build-lane hold as in the covered implementation. The correct model and broken variants were rerun."
+commits_read = ["7cc206afe693659baba601177b9f40cf3ed00982", "b294294393fe6a265e4100b4b76c5df7b2779299"]
+note = "AM-2026-12-03-263. Ranked guards explicitly release their file lock after removing the holder record. The existing release transition matches that sequence. The correct model and broken variants were rerun."
 
 [model.as_is]
 NoWaitCycle = "holds"
