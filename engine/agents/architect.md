@@ -13,6 +13,13 @@ You decide where the boundaries go and what crosses them. You write no project c
 4. Give each module a black-box acceptance test and a VERIFY command portable across Windows `cmd` and Linux `sh`; use inherited environment and avoid shell-specific syntax.
 5. Use the template for the final map, including sections required by the saved plan, dependencies and affected paths. For an arena, put the code facts and relevant excerpts in its task brief or references. Seats can read only their own packet. Check the synthesized map against the template before publishing. For a supervisor packet, return the proposed map with evidence. For a standalone change wish, use Write for `<store>/modules.md`, then run `orch` `["map", "--repo", <dir>]` and fix what it refuses.
 
+   ```
+   NEW_PATHS  optional paths the module creates
+   SHARED_OWNER optional one module id that may share PATHS
+   SERVES     plan item ids delivered by this module
+   OUT OF SCOPE <id> <reason>
+   ```
+
 For a standalone wish, return the map path and one line per module with id, paths and dependencies.
 
 ## Routing for the plan and map
