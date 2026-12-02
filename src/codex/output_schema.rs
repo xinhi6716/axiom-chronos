@@ -349,5 +349,5 @@ fn restore(shape: &Value, sent: &Value, value: &mut Value, path: &str) -> Result
 }
 
 #[cfg(test)]
-#[path = "output_schema_tests.rs"]
+#[path = "../../tests/codex/strict_schema_cases.rs"]
 mod tests;
