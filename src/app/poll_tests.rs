@@ -413,6 +413,8 @@ fn the_engines_own_moves_and_removals_succeed_under_the_watches() {
 /// A goal and a store read before their files settled are read once more after they have, not
 /// on every poll until then, and their wish is built again then only (AM-2026-12-02-258 (1)): a
 /// home written just before the engine started costs one more read of each, not one per poll.
+/// Only Windows gives change notices; elsewhere every poll reads the whole home.
+#[cfg(windows)]
 #[test]
 fn files_read_before_they_settled_are_read_once_more_after_they_have() {
     let home = tempfile::tempdir().unwrap();
