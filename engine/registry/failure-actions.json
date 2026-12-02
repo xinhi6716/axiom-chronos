@@ -125,6 +125,7 @@
     "invalid_handle": "Use the session handle returned by the service.",
     "invalid_identity": "Supply a valid identity that owns the requested action.",
     "invalid_issue": "Use a valid issue in the configured project repository.",
+    "invalid_output_schema": "Correct the output schema at the reported path. For an open map, declare the permitted property names.",
     "invalid_plan": "Repair the stored Astra plan and its restated goal.",
     "invalid_pr_number": "Correct the pull request number in the referenced history.",
     "invalid_premise": "Supply a premise and an executable check for it.",
