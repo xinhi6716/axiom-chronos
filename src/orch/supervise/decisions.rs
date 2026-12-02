@@ -52,7 +52,7 @@ impl Ticket {
             return Ok(format!("MODULE ENTRY BEGIN\n{entry}\nMODULE ENTRY END\n"));
         }
         if self.role == "core" && self.detail["phase"] == "map" {
-            return Ok(format!("MAP ARENA: {}\n", (cycle::services()?.run_map_arena)(store)?));
+            return Ok(format!("{}\nMAP ARENA: {}\n", orch::map_template(), (cycle::services()?.run_map_arena)(store)?));
         }
         Ok(String::new())
     }

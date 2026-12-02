@@ -70,7 +70,7 @@ impl Drop for Restore {
     }
 }
 
-fn drive_idle(limit: Option<&str>, progress: bool, refusal: bool) -> (String, Value, goal::Goal) {
+fn drive_idle(limit: Option<&str>, scenario: &str) -> (String, Value, goal::Goal) {
     let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let keys = [
         "AXIOM_IDLE_CONTINUES",
@@ -92,16 +92,7 @@ fn drive_idle(limit: Option<&str>, progress: bool, refusal: bool) -> (String, Va
     }
     std::env::set_var("FAKE_CLAUDE_RECORD", &record);
     std::env::set_var("FAKE_CLAUDE_SESSION", SESSION);
-    std::env::set_var(
-        "FAKE_CLAUDE_SCENARIO",
-        if progress {
-            "idle-progress"
-        } else if refusal {
-            "idle-refusal"
-        } else {
-            "idle"
-        },
-    );
+    std::env::set_var("FAKE_CLAUDE_SCENARIO", scenario);
     goal::open(&home, SESSION, "wish", Some("demo")).unwrap();
     let store = orch::store_for(&home, "demo").unwrap();
     assert_eq!(
@@ -152,7 +143,7 @@ fn drive_idle(limit: Option<&str>, progress: bool, refusal: bool) -> (String, Va
 }
 
 fn check_idle(limit: Option<&str>, progress: bool, expected: usize) {
-    let (out, record, goal) = drive_idle(limit, progress, false);
+    let (out, record, goal) = drive_idle(limit, if progress { "idle-progress" } else { "idle" });
     assert_eq!(
         record["messages"].as_array().unwrap().len() - 1,
         expected,
@@ -207,7 +198,7 @@ fn driver_invalid_idle_override_uses_default() {
 
 #[test]
 fn driver_quotes_the_last_refusal_with_a_unicode_safe_limit() {
-    let (out, record, goal) = drive_idle(Some("1"), false, true);
+    let (out, record, goal) = drive_idle(Some("1"), "idle-refusal");
     assert_eq!(record["messages"].as_array().unwrap().len(), 2, "{out}");
     let note = goal.note.unwrap();
     assert!(
@@ -221,4 +212,22 @@ fn driver_quotes_the_last_refusal_with_a_unicode_safe_limit() {
         !note.contains(&"願".repeat(299)),
         "the quote is cut to 300 characters"
     );
+}
+
+#[test]
+fn driver_names_the_permission_denial_when_no_progress_blocks_the_goal() {
+    let (out, record, goal) = drive_idle(None, "idle-permission");
+    assert_eq!(record["messages"].as_array().unwrap().len(), 4, "{out}");
+    assert_eq!(goal.status, "blocked");
+    assert_eq!(goal.reason.as_deref(), Some("permission_denied"));
+    assert!(goal.note.unwrap().contains("Edit: fixture permission denied"), "{out}");
+}
+
+#[test]
+fn driver_names_result_only_denials_without_repeating_tool_input() {
+    let (out, _, goal) = drive_idle(None, "idle-permission-result");
+    assert_eq!(goal.reason.as_deref(), Some("permission_denied"));
+    let note = goal.note.unwrap();
+    assert!(note.contains("Write: permission denied"), "{out}");
+    assert!(!note.contains("private fixture"), "{note}");
 }

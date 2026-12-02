@@ -656,7 +656,7 @@ pub fn parse_map(text: &str) -> Result<Map, String> {
         if modules.iter().any(|m| m.id == id) {
             return Err(format!("module {id}: duplicate id"));
         }
-        for n in ["PURPOSE", "PATHS", "DEPENDS", "CONTRACT", "ACCEPT"] {
+        for (n, _) in map_lint::REQUIRED_MAP_FIELDS {
             if f.get(n).is_none_or(|s| s.trim().is_empty()) {
                 return Err(format!("module {id}: missing {n}"));
             }

@@ -8,6 +8,19 @@ use std::{
 
 pub const CHECKED_KIND: &str = "checked";
 
+const ALTERNATIVES: (&str, &str) = ("ALTERNATIVES", "For multiple modules, put the options and reasons on one top-level line before the modules.");
+const USAGE: (&str, &str) = ("USAGE", "Start every CONTRACT with a concrete caller example.");
+const DEPENDS_REASON: (&str, &str) = ("DEPENDS_REASON", "Give one indented line per dependency, starting with its id and naming the interface it supplies.");
+const DOC: (&str, &str) = ("DOC", "If another module depends on this module, include runnable caller examples.");
+const YOU_SEE: (&str, &str) = ("YOU_SEE", "For a CLI or desktop module, including any PATHS under src/cli/ or src/desktop/, describe the user-visible outcome.");
+const VERIFY_LIVE: (&str, &str) = ("VERIFY_LIVE", "For those same modules, give a command that checks the user-visible outcome.");
+const VERIFY_PERF: (&str, &str) = ("VERIFY_PERF", "For a SERVES plan item whose title contains perf or performance, give a command that checks the performance requirement.");
+
+pub(super) fn plan_map_sections() -> String {
+    [ALTERNATIVES, USAGE, DEPENDS_REASON, DOC, YOU_SEE, VERIFY_LIVE, VERIFY_PERF]
+        .iter().map(|(name, guidance)| format!("- {name}. {guidance}\n")).collect()
+}
+
 pub(super) fn plan_lint(
     plan: &str,
     text: &str,
@@ -33,7 +46,8 @@ pub(super) fn plan_lint(
     }
     if ids.len() > 1
         && !text.lines().any(|l| {
-            l.strip_prefix("ALTERNATIVES ")
+            l.strip_prefix(ALTERNATIVES.0)
+                .and_then(|line| line.strip_prefix(' '))
                 .is_some_and(|s| !s.trim().is_empty())
         })
     {
@@ -51,7 +65,7 @@ pub(super) fn plan_lint(
             }
         };
         require(
-            field("CONTRACT").starts_with("USAGE ") || field("CONTRACT").starts_with("USAGE:"),
+            field("CONTRACT").strip_prefix(USAGE.0).is_some_and(|s| s.starts_with([' ', ':'])),
             "contract_usage",
             "start CONTRACT with a caller USAGE example".into(),
         );
@@ -65,7 +79,7 @@ pub(super) fn plan_lint(
         }
         for dep in &deps[i] {
             require(
-                field("DEPENDS_REASON").lines().any(|l| {
+                field(DEPENDS_REASON.0).lines().any(|l| {
                     l.split_once(char::is_whitespace)
                         .is_some_and(|(name, reason)| {
                             name.trim_end_matches(':') == dep && !reason.trim().is_empty()
@@ -77,7 +91,7 @@ pub(super) fn plan_lint(
         }
         if deps.iter().any(|d| d.iter().any(|v| v == id)) {
             require(
-                !field("DOC").is_empty(),
+                !field(DOC.0).is_empty(),
                 "shared_api_doc",
                 "shared contract needs a DOC with runnable caller examples".into(),
             );
@@ -88,12 +102,12 @@ pub(super) fn plan_lint(
                 .any(|p| p.starts_with("src/desktop/") || p.starts_with("src/cli/"))
         {
             require(
-                !field("YOU_SEE").is_empty(),
+                !field(YOU_SEE.0).is_empty(),
                 "you_see",
                 "surface changes need a user-visible YOU_SEE outcome".into(),
             );
             require(
-                !field("VERIFY_LIVE").is_empty(),
+                !field(VERIFY_LIVE.0).is_empty(),
                 "verify_live",
                 "surface changes need VERIFY_LIVE".into(),
             );
@@ -105,7 +119,7 @@ pub(super) fn plan_lint(
                 })
         }) {
             require(
-                !field("VERIFY_PERF").is_empty(),
+                !field(VERIFY_PERF.0).is_empty(),
                 "verify_perf",
                 "performance item needs VERIFY_PERF".into(),
             );

@@ -388,6 +388,8 @@ fn drive_once(
     let mut cause = None;
     let mut reset = None;
     let mut last_refusal = None::<String>;
+    let mut turn_denial = None;
+    let mut idle_denial = None;
     let mut need_recorded = start_need.is_none();
     let mut previous_cost = 0.0;
     let mut model = String::from("unknown");
@@ -490,6 +492,11 @@ fn drive_once(
                         break Err(e);
                     }
                     observe(&event);
+                }
+                if let Some(denial) = crate::session::render::permission_denial(&event) {
+                    if event["type"] != "result" || turn_denial.is_none() {
+                        turn_denial = Some(denial);
+                    }
                 }
                 if event["parent_tool_use_id"].is_null() {
                     if let Some(blocks) = event["message"]["content"].as_array() {
@@ -594,6 +601,9 @@ fn drive_once(
                                     break Err(e);
                                 }
                             };
+                            if idle == 0 || turn_denial.is_some() {
+                                idle_denial = turn_denial.take();
+                            }
                             if idle >= idle_limit {
                                 let quote: String = last_refusal
                                     .as_deref()
@@ -602,7 +612,11 @@ fn drive_once(
                                     .take(300)
                                     .collect();
                                 let note = format!("core made no progress for {idle} continues; last refusal or stop reason: \"{quote}\"");
-                                match goal::interrupt(&config.home, id, &note) {
+                                let blocked = match &idle_denial {
+                                    Some(denial) => goal::interrupt_permission(&config.home, id, &format!("permission denied after {idle} idle continues: {denial}")),
+                                    None => goal::interrupt(&config.home, id, &note),
+                                };
+                                match blocked {
                                     Ok(Some(blocked)) => {
                                         let _ = writeln!(
                                             out,
