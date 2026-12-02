@@ -314,9 +314,9 @@ impl Listings {
     }
 
     /// Lists again each directory right under `root` that is kept as missing, and keeps those now
-    /// there; gives them. A root kept by no listing (the stores' root) has no relisting to show
-    /// that one came, so where its watch cannot start, this is done at each try instead
-    /// (AM-2026-12-02-260 (1)).
+    /// there; gives them. Under a root whose listing is mostly not kept (the stores' root, listed
+    /// only for stores without a wish id) no relisting shows that one came, so where the root's
+    /// watch cannot start, this is done at each try instead (AM-2026-12-02-260 (1)).
     #[cfg_attr(not(feature = "app"), allow(dead_code))]
     pub(crate) fn relist_missing(&mut self, root: &Path) -> Vec<PathBuf> {
         let missing: Vec<PathBuf> = self

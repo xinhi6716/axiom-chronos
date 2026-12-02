@@ -648,6 +648,29 @@ fn a_project_and_reports_made_where_nothing_can_be_watched_are_shown_by_the_next
     assert_eq!((report, units), (true, Some(1)), "by the next try the report made in the store showed {report} and the project made after the first poll showed units {units:?}");
 }
 
+/// A goal with no wish id keeps its store at its project's directory, which the stores' root's
+/// listing shows. Where that root cannot be watched, such a store made after the first poll is
+/// shown by the root's next try, which lists the root again (AM-2026-12-02-260 (1)).
+#[cfg(windows)]
+#[test]
+fn a_store_without_a_wish_id_made_where_the_stores_cannot_be_watched_is_shown_by_the_next_try() {
+    let home = tempfile::tempdir().unwrap();
+    open_wish(home.path(), &init());
+    write(&home.path().join("goals/s1.json"), r#"{"wish":"older","project":"old","status":"active"}"#);
+    let stores = home.path().join("orchestrate");
+    crate::base::watch::Watch::cannot_watch(&stores);
+    settle();
+    let mut poller = Poller::new(home.path());
+    let mut snapshot = None;
+    // The first poll, and the first try of the stores' root.
+    polls(&mut poller, &mut snapshot, 3);
+    write(&stores.join("old/units.tsv"), &units("built"));
+    // The next try of the stores' root.
+    polls(&mut poller, &mut snapshot, 1);
+    let units = report_and_units(snapshot.as_ref().unwrap(), "s1").1;
+    assert_eq!(units, Some(1), "by the next try of the stores' root the store made at project old showed units {units:?}");
+}
+
 /// A store's reports made after the store was first listed and before its watch started are
 /// shown: the watch, as it starts, lists its directory again, and a directory that came forgets
 /// what was kept as missing there (review of AM-2026-12-02-258 (1), AM-2026-12-02-260 (1)).

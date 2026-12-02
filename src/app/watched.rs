@@ -144,13 +144,17 @@ impl Watched {
                     dirty.all = true;
                 }
                 // Not watched, nothing was lost: the stores keep their listings and watches, and
-                // what the goals or the logs hold is read whole at each try. No listing of the
-                // stores' root is kept to show a project made, so the projects kept as missing
-                // are listed again at each try (AM-2026-12-02-260 (1)).
+                // what the goals or the logs hold is read whole at each try. Nothing tells of a
+                // project made, so at each try the stores' root is listed again where a store
+                // without a wish id keeps its listing, and the projects kept as missing are
+                // (AM-2026-12-02-260 (1)).
                 Changes::Unwatched(reason) => {
                     record(lost, rescans, root, reason, "it is tried again now and then");
                     dirty.all |= down.is_some() && *kind != Kind::Stores;
                     if *kind == Kind::Stores {
+                        if listings.relist(root) {
+                            dirty.changed.push(root.clone());
+                        }
                         dirty.changed.extend(listings.relist_missing(root));
                     }
                     down.get_or_insert_with(Backoff::default);
