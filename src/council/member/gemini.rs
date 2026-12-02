@@ -108,19 +108,7 @@ pub(in crate::council) fn ask(setup: &Setup, mut request: Ask<'_>, schema_path: 
     let _running = crate::council::running::Member::start(request.data_home, "argon").ok();
     let reply = match transport(&url, &payload, request.timeout, request.stop) {
         Ok(reply) => reply,
-        Err(error) => {
-            let status = match error.kind.as_str() {
-                "gemini_credentials" | "not_installed" => Status::Missing,
-                "timeout" => Status::Timeout,
-                "quota" => Status::Quota,
-                "forbidden" => {
-                    request.stop.store(true, Ordering::SeqCst);
-                    Status::Failed
-                },
-                _ => Status::Failed,
-            };
-            return Answer::bad(status, 0, error.message);
-        }
+        Err(error) => return transport_failure(error, request.stop),
     };
     let usage = &reply["usageMetadata"];
     let observed = usage["promptTokenCount"].as_u64()
@@ -153,6 +141,34 @@ pub(in crate::council) fn ask(setup: &Setup, mut request: Ask<'_>, schema_path: 
     }
     answer.raw = Some(raw);
     answer
+}
+
+fn transport_failure(error: Failure, stop: &AtomicBool) -> Answer {
+    let status = match error.kind.as_str() {
+        "gemini_credentials" | "not_installed" => Status::Missing,
+        "timeout" => Status::Timeout,
+        "quota" => Status::Quota,
+        "forbidden" => {
+            stop.store(true, Ordering::SeqCst);
+            Status::Failed
+        }
+        _ => Status::Failed,
+    };
+    Answer::bad(status, 0, error.message)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{transport_failure, AtomicBool, Failure, Status};
+
+    #[test]
+    fn missing_argon_credentials_accept_legacy_failure_kind() {
+        for kind in ["gemini_credentials", "argon_credentials"] {
+            let error = Failure { kind: kind.into(), message: "credential missing".into() };
+            let answer = transport_failure(error, &AtomicBool::new(false));
+            assert_eq!(answer.status, Status::Missing, "credential failure {kind} must mark Argon unavailable");
+        }
+    }
 }
 
 fn evidence_parts(request: &Ask<'_>) -> Res<Vec<Value>> {

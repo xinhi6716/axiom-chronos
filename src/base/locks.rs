@@ -148,6 +148,24 @@ pub fn lock_routing_within(store: &Path, operation: &str, until: Instant) -> Res
     file(&store.join("receipts").join("routing.lock"), Rank::Routing, operation, until)
 }
 
+#[cfg(test)]
+mod tests {
+    use super::{lock_runs, OpenOptions, TryLockError};
+
+    #[test]
+    fn dropping_guard_unlocks_before_the_handle_closes() {
+        let store = tempfile::tempdir().unwrap();
+        let guard = lock_runs(store.path(), "release").unwrap();
+        let duplicate = guard._file.try_clone().unwrap();
+        let contender = OpenOptions::new().read(true).write(true)
+            .open(store.path().join("receipts/runs.lock")).unwrap();
+        assert!(matches!(contender.try_lock(), Err(TryLockError::WouldBlock)));
+        drop(guard);
+        assert!(contender.try_lock().is_ok(), "dropping the receipt guard must release the lock while the file handle remains open");
+        drop(duplicate);
+    }
+}
+
 fn process_start() -> String {
     #[cfg(windows)]
     unsafe {
