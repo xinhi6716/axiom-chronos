@@ -10,7 +10,7 @@ use crate::{
     usage::{self, price},
 };
 use serde_json::{json, Value};
-use std::{path::Path, sync::atomic::AtomicBool, time::Duration};
+use std::{collections::HashSet, path::Path, sync::atomic::AtomicBool, time::Duration};
 
 /// The prompt goes on stdin.
 pub(in crate::council) fn ask_fable(
@@ -75,8 +75,10 @@ impl ModelCall for CouncilModelCall {
             base::Family::Anthropic => {}
             _ => return Err(Failure::new("model_unavailable", "unsupported named-model vendor").into()),
         }
-        let (output, usage) = crate::seams::claude_call()?.call(&crate::seams::ClaudeRequest {
-            command: base::resolve_command("AXIOM_CLAUDE_CMD", "claude")?,
+        let mut command = base::resolve_command("AXIOM_CLAUDE_CMD", "claude")?;
+        command.extend(["--json-schema".into(), request.schema.to_string()]);
+        let call = crate::seams::ClaudeRequest {
+            command,
             model: request.model.into(),
             prompt: request.prompt.into(),
             cwd: request.cwd.to_owned(),
@@ -84,6 +86,11 @@ impl ModelCall for CouncilModelCall {
             data_home: base::data_home()?,
             schema: request.schema.clone(),
             timeout: Duration::MAX,
+        };
+        let mut scope = ReadScope::new(&call.config_home, request.cwd);
+        scope.files.push(request.packet.to_owned());
+        let (output, usage) = crate::council::sandbox_guard::with_required_claude_review(&scope, || {
+            crate::seams::claude_call()?.call(&call)
         })?;
         Ok(Reply { output, usage: json!({"model":usage.model,"usd":usage.usd,
             "input_tokens":usage.input_tokens,"output_tokens":usage.output_tokens}) })
@@ -353,6 +360,7 @@ fn ask_claude(
     };
     let mut result: Option<Value> = None;
     let mut usage_in_this_run = false;
+    let mut tool_results = ToolResults::default();
     let finished = run_process(
         child,
         Some(std::mem::take(&mut ask.prompt)),
@@ -363,6 +371,9 @@ fn ask_claude(
             let Ok(event) = serde_json::from_slice::<Value>(line) else {
                 return true;
             };
+            if required_review {
+                tool_results.observe(&event);
+            }
             match event["type"].as_str() {
                 Some("assistant") => {
                     usage_in_this_run |= meter.observe_assistant(&event["message"], model);
@@ -406,9 +417,16 @@ fn ask_claude(
         End::Stopped => Answer::bad(Status::Failed, tokens, "stopped"),
         End::Exited(_) => {
             if let Some(reply) = reply {
-                let text = reply["result"].as_str().unwrap_or("");
-                let mut answer = checked(json_in(text), ask.schema, tokens, "fable");
                 let denied = claude_denials(reply);
+                if let Some(detail) = tool_results.failure().filter(|_| denied.is_empty()) {
+                    let mut answer = Answer::bad(Status::Failed, tokens, detail);
+                    answer.raw = raw;
+                    return answer;
+                }
+                let text = reply["result"].as_str().unwrap_or("");
+                let value = reply.get("structured_output").filter(|value| !value.is_null()).cloned()
+                    .or_else(|| json_in(text));
+                let mut answer = checked(value, ask.schema, tokens, "fable");
                 if !denied.is_empty() && answer.status == Status::Ok {
                     answer.status = Status::Failed;
                     answer.output = None;
@@ -445,7 +463,7 @@ fn ask_claude(
                 Status::Failed
             };
             let detail = if text.trim().is_empty() {
-                "exited without a result".to_owned()
+                tool_results.failure().unwrap_or("exited without a result").to_owned()
             } else {
                 text
             };
@@ -454,4 +472,58 @@ fn ask_claude(
     };
     answer.raw = raw;
     answer
+}
+
+#[derive(Default)]
+struct ToolResults {
+    requests: HashSet<String>,
+    empty: bool,
+    errored: bool,
+    usable: bool,
+}
+
+impl ToolResults {
+    fn observe(&mut self, event: &Value) {
+        let event_type = event["type"].as_str();
+        for block in event["message"]["content"].as_array().into_iter().flatten() {
+            match (event_type, block["type"].as_str()) {
+                (Some("assistant"), Some("tool_use")) => {
+                    if READ_ONLY_TOOLS.split(',').any(|tool| block["name"] == tool) {
+                        if let Some(id) = block["id"].as_str() {
+                            self.requests.insert(id.into());
+                        }
+                    }
+                }
+                (Some("user"), Some("tool_result")) if block["tool_use_id"].as_str()
+                    .is_some_and(|id| self.requests.contains(id)) => {
+                    if block["is_error"] == true {
+                        self.errored = true;
+                        continue;
+                    }
+                    match &block["content"] {
+                        Value::String(text) if !text.trim().is_empty() => self.usable = true,
+                        Value::Array(parts) if parts.iter().any(|part| {
+                            part["type"] == "image" || part["text"].as_str().is_some_and(|text| !text.trim().is_empty())
+                        }) => self.usable = true,
+                        _ => self.empty = true,
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn failure(&self) -> Option<&'static str> {
+        if self.usable {
+            None
+        } else if self.errored {
+            Some("Claude read tools returned errors or empty results for every request")
+        } else if self.empty {
+            Some("Claude read tools returned empty results for every request")
+        } else if !self.requests.is_empty() {
+            Some("Claude requested read tools but the CLI emitted no tool results")
+        } else {
+            None
+        }
+    }
 }

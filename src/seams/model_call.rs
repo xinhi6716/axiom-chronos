@@ -7,6 +7,7 @@ pub struct Request<'a> {
     pub model: &'a str,
     pub prompt: &'a str,
     pub cwd: &'a Path,
+    pub packet: &'a Path,
     pub schema: &'a Value,
 }
 

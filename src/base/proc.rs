@@ -11,6 +11,7 @@ pub(crate) struct ManagedLaunch {
     pub(crate) stdout: Box<dyn std::io::Read + Send>,
     pub(crate) stderr: Box<dyn std::io::Read + Send>,
     pub(crate) cwd: std::path::PathBuf,
+    pub(crate) native_read_scope: bool,
     pub(crate) fixture_log: Option<FixtureLog>,
 }
 

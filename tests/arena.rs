@@ -88,3 +88,61 @@ fn cli_rejects_duplicate_flags() {
         "composed CLI rejects duplicate flags: {stderr}"
     );
 }
+
+#[cfg(windows)]
+#[test]
+fn native_arena_reads_only_its_own_packet() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path();
+    let sibling = home.join("arena/map/candidate-99/secret.txt");
+    fs::create_dir_all(sibling.parent().unwrap()).unwrap();
+    fs::write(&sibling, "other arm").unwrap();
+    fs::create_dir(home.join("settings")).unwrap();
+    fs::write(home.join("settings/models.json"), r#"{"version":1,"models":{"core":{"planning":"opus"},"architect_runners":["opus","gpt-6.2-astra"],"cross_judge_pool":[]}}"#).unwrap();
+    fs::write(home.join("task.json"), r#"{"brief":"declared fixture"}"#).unwrap();
+    fs::write(home.join("rubric.json"), r#"["correctness","clarity","depth"]"#).unwrap();
+    let script = home.join("arena_probe.py");
+    let outside = serde_json::to_string(&sibling).unwrap();
+    fs::write(&script, format!("outside = {outside}\n{}", include_str!("fixtures/arena_packet.py"))).unwrap();
+    let python = std::env::var("AXIOM_TEST_PYTHON").unwrap_or_else(|_| "python".into());
+    let provider = serde_json::json!([python, "-I", script]).to_string();
+    let out = command(home).env("AXIOM_CLAUDE_CMD", &provider).env("AXIOM_CODEX_CMD", &provider)
+        .args(["start", "--kind", "map", "--task", "task.json", "--rubric", "rubric.json"])
+        .output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let run: serde_json::Value = serde_json::from_slice(&fs::read(home.join("arena/map/ready.json")).unwrap()).unwrap();
+    let arms = run["candidates"].as_array().unwrap();
+    assert_eq!(arms.len(), 2);
+    for arm in arms {
+        assert_eq!(arm["status"], "submitted", "isolated arm must read its input and be denied the sibling: {arm}");
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn claude_arm_records_empty_read_results() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path();
+    let script = home.join("claude-probe.py");
+    fs::write(&script, r#"
+import json, sys
+sys.stdin.read()
+for message in [
+    {'type': 'assistant', 'message': {'content': [{'type': 'tool_use', 'id': 'read-1', 'name': 'Read'}]}},
+    {'type': 'user', 'message': {'content': [{'type': 'tool_result', 'tool_use_id': 'read-1', 'content': []}]}},
+    {'type': 'result', 'result': json.dumps({'artifact': 'A design', 'rationale': 'A reason', 'red_flags': 'none'})},
+]:
+    print(json.dumps(message), flush=True)
+"#).unwrap();
+    fs::write(home.join("task.json"), r#"{"brief":"Read the packet"}"#).unwrap();
+    fs::write(home.join("rubric.json"), r#"["correctness","clarity","depth"]"#).unwrap();
+    let python = std::env::var("AXIOM_TEST_PYTHON").unwrap_or_else(|_| "python".into());
+    let provider = serde_json::json!([python, "-I", script]).to_string();
+    let out = command(home).env("AXIOM_CLAUDE_CMD", provider)
+        .args(["start", "--id", "empty-read", "--kind", "design", "--task", "task.json", "--rubric", "rubric.json", "--runners", "opus"])
+        .output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let attempt: serde_json::Value = serde_json::from_slice(&fs::read(home.join("arena/empty-read/candidate-0/attempt-0.json")).unwrap()).unwrap();
+    assert_eq!(attempt["status"], "error", "a well-formed answer cannot cover for empty reads: {attempt}");
+    assert_eq!(attempt["error"]["message"], "Claude read tools returned empty results for every request");
+}
