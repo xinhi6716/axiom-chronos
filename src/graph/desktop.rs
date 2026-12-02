@@ -157,18 +157,14 @@ struct Kept {
 
 static KEPT: Mutex<Option<Kept>> = Mutex::new(None);
 
-pub fn module_refs(home: &Path, wish_store: &Path) -> BTreeMap<String, GraphRef> {
-    modules_refs(home, &[wish_store]).remove(wish_store).unwrap_or_default()
-}
-
-/// The module references of each of `stores`, as `module_refs` gives them, asked of the graph
-/// in one sweep (AM-2026-12-02-258 (3)): while memory.db shows no write since the last sweep they
+/// The references of the modules of each of `stores`, asked of the graph in one sweep
+/// (AM-2026-12-02-258 (3)): while memory.db shows no write since the last sweep they
 /// are given as kept, with no connection at all; otherwise one connection asks the graph's
 /// revision, after filing the entries waiting to be filed only when there are any, and when the
 /// revision moved each store's references are asked again on that connection, two queries a
 /// module, with no write transaction. A write to memory.db therefore costs the graph the same
 /// whatever the number of stores shown, rather than connections and write transactions for each.
-pub fn modules_refs(home: &Path, stores: &[&Path]) -> HashMap<PathBuf, BTreeMap<String, GraphRef>> {
+pub fn module_refs(home: &Path, stores: &[&Path]) -> HashMap<PathBuf, BTreeMap<String, GraphRef>> {
     let db = || database(&home.join("memory/memory.db"));
     let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
     let quiet = kept.as_ref().is_some_and(|kept| kept.home == home && kept.settled && kept.db == db());
@@ -282,3 +278,7 @@ fn neighbours(c: &Connection, id: i64) -> Res<(Vec<Neighbour>, usize)> {
     let total: i64 = c.query_row("SELECT count(*) FROM g_edges WHERE src=?1 OR dst=?1", [id], |r| r.get(0)).map_err(io)?;
     Ok((neighbours, usize::try_from(total).unwrap_or(0)))
 }
+
+#[cfg(test)]
+#[path = "desktop_tests.rs"]
+mod tests;

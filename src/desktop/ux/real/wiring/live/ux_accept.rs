@@ -200,7 +200,8 @@ fn resumed_sessions_share_wish_and_missing_figures_are_incomplete() {
     let rows = rig
         .engine
         .ux_feed
-        .poll(&snapshot, &rig.engine.hosted, &rig.engine.ledgers, &mut Default::default());
+        .poll(&snapshot, &rig.engine.hosted, &rig.engine.ledgers, &mut Default::default(), true)
+        .0;
     apply(&mut state, vec![Update::Ux(rows)]);
     assert_eq!(
         state
@@ -215,7 +216,8 @@ fn resumed_sessions_share_wish_and_missing_figures_are_incomplete() {
     let rows = rig
         .engine
         .ux_feed
-        .poll(&snapshot, &rig.engine.hosted, &rig.engine.ledgers, &mut Default::default());
+        .poll(&snapshot, &rig.engine.hosted, &rig.engine.ledgers, &mut Default::default(), true)
+        .0;
     apply(&mut state, vec![Update::Ux(rows)]);
     assert_eq!(state.ux.usage_sessions.len(), 1);
     assert_eq!(state.ux.usage_sessions[0].session, before[1]);
@@ -223,7 +225,8 @@ fn resumed_sessions_share_wish_and_missing_figures_are_incomplete() {
     let rows = rig
         .engine
         .ux_feed
-        .poll(&snapshot, &rig.engine.hosted, &rig.engine.ledgers, &mut Default::default());
+        .poll(&snapshot, &rig.engine.hosted, &rig.engine.ledgers, &mut Default::default(), true)
+        .0;
     apply(&mut state, vec![Update::Ux(rows)]);
     assert!(state.ux.usage_sessions.is_empty());
 }

@@ -13,15 +13,21 @@ fn mixed(home: &Path, n: usize) {
         let (session, wish, status) = (format!("s{i}"), format!("w-{i:013}-{i:06x}"), statuses[i % 4]);
         goal_file(home, &session, json!({"wish":format!("Mixed wish {i}"),"wish_id":wish,"project":"proj","status":status}));
         let log = home.join("logs").join(format!("20261202-100000-wish-{i}.jsonl"));
-        write(&log, &format!("{}\n", json!({"type":"system","subtype":"init","session_id":session})));
+        let text = format!("{}\n", json!({"type":"system","subtype":"init","session_id":session}));
+        if status == "done" && i % 8 == 0 {
+            use std::io::Write as _;
+            fs::create_dir_all(log.parent().unwrap()).unwrap();
+            let mut gz = flate2::write::GzEncoder::new(fs::File::create(log.with_extension("jsonl.gz")).unwrap(), flate2::Compression::default());
+            gz.write_all(text.as_bytes()).unwrap();
+            gz.finish().unwrap();
+        } else {
+            write(&log, &text);
+        }
         if i % 2 == 0 {
             let store = home.join("orchestrate/proj").join(&wish);
             write(&store.join("reports/u1.md"), "report\n");
             write(&store.join("astra/plan.json"), "{}");
             write(&store.join("briefs/u1.md"), "GOAL: mixed probe unit\n");
-        }
-        if status == "done" && i % 8 == 0 {
-            crate::storage::archive::compress(&log).unwrap();
         }
     }
 }

@@ -380,7 +380,7 @@ impl Engine {
         let unread: Vec<&Path> = stores.into_iter().filter(|store| !graph.contains_key(*store)).collect();
         if !unread.is_empty() {
             unread.iter().for_each(|_| crate::base::listing::note_work("graph read"));
-            for (store, refs) in crate::graph::desktop::modules_refs(&self.home, &unread) {
+            for (store, refs) in crate::graph::desktop::module_refs(&self.home, &unread) {
                 graph.insert(store, refs.into_iter().map(|(key, read)| (key, super::graph_view(read))).collect());
             }
             read = true;

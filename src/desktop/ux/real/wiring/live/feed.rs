@@ -249,13 +249,13 @@ impl Feed {
     /// Whether a read of the wish's row is still to do although nothing it reads shows a change,
     /// as `due` tells of each file read: one that failed, or had not settled; and a log read only
     /// up to its budget, or not yet.
-    fn again(&self, wish: &app::Wish, due: fn(&files::Seen) -> bool) -> bool {
-        self.events.get(&wish.session).is_some_and(due)
-            || wish.store.as_ref().is_some_and(|store| {
+    fn again<'a>(&self, session: &str, store: Option<&PathBuf>, mut logs: impl Iterator<Item = &'a PathBuf>, due: fn(&files::Seen) -> bool) -> bool {
+        self.events.get(session).is_some_and(due)
+            || store.is_some_and(|store| {
                 self.facts.get(store).is_some_and(|(seen, _)| due(seen))
                     || self.councils.get(store).is_some_and(|(seen, _)| due(seen))
             })
-            || wish.runs.iter().any(|run| self.logs.get(&run.log).is_some_and(|log| log.more || log.seen.is_none()))
+            || logs.any(|log| self.logs.get(log).is_some_and(|log| log.more || log.seen.is_none()))
     }
 
     pub(super) fn rename(&mut self, renames: &[(String, String)]) {
@@ -269,32 +269,11 @@ impl Feed {
         }
     }
 
-    /// Every wish's row: made again for the wishes marked stale and those with a read to do
-    /// again, and as last made for the rest, which show no new events.
+    /// The rows made again, for the wishes marked stale and those with a read to do again, and
+    /// with `all` every other wish's row as last made, which shows no new events; and the wishes
+    /// gone since the last poll. The engine asks for the rows made again alone, so the rest are not
+    /// copied (AM-2026-12-02-258 (2)).
     pub(super) fn poll(
-        &mut self,
-        snapshot: &Snapshot,
-        hosted: &HashMap<String, Hosted>,
-        ledgers: &HashMap<String, LedgerEntry>,
-        listings: &mut files::Listings,
-    ) -> Vec<Row> {
-        self.rows_of(snapshot, hosted, ledgers, listings, true).0
-    }
-
-    /// The rows made again, as `poll` makes them, without copying the rest, and the wishes gone
-    /// since the last poll (AM-2026-12-02-258 (2)).
-    pub(super) fn poll_changed(
-        &mut self,
-        snapshot: &Snapshot,
-        hosted: &HashMap<String, Hosted>,
-        ledgers: &HashMap<String, LedgerEntry>,
-        listings: &mut files::Listings,
-    ) -> (Vec<Row>, Vec<String>) {
-        self.rows_of(snapshot, hosted, ledgers, listings, false)
-    }
-
-    /// The rows made again, and with `all` the rest as last made; and the wishes gone.
-    fn rows_of(
         &mut self,
         snapshot: &Snapshot,
         hosted: &HashMap<String, Hosted>,
@@ -309,7 +288,8 @@ impl Feed {
         for wish in &snapshot.wishes {
             let session = &wish.session;
             // A read still to do waits for its files to settle; the row is made again then.
-            let retry = self.retry.contains(session) && self.again(wish, files::Seen::ripe);
+            let logs = || wish.runs.iter().map(|run| &run.log);
+            let retry = self.retry.contains(session) && self.again(session, wish.store.as_ref(), logs(), files::Seen::ripe);
             let kept = self.rows.get(session).filter(|_| !stale.has(session) && !retry);
             if let Some(row) = kept {
                 if all {
@@ -444,7 +424,7 @@ impl Feed {
                 amendments: Some(wish.goal.amendments.clone()),
                 launch,
             };
-            match self.again(wish, files::Seen::pending) {
+            match self.again(session, wish.store.as_ref(), logs(), files::Seen::pending) {
                 true => self.retry.insert(session.clone()),
                 false => self.retry.remove(session),
             };
@@ -566,7 +546,7 @@ mod tests {
         }
         let snapshot = rig.engine.poller.poll();
         let mut feed = Feed::default();
-        let poll = |feed: &mut Feed| feed.poll(&snapshot, &HashMap::new(), &HashMap::new(), &mut files::Listings::default()).remove(0);
+        let poll = |feed: &mut Feed| feed.poll(&snapshot, &HashMap::new(), &HashMap::new(), &mut files::Listings::default(), true).0.remove(0);
         let held = super::super::tests::deny_reads(&store.join(file));
         let unread = poll(&mut feed);
         drop(held);

@@ -213,7 +213,7 @@ impl Engine {
         // Only the rows made again, and of them only those that show something new, are sent,
         // with the wishes gone: a live writer's row alone, not every wish's (AM-2026-12-02-258 (2)).
         if let Some(snapshot) = self.snapshot.as_ref().filter(|_| feed_due) {
-            let (rows, gone) = self.ux_feed.poll_changed(snapshot, &self.hosted, &self.ledgers, self.poller.listings());
+            let (rows, gone) = self.ux_feed.poll(snapshot, &self.hosted, &self.ledgers, self.poller.listings(), false);
             let rows = self.ux_pushed.changes(rows, &gone);
             if !rows.is_empty() || !gone.is_empty() {
                 self.inbox.push(Update::UxChanged(rows, gone));
