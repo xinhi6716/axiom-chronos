@@ -148,4 +148,3 @@ fn final_brief_write_failure_rolls_back_all_files() {
         assert_eq!(snapshot(p), before, "existing artifacts: {existing}");
     }
 }
-

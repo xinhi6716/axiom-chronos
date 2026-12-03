@@ -30,4 +30,3 @@ pub(crate) fn confidence_fields(properties: &mut Value) {
     properties["quote"] = json!({"type":"string"});
     properties["searched"] = json!({"type":"array","items":{"type":"string"}});
 }
-
