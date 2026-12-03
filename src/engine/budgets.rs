@@ -176,21 +176,19 @@ fn receipt_data(role: Role, receipt: &Value, call: &str) -> Res<Value> {
 pub(crate) fn settle_session_receipt(store: &Path, id: &str, receipt: &Value) -> Res<()> {
     let mut data = receipt_data(Role::Core, receipt, "session")?;
     data["pending_receipt_id"] = json!(id);
-    match events::append_if(store, kinds::ROLE_SPEND, None, None, data.clone(), |history| {
+    let mut settled = false;
+    let result = events::append_if(store, kinds::ROLE_SPEND, None, None, data.clone(), |history| {
         if let Some(prior) = history.iter().find(|event| event.kind == kinds::ROLE_SPEND
             && event.data["pending_receipt_id"] == id) {
-            return Err(if prior.data == data {
-                Failure::new("receipt_settled", id)
-            } else {
-                Failure::new("conflict", format!("session spend receipt {id} changed"))
-            });
+            settled = prior.data == data;
+            return Err(Failure::new("conflict", format!("session spend receipt {id} already exists")));
         }
         Ok(())
-    }) {
-        Ok(_) => Ok(()),
-        Err(e) if e.kind == "receipt_settled" => Ok(()),
-        Err(e) => Err(e),
+    });
+    if settled {
+        return Ok(());
     }
+    result.map(|_| ())
 }
 
 pub fn record_model(
