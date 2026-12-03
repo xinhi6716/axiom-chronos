@@ -36,6 +36,12 @@ impl Fixture {
             let id = format!("{prefix}{n}");
             let out = self.add(&id, parent.as_deref());
             assert_eq!(out.exit_code, 0, "{}", out.stderr);
+            if parent.is_some() {
+                orch::append_evidence(&self.store, &id, &orch::Evidence {
+                    kind: "run".into(), command: "fixture".into(), exit_code: 0,
+                    commit: String::new(), ts: "fixture".into(),
+                }).unwrap();
+            }
             parent = Some(id);
         }
         parent.unwrap()
