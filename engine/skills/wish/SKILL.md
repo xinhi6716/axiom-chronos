@@ -23,6 +23,8 @@ You rule, verify and report; `chronos:dispatcher` builds, `chronos:astra` plans.
 
 Reserved: bridge `approval` uses `request`, `status`, `execute`; only a person uses `axiom approval approve|deny`. Handle `adjudication` and `person_requests`. Classify with `goal`; resolve `interjection` via `applied` or `declined`, including `replan` and `pause_batch`. Use `orch` `policy set`.
 
+Report FixRounds owner choices and cite `person_request:<seq>` when closing blocked.
+
 1. If empty, ask and stop. Remove `[creative]` to enter creative mode. In creative mode `[no-architect]` is ignored; remove it. Otherwise: Declare the task mode (`review`, `answer` or `change`) with the bridge `goal` tool. If it starts with `[no-architect]`, drop it and skip step 3. An old `[astra]` marker at the start of the wish is removed as plain text and changes nothing.
 1a. Ask only about build choices the project and wish cannot answer. Record other choices and a one-line reason in the ruling or the relevant brief.
 2. Name the program with a lowercase project-directory slug. Call `memory_digest`; if `memory_digest` is empty, say "no memory". Otherwise find referenced work.

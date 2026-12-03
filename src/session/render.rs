@@ -9,7 +9,7 @@ use std::{
 };
 
 pub const BRIDGE: &str = "mcp__plugin_chronos_bridge__";
-pub const TOOLS: [&str; 13] = [
+pub const TOOLS: [&str; 14] = [
     "Agent",
     "Read",
     "Glob",
@@ -23,6 +23,7 @@ pub const TOOLS: [&str; 13] = [
     "mcp__plugin_chronos_bridge__graph_explore",
     "mcp__plugin_chronos_bridge__memory_digest",
     "mcp__plugin_chronos_bridge__goal",
+    "mcp__plugin_chronos_bridge__bridge_status",
 ];
 
 pub struct Config {

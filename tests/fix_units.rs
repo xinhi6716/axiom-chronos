@@ -324,6 +324,15 @@ mod fix_rounds_bridge {
                 "unit":"fix2","tree":self.tree,"verdict":"fail","findings":[{"severity":"major","location":"src/a:1"}]
             }).to_string()).unwrap();
         }
+
+        fn owner_session(&self) -> axiom::session::Config {
+            let config = axiom::session::Config::with_home(self._home.path().to_owned());
+            fs::create_dir_all(config.home.join("goals")).unwrap();
+            fs::write(config.home.join("goals/fix-rounds-owner.json"), json!({
+                "wish":"Repair the candidate", "cwd":self.repo.path(), "project":"demo", "status":"active",
+            }).to_string()).unwrap();
+            config
+        }
     }
 
     #[test]
@@ -384,6 +393,96 @@ mod fix_rounds_bridge {
         assert!(log.contains("turn/start") && log.contains("AXIOM-ENGINE co_core fix_rounds"));
         assert!(result["error"]["kind"] == "premise_check" && f.waive_count() == 0,
             "bridge FixRounds must recheck the premise before writing a waiver after dual judgment: {result}");
+    }
+
+    #[test]
+    fn exhausted_fix_round_records_actionable_person_request() {
+        let f = Fixture::with_ruling("adjudicate", false, Some(json!({
+            "decision":"block","reason":"The owner must authorize one more repair.","evidence":["E1"]
+        })));
+        fs::write(f.store.join("reports/fix2.verify.txt"), "Repro and new repair evidence").unwrap();
+        f.record_premise();
+        let result = f.call(&["unit", "add", "fix3", "--track", "core", "--brief", &f.brief, "--fixes", "fix2"]);
+        assert_eq!(result["adjudication"]["decision"], "block", "{result}");
+        let log = axiom::orch::events::read_events(&f.store, 0).unwrap();
+        let request = log.iter().find(|e| e.kind == "person_request" && e.unit.as_deref() == Some("fix2"));
+        assert!(request.is_some(), "a blocked FixRounds ruling must persist a person_request: {result}");
+        let request = request.unwrap();
+        assert_eq!(request.data["case"], "fix_rounds");
+        assert_eq!(request.data["decisions"], json!(["grant_fix", "block", "waive"]));
+        assert_eq!(request.data["reason"], "The owner must authorize one more repair.");
+        assert_eq!(result["person_request_seq"], request.seq);
+        let request_id = request.seq.to_string();
+        let pending = || {
+            let path = axiom::orch::watch::write_status(&f.store).unwrap();
+            let status: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+            status["waiting_on_owner"].as_array().unwrap().iter()
+                .find(|row| row["id"] == request_id).cloned()
+        };
+        let waiting = pending().unwrap();
+        assert_eq!(waiting["unit"], "fix2");
+        assert_eq!(waiting["decisions"], request.data["decisions"]);
+
+        let config = f.owner_session();
+        let session = "fix-rounds-owner";
+        let note = format!("Reason: person_request:{}\nTried: register fix3\nEvidence: reports/fix2.verify.txt", request.seq);
+        let closed = axiom::goal::set_status(&config.home, session, "blocked", Some(&note)).unwrap();
+        assert_eq!(closed["goal"]["status"], "blocked");
+
+        let resume = |decision, reason| axiom::session::resume_target(&config, session, Some(&format!(
+            "person_request:{} {}", request.seq, json!({"decision":decision,"reason":reason}),
+        )));
+        assert!(resume("waive", "Without runtime evidence").is_err_and(|e| e.kind == "missing_runtime_artifact"));
+        fs::write(f.repo.path().join("src/a"), "unverified candidate\n").unwrap();
+        assert!(resume("grant_fix", "Authorize the repair").is_err_and(|e| e.kind == "premise_check"));
+        fs::write(f.repo.path().join("src/a"), "candidate\n").unwrap();
+        assert!(resume("grant_fix", "Authorize the repair").unwrap().0.contains("grant_fix"));
+        resume("grant_fix", "Authorize the repair").unwrap();
+        assert!(resume("block", "Change the answer").is_err_and(|e| e.kind == "conflict"));
+        let log = axiom::orch::events::read_events(&f.store, 0).unwrap();
+        let replies: Vec<_> = log.iter().filter(|event| event.kind == "person_request_resolved").collect();
+        assert_eq!(replies.len(), 1);
+        assert_eq!(replies[0].data["request_seq"], request.seq);
+        assert_eq!(replies[0].data["on_behalf_of_person"], false);
+        assert!(pending().is_none());
+
+        let added = add(&f.store, "fix3", &f.brief, Some("fix2"), false);
+        assert_eq!(added.exit_code, 0, "{added:?}");
+        let next = add(&f.store, "fix4", &f.brief, Some("fix3"), false);
+        assert!(next.stderr.contains("fix_rounds:"), "{next:?}");
+    }
+
+    #[test]
+    fn owner_waive_requires_a_matching_why_and_applies_the_existing_waiver() {
+        let f = Fixture::with_ruling("adjudicate", false, Some(json!({
+            "decision":"block","reason":"The owner must decide.","evidence":["E1"]
+        })));
+        let git = |args: &[&str]| {
+            let out = axiom::base::proc::cmd("git").args(args).current_dir(f.repo.path()).output().unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+            String::from_utf8(out.stdout).unwrap().trim().to_owned()
+        };
+        git(&["add", "src/a"]);
+        git(&["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-m", "Record candidate", "-m", "Keep the checked behavior."]);
+        let commit = git(&["rev-parse", "HEAD"]);
+        fs::write(f.store.join("reports/fix2.verify.txt"), "Runtime evidence for the candidate").unwrap();
+        f.record_premise();
+        let result = f.call(&["unit", "add", "fix3", "--track", "core", "--brief", &f.brief, "--fixes", "fix2"]);
+        let seq = result["person_request_seq"].as_u64().unwrap();
+        f.failed_review();
+        let config = f.owner_session();
+        let waive = |quote: &str| axiom::session::resume_target(&config, "fix-rounds-owner", Some(&format!(
+            "person_request:{seq} {}", json!({"decision":"waive","reason":"Remaining finding is safe to waive",
+                "evidence":["E1"],"why_answer":{"cited":[{"source":commit,"quote":quote}],"inferred":[],"unanswered":[]}})
+        )));
+        assert!(waive("Unrecorded explanation").is_err_and(|e| e.kind == "invalid_why_answer"));
+        assert_eq!(f.waive_count(), 0);
+        waive("Keep the checked behavior.").unwrap();
+        waive("Keep the checked behavior.").unwrap();
+        assert_eq!(f.waive_count(), 1);
+        let refused = add(&f.store, "fix3", &f.brief, Some("fix2"), false);
+        assert_eq!(refused.exit_code, 1, "{refused:?}");
+        assert!(fixed_unit(&f.store, "fix3").unwrap().is_none());
     }
 
     #[test]

@@ -335,19 +335,19 @@ pub fn pid_alive(pid: u32) -> bool {
     #[cfg(windows)]
     unsafe {
         use windows_sys::Win32::{
-            Foundation::{CloseHandle, STILL_ACTIVE},
+            Foundation::{CloseHandle, ERROR_INVALID_PARAMETER, STILL_ACTIVE},
             System::Threading::{
                 GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
             },
         };
         let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
         if h.is_null() {
-            return std::io::Error::last_os_error().raw_os_error() == Some(5);
+            return std::io::Error::last_os_error().raw_os_error() != Some(ERROR_INVALID_PARAMETER as i32);
         }
         let mut code = 0;
         let ok = GetExitCodeProcess(h, &mut code);
         CloseHandle(h);
-        ok != 0 && code == STILL_ACTIVE as u32
+        ok == 0 || code == STILL_ACTIVE as u32
     }
 }
 pub struct ShellRun {

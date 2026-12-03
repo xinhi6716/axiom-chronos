@@ -13,6 +13,7 @@ use serde_json::{json, Value};
 use std::path::Path;
 
 mod close;
+mod fix_rounds;
 mod goal;
 mod reply_size;
 mod selfcheck_waiver;
@@ -462,38 +463,7 @@ pub fn dispatch(b: &Bridge, n: &str, a: &Value) -> Res<Value> {
                         && policy::load(&path)?.adjudicator.enabled
                         && orch::store::fix_rounds_exhausted(&path, unit)?));
                 if exhausted {
-                    if let Some(v) = dual(
-                        b,
-                        &path,
-                        cwd,
-                        dual_core::Kind::FixRounds,
-                        Some(unit),
-                        "adjudicate",
-                        &r.stderr,
-                    )? {
-                        let rejected = v.as_str().is_some_and(|s| {
-                            s.starts_with("Overruled")
-                                || s.starts_with("ToPerson")
-                                || s == "Reserved"
-                        });
-                        result["dual_core"] = v;
-                        if rejected {
-                            return Ok(result);
-                        }
-                    }
-                    if policy::load(&path)?.adjudicator.enabled {
-                        match adjudicate(b, &path, cwd, &Case::FixRounds { unit: unit.clone() })? {
-                            Outcome::Ruled(r) => {
-                                result["adjudication"] = ruling(&r);
-                                if r.decision == "grant_fix" {
-                                    result["next"] = json!("Rebrief the successor according to the ruling and retry unit add --fixes.");
-                                }
-                            }
-                            Outcome::Person { reason } => {
-                                result["person_requests"] = json!([reason])
-                            }
-                        }
-                    }
+                    fix_rounds::decide(b, &path, cwd, unit, &r.stderr, &mut result)?;
                 }
             }
             Ok(if bounded { bound_reply(result) } else { result })

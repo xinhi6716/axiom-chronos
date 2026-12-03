@@ -485,14 +485,14 @@ fn pending_and_checks(snapshot: &Snapshot) -> (Vec<Value>, Vec<Value>) {
             .unwrap_or_else(|| e.seq.to_string());
         let kind = match e.kind.as_str() {
             "approval_requested" => "approval",
-            "person_request" => "person_request",
+            super::events::PERSON_REQUEST => "person_request",
             "adjudication_pending" => "adjudication",
             "goal_blocked" => "blocked_goal",
             "approval_approved" | "approval_denied" | "approval_executed" => {
                 pending.remove(&("approval", id));
                 continue;
             }
-            "person_request_resolved" => {
+            super::events::PERSON_REQUEST_RESOLVED => {
                 pending.remove(&("person_request", id));
                 continue;
             }
@@ -515,7 +515,13 @@ fn pending_and_checks(snapshot: &Snapshot) -> (Vec<Value>, Vec<Value>) {
             .or_else(|| data.get("digest"))
             .cloned()
             .unwrap_or_else(|| json!(format!("events.jsonl#{}", e.seq)));
-        pending.insert((kind, id.clone()), json!({"kind":kind,"id":id,"what_changes":data.get("what_changes").or_else(|| data.get("reason")),"evidence":evidence,"risk":data.get("risk"),"pick":data.get("pick")}));
+        let mut item = json!({"kind":kind,"id":id,"what_changes":data.get("what_changes").or_else(|| data.get("reason")),"evidence":evidence,"risk":data.get("risk"),"pick":data.get("pick")});
+        if kind == "person_request" && data.get("decisions").is_some() {
+            item["case"] = data["case"].clone();
+            item["unit"] = json!(e.unit);
+            item["decisions"] = data["decisions"].clone();
+        }
+        pending.insert((kind, id), item);
     }
     (
         pending.into_values().collect(),

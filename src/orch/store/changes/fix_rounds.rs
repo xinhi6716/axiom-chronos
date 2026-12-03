@@ -51,25 +51,22 @@ fn event_log<'a>(store: &Path, log: &'a mut Option<Vec<events::Event>>) -> Res<&
 }
 
 fn grant_for(store: &Path, unit: &str, log: &[events::Event]) -> Res<Option<String>> {
-    let Some(ruling) = log.iter().rfind(|event| {
+    let automated = log.iter().rfind(|event| {
         event.kind == "adjudication" && event.data["case"] == "fix_rounds"
             && event.data["subject"] == unit && event.data.get("selfcheck_sha256").is_none()
-    }) else {
-        return Ok(None);
+    });
+    let premise = match crate::orch::premise::standing_receipt(store, unit) {
+        Ok(receipt) if receipt.unit == unit => receipt.binding(),
+        Ok(_) => return Ok(None),
+        Err(error) if matches!(error.kind.as_str(), "premise_check" | "not_found") => return Ok(None),
+        Err(error) => return Err(error),
     };
-    if ruling.data["decision"] != "grant_fix" {
-        return Ok(None);
-    }
+    let ruling = events::fix_rounds_request(log, unit, &premise).or(automated);
+    let Some(ruling) = ruling.filter(|event| event.data["decision"] == "grant_fix"
+        && event.data["premise"] == premise) else { return Ok(None) };
     let id = &ruling.data["id"];
-    if log.iter().any(|e| e.kind == "adjudication_overturned" && e.data["id"] == *id) {
+    if log.iter().any(|event| event.kind == "adjudication_overturned" && event.data["id"] == *id) {
         return Ok(None);
     }
-    match crate::orch::premise::standing_receipt(store, unit) {
-        Ok(receipt) if receipt.unit == unit && ruling.data["premise"] == receipt.binding() => {
-            Ok(id.as_str().map(str::to_owned))
-        }
-        Ok(_) => Ok(None),
-        Err(error) if error.kind == "premise_check" => Ok(None),
-        Err(error) => Err(error),
-    }
+    Ok(id.as_str().map(str::to_owned))
 }

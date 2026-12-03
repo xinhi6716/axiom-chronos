@@ -1,5 +1,6 @@
 mod coverage;
 mod decision_schema;
+pub(crate) mod person_request;
 pub(crate) use decision_schema::{confidence_fields, ruling_schema};
 use super::{
     asset,
@@ -124,13 +125,7 @@ impl Case {
     }
 }
 fn person(store: &Path, case: &Case, reason: &str) -> Res<Outcome> {
-    events::append_event(
-        store,
-        kinds::PERSON_REQUEST,
-        None,
-        case.unit(),
-        json!({"case":case.name(),"reason":reason}),
-    )?;
+    person_request::record(store, case, reason, None)?;
     Ok(Outcome::Person {
         reason: reason.into(),
     })
@@ -278,18 +273,8 @@ pub(crate) fn adjudicate_from(
         return person(store, case, "missing_evidence");
     }
     if decision == "waive" {
-        let mut found = false;
-        for path in cited.iter().filter_map(|e| e.path.as_deref()) {
-            if artifact_path(repo, store, path)?.is_some() {
-                found = true;
-                break;
-            }
-        }
-        if !found {
-            return person(store, case, "missing_runtime_artifact");
-        }
-        if trail.is_empty() || value.get("why_answer").is_none() {
-            return person(store, case, "missing_why_trail");
+        if let Some(reason) = waiver_gap(store, repo, &cited, &trail, value.get("why_answer"))? {
+            return person(store, case, reason);
         }
     }
     if let Case::SelfCheckCoverage { unit, .. } = case {
@@ -346,6 +331,21 @@ pub(crate) fn adjudicate_from(
         evidence: ids,
         answer,
     }))
+}
+
+fn waiver_gap(
+    store: &Path,
+    repo: &Path,
+    cited: &[&Evidence],
+    trail: &BTreeMap<String, String>,
+    why_answer: Option<&Value>,
+) -> Res<Option<&'static str>> {
+    for path in cited.iter().filter_map(|item| item.path.as_deref()) {
+        if artifact_path(repo, store, path)?.is_some() {
+            return Ok((trail.is_empty() || why_answer.is_none()).then_some("missing_why_trail"));
+        }
+    }
+    Ok(Some("missing_runtime_artifact"))
 }
 
 #[derive(Deserialize)]
@@ -712,9 +712,12 @@ pub fn apply(store: &Path, case: &Case, ruling: &Ruling) -> Res<()> {
     let receipt = orch::premise::require_standing_receipt(store, unit, None)?;
     orch::with_lock(store, false, || {
         let binding = receipt.binding();
+        let log = events::read_events(store, 0)?;
         if orch::premise::standing_receipt(store, unit)? != receipt
-            || !events::read_events(store, 0)?.iter().any(|event| {
-                event.kind == kinds::ADJUDICATION && event.data["id"] == ruling.id
+            || events::fix_rounds_request(&log, unit, &binding).is_some_and(|event| event.data["id"] != ruling.id)
+            || log.iter().any(|event| event.kind == kinds::ADJUDICATION_OVERTURNED && event.data["id"] == ruling.id)
+            || !log.iter().any(|event| {
+                person_request::is_ruling(event) && event.data["id"] == ruling.id
                     && event.data["case"] == case.name() && event.data["subject"] == *unit
                     && event.data["decision"] == ruling.decision && event.data["reason"] == ruling.reason
                     && event.data["premise"] == binding
@@ -723,12 +726,7 @@ pub fn apply(store: &Path, case: &Case, ruling: &Ruling) -> Res<()> {
             return Err(Failure::new("premise_check", "the waiver ruling does not cite the current verified premise"));
         }
         let rows = orch::evidence(store, &receipt.unit)?;
-        let review = rows.iter().rfind(|r| r.kind == "review")
-            .filter(|r| r.commit == receipt.tree)
-            .ok_or_else(|| Failure::new("invalid_argument", "no current review to waive"))?;
-        let verdict = orch::read_verdict(store, &receipt.unit)?
-            .filter(|verdict| verdict.tree == receipt.tree)
-            .ok_or_else(|| Failure::new("invalid_argument", "no current verdict file to waive"))?;
+        let verdict = waiver_verdict(store, &receipt, &rows)?;
         let waived: HashSet<_> = orch::waivers(&rows).into_iter().map(|waiver| waiver.number).collect();
         let remaining: Vec<_> = verdict.findings.iter()
             .filter(|finding| finding.fails() && !waived.contains(&finding.number)).collect();
@@ -739,7 +737,7 @@ pub fn apply(store: &Path, case: &Case, ruling: &Ruling) -> Res<()> {
                 &orch::waive_row(
                     finding.number,
                     &format!("adjudicator {}: {}", ruling.id, ruling.reason),
-                    &review.commit,
+                    &receipt.tree,
                     i + 1 == remaining.len(),
                 ),
             )?;
@@ -749,11 +747,20 @@ pub fn apply(store: &Path, case: &Case, ruling: &Ruling) -> Res<()> {
     orch::evidence::update_unit_state(store, &receipt.unit)?;
     Ok(())
 }
+
+fn waiver_verdict(store: &Path, receipt: &orch::premise::StandingPremise, rows: &[orch::Evidence]) -> Res<orch::Verdict> {
+    if !rows.iter().rfind(|row| row.kind == "review").is_some_and(|row| row.commit == receipt.tree) {
+        return Err(Failure::new("invalid_argument", "no current review to waive"));
+    }
+    orch::read_verdict(store, &receipt.unit)?
+        .filter(|verdict| verdict.tree == receipt.tree)
+        .ok_or_else(|| Failure::new("invalid_argument", "no current verdict file to waive"))
+}
 pub fn overturn(store: &Path, ruling_id: &str, reason: &str) -> Res<Event> {
     orch::with_lock(store, false, || {
         if !events::read_events(store, 0)?
             .iter()
-            .any(|e| e.kind == kinds::ADJUDICATION && e.data["id"] == ruling_id)
+            .any(|e| person_request::is_ruling(e) && e.data["id"] == ruling_id)
         {
             return Err(Failure::new(
                 "not_found",
