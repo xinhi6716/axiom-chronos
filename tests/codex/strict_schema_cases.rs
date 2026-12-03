@@ -6,6 +6,7 @@ use crate::{
 };
 
 fn inventory() -> Vec<(&'static str, Value)> {
+    use engine::adjudicator::Case;
     let mut schemas: Vec<_> = engine::FILES
         .iter()
         .filter(|(name, _)| name.ends_with(".schema.json"))
@@ -14,7 +15,23 @@ fn inventory() -> Vec<(&'static str, Value)> {
     schemas.extend([
         (
             "close_ask and adjudicator",
-            engine::adjudicator::ruling_schema(),
+            engine::adjudicator::ruling_schema(&Case::CloseAsk { question: "q".into() }),
+        ),
+        (
+            "adjudicator needs_check",
+            engine::adjudicator::ruling_schema(&Case::NeedsCheck { unit: "u".into(), finding: 0, needs: "n".into() }),
+        ),
+        (
+            "adjudicator fix_rounds",
+            engine::adjudicator::ruling_schema(&Case::FixRounds { unit: "u".into() }),
+        ),
+        (
+            "adjudicator self_check_coverage",
+            engine::adjudicator::ruling_schema(&Case::SelfCheckCoverage { unit: "u".into(), report_sha256: "s".into() }),
+        ),
+        (
+            "adjudicator council_dispute",
+            engine::adjudicator::ruling_schema(&Case::CouncilDispute { claim: "c".into(), positions: Vec::new() }),
         ),
         ("co_core", engine::dual_core::countersign_schema()),
         ("review lane findings", engine::lanes::findings_schema()),

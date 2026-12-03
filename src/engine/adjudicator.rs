@@ -1,6 +1,6 @@
 mod coverage;
 mod decision_schema;
-pub(crate) use decision_schema::confidence_fields;
+pub(crate) use decision_schema::{confidence_fields, ruling_schema};
 use super::{
     asset,
     budgets::Role,
@@ -219,7 +219,7 @@ pub(crate) fn adjudicate_from(
         case: case.name(),
         pack,
         cwd: repo,
-        schema: decision_schema::ruling_schema(case),
+        schema: ruling_schema(case),
         timeout_s: 600,
     };
     let response = |call: &EngineCall<'_>| match author {

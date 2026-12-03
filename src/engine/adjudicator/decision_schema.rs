@@ -1,7 +1,7 @@
 use super::Case;
 use serde_json::{json, Value};
 
-pub(super) fn ruling_schema(case: &Case) -> Value {
+pub(crate) fn ruling_schema(case: &Case) -> Value {
     let mut schema = json!({"type":"object","required":["decision","reason","evidence"],"additionalProperties":false,
         "properties":{
             "decision":{"type":"string","enum":case.decisions()},
