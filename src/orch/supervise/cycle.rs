@@ -270,10 +270,11 @@ pub(crate) fn implement(
     env: &[(String, String)],
     roots: &[PathBuf],
     lane: Option<&crate::storage::lane::Lane>,
+    observe: &mut dyn FnMut(&Value),
 ) -> Res<Value> {
     implementation_with_lint(server, req, store, stop, env, roots, lane, &mut || Ok(()), &mut || {
         orch::brief_gate::pre_review_lint(store, unit, repo)
-    })
+    }, observe)
 }
 
 pub(super) fn implementation_with_lint(
@@ -286,15 +287,17 @@ pub(super) fn implementation_with_lint(
     lane: Option<&crate::storage::lane::Lane>,
     before_turn: &mut dyn FnMut() -> Res<()>,
     lint: &mut dyn FnMut() -> Res<Vec<Value>>,
+    observe: &mut dyn FnMut(&Value),
 ) -> Res<Value> {
     request_preflight(req)?;
     progress("worker started");
     let mut previous = None;
     run_worker_turns(server, req, store, stop, env, roots, lane, &mut |report| {
-        if report.is_none() {
+        let Some(report) = report else {
             before_turn()?;
             return Ok(None);
-        }
+        };
+        observe(report);
         let rows = lint()?;
         if rows.is_empty() {
             return Ok(None);

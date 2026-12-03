@@ -15,6 +15,7 @@ use std::path::Path;
 mod close;
 mod goal;
 mod reply_size;
+mod selfcheck_waiver;
 pub use reply_size::bound_reply;
 
 pub(crate) fn engine_review(b: &Bridge, store: &Path, unit: &str, repo: &Path) -> Res<Value> {
@@ -164,6 +165,9 @@ fn selfcheck(b: &Bridge, store: &Path, project: &str, args: &[String]) -> Value 
         None => return failed(invalid("selfcheck needs --repo <dir>")),
     };
     b.note_project_cwd(project, &repo.to_string_lossy());
+    if args.iter().any(|arg| arg == "--waive-coverage") {
+        return selfcheck_waiver::run(b, store, unit, &repo).unwrap_or_else(failed);
+    }
     let rerun = match b
         .codex()
         .and_then(|codex| self_check::rerun(codex.as_ref(), b.home().ok(), store, unit, &repo))

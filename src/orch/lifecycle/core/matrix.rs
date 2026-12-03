@@ -121,6 +121,59 @@ pub fn validate_red(store: &Path, unit: &str, attempt: &str, repo: &Path) -> Res
     validate_rows(store, unit, attempt, repo, &entries)
 }
 
+/// The frozen test-file snapshot and attested baseline belong to this attempt,
+/// independently of what the shared checkout contained at dispatch.
+pub(crate) fn recorded_red_for_selfcheck(store: &Path, unit: &str, attempt: &str, repo: &Path, brief: &Brief) -> Res<String> {
+    let rows = crate::orch::brief_gate::matrix_rows(brief);
+    if rows.is_empty() || !archive(store, unit, attempt).try_exists().map_err(|e| Failure::new("io", e.to_string()))? {
+        return Ok(String::new());
+    }
+    if !validate_rows(store, unit, attempt, repo, &rows)? {
+        return Err(Failure::new("red_invalid", "the attempt has no frozen matrix snapshot"));
+    }
+    let cp = matrix_cp(store, unit, attempt)?;
+    let mut out = format!(
+        "\nRECORDED TEST FREEZE\nAttempt {attempt}; starting scope {}; original Git commit {}; frozen matrix tree {}. The engine validated that the matrix files still match their frozen bytes. A deletion in the starting-scope-to-final diff can be a reset of earlier work before RED; it is not evidence of a post-RED edit.\n",
+        cp.base_tree, cp.original_commit.as_deref().unwrap_or_default(), cp.red_tree.as_deref().unwrap_or_default(),
+    );
+    let original = cp.original_commit.as_deref().unwrap_or_default();
+    let red = cp.red_tree.as_deref().and_then(|tree| tree.strip_prefix("tree:"))
+        .ok_or_else(|| Failure::new("red_invalid", "invalid frozen matrix tree"))?;
+    let mut checked = std::collections::BTreeSet::new();
+    for row in &rows {
+        if !row.kind.needs_red() || matches!(row.kind, RowKind::Command) || !checked.insert(&row.file) {
+            continue;
+        }
+        let git = |args: &[&str]| -> Res<Vec<u8>> {
+            let output = base::proc::cmd("git").current_dir(repo)
+                .arg("--literal-pathspecs").args(args).output()
+                .map_err(|err| Failure::new("selfcheck", err.to_string()))?;
+            if !output.status.success() {
+                return Err(Failure::new("selfcheck", "cannot read the original and frozen matrix files"));
+            }
+            Ok(output.stdout)
+        };
+        let path = row.file.as_str();
+        let old = git(&["ls-tree", "--name-only", "-z", original, "--", path])?;
+        let change = if old.is_empty() {
+            "new file"
+        } else {
+            let original = git(&["cat-file", "blob", &format!("{original}:./{path}")])?;
+            let frozen = git(&["cat-file", "blob", &format!("{red}:./{path}")])?;
+            if original == frozen { "unchanged" }
+            else if frozen.starts_with(&original) { "append-only" }
+            else { "existing bytes changed" }
+        };
+        out.push_str(&format!("Original Git commit to RED: {path}: {change}\n"));
+    }
+    for row in rows {
+        let proof = &cp.red_rows[&row.id];
+        let origin = proof.source.as_ref().map(|source| format!("; carried from {} / {} / {}", source.unit, source.attempt, source.row)).unwrap_or_default();
+        out.push_str(&format!("{}: exit {}, {} {}::{}{}\n", row.id, proof.exit_code, evidence_kind(row.kind), row.file, row.case, origin));
+    }
+    Ok(out)
+}
+
 fn validate_rows(store: &Path, unit: &str, attempt: &str, repo: &Path, entries: &[TestRow]) -> Res<bool> {
     if entries.is_empty() { return Ok(true); }
     let cp = matrix_cp(store, unit, attempt)?;

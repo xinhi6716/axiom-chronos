@@ -39,13 +39,21 @@ pub fn codex_run(b: &Bridge, a: &Value) -> Value {
         .filter(|_| cycle)
         .and_then(|r| summary::cycle_ready(r).ok())
         .unwrap_or_default();
+    let mut metering = Value::Null;
     let outcome = match (&root, string(a, "unit")) {
-        (Some(root), Some(unit)) => unit_cycle::observed(root, unit, None, || run(b, a)),
-        _ => run(b, a),
+        (Some(root), Some(unit)) => unit_cycle::observed(root, unit, None, || run(b, a, &mut metering)),
+        _ => run(b, a, &mut metering),
     };
     let mut result = match outcome {
         Ok(v) => v,
-        Err(e) => json!({"status":"bridge_error","error":e.to_json()}),
+        Err(e) => {
+            let mut failure = json!({"status":"bridge_error","error":e.to_json()});
+            if let (Some(fields), Some(result)) = (metering.as_object(), failure.as_object_mut()) {
+                result.extend(fields.clone());
+            }
+            failure
+        }
+
     };
     if cycle {
         let ready = root
@@ -80,7 +88,7 @@ pub(crate) fn crash_point(name: &str) {
     }
 }
 
-fn run(b: &Bridge, a: &Value) -> Res<Value> {
+fn run(b: &Bridge, a: &Value, metering: &mut Value) -> Res<Value> {
     install_unit_services();
     orch::supervise::preflight(&[
         ("brief", string(a, "brief").unwrap_or_default()),
@@ -368,7 +376,8 @@ fn run(b: &Bridge, a: &Value) -> Res<Value> {
         }
     }
     let mut resolved = explicit.unwrap_or("").to_owned();
-    let mut tests_first_usage = None;
+    let mut implementation_seen = false;
+    let meter = |model: &str, usage: &Value| json!({"unit":unit,"attempt":attempt,"attempt_id":attempt_id,"model":model,"usage":usage});
     let result = (|| -> Res<(String, Value)> {
         let server = b.codex()?;
         let model = if let Some(snapshot) = &routing_snapshot {
@@ -421,10 +430,9 @@ fn run(b: &Bridge, a: &Value) -> Res<Value> {
                 } else {
                     server.run(req)
                 }?;
-                tests_first_usage = Some(report["usage"].clone());
+                *metering = meter(&model, &report["usage"]);
                 Ok(report)
             })?;
-            tests_first_usage = None;
         } else {
             unit_cycle::request_preflight(&req)?;
         }
@@ -461,7 +469,11 @@ fn run(b: &Bridge, a: &Value) -> Res<Value> {
                 }
                 match unit {
                     Some(u) => {
-                        unit_cycle::implement(&server, &req, root, u, Path::new(cwd), None, &env, &roots, lane.as_ref())
+                        unit_cycle::implement(&server, &req, root, u, Path::new(cwd), None, &env, &roots, lane.as_ref(),
+                            &mut |report| {
+                                implementation_seen = true;
+                                *metering = meter(&model, &report["usage"]);
+                            })
                     }
                     None => server.run_with_store(&req, Some(root), Some(&env), &roots),
                 }
@@ -485,7 +497,9 @@ fn run(b: &Bridge, a: &Value) -> Res<Value> {
         };
         if !from_checkpoint {
             if let (Some(root), Some(unit)) = (&store, unit) {
+                *metering = meter(&model, &report["usage"]);
                 report["usage"] = unit_cycle::worker_usage(root, unit, &attempt_id, &report)?;
+                *metering = meter(&model, &report["usage"]);
             }
         }
         Ok((model, report))
@@ -498,10 +512,16 @@ fn run(b: &Bridge, a: &Value) -> Res<Value> {
             if dest.is_some() {
                 let _ = orch::record_stage(store.as_ref().unwrap(), "astra", &resolved, false);
             }
-            // A resumed attempt rolls its recorded tests-first usage into its final report.
-            if let Some(usage) = tests_first_usage.filter(|_| !resumable) {
-                return Ok(json!({"status":"bridge_error","error":e.to_json(),"unit":unit,
-                    "attempt":attempt,"attempt_id":attempt_id,"model":resolved,"usage":usage}));
+            // A resumed attempt rolls tests-first receipts into its eventual reply.
+            if resumable {
+                *metering = Value::Null;
+            } else if let (Some(root), Some(u)) = (&store, unit) {
+                if implementation_seen {
+                    let partial = json!({"usage":metering["usage"]});
+                    if let Ok(usage) = unit_cycle::worker_usage(root, u, &attempt_id, &partial) {
+                        *metering = meter(&resolved, &usage);
+                    }
+                }
             }
             return Err(e);
         }

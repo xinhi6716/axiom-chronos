@@ -218,18 +218,35 @@ impl Workload {
         for n in 0..=self.rules["max_fix_attempts"].as_u64().unwrap() {
             let mut result = run(n, "initial");
             if result["error"]["kind"] == "selfcheck_required" {
-                let pass = json!({"status":"pass","changed":false,"fixed":0,"findings":[]});
+                let prior: Value = serde_json::from_slice(
+                    &fs::read(self.store.join("reports").join(format!("{unit}.selfcheck.json"))).unwrap(),
+                ).unwrap();
+                let findings: Vec<_> = prior["findings"].as_array().unwrap().iter().enumerate()
+                    .map(|(index, finding)| json!({
+                        "kind": finding["kind"],
+                        "reference": format!("previous:{}", index + 1),
+                        "detail": "The recorded fixture matrix answers this finding.",
+                        "fixed": true
+                    }))
+                    .collect();
+                let pass = json!({"status":"pass","changed":false,"fixed":0,"findings":findings});
                 let text = fs::read_to_string(&current).unwrap();
-                let answered = text.lines().map(|line| {
-                    if line.starts_with("FAKE_SELFCHECK ") {
-                        format!("FAKE_SELFCHECK {pass}")
-                    } else {
-                        line.to_owned()
-                    }
-                }).collect::<Vec<_>>().join("\n");
-                fs::write(&current, answered + "\n").unwrap();
+                let set_reply = |reply: &Value| {
+                    let answered = text.lines().map(|line| {
+                        if line.starts_with("FAKE_SELFCHECK ") {
+                            format!("FAKE_SELFCHECK {reply}")
+                        } else {
+                            line.to_owned()
+                        }
+                    }).collect::<Vec<_>>().join("\n");
+                    fs::write(&current, answered + "\n").unwrap();
+                };
+                set_reply(&pass);
                 let retried = self.orch(json!(["selfcheck", unit, "--repo", self.repo]));
                 assert_eq!(retried["selfcheck"], "pass", "{retried}");
+                // Another build starts a new attempt. The reply with the previous
+                // round's identifiers belongs only to the re-check above.
+                set_reply(&json!({"status":"pass","changed":false,"fixed":0,"findings":[]}));
                 result = run(n, "selfcheck");
             }
             assert!(

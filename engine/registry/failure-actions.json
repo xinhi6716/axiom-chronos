@@ -598,6 +598,7 @@
     "selfcheck_blocked": "Resolve the named pre-review check before dispatching the reviewer.",
     "selfcheck_failed": "Fix the first failing self-check item and rerun at the same scope.",
     "selfcheck_required": "Run the scoped self-check and attach its result before review.",
+    "selfcheck_waiver": "Repair blocking findings or obtain a coverage-only ruling for the standing report.",
     "selfcheck": "Inspect the scoped self-check report for the rejected change.",
     "semantic": "Correct the named semantic constraint rather than only the input syntax.",
     "send_failed": "Verify the destination is still live before sending again.",

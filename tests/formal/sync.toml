@@ -5,11 +5,11 @@
 [[model]]
 name = "UnitLease"
 covered = ["src/orch/supervise/mod.rs", "src/orch/supervise/state.rs", "src/orch/supervise/cycle.rs", "src/orch/supervise/pool.rs", "src/orch/supervise/decisions.rs", "src/orch/lifecycle.rs", "src/orch/lifecycle/core/claims_impl.rs", "src/orch/lifecycle/core/finish_impl.rs", "src/orch/lifecycle/core/reservation.rs", "src/orch/store.rs"]
-sync_commit = "40aa50aa2606dc84c0534fac192253da93887432"
-previous_sync = "e71da5c5a50168b96a6ef857fd62985c881daf85"
+sync_commit = "23290c0c0656aa072e4a2c9e316f0164d0774728"
+previous_sync = "40aa50aa2606dc84c0534fac192253da93887432"
 outcomes = ["in_sync"]
-commits_read = ["40aa50aa2606dc84c0534fac192253da93887432", "08dd1fb8d1664f00e82488a1f6f3639e46925dc9", "b616fe12186f1116ac70d0d7cd5777440fae2048"]
-note = "AM-264. The covered change since the prior sync adds generated map instructions to the supervisor decision prompt. Admission, lease ownership, interruption and finish transitions retain the existing sequence. Reran UnitLease and its broken variants."
+commits_read = ["23290c0c0656aa072e4a2c9e316f0164d0774728"]
+note = "AM-268. The worker can report usage before lint returns. Admission, lease ownership, interruption and finish transitions retain the existing sequence. Reran UnitLease and its broken variants."
 
 [model.as_is]
 StaleFinishRefused = "holds"
@@ -35,11 +35,11 @@ InterruptedNeverRetried = "breaks"
 [[model]]
 name = "LockOrder"
 covered = ["src/base/events.rs", "src/base/locks.rs", "src/base/proc.rs", "src/bridge/codex_tool.rs", "src/codex/run.rs", "src/codex/slots.rs", "src/orch/evidence/carry.rs", "src/orch/evidence/full.rs", "src/orch/evidence/runner.rs", "src/orch/lifecycle.rs", "src/orch/lifecycle/core/claims_impl.rs", "src/orch/lifecycle/core/claims_leaf.rs", "src/orch/lifecycle/core/finish_impl.rs", "src/orch/lifecycle/core/matrix.rs", "src/orch/lifecycle/core/reservation.rs", "src/orch/receipts.rs", "src/orch/store.rs", "src/orch/store/locking.rs", "src/orch/supervise/cycle.rs", "src/orch/supervise/pool.rs", "src/orch/validation.rs", "src/orch/worktrees/queue.rs", "src/setup/mod.rs", "src/storage/lane.rs", "src/storage/lane/builds.rs"]
-sync_commit = "fe4bddaa5ceeca9ea87fefe81a1d5276b0490490"
-previous_sync = "8ca658b6e8f2d44d801a1a7bfc45151bcbc8a4cc"
+sync_commit = "c920044fe49f811d9c028c875e18ab86b4d4c84c"
+previous_sync = "fe4bddaa5ceeca9ea87fefe81a1d5276b0490490"
 outcomes = ["in_sync"]
-commits_read = ["aaeea38380c389c99b88f14e1c22e30dd9de24ba", "fe4bddaa5ceeca9ea87fefe81a1d5276b0490490"]
-note = "AM-265. The bridge captures the tests-first reply's token usage and reports it on a terminal RED refusal. It preserves attempt suspension and the existing guard drop, and adds no lock or child process. Reran LockOrder and its broken variants."
+commits_read = ["23290c0c0656aa072e4a2c9e316f0164d0774728", "21ee6bad1f4399318f25367d9fa38f0a05b31d65", "c920044fe49f811d9c028c875e18ab86b4d4c84c"]
+note = "AM-268. The bridge records usage before lint returns and reads archived RED evidence before the self-check call. Lock ranks, publication fences and worker guard ordering retain their existing sequence. Reran LockOrder and its broken variants."
 
 [model.as_is]
 NoWaitCycle = "holds"
