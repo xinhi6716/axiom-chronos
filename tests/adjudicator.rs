@@ -185,6 +185,33 @@ fn fix_rounds_invokes_adjudicator_by_default() {
 }
 
 #[test]
+fn fix_rounds_decodes_strict_refusal_and_grant() {
+    for (decision, reason, ids) in [
+        ("block", "The evidence does not support another round.", Vec::<&str>::new()),
+        ("grant_fix", "Repair the verified defect with a bounded successor.", vec!["E1"]),
+    ] {
+        let reply = json!({
+            "decision":decision, "reason":reason, "evidence":ids,
+            "answer":null, "why_answer":null, "confidence":null, "quote":null, "searched":null
+        });
+        let f = Fixture::new(reply.clone());
+        f.prepare_fix_rounds();
+        let case = Case::FixRounds { unit: "u".into() };
+        let result = f.run(&case, item(), false);
+        assert!(matches!(&result, Outcome::Ruled(r) if r.decision == decision && r.reason == reason),
+            "strict {decision} reply must decode as a ruling: {result:?}");
+        let log = f.log();
+        let turn = log.iter().find(|v| v["method"] == "turn/start").unwrap();
+        let schema = &turn["params"]["outputSchema"];
+        let choices = &schema["properties"]["decision"]["enum"];
+        assert_eq!(choices, &json!(["grant_fix", "block", "waive"]),
+            "FixRounds must constrain the provider to the decisions this case can apply");
+        axiom::base::schema::validate(schema, &reply).unwrap();
+        assert!(ruling(result).answer.is_none());
+    }
+}
+
+#[test]
 fn unpriced_spend_and_legacy_limits_do_not_cut_off_adjudication() {
     let f = Fixture::new(json!({"decision":"pass","reason":"confirmed","evidence":["E1"]}));
     f.enable();
