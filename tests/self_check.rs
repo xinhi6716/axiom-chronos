@@ -717,7 +717,7 @@ fn orch_selfcheck_reruns_a_failed_selfcheck_without_a_worker() {
     let text = turns[0]["params"]["input"][0]["text"].as_str().unwrap();
     assert!(text.contains("RECORDED ENGINE EVIDENCE") && text.contains("TEST_MATRIX s1: exit 0"), "{text}");
     assert!(text.contains("Ran 1 test"), "matrix output reaches the checker: {text}");
-    assert!(text.contains("RECORDED TESTS-FIRST") && text.contains("s1: exit 1"), "{text}");
+    assert!(text.contains("RECORDED TEST FREEZE") && text.contains("s1: exit 1"), "{text}");
 
     // The re-run answers the findings it re-judges, and the failed report stays on record.
     assert!(text.contains("PREVIOUS SELF-CHECK") && text.contains("- untested src/test.py::test_case: problem"), "{text}");

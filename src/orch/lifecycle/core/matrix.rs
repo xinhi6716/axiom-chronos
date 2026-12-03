@@ -133,7 +133,7 @@ pub(crate) fn recorded_red_for_selfcheck(store: &Path, unit: &str, attempt: &str
     }
     let cp = matrix_cp(store, unit, attempt)?;
     let mut out = format!(
-        "\nRECORDED TESTS-FIRST\nAttempt {attempt}; starting scope {}; original Git commit {}; frozen matrix tree {}. The engine validated that the matrix files still match their frozen bytes. A deletion in the starting-scope-to-final diff can be a reset of earlier work before RED; it is not evidence of a post-RED edit.\n",
+        "\nRECORDED TEST FREEZE\nAttempt {attempt}; starting scope {}; original Git commit {}; frozen matrix tree {}. The engine validated that the matrix files still match their frozen bytes. A deletion in the starting-scope-to-final diff can be a reset of earlier work before RED; it is not evidence of a post-RED edit.\n",
         cp.base_tree, cp.original_commit.as_deref().unwrap_or_default(), cp.red_tree.as_deref().unwrap_or_default(),
     );
     let original = cp.original_commit.as_deref().unwrap_or_default();
