@@ -400,9 +400,15 @@ mod fix_rounds_bridge {
 
         fs::write(f.repo.path().join("src/a"), "changed after the ruling\n").unwrap();
         let stale = call(&f.store, &args, true);
-        assert!(stale.stderr.contains("does not match the current candidate"), "{stale:?}");
+        assert!(stale.stderr.contains("prerequisite must match the current standing tree"), "{stale:?}");
         assert!(fixed_unit(&f.store, "fix3").unwrap().is_none());
         fs::write(f.repo.path().join("src/a"), "candidate\n").unwrap();
+        axiom::engine::adjudicator::overturn(&f.store, ruled["adjudication"]["id"].as_str().unwrap(),
+            "Withdraw the grant").unwrap();
+        let revoked = call(&f.store, &args, true);
+        assert!(revoked.stderr.starts_with("error: fix_rounds:"), "{revoked:?}");
+        let ruled = f.call(&args);
+        assert_eq!(ruled["adjudication"]["decision"], "grant_fix", "{ruled}");
         let added = f.call(&args);
         assert_eq!(added["exit_code"], 0, "{added}");
         assert_eq!(fixed_unit(&f.store, "fix3").unwrap().as_deref(), Some("fix2"));

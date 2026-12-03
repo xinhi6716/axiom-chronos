@@ -1,5 +1,5 @@
 use super::*;
-use crate::orch::lifecycle::Scan;
+use crate::orch::{evidence::snapshots::PublicationFence, lifecycle::Scan};
 
 mod fix_rounds;
 use fix_rounds::{rounds, MAX_FIX_ROUNDS};
@@ -339,18 +339,17 @@ impl RouteInputs {
         });
         Ok(Self { rounds, grant, findings, failed_parent })
     }
-    pub(super) fn check_route(&self, store: &Path, old: &str, force: bool) -> Res<()> {
+    pub(super) fn check_route(&self, store: &Path, old: &str, force: bool) -> Res<Option<PublicationFence>> {
         use crate::orch::hooks::{self,FixRoute,UnitId};
         if self.grant.is_some() {
-            crate::orch::premise::require_standing_receipt(store, old, None)?;
-            return Ok(());
+            return crate::orch::premise::standing_fence(store, old).map(|(_, fence)| Some(fence));
         }
         if self.findings.is_empty() && !self.failed_parent {
-            return Ok(());
+            return Ok(None);
         }
         let round = u32::try_from(self.rounds.len()).map_err(|_| fail("fix round count overflow"))?;
         let (state, message) = match hooks::before_fix_route(store, &UnitId::new(old), round, &self.findings)? {
-            FixRoute::Fix => return Ok(()),
+            FixRoute::Fix => return Ok(None),
             FixRoute::Rebrief { reason } => ("rebrief", reason),
             FixRoute::PremiseCheck { tree } => ("premise_check", format!("check the premise for {old} at {tree}")),
         };

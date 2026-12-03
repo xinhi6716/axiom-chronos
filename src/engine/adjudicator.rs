@@ -750,25 +750,27 @@ pub fn apply(store: &Path, case: &Case, ruling: &Ruling) -> Res<()> {
     Ok(())
 }
 pub fn overturn(store: &Path, ruling_id: &str, reason: &str) -> Res<Event> {
-    if !events::read_events(store, 0)?
-        .iter()
-        .any(|e| e.kind == kinds::ADJUDICATION && e.data["id"] == ruling_id)
-    {
-        return Err(Failure::new(
-            "not_found",
-            format!("adjudication {ruling_id} not found"),
-        ));
-    }
-    let event = events::append_event(
-        store,
-        kinds::ADJUDICATION_OVERTURNED,
-        None,
-        None,
-        json!({"id":ruling_id,"reason":reason,"on_behalf_of_person":false}),
-    )?;
-    line(
-        store,
-        &format!("- [person] overturned {ruling_id}: {reason}"),
-    )?;
-    Ok(event)
+    orch::with_lock(store, false, || {
+        if !events::read_events(store, 0)?
+            .iter()
+            .any(|e| e.kind == kinds::ADJUDICATION && e.data["id"] == ruling_id)
+        {
+            return Err(Failure::new(
+                "not_found",
+                format!("adjudication {ruling_id} not found"),
+            ));
+        }
+        let event = events::append_event(
+            store,
+            kinds::ADJUDICATION_OVERTURNED,
+            None,
+            None,
+            json!({"id":ruling_id,"reason":reason,"on_behalf_of_person":false}),
+        )?;
+        line(
+            store,
+            &format!("- [person] overturned {ruling_id}: {reason}"),
+        )?;
+        Ok(event)
+    })
 }

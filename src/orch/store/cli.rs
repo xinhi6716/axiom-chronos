@@ -142,6 +142,7 @@ pub fn run(store: &Path, args: &[String], json: bool, force: bool) -> Output {
                 // as they are by then. A plan that fails here is left to the lock to refuse.
                 let mut scanned = false;
                 let mut route_inputs = None;
+                let mut grant_fence = None;
                 let mut completed = None;
                 if let Some(old) = &fixes {
                     base::require_slug("unit id", old)?;
@@ -152,7 +153,7 @@ pub fn run(store: &Path, args: &[String], json: bool, force: bool) -> Output {
                     completed = changes::completed_fix(store, &rows, &row, old, explicit, reason_arg)?;
                     if completed.is_none() {
                         let inputs = changes::RouteInputs::read(store, old, &rows)?;
-                        inputs.check_route(store, old, force)?;
+                        grant_fence = inputs.check_route(store, old, force)?;
                         let planned = validate_add_brief(store, &row)
                             .and_then(|_| plan_fix(store, rows, &row, old, explicit, reason_arg, &inputs));
                         route_inputs = Some(inputs);
@@ -206,6 +207,9 @@ pub fn run(store: &Path, args: &[String], json: bool, force: bool) -> Output {
                         if !scanned {
                             // The plan before the lock failed but this one passes: scan, unlocked.
                             return Ok(None);
+                        }
+                        if let Some(fence) = &grant_fence {
+                            fence.check()?;
                         }
                         changes::commit_fix(store, &row, &rows, &record, brief_text, updated)?;
                         Ok(Some(Some(record)))
