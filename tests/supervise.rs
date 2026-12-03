@@ -432,6 +432,9 @@ impl PoolFixture {
             "--fake-log={}",
             temp.path().join("rpc.jsonl").display()
         ));
+        if fault == "lint_refill" {
+            command.push("--fake-unique-thread-ids=1".into());
+        }
         slots::save_runtime(
             temp.path(),
             &Runtime {
@@ -583,6 +586,9 @@ impl Neighbours for PoolFixture {
         Ok(self
             .units
             .iter()
+            .filter(|unit| {
+                self.fault != "idle_transport" || unit.as_str() == "u0" || !calls.accepts.is_empty()
+            })
             .filter(|unit| !calls.accepts.contains(unit))
             .take(free)
             .cloned()
@@ -2018,7 +2024,7 @@ fn slot_refilled_on_settle_within_target() {
 #[test]
 fn refill_uses_a_fresh_thread_on_an_idle_transport() {
     let _timing = SLOT_TIMING.read().unwrap_or_else(PoisonError::into_inner);
-    let f = PoolFixture::new(2, 1, "refill");
+    let f = PoolFixture::new(2, 1, "idle_transport");
     let (_, result) = f.run_until(|s| f.units.iter().all(|id| s["steps"][id]["stage"] == "done"));
     result.unwrap();
     let rows = f.rpc();
@@ -2034,6 +2040,51 @@ fn refill_uses_a_fresh_thread_on_an_idle_transport() {
         2,
         "every unit still needs a fresh Codex thread"
     );
+}
+
+#[test]
+fn refill_can_run_during_lint_and_the_correction_resumes_its_thread() {
+    let _timing = SLOT_TIMING.read().unwrap_or_else(PoisonError::into_inner);
+    let f = PoolFixture::new(2, 1, "lint_refill");
+    fn lint(store: &Path, unit: &str, repo: &Path) -> Res<Vec<Value>> {
+        let requested = store.join("correction-requested");
+        if unit != "u0" || requested.is_file() {
+            return Ok(Vec::new());
+        }
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let other_worker_output = repo.with_file_name("u1").join("u1.txt");
+        while !other_worker_output.is_file() {
+            if Instant::now() >= deadline {
+                return Err(axiom::base::Failure::new("timeout", "slot stayed busy during lint"));
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        fs::write(requested, "").unwrap();
+        Ok(vec![json!({"for_worker": "Correct the lint finding.\nFAKE_WRITE u0.txt\n"})])
+    }
+    let (status, result) = f.run_until_with(
+        |state| {
+            let stage = |id: &String| state["steps"][id]["stage"].as_str();
+            f.units.iter().any(|id| stage(id) == Some("failed"))
+                || f.units.iter().all(|id| stage(id) == Some("done"))
+        },
+        || supervise::run_with_lint(&f.store, f.temp.path(), &f, lint),
+    );
+    result.unwrap();
+    assert!(
+        f.units.iter().all(|id| status["steps"][id]["stage"] == "done"),
+        "{status}"
+    );
+    let rows = f.rpc();
+    assert_eq!(
+        rows.iter().filter(|row| row["method"] == "initialize").count(),
+        2,
+        "the refill must start a separate app-server while the first worker runs lint"
+    );
+    let turns: Vec<_> = rows.iter().filter(|row| row["method"] == "turn/start").collect();
+    assert_eq!(turns.len(), 3);
+    assert_eq!(turns[0]["params"]["threadId"], turns[2]["params"]["threadId"]);
+    assert_ne!(turns[0]["params"]["threadId"], turns[1]["params"]["threadId"]);
 }
 
 #[test]

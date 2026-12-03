@@ -308,8 +308,9 @@ pub(super) fn run(store: &Path, repo: &Path, n: &dyn Neighbours, lint: UnitLint)
                         let tx = tx.clone();
                         let (home, resources) = (&home, &resources);
                         scope.spawn(move || {
-                            let free = || {
-                                if task.codex_running.swap(false, Ordering::AcqRel) {
+                            let slot_activity = |running| {
+                                let was_running = task.codex_running.swap(running, Ordering::AcqRel);
+                                if !running && was_running {
                                     let _ = tx.send(Wake::Slot);
                                 }
                             };
@@ -317,10 +318,10 @@ pub(super) fn run(store: &Path, repo: &Path, n: &dyn Neighbours, lint: UnitLint)
                                 cycle::observed(store, &unit, Some(&lease.attempt_id), || {
                                     unit_cycle(
                                         store, repo, n, home, resources, &unit, brief, &lease,
-                                        &task.stop, free,
+                                        &task.stop, slot_activity,
                                     )
                                 });
-                            free();
+                            slot_activity(false);
                             let _ = tx.send(Wake::Finished(unit, result));
                         });
                         launched += 1;
@@ -396,7 +397,7 @@ fn unit_cycle(
     input: Res<String>,
     lease: &Lease,
     stop: &AtomicBool,
-    free: impl Fn(),
+    slot_activity: impl Fn(bool),
 ) -> Res<()> {
     let mut stage = Stage::Claimed;
     let mut usage = Usage::default();
@@ -457,10 +458,10 @@ fn unit_cycle(
                     Ok(())
                 },
                 &mut usage,
-                &free,
+                &slot_activity,
                 &mut || step(Stage::Verify),
             )?;
-            free();
+            slot_activity(false);
             state::checkpoint(store, unit, lease, Stage::Verify, |entry| {
                 entry.usage = usage.clone()
             })?;
@@ -468,7 +469,7 @@ fn unit_cycle(
             Ok(report)
         }
     })();
-    free();
+    slot_activity(false);
     if result.is_ok() {
         return accept::accept_verified(
             store,
@@ -585,7 +586,7 @@ fn worker(
     stop: &AtomicBool,
     open: &mut dyn FnMut(String, String, String) -> Res<()>,
     usage: &mut Usage,
-    free: &dyn Fn(),
+    slot_activity: &dyn Fn(bool),
     verifying: &mut dyn FnMut() -> Res<()>,
 ) -> Res<Value> {
     let role = "sol";
@@ -680,7 +681,7 @@ fn worker(
     .and_then(|()| {
         *usage = Usage::default();
         cycle::implementation_with_lint(&server, &req, store, Some(stop), &env, &roots, lane.as_ref(),
-            &mut before_turn, &mut || (resources.lint)(store, unit, repo), &mut |_| {})
+            &mut before_turn, &mut || (resources.lint)(store, unit, repo), &mut |_| {}, Some(slot_activity))
     });
     if let Err(error) = &implementation {
         if error.kind == "interrupted"
@@ -699,7 +700,7 @@ fn worker(
     let mut report = implementation?;
     if report["status"] == "completed" {
         resources.checkin(&command, server);
-        free();
+        slot_activity(false);
     }
     report["usage"] = cycle::worker_usage(store, unit, &attempt, &report)?;
     *usage = meter(&req.model, &report, price);

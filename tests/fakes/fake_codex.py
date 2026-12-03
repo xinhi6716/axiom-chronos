@@ -10,6 +10,7 @@ before reading anything, as when the `app-server` command line is rejected.
 --fake-interrupt-gate=<path> acknowledges an interrupt but waits for that file before
 sending turn/completed; other callers keep the existing interrupt-delay behaviour.
 --fake-script=<path> selects replies by prompt substring; --fake-log=<path> logs requests.
+--fake-unique-thread-ids=1 gives threads distinct IDs across fake processes.
 --fake-allow-invalid-output-schema skips the strict schema check for error-path fixtures.
 """
 import json
@@ -231,7 +232,8 @@ for line in sys.stdin:
             while not gate.exists() and time.monotonic() < deadline:
                 time.sleep(0.025)
         threads += 1
-        thread_id = str(uuid4()) if os.getenv('AXIOM_FAKE_CONFINED') else f'thread-{threads}'
+        unique = os.getenv('AXIOM_FAKE_CONFINED') or option('unique-thread-ids')
+        thread_id = str(uuid4()) if unique else f'thread-{threads}'
         models[thread_id] = params.get('model')
         config = params.get('config') or {}
         configs[thread_id] = config

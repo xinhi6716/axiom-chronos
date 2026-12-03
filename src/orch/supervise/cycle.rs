@@ -295,11 +295,25 @@ pub(crate) fn run_worker_turns(
     lane: Option<&crate::storage::lane::Lane>,
     next: &mut dyn FnMut(Option<&Value>) -> Res<Option<String>>,
 ) -> Res<Value> {
+    run_turns(server, req, store, stop, env, roots, lane, next, None)
+}
+
+fn run_turns(
+    server: &AppServer,
+    req: &RunRequest,
+    store: &Path,
+    stop: Option<&AtomicBool>,
+    env: &[(String, String)],
+    roots: &[PathBuf],
+    lane: Option<&crate::storage::lane::Lane>,
+    next: &mut dyn FnMut(Option<&Value>) -> Res<Option<String>>,
+    slot_activity: Option<&dyn Fn(bool)>,
+) -> Res<Value> {
     let lock_turn = |cwd: &Path| {
         lane.map(|lane| lane.hold_worker(store, cwd).map(|hold| Box::new(hold) as Box<dyn Send>))
             .transpose()
     };
-    server.run_unit_turns(req, store, stop, env, roots, (&lock_turn, next))
+    server.run_unit_turns(req, store, stop, env, roots, (&lock_turn, next, slot_activity))
 }
 
 pub(crate) fn implement(
@@ -316,7 +330,7 @@ pub(crate) fn implement(
 ) -> Res<Value> {
     implementation_with_lint(server, req, store, stop, env, roots, lane, &mut || Ok(()), &mut || {
         orch::brief_gate::pre_review_lint(store, unit, repo)
-    }, observe)
+    }, observe, None)
 }
 
 pub(super) fn implementation_with_lint(
@@ -330,11 +344,12 @@ pub(super) fn implementation_with_lint(
     before_turn: &mut dyn FnMut() -> Res<()>,
     lint: &mut dyn FnMut() -> Res<Vec<Value>>,
     observe: &mut dyn FnMut(&Value),
+    slot_activity: Option<&dyn Fn(bool)>,
 ) -> Res<Value> {
     request_preflight(req)?;
     progress("worker started");
     let mut previous = None;
-    run_worker_turns(server, req, store, stop, env, roots, lane, &mut |report| {
+    run_turns(server, req, store, stop, env, roots, lane, &mut |report| {
         let Some(report) = report else {
             before_turn()?;
             return Ok(None);
@@ -367,7 +382,7 @@ pub(super) fn implementation_with_lint(
         ])?;
         previous = Some(text.clone());
         Ok(Some(text))
-    })
+    }, slot_activity)
 }
 
 pub(crate) fn finish(

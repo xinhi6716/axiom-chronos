@@ -32,6 +32,7 @@ pub struct IsolatedSlotRun {
 type UnitTurns<'a> = (
     &'a dyn Fn(&Path) -> Res<Option<Box<dyn Send>>>,
     &'a mut dyn FnMut(Option<&Value>) -> Res<Option<String>>,
+    Option<&'a dyn Fn(bool)>,
 );
 
 impl IsolatedSlotRun {
@@ -226,7 +227,7 @@ impl AppServer {
             &mut wait,
             || stopped(),
         );
-        let _slot = match slot {
+        let slot = match slot {
             Ok(slot) => slot,
             Err(e) if matches!(e.kind.as_str(), "interrupted" | "timeout") => {
                 let mut report =
@@ -237,7 +238,8 @@ impl AppServer {
             Err(e) => return Err(e),
         };
         let run_started_ms = base::clock::now_ms(store)?;
-        _slot.model(&req.model)?;
+        slot.model(&req.model)?;
+        let mut slot = Some(slot);
         let with_wait = |mut e: Failure| {
             if let Some(note) = wait.note(limit) {
                 e.message.push_str(&format!("; {note}"));
@@ -341,7 +343,10 @@ impl AppServer {
             .and_then(Value::as_str)
             .ok_or_else(|| with_wait(self.protocol_failure("thread/start: missing thread id")))?
             .to_owned();
-        let (lock_turn, mut next) = turns.map_or((None, None), |(lock, next)| (Some(lock), Some(next)));
+        let (lock_turn, mut next, slot_activity) = turns.map_or(
+            (None, None, None),
+            |(lock, next, activity)| (Some(lock), Some(next), activity),
+        );
         let events = self.subscribe(&thread_id);
         let mut input = req.brief.clone();
         let mut usage = Vec::new();
@@ -363,7 +368,7 @@ impl AppServer {
             }
             // A submitted turn can launch Cargo at any point. Slot admission, thread
             // startup and lint between turns cannot build in this checkout.
-            let hold = lock_turn.map_or(Ok(None), |lock| lock(cwd))
+            let mut hold = lock_turn.map_or(Ok(None), |lock| lock(cwd))
                 .inspect_err(|_| self.unsubscribe(&thread_id))?;
             if let Err(e) = stopped() {
                 self.unsubscribe(&thread_id);
@@ -537,9 +542,19 @@ impl AppServer {
                 {
                     continue;
                 }
+                let completed = method == "turn/completed" && params["turn"]["id"] == turn_id;
+                if let Some(activity) = slot_activity.filter(|_| {
+                    completed && ending.is_none() && params["turn"]["status"] == "completed"
+                }) {
+                    // The provider has stopped using the checkout. Release both seats
+                    // before progress I/O and lint. A follow-up turn takes a new slot.
+                    drop(hold.take());
+                    drop(slot.take());
+                    activity(false);
+                }
                 if method != "thread/started"
                     && method != "mcpServer/startupStatus/updated"
-                    && (method != "turn/completed" || params["turn"]["id"] == turn_id)
+                    && (method != "turn/completed" || completed)
                 {
                     if let Some(progress) = base::progress::current() {
                         progress.emit(method);
@@ -565,7 +580,7 @@ impl AppServer {
                     "error" if params["willRetry"] != true => {
                         report["error"] = turn_error(&params["error"])
                     }
-                    "turn/completed" if params["turn"]["id"] == turn_id => {
+                    "turn/completed" if completed => {
                         // extreme-mode begin
                         turn_completed = true;
                         // extreme-mode end
@@ -689,8 +704,36 @@ impl AppServer {
                 if let Some(next) = next.as_deref_mut() {
                     match next(Some(&report)) {
                         Ok(Some(text)) => {
-                            input = text;
-                            continue;
+                            if slot.is_none() {
+                                let mut retry_wait = slots::Wait::default();
+                                let acquired = slots::acquire(
+                                    slots_root.unwrap_or(slots_home), limit, &mut retry_wait, stopped,
+                                ).and_then(|slot| {
+                                    slot.model(&req.model)?;
+                                    Ok(slot)
+                                });
+                                match acquired {
+                                    Ok(acquired) => {
+                                        slot = Some(acquired);
+                                        if let Some(activity) = slot_activity {
+                                            activity(true);
+                                        }
+                                    }
+                                    Err(error) if matches!(error.kind.as_str(), "interrupted" | "timeout") => {
+                                        report["status"] = json!(error.kind);
+                                        report["error"] = error.to_json();
+                                        slot_wait(&mut report, &retry_wait, limit);
+                                    }
+                                    Err(error) => {
+                                        self.unsubscribe(&thread_id);
+                                        return Err(error);
+                                    }
+                                }
+                            }
+                            if slot.is_some() {
+                                input = text;
+                                continue;
+                            }
                         }
                         Ok(None) => (),
                         Err(e) => {
