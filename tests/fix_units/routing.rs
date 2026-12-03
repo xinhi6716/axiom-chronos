@@ -341,7 +341,7 @@ fn fix_round_limit_counts_implementation_even_if_lint_prevents_run_receipt() {
     let p = dir.path();
     ok(p, &["unit", "add", "origin", "--track", "core", "--brief", &brief], false);
     let matrix_brief = p.join("matrix.md");
-    fs::write(&matrix_brief, "GOAL g\nRISK trivial\nSCOPE src/a\nVERIFY echo ok\nTEST_MATRIX red | failure | src/a::case | checks x | echo failure\n").unwrap();
+    fs::write(&matrix_brief, "GOAL g\nRISK trivial\nSCOPE src/a\nVERIFY echo ok\nCONTRACT checks x\nTEST_MATRIX\nred | failure | src/a::case | checks x | echo failure\n").unwrap();
     let matrix_brief = matrix_brief.to_str().unwrap();
     let result = add(p, "red-refused", matrix_brief, Some("origin"), false);
     assert_eq!(result.exit_code, 0, "{result:?}");

@@ -110,6 +110,7 @@ fn fix_rounds_adjudication_requires_current_standing_premise() {
             commit: String::new(), ts: "fixture".into(),
         }).unwrap();
     }
+    record_implementation(p, "fix1");
     let repo = tempfile::tempdir().unwrap();
     let repo = repo.path();
     assert!(axiom::base::proc::cmd("git").args(["init", "-q"]).current_dir(repo).status().unwrap().success());
