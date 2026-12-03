@@ -105,7 +105,8 @@ pub fn probe(
         }
     }
     if !plans.is_empty() && !rows.is_empty() {
-        validation::check_build_space()?;
+        let scratch = store.join("scratch/mutations");
+        validation::check_build_space(&scratch)?;
         let full = crate::orch::snapshot(repo, &[".".into()]);
         let full = oid(&full)?;
         let entries = git(repo, &["ls-tree", "-r", "-z", full])?;
@@ -118,7 +119,6 @@ pub fn probe(
                 "symlink or submodule cannot be isolated",
             )]);
         }
-        let scratch = store.join("scratch/mutations");
         fs::create_dir_all(&scratch).map_err(super::io)?;
         let root = scratch.join(base::unique());
         fs::create_dir(&root).map_err(super::io)?;
@@ -128,7 +128,8 @@ pub fn probe(
             .map(|r| validation::parse_portable(&r.command))
             .collect::<Res<Vec<_>>>()?;
         let run = |dir: &Path, text: &str| -> Res<base::proc::ShellRun> {
-            validation::check_build_space()?;
+            let target = dir.with_extension("target");
+            validation::check_build_space(&target)?;
             let home = dir.with_extension("home");
             let (mut env, _) = validation::scratch_environment(
                 &home,
@@ -136,7 +137,7 @@ pub fn probe(
                 &crate::orch::store::storage_context(store)?.0,
                 std::env::var_os("AXIOM_LAYA_ORT_LIB"),
             )?;
-            let target = dir.with_extension("target").to_string_lossy().into_owned();
+            let target = target.to_string_lossy().into_owned();
             env.extend([
                 ("CARGO_TARGET_DIR".into(), target.clone()),
                 ("CARGO_BUILD_BUILD_DIR".into(), format!("{target}/build")),

@@ -316,8 +316,8 @@ fn fulltest_attempt(
         let env;
         let _build;
         let local;
-        let run = match remote {
-            Some(run) => run,
+        let (run, build_env): (&FullRunner<'_>, _) = match remote {
+            Some(run) => (run, None),
             None => {
                 scratch = Scratch(super::super::evidence::scratch_dir(
                     store,
@@ -329,7 +329,7 @@ fn fulltest_attempt(
                 local = |dir: &Path, command: &str, timeout| {
                     super::run_portable_text(command, dir, timeout, &env)
                 };
-                &local
+                (&local, Some(env.as_slice()))
             }
         };
         let version = run(repo, "rustc -V && cargo -V", Duration::from_secs(30))?;
@@ -355,7 +355,9 @@ fn fulltest_attempt(
         row["toolchain"] = json!(version);
         for step in &suites {
             row["failed_step"] = json!(step);
-            super::check_build_space()?;
+            if let Some(env) = build_env {
+                super::check_build_env(repo, env)?;
+            }
             let result = run(repo, step, Duration::from_secs(1800))?;
             log.push_str(&format!("$ {step}\n{}\n", result.output));
             if result.timed_out || result.exit_code != 0 {

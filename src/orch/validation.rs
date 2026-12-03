@@ -501,18 +501,61 @@ fn append_owned(path: &Path, row: &Value) -> Res<()> {
     base::atomic_write(path, text.as_bytes()).map_err(io)
 }
 
-pub(crate) fn check_build_space() -> Res<()> {
+pub(crate) fn check_build_env(_repo: &Path, _env: &[(String, String)]) -> Res<()> {
     #[cfg(windows)]
-    if crate::storage::preflight::os_probe().free_bytes(Path::new("E:/"))?
-        < 100 * 1024 * 1024 * 1024
     {
+        let path_for = |name: &str| {
+            _env.iter()
+                .rfind(|(key, _)| key.eq_ignore_ascii_case(name))
+                .map(|(_, value)| OsString::from(value))
+                .or_else(|| std::env::var_os(name))
+                .map(|path| _repo.join(path))
+        };
+        let target = path_for("CARGO_TARGET_DIR")
+            .or_else(|| path_for("CARGO_BUILD_TARGET_DIR"))
+            .unwrap_or_else(|| _repo.join("target"));
+        check_build_space(&target)?;
+        if let Some(build) = path_for("CARGO_BUILD_BUILD_DIR").filter(|path| *path != target) {
+            check_build_space(&build)?;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn check_build_space(_target: &Path) -> Res<()> {
+    #[cfg(windows)]
+    check_build_space_with(_target, &*storage::preflight::os_probe())?;
+    Ok(())
+}
+
+#[cfg(windows)]
+fn check_build_space_with(target: &Path, probe: &dyn storage::preflight::Probe) -> Res<()> {
+    const GIB: u64 = 1024 * 1024 * 1024;
+    const REQUIRED_GIB: u64 = 100;
+    let path = target.display();
+    let query_error = |e: Failure| {
+        Failure::new(
+            &e.kind,
+            format!("cannot check disk space for build path {path}: {}", e.message),
+        )
+    };
+    let volume = probe.volume(target).map_err(query_error)?;
+    let free = probe.free_bytes(target).map_err(query_error)?;
+    if free < REQUIRED_GIB * GIB {
         return Err(Failure::new(
             "disk_space",
-            "E: has less than 100 GiB available",
+            format!(
+                "build path {path} on volume {volume} has {:.1} GiB available ({free} bytes), {REQUIRED_GIB} GiB required",
+                free as f64 / GIB as f64,
+            ),
         ));
     }
     Ok(())
 }
+
+#[cfg(all(test, windows))]
+#[path = "evidence/build_space_tests.rs"]
+mod build_space_tests;
 
 fn runtime_paths(home: &Path, explicit: Option<OsString>) -> Vec<PathBuf> {
     let dir = base::laya_dir(home);
