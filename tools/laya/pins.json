@@ -11,18 +11,25 @@
     "version": "1.20.1",
     "archives": {
       "win-x64": {
-        "url": "https://github.com/microsoft/onnxruntime/releases/download/v1.20.1/onnxruntime-win-x64-1.20.1.zip",
+        "url": "https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/1.20.1/microsoft.ml.onnxruntime.1.20.1.nupkg",
         "revision": "v1.20.1",
-        "sha256": null,
-        "size": null
+        "sha512": "/IZ7tO4xeqphNGAHn6dU+Ate5kmugmsQKwJpl2qJBAq4rtl2j2hQWlUn+KoxYcwS4ToIw4KzXVdzHuhMaw1HjQ==",
+        "size": 108611147
       },
       "linux-x64": {
-        "url": "https://github.com/microsoft/onnxruntime/releases/download/v1.20.1/onnxruntime-linux-x64-1.20.1.tgz",
+        "url": "https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/1.20.1/microsoft.ml.onnxruntime.1.20.1.nupkg",
         "revision": "v1.20.1",
-        "sha256": null,
-        "size": null
+        "sha512": "/IZ7tO4xeqphNGAHn6dU+Ate5kmugmsQKwJpl2qJBAq4rtl2j2hQWlUn+KoxYcwS4ToIw4KzXVdzHuhMaw1HjQ==",
+        "size": 108611147
       }
     },
-    "files": {"win-x64": {}, "linux-x64": {}}
+    "files": {
+      "win-x64": {
+        "onnxruntime.dll": {"size": 11569696}
+      },
+      "linux-x64": {
+        "libonnxruntime.so": {"size": 16559416}
+      }
+    }
   }
 }

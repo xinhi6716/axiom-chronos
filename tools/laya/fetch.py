@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Fetch pinned Laya artifacts; no network is used by Laya at runtime."""
 import argparse
+import base64
 import hashlib
 import json
 import os
@@ -8,7 +9,6 @@ from pathlib import Path, PurePosixPath
 import platform
 import shutil
 import sys
-import tarfile
 import tempfile
 import urllib.parse
 import urllib.request
@@ -67,36 +67,36 @@ def fetch_runtime(pins, stage):
     machine = platform.machine().lower()
     if machine not in ('x86_64', 'amd64') or system not in ('Windows', 'Linux'):
         raise ValueError(f'unsupported runtime platform: {system} {machine}')
-    key = 'win-x64' if system == 'Windows' else 'linux-x64'
+    if system == 'Windows':
+        key, name = 'win-x64', 'onnxruntime.dll'
+    else:
+        key, name = 'linux-x64', 'libonnxruntime.so'
     entry = pins['runtime']['archives'][key]
     archive = stage / PurePosixPath(urllib.parse.urlparse(entry['url']).path).name
     download(entry['url'], archive)
-    verify_or_record(archive, entry)
+    if archive.stat().st_size != entry['size']:
+        raise ValueError(f'{archive.name}: package size mismatch')
+    digest = hashlib.sha512()
+    with archive.open('rb') as package:
+        for block in iter(lambda: package.read(1024 * 1024), b''):
+            digest.update(block)
+    if base64.b64encode(digest.digest()).decode('ascii') != entry['sha512']:
+        raise ValueError(f'{archive.name}: SHA512 mismatch')
+
     target = stage / 'runtime'
+    library = target / name
+    member = f'runtimes/{key}/native/{name}'
+    expected_size = pins['runtime']['files'][key][name]['size']
     target.mkdir()
-    if system == 'Windows':
-        with zipfile.ZipFile(archive) as z:
-            members = [n for n in z.namelist() if PurePosixPath(n).name == 'onnxruntime.dll']
-            if len(members) != 1:
-                raise ValueError('archive must contain one onnxruntime.dll')
-            with z.open(members[0]) as src, open(target / 'onnxruntime.dll', 'wb') as dst:
-                shutil.copyfileobj(src, dst)
-    else:
-        with tarfile.open(archive, 'r:gz') as t:
-            members = [m for m in t.getmembers() if PurePosixPath(m.name).name.startswith('libonnxruntime.so') and (m.isfile() or m.issym() or m.islnk())]
-            if not any(PurePosixPath(m.name).name == 'libonnxruntime.so' for m in members):
-                raise ValueError('archive has no libonnxruntime.so')
-            for m in members:
-                name = PurePosixPath(m.name).name
-                with t.extractfile(m) as src, open(target / name, 'wb') as dst:
-                    shutil.copyfileobj(src, dst)
-    files = pins['runtime']['files'].setdefault(key, {})
-    actual = {p.name for p in target.iterdir()}
-    if files and set(files) != actual:
-        raise ValueError(f'{key}: runtime file list mismatch')
-    for p in target.iterdir():
-        file_pin = files.setdefault(p.name, {'url': entry['url'], 'revision': entry['revision'], 'sha256': None, 'size': None})
-        verify_or_record(p, file_pin)
+    with zipfile.ZipFile(archive) as z:
+        try:
+            info = z.getinfo(member)
+        except KeyError:
+            raise ValueError(f'{archive.name}: missing {member}') from None
+        with z.open(info) as src, library.open('wb') as dst:
+            shutil.copyfileobj(src, dst)
+    if library.stat().st_size != expected_size:
+        raise ValueError(f'{name}: size mismatch')
     return target
 
 
@@ -184,9 +184,9 @@ def main(argv=None):
                 install(runtime, args.dest / 'runtime')
             if model:
                 install(model, args.dest / 'models' / args.model)
-            PINS.write_text(json.dumps(pins, indent=2, sort_keys=True) + '\n', encoding='utf-8')
+                PINS.write_text(json.dumps(pins, indent=2, sort_keys=True) + '\n', encoding='utf-8')
         return 0
-    except (OSError, ValueError, KeyError, tarfile.TarError, zipfile.BadZipFile) as exc:
+    except (OSError, ValueError, KeyError, zipfile.BadZipFile) as exc:
         print(f'fetch failed: {exc}', file=sys.stderr)
         return 1
 

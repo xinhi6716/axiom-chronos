@@ -1,3 +1,5 @@
+import base64
+import hashlib
 import importlib.util
 import io
 import json
@@ -5,7 +7,6 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
-import tarfile
 import unittest
 from unittest.mock import patch
 import zipfile
@@ -47,56 +48,6 @@ class FetchTests(unittest.TestCase):
                                      'source': 'source', 'revision': 'rev', 'files': {'a': '1', 'z': '2'}})
             self.assertEqual(text, json.dumps(value, indent=2, sort_keys=True) + '\n')
 
-    def test_runtime_fetch_and_tamper_leave_existing_destination(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            pin_path = root / 'pins.json'
-            archive = root / 'source.zip'
-            with zipfile.ZipFile(archive, 'w') as z:
-                z.writestr('onnxruntime-win-x64-1.20.1/lib/onnxruntime.dll', b'runtime')
-            pins = {'runtime': {'archives': {'win-x64': {'url': 'https://example.test/runtime.zip',
-                    'revision': 'v1', 'sha256': fetch.sha256_file(archive), 'size': archive.stat().st_size}},
-                    'files': {'win-x64': {}}}, 'model': {}}
-            pin_path.write_text(json.dumps(pins), encoding='utf-8')
-            destination = root / 'dest'
-            def copy_download(url, path):
-                path.write_bytes(archive.read_bytes())
-            with patch.object(fetch, 'PINS', pin_path), patch.object(fetch.platform, 'system', return_value='Windows'), \
-                 patch.object(fetch.platform, 'machine', return_value='AMD64'), patch.object(fetch, 'download', side_effect=copy_download):
-                self.assertEqual(fetch.main(['--runtime', '--dest', str(destination)]), 0)
-                dll = destination / 'runtime/onnxruntime.dll'
-                self.assertEqual(dll.read_bytes(), b'runtime')
-                recorded = json.loads(pin_path.read_text(encoding='utf-8'))
-                self.assertEqual(recorded['runtime']['files']['win-x64']['onnxruntime.dll']['sha256'], fetch.sha256_file(dll))
-                dll.write_bytes(b'existing')
-                archive.write_bytes(b'tampered')
-                self.assertEqual(fetch.main(['--runtime', '--dest', str(destination)]), 1)
-                self.assertEqual(dll.read_bytes(), b'existing')
-                self.assertEqual(list(destination.glob('.fetch-*')), [])
-
-    def test_linux_archive_symlinks(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            source = root / 'source.tgz'
-            with tarfile.open(source, 'w:gz') as archive:
-                member = tarfile.TarInfo('package/lib/libonnxruntime.so.1.20.1')
-                member.size = 3
-                archive.addfile(member, io.BytesIO(b'ort'))
-                for name, target in [('libonnxruntime.so.1', 'libonnxruntime.so.1.20.1'),
-                                     ('libonnxruntime.so', 'libonnxruntime.so.1')]:
-                    link = tarfile.TarInfo('package/lib/' + name)
-                    link.type, link.linkname = tarfile.SYMTYPE, target
-                    archive.addfile(link)
-            entry = {'url': 'https://example.test/runtime.tgz', 'revision': 'v1',
-                     'sha256': fetch.sha256_file(source), 'size': source.stat().st_size}
-            pins = {'runtime': {'archives': {'linux-x64': entry}, 'files': {'linux-x64': {}}}}
-            with patch.object(fetch.platform, 'system', return_value='Linux'), \
-                 patch.object(fetch.platform, 'machine', return_value='x86_64'), \
-                 patch.object(fetch, 'download', side_effect=lambda url, path: path.write_bytes(source.read_bytes())):
-                target = fetch.fetch_runtime(pins, root)
-            self.assertEqual((target / 'libonnxruntime.so').read_bytes(), b'ort')
-            self.assertEqual(len(pins['runtime']['files']['linux-x64']), 3)
-
     def test_model_api_resolves_commit_and_onnx_layout(self):
         revision = 'a' * 40
         response = json.dumps({'sha': revision, 'siblings': [
@@ -117,6 +68,96 @@ class FetchTests(unittest.TestCase):
         pins = json.loads((SCRIPT.parent / 'pins.json').read_text(encoding='utf-8'))
         self.assertIn('runtime', pins)
         self.assertIn('model', pins)
+
+
+class RuntimeFetchTests(unittest.TestCase):
+    DLL = 'onnxruntime.dll'
+    SO = 'libonnxruntime.so'
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        self.destination = root / 'dest'
+        self.pin_path = root / 'pins.json'
+        self.archive = root / 'source.nupkg'
+        self.make_package()
+
+    def make_package(self, include_linux=True):
+        with zipfile.ZipFile(self.archive, 'w') as z:
+            z.writestr(f'runtimes/win-x64/native/{self.DLL}', b'windows')
+            if include_linux:
+                z.writestr(f'runtimes/linux-x64/native/{self.SO}', b'linux')
+            z.writestr(f'runtimes/linux-arm64/native/{self.SO}', b'wrong arch')
+        package = self.archive.read_bytes()
+        self.entry = {'url': 'https://example.test/runtime.nupkg', 'revision': 'v1',
+                      'sha512': base64.b64encode(hashlib.sha512(package).digest()).decode('ascii'),
+                      'size': len(package)}
+        self.files = {'win-x64': {self.DLL: {'size': len(b'windows')}},
+                      'linux-x64': {self.SO: {'size': len(b'linux')}}}
+
+    def run_fetch(self, system, machine):
+        self.pins = {'runtime': {'archives': {'win-x64': self.entry, 'linux-x64': self.entry},
+                                 'files': self.files}, 'model': {}}
+        self.pin_path.write_text(json.dumps(self.pins), encoding='utf-8')
+        with (
+            patch.object(fetch, 'PINS', self.pin_path),
+            patch.object(fetch.platform, 'system', return_value=system),
+            patch.object(fetch.platform, 'machine', return_value=machine),
+            patch.object(fetch, 'download', side_effect=lambda url, path: path.write_bytes(self.archive.read_bytes())),
+            patch.object(fetch.sys, 'stderr', new_callable=io.StringIO) as stderr,
+        ):
+            code = fetch.main(['--runtime', '--dest', str(self.destination)])
+        self.assertEqual(list(self.destination.glob('.fetch-*')), [])
+        return code, stderr.getvalue()
+
+    def test_extracts_both_platforms(self):
+        for system, machine, name, content in (
+            ('Windows', 'AMD64', self.DLL, b'windows'),
+            ('Linux', 'x86_64', self.SO, b'linux'),
+        ):
+            with self.subTest(system=system):
+                code, error = self.run_fetch(system, machine)
+                self.assertEqual(code, 0, error)
+                runtime = self.destination / 'runtime'
+                self.assertEqual(list(runtime.iterdir()), [runtime / name])
+                self.assertEqual((runtime / name).read_bytes(), content)
+                self.assertEqual(json.loads(self.pin_path.read_text(encoding='utf-8')), self.pins)
+
+    def assert_rejects_package_before_extraction(self, message):
+        runtime = self.destination / 'runtime'
+        runtime.mkdir(parents=True)
+        installed = runtime / self.DLL
+        installed.write_bytes(b'existing')
+        with patch.object(fetch.zipfile, 'ZipFile', wraps=zipfile.ZipFile) as archive:
+            code, error = self.run_fetch('Windows', 'AMD64')
+        self.assertEqual(code, 1, error)
+        self.assertIn(message, error)
+        archive.assert_not_called()
+        self.assertEqual(list(runtime.iterdir()), [installed])
+        self.assertEqual(installed.read_bytes(), b'existing')
+
+    def test_rejects_package_sha512_mismatch(self):
+        self.entry['sha512'] = base64.b64encode(hashlib.sha512(b'tampered').digest()).decode('ascii')
+        self.assert_rejects_package_before_extraction('SHA512 mismatch')
+
+    def test_rejects_package_size_mismatch(self):
+        self.entry['size'] += 1
+        self.assert_rejects_package_before_extraction('package size mismatch')
+
+    def test_rejects_library_size_mismatch(self):
+        self.files['win-x64'][self.DLL]['size'] += 1
+        code, error = self.run_fetch('Windows', 'AMD64')
+        self.assertEqual(code, 1, error)
+        self.assertIn(f'{self.DLL}: size mismatch', error)
+        self.assertFalse((self.destination / 'runtime').exists())
+
+    def test_rejects_package_missing_library_for_selected_arch(self):
+        self.make_package(include_linux=False)
+        code, error = self.run_fetch('Linux', 'x86_64')
+        self.assertEqual(code, 1, error)
+        self.assertIn(f'missing runtimes/linux-x64/native/{self.SO}', error)
+        self.assertFalse((self.destination / 'runtime').exists())
 
 
 if __name__ == '__main__':
