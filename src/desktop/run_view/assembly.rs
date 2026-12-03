@@ -157,10 +157,29 @@ pub fn covers(f: &Frame) -> bool {
 }
 
 /// What one pass of the Run panes measured that decides where the stars land.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug)]
 struct Measured {
     layout: (f32, f32, Option<f32>),
     stars: Option<Stars>,
+}
+
+impl Measured {
+    fn same_geometry(&self, other: &Self) -> bool {
+        // At fractional DPI, subtracting a moving window-space origin can leave
+        // rounding noise even when the layout inside the panes is unchanged.
+        let near = |a: f32, b: f32| (a - b).abs() <= 1.0 / 1024.0;
+        let near_point = |(x, y), (a, b)| near(x, a) && near(y, b);
+        let ((width, height, clip), (next_width, next_height, next_clip)) = (self.layout, other.layout);
+        let same_clip = match (clip, next_clip) {
+            (Some(a), Some(b)) => near(a, b),
+            _ => clip == next_clip,
+        };
+        near(width, next_width) && near(height, next_height) && same_clip
+            && self.stars.as_ref().zip(other.stars.as_ref()).is_some_and(|(a, b)| {
+                near_point(a.core, b.core) && a.modules.len() == b.modules.len()
+                    && a.modules.iter().zip(&b.modules).all(|((i, a), (j, b))| i == j && near_point(*a, *b))
+            })
+    }
 }
 
 /// Where the stars land once the Run layout has settled. The Run view reports each pass's column
@@ -180,7 +199,7 @@ impl Landing {
     /// the launch is drawn from the same corner.
     pub fn settled(&mut self, layout: (f32, f32, Option<f32>), stars: Option<Stars>) -> Option<Stars> {
         let now = Measured { layout, stars: stars.map(|s| s.from_origin(self.corner.get())) };
-        let same = self.last.as_ref() == Some(&now);
+        let same = self.last.as_ref().is_some_and(|last| last.same_geometry(&now));
         let settled = now.stars.clone().filter(|_| same);
         self.last = Some(now);
         settled
@@ -471,6 +490,26 @@ mod tests {
         landing.corner.set((100.0, 40.0));
         assert_eq!(landing.settled((760.0, 378.0, Some(24.0)), cards(118.0)), Some(settled), "the screen slid in: the panes and their cards moved together");
         assert_eq!(landing.settled((760.0, 378.0, Some(24.0)), cards(130.0)), None, "the cards moved inside the panes");
+    }
+
+    #[test]
+    fn fractional_dpi_rounding_does_not_drop_a_settled_landing() {
+        let mut landing = Landing::default();
+        let before = Stars { core: (457.13553, 483.66669), modules: vec![(0, (522.11273, 361.60528))] };
+        let after = Stars { core: (457.13553, 481.0), modules: vec![(0, (522.11273, 358.9386))] };
+        let layout = (1020.0, 379.33334, Some(24.000015));
+        landing.corner.set((80.0, 232.66667));
+        assert_eq!(landing.settled(layout, Some(before.clone())), None);
+        assert!(landing.settled(layout, Some(before)).is_some());
+
+        let corner = (80.0, 230.0);
+        landing.corner.set(corner);
+        let layout = (1020.0, 379.33334, Some(24.0));
+        assert_eq!(landing.settled(layout, Some(after.clone())), Some(after.clone().from_origin(corner)));
+        let mut moved = after;
+        let (_, (_, y)) = &mut moved.modules[0];
+        *y += 1.0 / 1.5;
+        assert_eq!(landing.settled(layout, Some(moved)), None, "a one-device-pixel move still invalidates the landing");
     }
 
     #[test]
