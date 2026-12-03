@@ -172,7 +172,11 @@ fn long_path(path: &Path) -> Option<PathBuf> {
     };
     use windows_sys::Win32::Storage::FileSystem::GetLongPathNameW;
 
-    let input: Vec<u16> = normalize(path).as_os_str().encode_wide().chain(Some(0)).collect();
+    let mut input: Vec<u16> = normalize(path).as_os_str().encode_wide().collect();
+    if input.contains(&0) {
+        return None;
+    }
+    input.push(0);
     let mut output = vec![0; 32768];
     let len = unsafe { GetLongPathNameW(input.as_ptr(), output.as_mut_ptr(), output.len() as u32) };
     let len = len as usize;
