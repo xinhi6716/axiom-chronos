@@ -17,8 +17,7 @@ pub const MATRIX_TAIL_BYTES: usize = 2048;
 pub const ACCEPT_TAIL_BYTES: usize = 4096;
 
 /// Failing self-checks one attempt may record on one scope tree: the check after the build
-/// and one re-run. Findings that stood twice on the same files are not sampled again; only
-/// a fix that changes the files clears them.
+/// and one re-run. After that, outstanding findings need a fix unit or a coverage waiver.
 pub const FAILED_CHECKS_PER_TREE: usize = 2;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -473,12 +472,12 @@ pub fn failed(unit: &str) -> Failure {
 }
 
 /// The block once the self-check failed `FAILED_CHECKS_PER_TREE` times for one attempt on
-/// one scope tree: a fix unit, which changes the files, is the only way past it.
+/// one scope tree. Remaining coverage can use the premise-bound FixRounds waiver.
 pub fn spent(unit: &str) -> Failure {
     Failure::new(
         "selfcheck_failed",
         format!(
-            "self-check of {unit} failed again on the same files; fix its findings with orch [\"unit\", \"add\", <new>, \"--track\", <module>, \"--brief\", <path>, \"--fixes\", \"{unit}\"]; findings in reports/{unit}.selfcheck.json"
+            "self-check of {unit} failed again on the same files; fix its findings with orch [\"unit\", \"add\", <new>, \"--track\", <module>, \"--brief\", <path>, \"--fixes\", \"{unit}\"]; findings in reports/{unit}.selfcheck.json. For only supplemental untested findings, record a passing premise and request --waive-coverage."
         ),
     )
 }

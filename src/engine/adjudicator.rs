@@ -705,9 +705,8 @@ pub fn evidence_for(store: &Path, repo: &Path, case: &Case) -> Res<Vec<Evidence>
         store,
         store.join("reports").join(format!("{unit}.verify.txt")),
     )?;
-    if let Case::SelfCheckCoverage { .. } = case {
-        let archived = super::self_check::waiver::archive(store, unit);
-        let report = if archived.exists() { archived } else { super::self_check::report_path(store, unit) };
+    if let Case::SelfCheckCoverage { report_sha256, .. } = case {
+        let report = super::self_check::waiver::evidence_path(store, unit, report_sha256)?;
         add_file(&mut pack, &mut seen, repo, store, report)?;
         let contract = orch::unit_brief(store, unit)?.contract.join("\n");
         pack.push(Evidence { id: format!("E{}", pack.len() + 1), path: None, text: cap(&contract) });

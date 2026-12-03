@@ -24,6 +24,18 @@ pub(in crate::engine) fn archive(store: &Path, unit: &str) -> std::path::PathBuf
     store.join("reports").join(format!("{unit}.selfcheck.waived.json"))
 }
 
+pub(in crate::engine) fn evidence_path(store: &Path, unit: &str, digest: &str) -> Res<std::path::PathBuf> {
+    for path in [report_path(store, unit), archive(store, unit)] {
+        match fs::read(&path) {
+            Ok(bytes) if crate::seams::sha256_hex(&bytes) == digest => return Ok(path),
+            Ok(_) => (),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+            Err(error) => return Err(Failure::new("io", error.to_string())),
+        }
+    }
+    Err(Failure::new("conflict", "the self-check report has changed"))
+}
+
 pub(crate) fn candidate(store: &Path, unit: &str, repo: &Path) -> Res<(String, Value)> {
     base::require_slug("unit", unit)?;
     let bytes = read_prior(store, unit)?;
