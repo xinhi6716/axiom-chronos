@@ -12,7 +12,8 @@
       "command": "${AXIOM_BIN:-axiom}",
       "args": [
         "bridge"
-      ]
+      ],
+      "timeout": 72000000
     }
   }
 }

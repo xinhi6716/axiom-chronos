@@ -1,4 +1,4 @@
-use super::{append_row, invalid, io, load_rows, parse_portable, tree_for, LinuxRunner};
+use super::{append_row, invalid, io, load_rows, parse_portable, tree_for, LinuxRunner, VALIDATION_COMMAND_TIMEOUT};
 use crate::base::{self, proc::ShellRun, Failure, Res};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -12,6 +12,12 @@ use std::{
 const CT: &str = "cargo test --locked --offline --no-fail-fast";
 const PLATFORMS: [&str; 2] = ["windows", "linux"];
 const RELEASE_PLATFORMS: [&str; 1] = ["windows"];
+const TOOLCHAIN_TIMEOUT: Duration = Duration::from_secs(30);
+const FULLTEST_ATTEMPTS: u32 = 2;
+
+#[path = "full_budget.rs"]
+mod budget;
+pub use budget::fulltest_command_budget;
 
 pub static LINUX_RUNNER: OnceLock<LinuxRunner> = OnceLock::new();
 
@@ -128,18 +134,13 @@ fn normalized(step: &[String]) -> Vec<&str> {
         .collect()
 }
 
-fn suite_plan(repo: &Path, platform: &str) -> Res<(Vec<String>, Vec<String>)> {
+fn suite_plan(repo: &Path, platform: &str, release: bool) -> Res<(Vec<String>, Vec<String>)> {
     let registry: Registry =
         serde_json::from_slice(&fs::read(repo.join("engine/registry/gates.json")).map_err(io)?)
             .map_err(invalid)?;
     if registry.version != 1 || registry.ci_suites.is_empty() {
         return Err(invalid("unsupported or empty CI gate registry"));
     }
-    let release = match std::env::var_os("AXIOM_FULLTEST_STAGE") {
-        None => false,
-        Some(stage) if stage == "F8" => true,
-        Some(_) => return Err(invalid("AXIOM_FULLTEST_STAGE must be F8 or unset")),
-    };
     let engine_integration = release || (repo.join("tests/engine_integration.rs").try_exists().map_err(io)?
         && repo.join("tests/pstack_drift.rs").try_exists().map_err(io)?);
     let formal_verify = release || (repo.join("tests/formal_models.rs").try_exists().map_err(io)?
@@ -276,11 +277,11 @@ fn run_fulltest(
         return Err(invalid("platform must be windows or linux"));
     }
     let tree = tree_for(repo, &[".".into()])?;
-    let mut retried = false;
+    let mut attempts = 0;
     let mut toolchain = None;
     let mut original_failure = None;
     loop {
-        if retried && tree_for(repo, &[".".into()])? != tree {
+        if attempts > 0 && tree_for(repo, &[".".into()])? != tree {
             return Err(Failure::new(
                 "stale_validation",
                 "candidate tree changed before FULL TEST retry",
@@ -289,10 +290,10 @@ fn run_fulltest(
         let (row, outcome) = fulltest_attempt(
             store, repo, platform, &tree, remote, &mut toolchain, &mut original_failure,
         )?;
-        if retried || row["class"] != "infra" {
+        attempts += 1;
+        if attempts == FULLTEST_ATTEMPTS || row["class"] != "infra" {
             return outcome.map(|()| row);
         }
-        retried = true;
     }
 }
 
@@ -309,7 +310,12 @@ fn fulltest_attempt(
         "command": "", "status": "missing", "provenance": "local"});
     let mut log = String::new();
     let outcome = (|| {
-        let (suites, required) = suite_plan(repo, platform)?;
+        let release = match std::env::var_os("AXIOM_FULLTEST_STAGE") {
+            None => false,
+            Some(stage) if stage == "F8" => true,
+            Some(_) => return Err(invalid("AXIOM_FULLTEST_STAGE must be F8 or unset")),
+        };
+        let (suites, required) = suite_plan(repo, platform, release)?;
         row["command"] = json!(suites.join(" && "));
         validate_coverage(store, &suites, &required)?;
         let scratch;
@@ -332,7 +338,7 @@ fn fulltest_attempt(
                 (&local, Some(env.as_slice()))
             }
         };
-        let version = run(repo, "rustc -V && cargo -V", Duration::from_secs(30))?;
+        let version = run(repo, "rustc -V && cargo -V", TOOLCHAIN_TIMEOUT)?;
         if version.timed_out || version.exit_code != 0 || version.output.trim().is_empty() {
             return Err(Failure::new(
                 "platform_unavailable",
@@ -358,7 +364,7 @@ fn fulltest_attempt(
             if let Some(env) = build_env {
                 super::check_build_env(repo, env)?;
             }
-            let result = run(repo, step, Duration::from_secs(1800))?;
+            let result = run(repo, step, VALIDATION_COMMAND_TIMEOUT)?;
             log.push_str(&format!("$ {step}\n{}\n", result.output));
             if result.timed_out || result.exit_code != 0 {
                 let exit = if result.timed_out && result.exit_code == 0 {

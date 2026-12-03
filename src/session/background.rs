@@ -85,7 +85,8 @@ impl BackgroundTasks {
                         _ => false,
                     }
                 });
-                if name == Some("codex_run") || (name == Some("orch") && orch) {
+                let bridge_query = name == Some("bridge_status") && block["input"]["job_id"].is_string();
+                if name == Some("codex_run") || (name == Some("orch") && orch) || bridge_query {
                     let parent = event["parent_tool_use_id"].as_str().map(str::to_owned);
                     self.tools.insert(id.to_owned(), parent);
                 }

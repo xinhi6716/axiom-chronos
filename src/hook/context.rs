@@ -23,6 +23,9 @@ pub const LOCKED_ALLOWED: [&str; 4] = ["handoff", "report", "status", "resume"];
 
 /// Whether a tool call is permitted by the dispatcher's handoff lock.
 pub fn lock_allows(tool: &str, input: &Value) -> bool {
+    if tool == "mcp__plugin_chronos_bridge__bridge_status" {
+        return input["job_id"].as_str().is_some_and(|id| !id.is_empty());
+    }
     tool == ORCH
         && input.get("args").and_then(Value::as_array)
             .and_then(|args| args.first())

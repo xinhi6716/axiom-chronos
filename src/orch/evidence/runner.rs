@@ -118,7 +118,7 @@ pub(super) fn run_scratch_with(
             Build::Shared | Build::Accept(_) => crate::orch::validation::run_portable_text,
             Build::Lane(_) => base::proc::run_shell_env,
         };
-        let result = run(command, repo, Duration::from_secs(1800), &env)?;
+        let result = run(command, repo, crate::orch::validation::VALIDATION_COMMAND_TIMEOUT, &env)?;
         drop(full_hold);
         Ok((result, lane.map(|(number, _lease)| number)))
     })();

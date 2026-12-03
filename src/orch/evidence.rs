@@ -56,10 +56,7 @@ use review_state::reviewer_command;
 
 use super::{parse_map, read_claims, read_units, unit_brief, with_lock};
 use crate::base::{proc::ShellRun, Failure, Res};
-use std::{
-    path::{Path, PathBuf},
-    time::Duration,
-};
+use std::path::{Path, PathBuf};
 
 const HEADER: &str = "kind\tcommand\texit_code\tcommit\tts";
 /// Test-only counts of the store reads made on this thread, so tests can bound what one call reads.

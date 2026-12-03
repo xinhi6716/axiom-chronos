@@ -176,8 +176,10 @@ fn models_and_binary_configuration() {
             "{agent}"
         );
     }
-    let plugin = json_asset(".claude-plugin/plugin.json");
+    let mut plugin = json_asset(".claude-plugin/plugin.json");
     assert_eq!(plugin["version"], "3.0.0");
+    // The source and launched timeout are tested against the engine budget in session.
+    plugin["mcpServers"]["bridge"].as_object_mut().unwrap().remove("timeout");
     assert_eq!(
         plugin["mcpServers"]["bridge"],
         json!({"command":"${AXIOM_BIN:-axiom}","args":["bridge"]})

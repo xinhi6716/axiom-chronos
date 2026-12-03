@@ -74,7 +74,7 @@ fn matrix_command(store: &Path, unit: &str, attempt: &str, row: &TestRow, repo: 
         .as_ref()
         .map(|lane| lane.hold(store, cwd))
         .transpose();
-    let result = held.and_then(|_hold| base::proc::run_shell_env(&row.command, cwd, Duration::from_secs(1800), &env));
+    let result = held.and_then(|_hold| base::proc::run_shell_env(&row.command, cwd, crate::orch::validation::VALIDATION_COMMAND_TIMEOUT, &env));
     drop(lease);
     drop(lane);
     let _ = crate::storage::retention::remove_scratch(&home, &scratch, &owner, "unit_ended", false);
