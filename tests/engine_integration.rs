@@ -145,7 +145,11 @@ impl Fixture {
     }
 
     fn orch(&self) -> Command {
-        let mut cli = self.cli();
+        self.orch_with_python(&common::python())
+    }
+
+    fn orch_with_python(&self, python: &str) -> Command {
+        let mut cli = self.cli_with_python(python);
         cli.args(["orch", "--store"]).arg(&self.store).arg("--json");
         cli
     }
@@ -3045,7 +3049,7 @@ if 'Candidate tree: ' in prompt:
     let log_flag = format!("--fake-log={}", f.home.join("dispatcher.jsonl").display());
     let python = common::compact_python(&f.home.join("fixture-python-landing"));
     let start = || {
-        let output = f.orch()
+        let output = f.orch_with_python(&python)
             .env("AXIOM_CLAUDE_CMD", json!([python, "-I", f.home.join("dispatcher.py"), log_flag]).to_string())
             .args(["supervise", "start", "--repo"]).arg(&f.repo).output().unwrap();
         assert!(output.status.success(), "the CLI wish supervisor must restart: {}", detail(&output));

@@ -2037,6 +2037,46 @@ fn refill_uses_a_fresh_thread_on_an_idle_transport() {
 }
 
 #[test]
+fn refill_can_run_during_lint_and_the_correction_resumes_its_thread() {
+    let _timing = SLOT_TIMING.read().unwrap_or_else(PoisonError::into_inner);
+    let f = PoolFixture::new(2, 1, "");
+    fn lint(store: &Path, unit: &str, repo: &Path) -> Res<Vec<Value>> {
+        let requested = store.join("correction-requested");
+        if unit != "u0" || requested.is_file() {
+            return Ok(Vec::new());
+        }
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let other_worker_output = repo.with_file_name("u1").join("u1.txt");
+        while !other_worker_output.is_file() {
+            if Instant::now() >= deadline {
+                return Err(axiom::base::Failure::new("timeout", "slot stayed busy during lint"));
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        fs::write(requested, "").unwrap();
+        Ok(vec![json!({"for_worker": "Correct the lint finding.\nFAKE_WRITE u0.txt\n"})])
+    }
+    let (status, result) = f.run_until_with(
+        |state| {
+            let stage = |id: &String| state["steps"][id]["stage"].as_str();
+            f.units.iter().any(|id| stage(id) == Some("failed"))
+                || f.units.iter().all(|id| stage(id) == Some("done"))
+        },
+        || supervise::run_with_lint(&f.store, f.temp.path(), &f, lint),
+    );
+    result.unwrap();
+    assert!(
+        f.units.iter().all(|id| status["steps"][id]["stage"] == "done"),
+        "{status}"
+    );
+    let rows = f.rpc();
+    let turns: Vec<_> = rows.iter().filter(|row| row["method"] == "turn/start").collect();
+    assert_eq!(turns.len(), 3);
+    assert_eq!(turns[0]["params"]["threadId"], turns[2]["params"]["threadId"]);
+    assert_ne!(turns[0]["params"]["threadId"], turns[1]["params"]["threadId"]);
+}
+
+#[test]
 fn eight_free_slots_start_eight_eligible_workers() {
     let _timing = SLOT_TIMING.read().unwrap_or_else(PoisonError::into_inner);
     let f = PoolFixture::new(8, 8, "");

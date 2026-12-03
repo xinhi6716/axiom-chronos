@@ -23,6 +23,7 @@ use crate::{
 };
 use serde_json::{json, Value};
 use std::{
+    cell::Cell,
     collections::{BTreeMap, HashSet},
     path::{Path, PathBuf},
     sync::{
@@ -56,12 +57,12 @@ enum Wake {
 
 struct Resources {
     writers: Mutex<HashSet<PathBuf>>,
-    idle: Mutex<(Vec<String>, Vec<AppServer>)>,
+    idle: Mutex<(Vec<String>, Vec<Arc<AppServer>>)>,
     lint: UnitLint,
 }
 
 impl Resources {
-    fn checkout(&self, home: &Path, command: &[String]) -> AppServer {
+    fn checkout(&self, home: &Path, command: &[String]) -> Arc<AppServer> {
         let mut idle = self.idle.lock().unwrap_or_else(|e| e.into_inner());
         if idle.0 != command {
             let previous = std::mem::replace(&mut *idle, (command.to_vec(), Vec::new()));
@@ -70,10 +71,10 @@ impl Resources {
         } else if let Some(server) = idle.1.pop() {
             return server;
         }
-        AppServer::new(command.to_vec()).with_slots_home(home.into())
+        Arc::new(AppServer::new(command.to_vec()).with_slots_home(home.into()))
     }
 
-    fn checkin(&self, command: &[String], server: AppServer) {
+    fn checkin(&self, command: &[String], server: Arc<AppServer>) {
         let mut idle = self.idle.lock().unwrap_or_else(|e| e.into_inner());
         if idle.0 == command {
             idle.1.push(server);
@@ -308,8 +309,9 @@ pub(super) fn run(store: &Path, repo: &Path, n: &dyn Neighbours, lint: UnitLint)
                         let tx = tx.clone();
                         let (home, resources) = (&home, &resources);
                         scope.spawn(move || {
-                            let free = || {
-                                if task.codex_running.swap(false, Ordering::AcqRel) {
+                            let slot_activity = |running| {
+                                let was_running = task.codex_running.swap(running, Ordering::AcqRel);
+                                if !running && was_running {
                                     let _ = tx.send(Wake::Slot);
                                 }
                             };
@@ -317,10 +319,10 @@ pub(super) fn run(store: &Path, repo: &Path, n: &dyn Neighbours, lint: UnitLint)
                                 cycle::observed(store, &unit, Some(&lease.attempt_id), || {
                                     unit_cycle(
                                         store, repo, n, home, resources, &unit, brief, &lease,
-                                        &task.stop, free,
+                                        &task.stop, slot_activity,
                                     )
                                 });
-                            free();
+                            slot_activity(false);
                             let _ = tx.send(Wake::Finished(unit, result));
                         });
                         launched += 1;
@@ -396,7 +398,7 @@ fn unit_cycle(
     input: Res<String>,
     lease: &Lease,
     stop: &AtomicBool,
-    free: impl Fn(),
+    slot_activity: impl Fn(bool),
 ) -> Res<()> {
     let mut stage = Stage::Claimed;
     let mut usage = Usage::default();
@@ -457,10 +459,10 @@ fn unit_cycle(
                     Ok(())
                 },
                 &mut usage,
-                &free,
+                &slot_activity,
                 &mut || step(Stage::Verify),
             )?;
-            free();
+            slot_activity(false);
             state::checkpoint(store, unit, lease, Stage::Verify, |entry| {
                 entry.usage = usage.clone()
             })?;
@@ -468,7 +470,7 @@ fn unit_cycle(
             Ok(report)
         }
     })();
-    free();
+    slot_activity(false);
     if result.is_ok() {
         return accept::accept_verified(
             store,
@@ -585,7 +587,7 @@ fn worker(
     stop: &AtomicBool,
     open: &mut dyn FnMut(String, String, String) -> Res<()>,
     usage: &mut Usage,
-    free: &dyn Fn(),
+    slot_activity: &dyn Fn(bool),
     verifying: &mut dyn FnMut() -> Res<()>,
 ) -> Res<Value> {
     let role = "sol";
@@ -613,6 +615,13 @@ fn worker(
         |entry| entry.turn_started = Some(true));
     let command = cycle::worker_command(home)?;
     let server = resources.checkout(home, &command);
+    let returned = Cell::new(false);
+    let activity = |running: bool| {
+        if !running && !returned.replace(true) {
+            resources.checkin(&command, server.clone());
+        }
+        slot_activity(running);
+    };
     let protected = AppServer::in_home(command.clone(), home.to_owned());
     let routing = orch::brief_gate::for_attempt(
         &server,
@@ -680,7 +689,7 @@ fn worker(
     .and_then(|()| {
         *usage = Usage::default();
         cycle::implementation_with_lint(&server, &req, store, Some(stop), &env, &roots, lane.as_ref(),
-            &mut before_turn, &mut || (resources.lint)(store, unit, repo), &mut |_| {})
+            &mut before_turn, &mut || (resources.lint)(store, unit, repo), &mut |_| {}, Some(&activity))
     });
     if let Err(error) = &implementation {
         if error.kind == "interrupted"
@@ -698,8 +707,7 @@ fn worker(
     }
     let mut report = implementation?;
     if report["status"] == "completed" {
-        resources.checkin(&command, server);
-        free();
+        activity(false);
     }
     report["usage"] = cycle::worker_usage(store, unit, &attempt, &report)?;
     *usage = meter(&req.model, &report, price);
