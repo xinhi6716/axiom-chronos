@@ -2,7 +2,8 @@ pub const ROLE_SPEND: &str = "role_spend";
 pub const BUDGET_EXCEEDED: &str = "budget_exceeded";
 pub const ADJUDICATION: &str = "adjudication";
 pub const ADJUDICATION_OVERTURNED: &str = "adjudication_overturned";
-pub use crate::base::events::{PERSON_REQUEST, PERSON_REQUEST_RESOLVED};
+// Keep the existing engine event name available to its callers.
+pub const PERSON_REQUEST: &str = crate::base::events::PERSON_REQUEST;
 pub const APPROVAL_REQUESTED: &str = "approval_requested";
 pub const APPROVAL_APPROVED: &str = "approval_approved";
 pub const APPROVAL_DENIED: &str = "approval_denied";

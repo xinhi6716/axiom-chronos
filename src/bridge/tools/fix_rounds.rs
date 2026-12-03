@@ -1,14 +1,16 @@
 use super::{adjudicate, dual, ruling, Bridge, Case, Outcome};
 use crate::{
-    base::Res,
-    engine::{adjudicator::person_request, dual_core, kinds, policy},
-    orch::events::Event,
+    base::{
+        events::{Event, PERSON_REQUEST},
+        Res,
+    },
+    engine::{adjudicator::person_request, dual_core, policy},
 };
 use serde_json::{json, Value};
 use std::path::Path;
 
 fn show(result: &mut Value, event: Event) {
-    if event.kind == kinds::PERSON_REQUEST {
+    if event.kind == PERSON_REQUEST {
         result["person_requests"] = json!([event.data["reason"]]);
         result["person_request_seq"] = json!(event.seq);
         result["person_request_decisions"] = event.data["decisions"].clone();

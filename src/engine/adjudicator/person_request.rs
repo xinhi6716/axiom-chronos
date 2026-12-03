@@ -1,8 +1,10 @@
 use super::{
-    events::{fix_rounds_request, person_request_resolution},
+    events::{
+        fix_rounds_request, person_request_resolution, PERSON_REQUEST, PERSON_REQUEST_RESOLVED,
+    },
     *,
 };
-use kinds::{ADJUDICATION, ADJUDICATION_OVERTURNED, PERSON_REQUEST, PERSON_REQUEST_RESOLVED};
+use kinds::{ADJUDICATION, ADJUDICATION_OVERTURNED};
 
 pub(crate) fn record(store: &Path, case: &Case, reason: &str, ruling: Option<&str>) -> Res<Event> {
     let mut data = json!({"case":case.name(),"subject":case.subject(),

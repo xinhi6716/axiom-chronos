@@ -485,14 +485,14 @@ fn pending_and_checks(snapshot: &Snapshot) -> (Vec<Value>, Vec<Value>) {
             .unwrap_or_else(|| e.seq.to_string());
         let kind = match e.kind.as_str() {
             "approval_requested" => "approval",
-            super::events::PERSON_REQUEST => "person_request",
+            events::PERSON_REQUEST => "person_request",
             "adjudication_pending" => "adjudication",
             "goal_blocked" => "blocked_goal",
             "approval_approved" | "approval_denied" | "approval_executed" => {
                 pending.remove(&("approval", id));
                 continue;
             }
-            super::events::PERSON_REQUEST_RESOLVED => {
+            events::PERSON_REQUEST_RESOLVED => {
                 pending.remove(&("person_request", id));
                 continue;
             }

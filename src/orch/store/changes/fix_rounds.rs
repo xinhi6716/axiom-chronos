@@ -1,5 +1,8 @@
 use super::*;
-use crate::orch::{evidence, events, FIXES_KIND};
+use crate::{
+    base::events,
+    orch::{evidence, FIXES_KIND},
+};
 
 pub(super) const MAX_FIX_ROUNDS: usize = 2;
 
