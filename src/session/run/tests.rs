@@ -94,6 +94,33 @@ fn core_result_spend_is_delta_and_no_budget_allows_continue() {
 }
 
 #[test]
+fn contended_core_spend_keeps_the_result_and_settles_on_the_next_boundary() {
+    use super::output::settle_result;
+    let dir = tempfile::tempdir().unwrap();
+    let (_, store, _) = fixture(&dir);
+    let lock = std::fs::File::create(store.join("events.lock")).unwrap();
+    lock.lock().unwrap();
+    let pending = AtomicUsize::new(2);
+    let mut cost = 0.0;
+    let first = json!({"type":"result","total_cost_usd":0.3,"usage":{"input_tokens":17}});
+    let result = base::locks::with_test_tick(Duration::from_millis(2), || {
+        settle_result(Some(&store), &first, "test", &mut cost, &pending)
+    });
+    assert!(result.is_ok(), "a busy events lock must not stop the wish: {result:?}");
+    assert_eq!(pending.load(Ordering::Relaxed), 1);
+    lock.unlock().unwrap();
+    let second = json!({"type":"result","total_cost_usd":0.5,"usage":{"input_tokens":23}});
+    settle_result(Some(&store), &second, "test", &mut cost, &pending).unwrap();
+    let spend: Vec<_> = orch::events::read_events(&store, 0).unwrap().into_iter()
+        .filter(|e| e.kind == kinds::ROLE_SPEND).collect();
+    assert_eq!(spend.len(), 2, "the pending receipt must be settled exactly once");
+    assert_eq!(spend[0].data["input_tokens"], 17);
+    assert_eq!(spend[1].data["input_tokens"], 23);
+    assert!((spend[0].data["usd"].as_f64().unwrap() - 0.3).abs() < 1e-9);
+    assert!((spend[1].data["usd"].as_f64().unwrap() - 0.2).abs() < 1e-9);
+}
+
+#[test]
 fn core_budget_allows_metered_automatic_continuation() {
     let dir = tempfile::tempdir().unwrap();
     let (config, store, record) = fixture(&dir);

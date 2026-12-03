@@ -125,6 +125,28 @@ fn existing_row_proven_by_earlier_red_accepted() {
 }
 
 #[test]
+fn only_existing_rows_freeze_red_without_a_tests_first_worker() {
+    let f = Fixture::new("new");
+    let original = f.claim();
+    record_red(&f.store, "u", &original.attempt_id, &f.repo).unwrap();
+    release_claim(&f.store, "u", &original.attempt_id).unwrap();
+    fs::write(f.repo.join("state"), "fixed").unwrap();
+    let brief = f.store.join("u.brief");
+    let text = fs::read_to_string(&brief).unwrap().replace("| behaviour |", "| existing |");
+    fs::write(brief, text).unwrap();
+    let resumed = f.claim();
+    let mut request = crate::codex::RunRequest {
+        brief: String::new(), cwd: f.repo.display().to_string(), model: String::new(),
+        sandbox: String::new(), effort: None, output_schema: None, developer_instructions: None,
+        timeout_s: 1, lean: false, keep_plugins: vec![], web_search: false,
+    };
+    crate::orch::supervise::cycle::tests_first(&f.store, "u", &resumed.attempt_id,
+        &f.repo, &mut request, |_| panic!("unchanged carried tests need no test-writing turn")).unwrap();
+    assert!(validate_red(&f.store, "u", &resumed.attempt_id, &f.repo).unwrap(),
+        "a cycle of existing rows must freeze the verified original-base RED for its own attempt");
+}
+
+#[test]
 fn pin_rows_rerun_each_verify() {
     let f = Fixture::new("pin");
     let mut cp = f.claim();

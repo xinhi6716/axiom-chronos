@@ -2,6 +2,7 @@ use super::{Failure, Res};
 use std::{
     cell::{Cell, RefCell},
     fs::{self, File, OpenOptions, TryLockError},
+    io::Write,
     marker::PhantomData,
     path::{Path, PathBuf},
     rc::Rc,
@@ -83,12 +84,37 @@ pub struct FileGuard {
     holder: PathBuf,
     file: File,
     _held: Held,
+    timing: Option<EventTiming>,
 }
 impl Drop for FileGuard {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.holder);
         // Windows can defer releasing a byte-range lock when a handle closes.
         let _ = self.file.unlock();
+        if let Some(timing) = &self.timing {
+            timing.write(timing.acquired.elapsed());
+        }
+    }
+}
+
+struct EventTiming {
+    trace: PathBuf,
+    lock: PathBuf,
+    operation: String,
+    wait: Duration,
+    acquired: Instant,
+}
+
+impl EventTiming {
+    fn write(&self, hold: Duration) {
+        let line = format!("{}\t{}\t{}\t{}\t{}\n",
+            std::process::id(), self.operation, self.wait.as_micros(), hold.as_micros(),
+            self.lock.display());
+        let result = OpenOptions::new().create(true).append(true).open(&self.trace)
+            .and_then(|mut file| file.write_all(line.as_bytes()));
+        if let Err(error) = result {
+            eprintln!("event lock trace: {error}");
+        }
     }
 }
 
@@ -131,8 +157,14 @@ fn acquire_file(
             }
         }
     }
+    let acquired = Instant::now();
     let record = format!("pid={}\nprocess_start={}\ncall={:?}\noperation={operation}\nstarted={}\n",std::process::id(), process_start(), std::thread::current().id(), super::now_iso());
-    let guard = FileGuard { holder, file, _held: held };
+    let timing = (rank == Rank::Events).then(|| std::env::var_os("AXIOM_EVENT_LOCK_TRACE")).flatten()
+        .map(|trace| EventTiming {
+            trace: trace.into(), lock: path.into(), operation: operation.into(),
+            wait: acquired - started, acquired,
+        });
+    let guard = FileGuard { holder, file, _held: held, timing };
     super::atomic_write(&guard.holder, record.as_bytes()).map_err(io)?;
     Ok(guard)
 }

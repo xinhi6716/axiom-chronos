@@ -183,8 +183,8 @@ fn install_cli_candidate_lint() {
     });
     crate::orch::ext::install_candidate_reviewer(crate::review::candidate::review);
     orch::brief_gate::install_comment_review(crate::engine::lanes::review_candidate_comments);
-    orch::brief_gate::install_candidate_lint(|repo, base, head, layers, paths| {
-        Ok(crate::slop::lint_candidate(repo, base, head, layers, paths)?
+    orch::brief_gate::install_candidate_lint(|repo, base, head, layers, paths, owns_path| {
+        Ok(crate::slop::lint_candidate(repo, base, head, layers, paths, owns_path)?
             .into_iter()
             .map(|v| {
                 let worker_text = v.for_worker();

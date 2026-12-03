@@ -47,6 +47,19 @@ impl Git<'_> {
         self.resolve(name, "commit")
     }
 
+    pub fn checked_out_tree(&self) -> Res<Option<String>> {
+        // revs-only omits HEAD in an unborn repository.
+        let output = self.text(&["rev-parse", "--revs-only", "--end-of-options", "HEAD^{tree}"])?;
+        let tree = output.trim();
+        if tree.is_empty() {
+            return Ok(None);
+        }
+        if !object_id(tree) {
+            return Err(error("slop_git", "git rev-parse returned an invalid HEAD tree"));
+        }
+        Ok(Some(tree.to_owned()))
+    }
+
     pub fn trees(&self, base: &str, head: &str) -> Res<(String, String)> {
         if object_id(base) && object_id(head) {
             let result = self.text(&[

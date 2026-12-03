@@ -92,6 +92,41 @@ fn unrouted_store_needs_no_matrix() {
 }
 
 #[test]
+fn scoped_candidate_lint_resolves_unchanged_crate_modules() {
+    use axiom::{base, orch};
+    use std::fs;
+    let f = RunFixture::new("", "");
+    let git = |args: &[&str]| {
+        let out = base::proc::cmd("git").current_dir(&f.repo).args(args).output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+    };
+    fs::write(f.repo.join("src/lib.rs"), "pub mod base; pub mod worker;\n").unwrap();
+    fs::write(f.repo.join("src/base.rs"), "pub fn report() {}\n").unwrap();
+    fs::write(f.repo.join("src/worker.rs"), "pub fn work() {}\n").unwrap();
+    git(&["add", "src"]);
+    git(&["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "root"]);
+    let scope = ["src/worker.rs".to_owned()];
+    fs::write(f.store.join("u1.brief"), "GOAL check scope\nSCOPE src/worker.rs\nVERIFY echo ok\n").unwrap();
+    let map = f.store.join("modules.md");
+    fs::write(&map, fs::read_to_string(&map).unwrap().replace("src/mod.py", "src/worker.rs")).unwrap();
+    orch::append_evidence(&f.store, "u1", &orch::Evidence {
+        kind: "run".into(), command: "fixture".into(), exit_code: 0,
+        commit: orch::snapshot(&f.repo, &scope), ts: base::now_iso(),
+    }).unwrap();
+    fs::write(f.store.join("reports/u1.changed.json"), "[\"src/worker.rs\"]").unwrap();
+    let council = f.repo.join("docs/investigation/council");
+    fs::create_dir_all(&council).unwrap();
+    fs::write(council.join("record.json"), r#"{"structure":{"layers":[{"layer":0,"modules":["base","worker"]}]}}"#).unwrap();
+    let worker = f.repo.join("src/worker.rs");
+    fs::write(&worker, "pub fn work() { crate::base::report(); }\n").unwrap();
+    let answer = orch::brief_gate::pre_review_lint(&f.store, "u1", &f.repo);
+    assert!(answer.is_ok(), "a frozen unit scope must resolve unchanged crate modules: {answer:?}");
+    fs::write(&worker, "pub fn work() { crate::misspelled::report(); }\n").unwrap();
+    assert!(orch::brief_gate::pre_review_lint(&f.store, "u1", &f.repo)
+        .is_err_and(|e| e.kind == "unresolved_path" && e.message.contains("misspelled")));
+}
+
+#[test]
 fn invalid_red_reports_the_tests_first_turn_usage() {
     let f = RunFixture::matrix("passing");
     let reply = f.run("terra");

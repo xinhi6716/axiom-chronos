@@ -126,6 +126,7 @@ pub(super) fn run(store: &Path, repo: &Path, n: &dyn Neighbours, lint: UnitLint)
             unsettled = still_open;
             let actions = match n.tick(store) {
                 Err(e) if e.kind == "watch_busy" => Vec::new(),
+                Err(e) if super::settle_busy(store, &e) => Vec::new(),
                 other => other?,
             };
             if let Some(alert) = actions.iter().find(|a| a["why"] == "security_403") {

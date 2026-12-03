@@ -61,6 +61,8 @@ pub(crate) fn observed<T>(
     );
     let failure = Arc::new(Mutex::new(None));
     let sink = failure.clone();
+    let last_sample = Mutex::new(None::<std::time::Instant>);
+    let sample_interval = base::locks::current_tick();
     let progress = base::progress::Progress::new(json!(unit), move |event| {
         let message = event["params"]["message"].as_str().unwrap_or_default();
         if let Some(p) = &outer {
@@ -72,7 +74,15 @@ pub(crate) fn observed<T>(
             "VERIFY end" => VerifyEnd,
             "matrix start" | "matrix RED start" => MatrixStart,
             "matrix end" | "matrix RED end" => MatrixEnd,
+            "turn/started" | "turn/completed" => CodexTurn,
             s if s.starts_with("turn/") || s.starts_with("item/") || s.starts_with("thread/") => {
+                // Raw notifications still reach the caller. Store readers need an
+                // attempt liveness sample, not every chunk of streamed output.
+                let mut last = last_sample.lock().unwrap();
+                if last.is_some_and(|at| at.elapsed() < sample_interval) {
+                    return;
+                }
+                *last = Some(std::time::Instant::now());
                 CodexTurn
             }
             _ => return,
@@ -91,7 +101,11 @@ pub(crate) fn observed<T>(
             )
         })();
         if let Err(e) = write {
-            sink.lock().unwrap().get_or_insert(e);
+            if e.kind == "lock_timeout" {
+                super::process::log_failure(&store, &e);
+            } else {
+                sink.lock().unwrap().get_or_insert(e);
+            }
         }
     });
     let result = base::progress::scope(Some(progress), run);
@@ -99,6 +113,31 @@ pub(crate) fn observed<T>(
         return Err(error);
     }
     result
+}
+
+#[cfg(test)]
+mod progress_tests {
+    use super::*;
+
+    #[test]
+    fn provider_delta_burst_keeps_a_liveness_signal_without_flooding_history() {
+        let dir = tempfile::tempdir().unwrap();
+        observed(dir.path(), "u", Some("a"), || {
+            progress("worker started");
+            progress("turn/started");
+            for _ in 0..64 {
+                progress("item/commandExecution/outputDelta");
+            }
+            progress("turn/completed");
+            progress("VERIFY start");
+            Ok(())
+        }).unwrap();
+        let rows = base::events::read_events(dir.path(), 0).unwrap();
+        let messages: Vec<_> = rows.iter().map(|e| e.data["detail"]["message"].as_str().unwrap()).collect();
+        assert_eq!(messages, ["worker started", "turn/started", "item/commandExecution/outputDelta",
+            "turn/completed", "VERIFY start"], "a burst must keep a single attempt liveness sample");
+        assert!(rows.iter().all(|e| e.data["attempt"] == "a"));
+    }
 }
 
 pub(crate) fn add_skills(
@@ -158,7 +197,10 @@ pub(crate) fn tests_first(
         })
         .collect();
     if matrix.is_empty() {
-        return Ok(());
+        progress("matrix RED start");
+        let result = lifecycle::record_red(store, unit, attempt, repo);
+        progress("matrix RED end");
+        return result;
     }
     let files = matrix
         .iter()

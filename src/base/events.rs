@@ -184,9 +184,15 @@ pub fn append_event(
     unit: Option<&str>,
     data: Value,
 ) -> Res<Event> {
-    let _lock = lock(store)?;
-    let (events, len) = load(store)?;
-    append_locked(store, &events, len, kind, module, unit, data)
+    let path = store.join("events.jsonl");
+    // Validate the existing prefix before contending with other writers. Under
+    // the fence, refresh only the suffix that may have arrived since that read.
+    let log = refresh(&path, read_view::take::<Log>(&path).flatten())?;
+    let _lock = lock_within(store, kind, base::locks::Rank::Events.deadline())?;
+    let log = refresh(&path, Some(log))?;
+    let result = append_locked(store, &log.events, log.valid_len, kind, module, unit, data);
+    read_view::put(&path, log);
+    result
 }
 pub fn append_if(
     store: &Path,

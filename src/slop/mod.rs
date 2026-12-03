@@ -53,7 +53,7 @@ pub fn lint_diff(
 ) -> Res<Vec<Violation>> {
     let git = Git(repo);
     let (base, head) = git.trees(base, head)?;
-    lint(&git, &base, &head, layers.map(layer_map).transpose()?.as_ref())
+    lint(&git, &base, &head, layers.map(layer_map).transpose()?.as_ref(), None)
 }
 
 pub(crate) fn lint_candidate(
@@ -62,6 +62,7 @@ pub(crate) fn lint_candidate(
     head: &str,
     layers: Option<&Value>,
     paths: Option<&BTreeSet<String>>,
+    owns_path: &dyn Fn(&str) -> bool,
 ) -> Res<Vec<Violation>> {
     if paths.is_some_and(|paths| {
         !paths.iter().any(|path| path.ends_with(".rs") || path == inventory::INVENTORY)
@@ -69,7 +70,9 @@ pub(crate) fn lint_candidate(
         layers.map(layer_map).transpose()?;
         return Ok(Vec::new());
     }
-    lint_diff(repo, base, head, layers)
+    let git = Git(repo);
+    let (base, head) = git.trees(base, head)?;
+    lint(&git, &base, &head, layers.map(layer_map).transpose()?.as_ref(), Some(owns_path))
 }
 
 fn lint(
@@ -77,6 +80,7 @@ fn lint(
     base: &str,
     head: &str,
     layers: Option<&BTreeMap<String, u64>>,
+    owns_path: Option<&dyn Fn(&str) -> bool>,
 ) -> Res<Vec<Violation>> {
     let mut violations = Vec::new();
     let changes = git.changes(base, head)?;
@@ -109,23 +113,39 @@ fn lint(
         sources.insert(file.clone(), source);
     }
     let index = if layers.is_some() && parsed.keys().any(|file| file.starts_with("src/")) {
-        let paths = git.paths(head, "src")?;
-        let root = match parsed.get("src/lib.rs") {
-            None if paths.iter().any(|path| path == "src/lib.rs") => {
-                Some(ast::parse("src/lib.rs", &git.blob(head, "src/lib.rs")?)?)
-            }
-            _ => None,
+        let mut paths = BTreeMap::new();
+        let mut macros = BTreeMap::new();
+        // A unit tree contains its frozen scope only. Resolve names outside it
+        // from the committed tree, excluding every path owned by the unit.
+        let context = if owns_path.is_some() { git.checked_out_tree()? } else { None };
+        if let (Some(context), Some(owns_path)) = (context.as_deref(), owns_path) {
+            paths.extend(git.paths(context, "src")?.into_iter()
+                .filter(|path| !owns_path(path)).map(|path| (path, context)));
+            macros.extend(git.files_with_macro_exports(context)?.into_iter()
+                .filter(|path| !owns_path(path)).map(|path| (path, context)));
+        }
+        for path in git.paths(head, "src")? {
+            macros.remove(&path);
+            paths.insert(path, head);
+        }
+        macros.extend(git.files_with_macro_exports(head)?.into_iter().map(|path| (path, head)));
+        let root = if parsed.contains_key("src/lib.rs") {
+            None
+        } else {
+            paths.get("src/lib.rs").map(|tree| {
+                ast::parse("src/lib.rs", &git.blob(tree, "src/lib.rs")?)
+            }).transpose()?
         };
         let mut index = ast::Index::new(
             paths
-                .iter()
+                .keys()
                 .map(String::as_str)
                 .filter(|p| p.ends_with(".rs")),
             parsed.get("src/lib.rs").or(root.as_ref()),
         );
-        for file in git.files_with_macro_exports(head)? {
+        for (file, tree) in macros {
             if !parsed.contains_key(&file) {
-                let ast = ast::parse(&file, &git.blob(head, &file)?)?;
+                let ast = ast::parse(&file, &git.blob(tree, &file)?)?;
                 parsed.insert(file, ast);
             }
         }
@@ -294,7 +314,7 @@ fn run(args: &[String]) -> Res<i32> {
     if layers.is_none() {
         eprintln!("axiom lint --code: S03 disabled (no architecture layers)");
     }
-    let violations = lint(&git, &base, &head, layers.as_ref())?;
+    let violations = lint(&git, &base, &head, layers.as_ref(), None)?;
     if !violations.is_empty() {
         for violation in violations {
             eprint!("{}", violation.for_worker());

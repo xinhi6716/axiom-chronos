@@ -162,11 +162,35 @@ pub fn check_model_in(ledger_root: &Path, store: &Path, role: Role, call: &str, 
 
 /// A provider's complete receipt, including cache accounting and unknown pricing.
 pub fn record_receipt(store: &Path, role: Role, receipt: &Value, call: &str) -> Res<Event> {
+    events::append_event(store, kinds::ROLE_SPEND, None, None, receipt_data(role, receipt, call)?)
+}
+
+fn receipt_data(role: Role, receipt: &Value, call: &str) -> Res<Value> {
     let mut data = receipt.clone();
     if !data.is_object() { return Err(Failure::new("invalid_argument", "invalid usage receipt")); }
     data["role"] = json!(role.name());
     data["call"] = json!(call);
-    events::append_event(store, kinds::ROLE_SPEND, None, None, data)
+    Ok(data)
+}
+
+pub(crate) fn settle_session_receipt(store: &Path, id: &str, receipt: &Value) -> Res<()> {
+    let mut data = receipt_data(Role::Core, receipt, "session")?;
+    data["pending_receipt_id"] = json!(id);
+    match events::append_if(store, kinds::ROLE_SPEND, None, None, data.clone(), |history| {
+        if let Some(prior) = history.iter().find(|event| event.kind == kinds::ROLE_SPEND
+            && event.data["pending_receipt_id"] == id) {
+            return Err(if prior.data == data {
+                Failure::new("receipt_settled", id)
+            } else {
+                Failure::new("conflict", format!("session spend receipt {id} changed"))
+            });
+        }
+        Ok(())
+    }) {
+        Ok(_) => Ok(()),
+        Err(e) if e.kind == "receipt_settled" => Ok(()),
+        Err(e) => Err(e),
+    }
 }
 
 pub fn record_model(

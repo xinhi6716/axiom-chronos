@@ -59,7 +59,52 @@ pub(super) fn record_spend(store: &Path, event: &Value, model: &str, previous: f
     let receipt = json!({"model":model,"usd":usd,"input_tokens":input,"output_tokens":output,
         "cached_input_tokens":null,"uncached_input_tokens":null,"unpriced_tokens":unpriced,
         "usage_unknown":input.is_none() || output.is_none()});
-    budgets::record_receipt(store, Role::Core, &receipt, "session")?;
+    let pending = store.join("receipts/core-spend-pending");
+    let published = flush_pending_spend(store, &pending)
+        .and_then(|()| budgets::record_receipt(store, Role::Core, &receipt, "session").map(|_| ()));
+    match published {
+        Err(e) if e.kind == "lock_timeout" => {
+            std::fs::create_dir_all(&pending).map_err(failure)?;
+            let id = base::unique();
+            let bytes = serde_json::to_vec(&receipt).map_err(failure)?;
+            base::atomic_write(&pending.join(format!("{id}.json")), &bytes).map_err(failure)?;
+            eprintln!("core spend receipt {id} deferred until the next result: {e}");
+            Ok(())
+        }
+        other => other,
+    }
+}
+
+fn flush_pending_spend(store: &Path, pending: &Path) -> Res<()> {
+    use std::fs;
+    let files = match fs::read_dir(pending) {
+        Ok(files) => files,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(failure(e)),
+    };
+    let mut paths = files.map(|entry| entry.map(|e| e.path()).map_err(failure))
+        .collect::<Res<Vec<_>>>()?;
+    paths.sort_unstable();
+    for path in paths {
+        if path.extension().and_then(|s| s.to_str()) != Some("json") {
+            continue;
+        }
+        let Some(id) = path.file_stem().and_then(|s| s.to_str()) else {
+            return Err(failure("invalid pending session receipt name"));
+        };
+        let bytes = match fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(failure(e)),
+        };
+        let receipt = serde_json::from_slice(&bytes).map_err(failure)?;
+        budgets::settle_session_receipt(store, id, &receipt)?;
+        match fs::remove_file(&path) {
+            Ok(()) => (),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+            Err(e) => return Err(failure(e)),
+        }
+    }
     Ok(())
 }
 
