@@ -341,15 +341,18 @@ impl RouteInputs {
     }
     pub(super) fn check_route(&self, store: &Path, old: &str, force: bool) -> Res<Option<PublicationFence>> {
         use crate::orch::hooks::{self,FixRoute,UnitId};
-        if self.grant.is_some() {
-            return crate::orch::premise::standing_fence(store, old).map(|(_, fence)| Some(fence));
-        }
+        let grant_fence = || {
+            self.grant.as_ref().map(|_| {
+                crate::orch::premise::standing_fence(store, old).map(|(_, fence)| fence)
+            }).transpose()
+        };
         if self.findings.is_empty() && !self.failed_parent {
-            return Ok(None);
+            return grant_fence();
         }
         let round = u32::try_from(self.rounds.len()).map_err(|_| fail("fix round count overflow"))?;
         let (state, message) = match hooks::before_fix_route(store, &UnitId::new(old), round, &self.findings)? {
-            FixRoute::Fix => return Ok(None),
+            FixRoute::Fix => return grant_fence(),
+            FixRoute::Rebrief { .. } if self.grant.is_some() => return grant_fence(),
             FixRoute::Rebrief { reason } => ("rebrief", reason),
             FixRoute::PremiseCheck { tree } => ("premise_check", format!("check the premise for {old} at {tree}")),
         };
