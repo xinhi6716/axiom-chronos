@@ -231,6 +231,16 @@ pub fn run_once_checked(
     still_valid: &dyn Fn(&ValidationKey) -> Res<bool>,
     run: &mut dyn FnMut() -> Res<Value>,
 ) -> Res<Value> {
+    run_once_with_reuse(store, k, still_valid, &|_| Ok(true), run)
+}
+
+pub(super) fn run_once_with_reuse(
+    store: &Path,
+    k: &ValidationKey,
+    still_valid: &dyn Fn(&ValidationKey) -> Res<bool>,
+    reuse: &dyn Fn(&Value) -> Res<bool>,
+    run: &mut dyn FnMut() -> Res<Value>,
+) -> Res<Value> {
     let validate = || {
         if still_valid(k)? {
             Ok(())
@@ -250,7 +260,9 @@ pub fn run_once_checked(
         let _commit = Flight::reserve(publish.clone())?;
         if let Some(result) = lookup(store, k)? {
             validate()?;
-            return Ok(result);
+            if reuse(&result)? {
+                return Ok(result);
+            }
         }
     }
     let mut retried = false;

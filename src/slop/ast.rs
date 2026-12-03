@@ -140,26 +140,7 @@ impl Index {
                 self.children(file, children, &module, &search, &search, test);
                 continue;
             }
-            let explicit = item.attrs.iter().find_map(|a| {
-                let Meta::NameValue(meta) = &a.meta else {
-                    return None;
-                };
-                let Expr::Lit(lit) = &meta.value else {
-                    return None;
-                };
-                let syn::Lit::Str(path) = &lit.lit else {
-                    return None;
-                };
-                meta.path.is_ident("path").then(|| path.value())
-            });
-            let candidates = match explicit {
-                Some(path) => vec![normalize(&format!("{explicit_dir}/{path}"))],
-                None => vec![
-                    format!("{search}/{name}.rs"),
-                    format!("{search}/{name}/mod.rs"),
-                ],
-            };
-            if let Some(target) = candidates
+            if let Some(target) = module_candidates(item, search, explicit_dir)
                 .into_iter()
                 .find(|candidate| self.paths.contains_key(candidate))
             {
@@ -220,6 +201,20 @@ impl Index {
             .get(file)
             .cloned()
             .unwrap_or_else(|| (physical(file), false))
+    }
+}
+
+pub(super) fn module_candidates(item: &syn::ItemMod, search: &str, explicit_dir: &str) -> Vec<String> {
+    let explicit = item.attrs.iter().find_map(|a| {
+        let Meta::NameValue(meta) = &a.meta else { return None };
+        let Expr::Lit(lit) = &meta.value else { return None };
+        let syn::Lit::Str(path) = &lit.lit else { return None };
+        meta.path.is_ident("path").then(|| path.value())
+    });
+    let name = ident(&item.ident);
+    match explicit {
+        Some(path) => vec![normalize(&format!("{explicit_dir}/{path}"))],
+        None => vec![format!("{search}/{name}.rs"), format!("{search}/{name}/mod.rs")],
     }
 }
 

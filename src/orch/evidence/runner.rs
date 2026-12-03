@@ -139,6 +139,28 @@ pub(in crate::orch) fn record_accept_with_lane(
     repo: &Path,
     checked_candidate: Option<&str>,
 ) -> Res<(ShellRun, Option<usize>)> {
+    accept_result(store, module, repo, checked_candidate, None)?
+        .ok_or_else(|| invalid("missing fresh ACCEPT result"))
+}
+
+pub(in crate::orch) fn reuse_accept(
+    store: &Path,
+    module: &str,
+    repo: &Path,
+    key: &super::super::validation::ValidationKey,
+    cached: &serde_json::Value,
+) -> Res<bool> {
+    let output = cached["output"].as_str().ok_or_else(|| invalid("cached ACCEPT has no output"))?;
+    Ok(accept_result(store, module, repo, Some(&key.tree), Some((key, output)))?.is_some())
+}
+
+fn accept_result(
+    store: &Path,
+    module: &str,
+    repo: &Path,
+    checked_candidate: Option<&str>,
+    cached: Option<(&super::super::validation::ValidationKey, &str)>,
+) -> Res<Option<(ShellRun, Option<usize>)>> {
     let (m, units) = with_lock(store, false, || {
         let m = map(store)?
             .modules
@@ -176,13 +198,20 @@ pub(in crate::orch) fn record_accept_with_lane(
         Some(tree) => tree.to_owned(),
         None => required_snapshot(repo, &m.paths)?,
     };
-    let (mut result, lane) = run_scratch(
-        store,
-        &m.accept_command,
-        repo,
-        &scratch_dir(store, &[&format!("accept-{module}"), &base::unique()]),
-        Build::Accept(module),
-    )?;
+    let (mut result, lane) = if let Some((key, output)) = cached {
+        if m.accept_command != key.command || crate::seams::sha256_hex(m.contract.as_bytes()) != key.contract_rev {
+            return Err(Failure::new("validation_key_stale", "ACCEPT module changed before reuse"));
+        }
+        (ShellRun { exit_code: 0, output: output.to_owned(), timed_out: false }, None)
+    } else {
+        run_scratch(
+            store,
+            &m.accept_command,
+            repo,
+            &scratch_dir(store, &[&format!("accept-{module}"), &base::unique()]),
+            Build::Accept(module),
+        )?
+    };
     let scopes_and_module = briefs_and_scopes.iter().map(|(_, scope)| scope)
         .chain(std::iter::once(&m.paths));
     let (fence, mut trees) = snapshots::PublicationFence::capture(repo, scopes_and_module)?;
@@ -208,7 +237,9 @@ pub(in crate::orch) fn record_accept_with_lane(
             row: row("accept", &m.accept_command, result.exit_code, tree),
         })
         .collect::<Vec<_>>();
-    carry::append_accept_checks(store, repo, &m, &checks, &result.output, &fence)?;
+    if !carry::append_accept_checks(store, repo, &m, &checks, &result.output, &fence, cached.is_some())? {
+        return Ok(None);
+    }
     if result.exit_code != 0
         && crate::orch::validation::classify_failure(&m.paths, &result.output, result.timed_out)
             == "stale_base"
@@ -221,7 +252,7 @@ pub(in crate::orch) fn record_accept_with_lane(
             ),
         ));
     }
-    Ok((result, lane))
+    Ok(Some((result, lane)))
 }
 pub(super) fn store_goals(store: &Path) -> Res<Vec<(String, base::goal::Goal)>> {
     let (home, owner) = crate::orch::store::storage_context(store)?;

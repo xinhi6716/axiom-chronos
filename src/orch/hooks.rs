@@ -59,7 +59,7 @@ pub fn before_review(store: &Path, unit: &str, repo: &Path) -> Res<Vec<Value>> {
     }
     let rows = brief_gate::pre_review_lint(store, unit, repo)?;
     if rows.is_empty() {
-        proof::gate(store, unit)?;
+        proof::gate_with_repo(store, unit, Some(repo))?;
     }
     Ok(rows)
 }
@@ -209,7 +209,7 @@ pub(crate) fn accept_run(store: &Path, module: &str, repo: &Path) -> Res<ShellRu
     let k = validation::key_for(store, module, repo)?;
     let mut ran = None;
     let running = std::cell::Cell::new(false);
-    let value = accept_once_checked(
+    let value = validation::run_once_with_reuse(
         store,
         &k,
         &|k| Ok(if running.get() {
@@ -217,6 +217,7 @@ pub(crate) fn accept_run(store: &Path, module: &str, repo: &Path) -> Res<ShellRu
         } else {
             validation::key_with_toolchain(store, module, repo, &k.toolchain)? == *k
         }),
+        &|value| super::evidence::reuse_accept(store, module, repo, &k, value),
         &mut || {
             running.set(true);
             let (result, lane) =

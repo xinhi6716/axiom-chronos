@@ -389,7 +389,7 @@ fn update_unit_state_from_rows(
 }
 mod runner;
 pub(crate) use runner::{guard_verify, record_verify_tree};
-pub(super) use runner::record_accept_with_lane;
+pub(super) use runner::{record_accept_with_lane, reuse_accept};
 pub(in crate::orch) use runner::full_build_hold;
 pub use runner::{
     accept_output_path, module_lane, record_accept, record_verify, scratch_dir, unit_lane,

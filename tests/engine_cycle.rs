@@ -116,6 +116,23 @@ fn inline_pass_is_done() {
 }
 
 #[test]
+fn f0_astra_scoped_pass_is_recorded_as_pass() {
+    let f = Fixture::new(&[("one", "echo ok")], "echo accepted");
+    f.inline();
+    let path = f.store.join("one.brief");
+    let brief = fs::read_to_string(&path).unwrap().replace(
+        "\"verdict\":\"pass\"", "\"verdict\":\"PASS for the scoped review.\"",
+    );
+    fs::write(path, brief).unwrap();
+    let cycle = f.cycle("one");
+    let reviews: Vec<_> = orch::evidence(&f.store, "one").unwrap().into_iter()
+        .filter(|row| row.kind == "review" && row.command.starts_with("engine-astra:"))
+        .map(|row| row.exit_code).collect();
+    assert_eq!(reviews, [0], "{cycle}");
+    assert_eq!(cycle["next"], "done", "{cycle}");
+}
+
+#[test]
 fn review_only_while_claude_required() {
     for (mode, expected) in [("claude", "review"), ("both", "review"), ("astra-max", "done")] {
         let f = Fixture::new(&[("one", "echo ok")], "echo ok");

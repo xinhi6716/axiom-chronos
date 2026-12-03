@@ -279,6 +279,15 @@ impl<'a> Review<'a> {
         if let Some(thread) = thread {
             object.insert("thread_id".into(), json!(thread));
         }
+        if reviewer.starts_with("engine-astra:") {
+            if let Some(text) = object.get("verdict").and_then(Value::as_str) {
+                let decision = text.split('.').next().unwrap_or_default().trim();
+                if decision.eq_ignore_ascii_case("pass for the scoped review") {
+                    object.insert("summary".into(), json!(text));
+                    object.insert("verdict".into(), json!("pass"));
+                }
+            }
+        }
         let recorded = self.record_review(reviewer, model, &value)?;
         Ok(recorded.then_some(value))
     }

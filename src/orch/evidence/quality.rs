@@ -179,7 +179,7 @@ fn quality_runs(
     run: RunTypes,
     lint: Option<Lint>,
 ) -> Res<Vec<Evidence>> {
-    if !crate::orch::proof::quality_class(store, unit)? {
+    if !crate::orch::proof::quality_class(store, unit, repo, tree, before)? {
         return Ok(Vec::new());
     }
     let reports = store.join("reports");

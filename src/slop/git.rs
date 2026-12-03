@@ -111,9 +111,13 @@ impl Git<'_> {
     }
 
     pub fn files_with_macro_exports(&self, rev: &str) -> Res<Vec<String>> {
+        self.files_mentioning(rev, "macro_export")
+    }
+
+    pub(super) fn files_mentioning(&self, rev: &str, text: &str) -> Res<Vec<String>> {
         let prefix = format!("{rev}:");
         let output = self.text_with_no_match(
-            &["grep", "-l", "-z", "-F", "-e", "macro_export", rev, "--", "src"],
+            &["grep", "-l", "-z", "-F", "-e", text, rev, "--", "src"],
             true,
         )?;
         output.split_terminator('\0').map(|entry| {

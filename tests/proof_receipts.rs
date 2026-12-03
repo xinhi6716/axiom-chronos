@@ -163,6 +163,9 @@ fn write_unvalidated(f: &Fixture, r: &Value) {
     fs::write(f.store.join("evidence/proof.jsonl"), format!("{r}\n")).unwrap();
 }
 
+#[path = "proof_receipts/f0_desktop.rs"]
+mod f0_desktop;
+
 #[test]
 fn ui_unit_e04_not_run_with_named_tool_blocked() {
     let f = Fixture::new("src/desktop/");

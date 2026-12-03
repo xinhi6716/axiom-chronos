@@ -172,6 +172,7 @@ fn install_cli_review_store() -> Res<()> {
 }
 
 fn install_cli_candidate_lint() {
+    orch::proof::install_desktop_test_classifier(crate::slop::desktop_test_only);
     crate::orch::ext::install_lint(|args| {
         if args.iter().any(|arg| arg == "--prose") {
             Some(crate::prose::command(args))

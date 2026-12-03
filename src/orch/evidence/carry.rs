@@ -29,7 +29,9 @@ pub(super) fn append_accept_checks(
     checks: &[AcceptCheck],
     output: &str,
     candidate: &snapshots::PublicationFence,
-) -> Res<()> {
+    reused: bool,
+) -> Res<bool> {
+    let mut reusable = true;
     let snapshot = candidate.with_lock(store, || {
         let units = accept_fence(store, spec, checks)?;
         let histories = accept_histories(store, &units)?;
@@ -39,6 +41,19 @@ pub(super) fn append_accept_checks(
                     "conflict",
                     format!("VERIFY history for unit {} changed during ACCEPT", check.unit.id),
                 ));
+            }
+        }
+        if reused {
+            let previously_accepted_scope = |check: &AcceptCheck| {
+                let rows = &histories[&check.unit.id];
+                current_accept(rows, &check.row)
+                    || latest_accept_stage(rows).is_some_and(|row| {
+                        row.kind == "verify" && row.exit_code == 0 && row.commit == check.row.commit
+                    }) && rows.iter().any(|row| same_accept(row, &check.row))
+            };
+            reusable = checks.iter().all(previously_accepted_scope);
+            if !reusable || checks.iter().all(|check| current_accept(&histories[&check.unit.id], &check.row)) {
+                return Ok(None);
             }
         }
         if checks
@@ -57,11 +72,12 @@ pub(super) fn append_accept_checks(
             histories,
             &BTreeMap::new(),
             candidate,
+            reused,
         )?;
         Ok(None)
     })?;
     let Some(snapshot) = snapshot else {
-        return Ok(());
+        return Ok(reusable);
     };
     let mut planned_trees = BTreeMap::new();
     let mut reviews = BTreeMap::new();
@@ -104,8 +120,22 @@ pub(super) fn append_accept_checks(
             current.histories,
             &reviews,
             candidate,
+            reused,
         )
-    })
+    })?;
+    Ok(true)
+}
+
+fn same_accept(row: &Evidence, check: &Evidence) -> bool {
+    row.kind == "accept" && row.exit_code == 0 && row.commit == check.commit && row.command == check.command
+}
+
+fn current_accept(rows: &[Evidence], check: &Evidence) -> bool {
+    latest_accept_stage(rows).is_some_and(|row| same_accept(row, check))
+}
+
+fn latest_accept_stage(rows: &[Evidence]) -> Option<&Evidence> {
+    rows.iter().rfind(|row| matches!(row.kind.as_str(), "verify" | "run" | "accept"))
 }
 
 fn accept_fence(store: &Path, spec: &Module, checks: &[AcceptCheck]) -> Res<Vec<Unit>> {
@@ -197,6 +227,7 @@ fn publish_accept(
     mut histories: Histories,
     reviews: &BTreeMap<&str, Evidence>,
     candidate: &snapshots::PublicationFence,
+    reused: bool,
 ) -> Res<()> {
     let (home, owner) = crate::orch::store::storage_context(store)?;
     let reports = store.join("reports");
@@ -211,6 +242,9 @@ fn publish_accept(
         let rows = histories
             .get_mut(&unit.id)
             .ok_or_else(|| invalid("missing ACCEPT history"))?;
+        if reused && current_accept(rows, &check.row) {
+            continue;
+        }
         rows.push(stamp_row(store, &check.row)?);
         let review = reviews.get(unit.id.as_str());
         if let Some(review) = review {

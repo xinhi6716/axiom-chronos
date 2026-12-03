@@ -12,7 +12,10 @@ mod inventory;
 mod metrics;
 mod rules;
 mod syntax;
+mod test_source;
 mod tokens;
+
+pub(crate) use test_source::desktop_test_only;
 
 use git::{error, Git};
 use rules::{S01, S02, S03, S04, S05};

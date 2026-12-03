@@ -1,4 +1,4 @@
-use super::{current_attempt, evidence, parse, read_units, set_unit_state, unit_brief, with_lock};
+use super::{current_attempt, evidence, parse, read_units, set_unit_state, unit_brief, with_lock, Evidence};
 use crate::base::{self, events, Failure, Res};
 use serde_json::{json, Value};
 use std::{fs, io::ErrorKind, path::Path};
@@ -156,7 +156,7 @@ fn is_perf(name: &str) -> bool {
         .any(|part| matches!(part, "perf" | "performance"))
 }
 
-fn class(store: &Path, module: &str, scope: &[String]) -> Res<Class> {
+fn class(store: &Path, module: &str, scope: &[String], test_only: impl FnOnce() -> bool) -> Res<Class> {
     if is_perf(module) || scope.iter().any(|p| is_perf(p)) {
         return Ok(Class::Perf);
     }
@@ -171,8 +171,8 @@ fn class(store: &Path, module: &str, scope: &[String]) -> Res<Class> {
     if scope.iter().any(|p| {
         let normalized = p.replace('\\', "/");
         let p = normalized.trim_start_matches("./");
-        p == "src/desktop" || p.starts_with("src/desktop/") || p.starts_with("tests/desktop-smoke/")
-    }) {
+        matches!(p, "src/desktop" | "src/desktop.rs" | "src" | "src/" | "." | "") || p.starts_with("src/desktop/")
+    }) && !test_only() {
         Ok(Class::Ui)
     } else {
         Ok(Class::Quality)
@@ -180,13 +180,32 @@ fn class(store: &Path, module: &str, scope: &[String]) -> Res<Class> {
 }
 
 /// Whether the gate holds `unit` to the Quality class's runs (types, lint and matrix tests).
-pub(super) fn quality_class(store: &Path, unit: &str) -> Res<bool> {
+pub(super) fn quality_class(store: &Path, unit: &str, repo: &Path, tree: &str, rows: &[Evidence]) -> Res<bool> {
     let track = read_units(store)?
         .into_iter()
         .find(|u| u.id == unit)
         .map(|u| u.track)
         .ok_or_else(|| Failure::new("not_found", format!("unit {unit} not found")))?;
-    Ok(matches!(class(store, &track, &unit_brief(store, unit)?.scope)?, Class::Quality))
+    let scope = unit_brief(store, unit)?.scope;
+    Ok(matches!(class(store, &track, &scope, || desktop_test_only(repo, "HEAD", tree, &scope, rows))?, Class::Quality))
+}
+
+type DesktopTestOnly = fn(&Path, &str, &str, &str, &str, &[String]) -> Res<bool>;
+static DESKTOP_TEST_ONLY: std::sync::OnceLock<DesktopTestOnly> = std::sync::OnceLock::new();
+
+pub(crate) fn install_desktop_test_classifier(classify: DesktopTestOnly) {
+    DESKTOP_TEST_ONLY.set(classify).expect("desktop test classifier already installed");
+}
+
+fn desktop_test_only(repo: &Path, revision: &str, tree: &str, scope: &[String], rows: &[Evidence]) -> bool {
+    let Some(run) = rows.iter().rfind(|row| row.kind == "run" && row.exit_code == 0)
+        .and_then(|row| row.commit.strip_prefix("tree:")) else { return false; };
+    DESKTOP_TEST_ONLY.get().zip(tree.strip_prefix("tree:")).is_some_and(|(classify, tree)| {
+        let current_source = super::snapshot(repo, &["src/".to_owned()]);
+        current_source.strip_prefix("tree:").is_some_and(|source| {
+            classify(repo, revision, run, tree, source, scope).unwrap_or(false)
+        })
+    })
 }
 
 fn read_json(path: &Path) -> Res<Option<Value>> {
@@ -384,6 +403,10 @@ pub(super) fn block_missing_journey(store: &Path, unit: &str, attempt: &str) -> 
 
 /// Refuses ACCEPT and review unless the unit has passing class-specific evidence.
 pub fn gate(store: &Path, unit: &str) -> Res<()> {
+    gate_with_repo(store, unit, None)
+}
+
+pub(super) fn gate_with_repo(store: &Path, unit: &str, repo: Option<&Path>) -> Res<()> {
     unit_key(unit)?;
     let u = read_units(store)?
         .into_iter()
@@ -399,17 +422,21 @@ pub fn gate(store: &Path, unit: &str) -> Res<()> {
                 .as_ref()
                 .is_none_or(|a| r["attempt_id"] == a.as_str())
     });
-    let class = class(store, &u.track, &brief.scope)?;
     let r = receipt.unwrap_or(&Value::Null);
+    let rows = evidence(store, unit)?;
+    let verify = rows.iter().rfind(|row| row.kind == "verify");
+    let class = class(store, &u.track, &brief.scope, || {
+        let (Some(repo), Some(verify), Some(revision)) = (repo, verify, text(&r["e01_revision"]["commit"]))
+            else { return false; };
+        verify.exit_code == 0 && r["tree"] == verify.commit
+            && desktop_test_only(repo, revision, &verify.commit, &brief.scope, &rows)
+            && super::snapshot(repo, &brief.scope) == verify.commit
+    })?;
     if !matches!(class, Class::Quality) && !meets_class(class, &r["e04_proof"]) {
         return missing_check(store, &u.track, unit, class, r);
     }
     valid_shape(unit, r)?;
-    if let Some(verify) = evidence(store, unit)?
-        .into_iter()
-        .rev()
-        .find(|r| r.kind == "verify")
-    {
+    if let Some(verify) = verify {
         required(
             verify.exit_code == 0 && r["tree"] == verify.commit,
             "proof for the passing VERIFY tree",
