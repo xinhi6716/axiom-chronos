@@ -49,6 +49,17 @@ jobs:
           else
             echo "AXIOM_ARCH_BASE_REF=origin/main" >> "$GITHUB_ENV"
           fi
+      - name: Prepare the Windows test environment
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          # The sandbox stages fake providers from a Python runtime without reparse points.
+          $runtime = Join-Path $env:RUNNER_TEMP 'axiom-test-python'
+          python -I -B tests/fakes/stage_python.py $runtime
+          "AXIOM_TEST_PYTHON=$(Join-Path $runtime 'python.exe')" >> $env:GITHUB_ENV
+          # Keep test worktrees on the workspace volume so the real disk guard can run there.
+          "TEMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
+          "TMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
       - run: cargo test --locked --no-fail-fast
       - run: cargo run --locked -- --version
   desktop-smoke:

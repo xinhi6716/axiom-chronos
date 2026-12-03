@@ -113,6 +113,33 @@ fn provider_stages_credentials_and_cleans_private_runtime() {
 
 #[cfg(windows)]
 #[test]
+fn python_fixture_runs_in_the_windows_sandbox() {
+    let home = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    let scope = proc::ReadScope::new(home.path(), repo.path());
+    let command = [
+        env::var("AXIOM_TEST_PYTHON").unwrap_or_else(|_| "python".into()),
+        "-I".into(),
+        "-c".into(),
+        "print('sandbox Python fixture')".into(),
+    ];
+    let mut child = launch(Provider::Codex, &command, &[], &scope, Confinement::Required, None)
+        .expect("launch the Python test fixture inside the Windows sandbox");
+    assert!(child.guard.opted_out_reason().is_none());
+    let mut output = String::new();
+    child
+        .process
+        .stdout
+        .take()
+        .unwrap()
+        .read_to_string(&mut output)
+        .unwrap();
+    assert!(child.process.wait().unwrap().success());
+    assert_eq!(output.trim(), "sandbox Python fixture");
+}
+
+#[cfg(windows)]
+#[test]
 fn oversized_provider_executable_is_cached_across_launches() {
     use std::io::{Seek, SeekFrom};
     use std::time::{Duration, SystemTime};
