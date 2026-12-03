@@ -474,7 +474,11 @@ The [Potato map](../engine/pstack-map/potato.toml) records each disposition and 
 
 ## Desktop release evidence
 
-PL-058 requires a checked before/after pair for each fixed interaction finding. The Windows matrix gate checks the review ledger and retained pair hashes. PL-127 requires exact pixel parity against the reviewed matrix. Both mechanisms have fixture checks and await the integrated Windows capture for release evidence.
+PL-058 requires a checked before/after pair for each fixed interaction finding. The Windows matrix gate checks the review ledger and retained pair hashes. PL-127 requires exact pixel parity against the reviewed matrix. Both mechanisms have fixture checks. The owner moved the PL-058 before-and-after pairs and PL-127 pixel parity evidence to `capture-harness-3-1` in 3.1 (AM-2026-12-03-266).
+
+- Motion traversal frame p95 still needs verification on the 3.0.0 head (AM-2026-12-03-266). Quiet trials passed 5 of 5 at `7ed07048`, with a worst p95 of 7.88 ms against the 8.3 ms budget, and 4 of 5 at `fb642055`. Trials failed under load. The `c49d71de` reading was contaminated.
+- Idle CPU with many wishes on the home screen still needs a valid measurement after `idle-g` (`1f21c89e`). The budget remains 0.5% (AM-2026-12-03-266). The probe at `7dc83049` reported 0.50–0.52% for 20 wishes and 0.96–1.17% for 200 wishes, but invalid wish IDs left both home screens without stores (AM-2026-12-02-260, item 3).
+- A rare one-time UI-thread stall of about 300 ms is still under investigation (AM-2026-12-03-266, AM-2026-12-01-243).
 
 PO-75 uses the registered Windows storm runner. At `40f6972f`, seeds 42 and 1795799708382161700 each passed 35 views with 500 events per view, including the Mini-to-Main transition.
 
