@@ -432,6 +432,9 @@ impl PoolFixture {
             "--fake-log={}",
             temp.path().join("rpc.jsonl").display()
         ));
+        if fault == "lint_refill" {
+            command.push("--fake-unique-thread-ids=1".into());
+        }
         slots::save_runtime(
             temp.path(),
             &Runtime {
@@ -583,6 +586,9 @@ impl Neighbours for PoolFixture {
         Ok(self
             .units
             .iter()
+            .filter(|unit| {
+                self.fault != "idle_transport" || unit.as_str() == "u0" || !calls.accepts.is_empty()
+            })
             .filter(|unit| !calls.accepts.contains(unit))
             .take(free)
             .cloned()
@@ -2018,7 +2024,7 @@ fn slot_refilled_on_settle_within_target() {
 #[test]
 fn refill_uses_a_fresh_thread_on_an_idle_transport() {
     let _timing = SLOT_TIMING.read().unwrap_or_else(PoisonError::into_inner);
-    let f = PoolFixture::new(2, 1, "refill");
+    let f = PoolFixture::new(2, 1, "idle_transport");
     let (_, result) = f.run_until(|s| f.units.iter().all(|id| s["steps"][id]["stage"] == "done"));
     result.unwrap();
     let rows = f.rpc();
@@ -2039,7 +2045,7 @@ fn refill_uses_a_fresh_thread_on_an_idle_transport() {
 #[test]
 fn refill_can_run_during_lint_and_the_correction_resumes_its_thread() {
     let _timing = SLOT_TIMING.read().unwrap_or_else(PoisonError::into_inner);
-    let f = PoolFixture::new(2, 1, "");
+    let f = PoolFixture::new(2, 1, "lint_refill");
     fn lint(store: &Path, unit: &str, repo: &Path) -> Res<Vec<Value>> {
         let requested = store.join("correction-requested");
         if unit != "u0" || requested.is_file() {
@@ -2070,6 +2076,11 @@ fn refill_can_run_during_lint_and_the_correction_resumes_its_thread() {
         "{status}"
     );
     let rows = f.rpc();
+    assert_eq!(
+        rows.iter().filter(|row| row["method"] == "initialize").count(),
+        2,
+        "the refill must start a separate app-server while the first worker runs lint"
+    );
     let turns: Vec<_> = rows.iter().filter(|row| row["method"] == "turn/start").collect();
     assert_eq!(turns.len(), 3);
     assert_eq!(turns[0]["params"]["threadId"], turns[2]["params"]["threadId"]);

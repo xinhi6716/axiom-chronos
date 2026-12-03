@@ -23,7 +23,6 @@ use crate::{
 };
 use serde_json::{json, Value};
 use std::{
-    cell::Cell,
     collections::{BTreeMap, HashSet},
     path::{Path, PathBuf},
     sync::{
@@ -57,12 +56,12 @@ enum Wake {
 
 struct Resources {
     writers: Mutex<HashSet<PathBuf>>,
-    idle: Mutex<(Vec<String>, Vec<Arc<AppServer>>)>,
+    idle: Mutex<(Vec<String>, Vec<AppServer>)>,
     lint: UnitLint,
 }
 
 impl Resources {
-    fn checkout(&self, home: &Path, command: &[String]) -> Arc<AppServer> {
+    fn checkout(&self, home: &Path, command: &[String]) -> AppServer {
         let mut idle = self.idle.lock().unwrap_or_else(|e| e.into_inner());
         if idle.0 != command {
             let previous = std::mem::replace(&mut *idle, (command.to_vec(), Vec::new()));
@@ -71,10 +70,10 @@ impl Resources {
         } else if let Some(server) = idle.1.pop() {
             return server;
         }
-        Arc::new(AppServer::new(command.to_vec()).with_slots_home(home.into()))
+        AppServer::new(command.to_vec()).with_slots_home(home.into())
     }
 
-    fn checkin(&self, command: &[String], server: Arc<AppServer>) {
+    fn checkin(&self, command: &[String], server: AppServer) {
         let mut idle = self.idle.lock().unwrap_or_else(|e| e.into_inner());
         if idle.0 == command {
             idle.1.push(server);
@@ -615,13 +614,6 @@ fn worker(
         |entry| entry.turn_started = Some(true));
     let command = cycle::worker_command(home)?;
     let server = resources.checkout(home, &command);
-    let returned = Cell::new(false);
-    let activity = |running: bool| {
-        if !running && !returned.replace(true) {
-            resources.checkin(&command, server.clone());
-        }
-        slot_activity(running);
-    };
     let protected = AppServer::in_home(command.clone(), home.to_owned());
     let routing = orch::brief_gate::for_attempt(
         &server,
@@ -689,7 +681,7 @@ fn worker(
     .and_then(|()| {
         *usage = Usage::default();
         cycle::implementation_with_lint(&server, &req, store, Some(stop), &env, &roots, lane.as_ref(),
-            &mut before_turn, &mut || (resources.lint)(store, unit, repo), &mut |_| {}, Some(&activity))
+            &mut before_turn, &mut || (resources.lint)(store, unit, repo), &mut |_| {}, Some(slot_activity))
     });
     if let Err(error) = &implementation {
         if error.kind == "interrupted"
@@ -707,7 +699,8 @@ fn worker(
     }
     let mut report = implementation?;
     if report["status"] == "completed" {
-        activity(false);
+        resources.checkin(&command, server);
+        slot_activity(false);
     }
     report["usage"] = cycle::worker_usage(store, unit, &attempt, &report)?;
     *usage = meter(&req.model, &report, price);
