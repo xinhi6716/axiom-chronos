@@ -54,10 +54,6 @@ impl EventLock {
         Ok(())
     }
 }
-fn lock(store: &Path) -> Res<EventLock> {
-    lock_within(store, "update events", base::locks::Rank::Events.deadline())
-}
-
 // Return the length of the valid prefix too, so an interrupted append can be repaired.
 fn parse(bytes: &[u8]) -> Res<(Vec<Event>, usize)> {
     let mut events = Vec::new();
@@ -115,7 +111,7 @@ fn refresh(path: &Path, cached: Option<Log>) -> Res<Log> {
     };
     let stamp = read_view::Stamp::of(&file.metadata().map_err(io)?);
     let mut log = match cached {
-        Some(log) if log.stamp.as_ref() == Some(&stamp) => return Ok(log),
+        Some(log) if log.stamp.as_ref() == Some(&stamp) && stamp.len == log.valid_len as u64 => return Ok(log),
         Some(log) if stamp.len >= log.valid_len as u64 => log,
         _ => Log { events: vec![], valid_len: 0, stamp: None },
     };
@@ -131,6 +127,19 @@ fn refresh(path: &Path, cached: Option<Log>) -> Res<Log> {
     log.stamp = Some(stamp);
     Ok(log)
 }
+
+fn update<T>(store: &Path, operation: &str, write: impl FnOnce(&mut Log) -> Res<T>) -> Res<T> {
+    let path = store.join("events.jsonl");
+    // Validate the existing prefix before contending with other writers. Under
+    // the fence, refresh only the suffix that arrived since that read.
+    let log = refresh(&path, read_view::take::<Log>(&path).flatten())?;
+    let _lock = lock_within(store, operation, base::locks::Rank::Events.deadline())?;
+    let mut log = refresh(&path, Some(log))?;
+    let result = write(&mut log);
+    read_view::put(&path, log);
+    result
+}
+
 fn append_locked(
     store: &Path,
     events: &[Event],
@@ -184,9 +193,7 @@ pub fn append_event(
     unit: Option<&str>,
     data: Value,
 ) -> Res<Event> {
-    let _lock = lock(store)?;
-    let (events, len) = load(store)?;
-    append_locked(store, &events, len, kind, module, unit, data)
+    update(store, kind, |log| append_locked(store, &log.events, log.valid_len, kind, module, unit, data))
 }
 pub fn append_if(
     store: &Path,
@@ -196,15 +203,57 @@ pub fn append_if(
     data: Value,
     pred: impl FnOnce(&[Event]) -> Res<()>,
 ) -> Res<Event> {
-    let _lock = lock(store)?;
-    let (events, len) = load(store)?;
-    pred(&events)?;
-    append_locked(store, &events, len, kind, module, unit, data)
+    update(store, kind, |log| {
+        pred(&log.events)?;
+        append_locked(store, &log.events, log.valid_len, kind, module, unit, data)
+    })
 }
 
 #[cfg(test)]
 mod compare_append_tests {
     use super::*;
+    #[test]
+    fn heartbeat_checks_the_event_prefix_before_waiting_for_the_writer() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path();
+        fs::write(store.join("events.jsonl"), b"broken prefix\nbroken tail\n").unwrap();
+        let lock = File::create(store.join("events.lock")).unwrap();
+        lock.lock().unwrap();
+        let error = base::locks::with_test_tick(Duration::from_millis(2), || heartbeat(store))
+            .unwrap_err();
+        assert_eq!(error.kind, "invalid_argument",
+            "prefix validation must not wait for a contended event writer: {error:?}");
+    }
+
+    #[test]
+    fn append_rechecks_a_repaired_tail_even_with_the_same_file_stamp() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path();
+        let first = append_event(store, "first", None, None, json!({})).unwrap();
+        let mut second = first.clone();
+        second.seq = 2;
+        second.kind = "second".into();
+        let mut line = serde_json::to_vec(&second).unwrap();
+        line.push(b'\n');
+        let mut torn = line.clone();
+        torn[0] = b'!';
+        let path = store.join("events.jsonl");
+        let mut file = OpenOptions::new().read(true).write(true).open(&path).unwrap();
+        let prefix = file.seek(SeekFrom::End(0)).unwrap();
+        file.write_all(&torn).unwrap();
+        let stamp = file.metadata().unwrap().modified().unwrap();
+        let _view = read_view::open();
+        assert_eq!(read_events(store, 0).unwrap(), [first]);
+        file.seek(SeekFrom::Start(prefix)).unwrap();
+        file.write_all(&line).unwrap();
+        file.set_times(fs::FileTimes::new().set_modified(stamp)).unwrap();
+        drop(file);
+
+        let third = append_event(store, "third", None, None, json!({})).unwrap();
+        assert_eq!(third.seq, 3, "repair under a coarse file stamp must not lose a complete foreign row");
+        assert_eq!(read_events(store, 1).unwrap(), [second, third]);
+    }
+
     #[test]
     fn predicate_checks_history_before_append() {
         let dir = tempfile::tempdir().unwrap();
@@ -326,22 +375,22 @@ fn validate_outcome(outcome: &str) -> Res<()> {
 }
 pub fn activity_start(store: &Path, module: &str, actor: &str, phase: &str) -> Res<Event> {
     validate(actor, phase)?;
-    let _lock = lock(store)?;
-    let (events, len) = load(store)?;
-    let seq = events.last().map_or(Ok(1), |e| {
-        e.seq
-            .checked_add(1)
-            .ok_or_else(|| invalid("event sequence overflow"))
-    })?;
-    append_locked(
-        store,
-        &events,
-        len,
-        ACTIVITY_START,
-        Some(module),
-        None,
-        json!({"activity": format!("a{seq}"), "actor": actor, "phase": phase}),
-    )
+    update(store, ACTIVITY_START, |log| {
+        let seq = log.events.last().map_or(Ok(1), |e| {
+            e.seq
+                .checked_add(1)
+                .ok_or_else(|| invalid("event sequence overflow"))
+        })?;
+        append_locked(
+            store,
+            &log.events,
+            log.valid_len,
+            ACTIVITY_START,
+            Some(module),
+            None,
+            json!({"activity": format!("a{seq}"), "actor": actor, "phase": phase}),
+        )
+    })
 }
 pub fn activity_finish(
     store: &Path,
@@ -353,25 +402,25 @@ pub fn activity_finish(
 ) -> Res<Option<Event>> {
     validate(actor, phase)?;
     validate_outcome(outcome)?;
-    let _lock = lock(store)?;
-    let (events, len) = load(store)?;
-    let open = activities(&events);
-    let selected = open.iter().rev().find(|a| {
-        a.module == module && a.actor == actor && a.phase == phase && id.is_none_or(|id| a.id == id)
-    });
-    selected
-        .map(|a| {
-            append_locked(
-                store,
-                &events,
-                len,
-                ACTIVITY_FINISH,
-                Some(module),
-                None,
-                json!({"activity": a.id, "actor": actor, "phase": phase, "outcome": outcome}),
-            )
-        })
-        .transpose()
+    update(store, ACTIVITY_FINISH, |log| {
+        let open = activities(&log.events);
+        let selected = open.iter().rev().find(|a| {
+            a.module == module && a.actor == actor && a.phase == phase && id.is_none_or(|id| a.id == id)
+        });
+        selected
+            .map(|a| {
+                append_locked(
+                    store,
+                    &log.events,
+                    log.valid_len,
+                    ACTIVITY_FINISH,
+                    Some(module),
+                    None,
+                    json!({"activity": a.id, "actor": actor, "phase": phase, "outcome": outcome}),
+                )
+            })
+            .transpose()
+    })
 }
 pub fn open_activities(store: &Path) -> Res<Vec<Activity>> {
     Ok(activities(&load(store)?.0))
@@ -382,28 +431,29 @@ pub fn close_open_activities(
     outcome: &str,
 ) -> Res<Vec<String>> {
     validate_outcome(outcome)?;
-    let _lock = lock(store)?;
-    let (mut events, mut len) = load(store)?;
-    let open = activities(&events);
-    let mut ids = Vec::new();
-    for a in open
-        .into_iter()
-        .filter(|a| module.is_none_or(|m| a.module == m))
-    {
-        let event = append_locked(
-            store,
-            &events,
-            len,
-            ACTIVITY_FINISH,
-            Some(&a.module),
-            None,
-            json!({"activity": a.id, "actor": a.actor, "phase": a.phase, "outcome": outcome}),
-        )?;
-        len = fs::metadata(store.join("events.jsonl")).map_err(io)?.len() as usize;
-        ids.push(a.id);
-        events.push(event);
-    }
-    Ok(ids)
+    update(store, "close activities", |log| {
+        let open = activities(&log.events);
+        let mut ids = Vec::new();
+        for a in open
+            .into_iter()
+            .filter(|a| module.is_none_or(|m| a.module == m))
+        {
+            let event = append_locked(
+                store,
+                &log.events,
+                log.valid_len,
+                ACTIVITY_FINISH,
+                Some(&a.module),
+                None,
+                json!({"activity": a.id, "actor": a.actor, "phase": a.phase, "outcome": outcome}),
+            )?;
+            log.valid_len = usize::try_from(fs::metadata(store.join("events.jsonl")).map_err(io)?.len())
+                .map_err(|_| invalid("event log length overflow"))?;
+            ids.push(a.id);
+            log.events.push(event);
+        }
+        Ok(ids)
+    })
 }
 fn latest(events: &[Event]) -> Option<String> {
     events
@@ -416,18 +466,18 @@ pub fn latest_activity_at(store: &Path) -> Res<Option<String>> {
     Ok(latest(&load(store)?.0))
 }
 pub fn heartbeat(store: &Path) -> Res<Event> {
-    let _lock = lock(store)?;
-    let (events, len) = load(store)?;
-    let emitted_at = super::iso_ms(super::clock::event_ms_locked(store, &events)?);
-    append_locked(
-        store,
-        &events,
-        len,
-        HEARTBEAT,
-        None,
-        None,
-        json!({"emitted_at": emitted_at, "latest_activity_at": latest(&events)}),
-    )
+    update(store, HEARTBEAT, |log| {
+        let emitted_at = super::iso_ms(super::clock::event_ms_locked(store, &log.events)?);
+        append_locked(
+            store,
+            &log.events,
+            log.valid_len,
+            HEARTBEAT,
+            None,
+            None,
+            json!({"emitted_at": emitted_at, "latest_activity_at": latest(&log.events)}),
+        )
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

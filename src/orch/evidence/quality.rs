@@ -25,7 +25,7 @@ pub(in crate::orch) fn type_environment(dir: &Path) -> Vec<(String, String)> {
 }
 
 /// The installed rules of `axiom lint --code` (brief_gate::code_lint).
-type Lint = fn(&Path, &str, &str, Option<&serde_json::Value>, Option<&std::collections::BTreeSet<String>>) -> Res<Vec<serde_json::Value>>;
+use crate::orch::brief_gate::CandidateLint as Lint;
 
 /// Runs the type check where the VERIFY that produced the tree built, with the type environment.
 pub(in crate::orch) type RunTypes<'a> = &'a dyn Fn(&str) -> Res<ShellRun>;
@@ -79,7 +79,7 @@ fn lint_tree(snapshot: &str) -> Option<&str> {
 /// `axiom lint --code` from the attempt's run tree to the VERIFY tree: exit 0 when clean, 1 with
 /// findings, 2 when the lint could not run. Comment findings are left to the CommentSicko lane,
 /// which the pre-review lint runs before the proof gate. None before the lint is installed.
-fn code_lint(repo: &Path, rows: &[Evidence], tree: &str, lint: Option<Lint>) -> Res<Option<(i32, String)>> {
+fn code_lint(repo: &Path, rows: &[Evidence], tree: &str, lint: Option<Lint>, scope: &[String]) -> Res<Option<(i32, String)>> {
     let Some(lint) = lint else {
         return Ok(None);
     };
@@ -96,7 +96,7 @@ fn code_lint(repo: &Path, rows: &[Evidence], tree: &str, lint: Option<Lint>) -> 
         Err(e) => return Err(io(e)),
     };
     let layers = record.as_ref().and_then(|r| r.pointer("/structure/layers"));
-    Ok(Some(match lint(repo, base, head, layers, None) {
+    Ok(Some(match lint(repo, base, head, layers, None, &|path| crate::orch::parse::covers(scope, path)) {
         Err(e) => (2, format!("{}: {}", e.kind, e.message)),
         Ok(found) => {
             let blocking: Vec<_> = found.iter().filter(|row| row["lane"] != "comment-sicko").collect();
@@ -208,8 +208,8 @@ fn quality_runs(
             }
         }
     }
-    if !done("lint") {
-        if let Some((exit, text)) = code_lint(repo, before, tree, lint)? {
+    if !done("lint") && lint.is_some() {
+        if let Some((exit, text)) = code_lint(repo, before, tree, lint, &unit_brief(store, unit)?.scope)? {
             base::atomic_write(&reports.join(format!("{unit}.lint.txt")), text.as_bytes()).map_err(io)?;
             found.push(row("lint", CODE_LINT, exit, tree.to_owned()));
         }
@@ -228,16 +228,16 @@ mod tests {
         assert!(out.status.success(), "{args:?}: {out:?}");
     }
 
-    fn clean(_: &Path, base: &str, head: &str, _: Option<&Value>, _: Option<&BTreeSet<String>>) -> Res<Vec<Value>> {
+    fn clean(_: &Path, base: &str, head: &str, _: Option<&Value>, _: Option<&BTreeSet<String>>, _: &dyn Fn(&str) -> bool) -> Res<Vec<Value>> {
         assert_ne!(base, head, "the lint runs from the run tree to the VERIFY tree");
         Ok(Vec::new())
     }
 
-    fn comment_only(_: &Path, _: &str, _: &str, _: Option<&Value>, _: Option<&BTreeSet<String>>) -> Res<Vec<Value>> {
+    fn comment_only(_: &Path, _: &str, _: &str, _: Option<&Value>, _: Option<&BTreeSet<String>>, _: &dyn Fn(&str) -> bool) -> Res<Vec<Value>> {
         Ok(vec![json!({"lane":"comment-sicko","for_worker":"comment"})])
     }
 
-    fn slop(_: &Path, _: &str, _: &str, _: Option<&Value>, _: Option<&BTreeSet<String>>) -> Res<Vec<Value>> {
+    fn slop(_: &Path, _: &str, _: &str, _: Option<&Value>, _: Option<&BTreeSet<String>>, _: &dyn Fn(&str) -> bool) -> Res<Vec<Value>> {
         Ok(vec![json!({"kind":"slop","for_worker":"[RULE S01] at in.txt:1\n"}), json!({"lane":"comment-sicko","for_worker":"comment"})])
     }
 

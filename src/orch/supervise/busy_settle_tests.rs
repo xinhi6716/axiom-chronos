@@ -4,6 +4,7 @@ use std::{fs::OpenOptions, sync::atomic::AtomicUsize};
 struct Settles {
     busy_first: usize,
     calls: AtomicUsize,
+    watch_ticks: Option<AtomicUsize>,
 }
 
 impl Neighbours for Settles {
@@ -34,7 +35,13 @@ impl Neighbours for Settles {
         }
         orch::attempts::settle(store, attempt, end, u)
     }
-    fn tick(&self, _: &Path) -> Res<Vec<Value>> {
+    fn tick(&self, store: &Path) -> Res<Vec<Value>> {
+        if let Some(ticks) = &self.watch_ticks {
+            if ticks.fetch_add(1, Ordering::SeqCst) == 0 {
+                return Err(Failure::new("lock_timeout", "lock=events.lock operation=watch holder: fixture"));
+            }
+            state::set_stopped(store, true)?;
+        }
         Ok(Vec::new())
     }
 }
@@ -67,7 +74,7 @@ fn a_worker_settle_that_finds_attempts_lock_busy_settles_once_it_is_free() {
     let owner = process::Owner::current().unwrap();
     let lease = state::claim(&store, "u0", &owner, now_ms(&store).unwrap()).unwrap().unwrap();
     open_receipt(&store, "u0", &lease.attempt_id);
-    let n = Settles { busy_first: 1, calls: AtomicUsize::new(0) };
+    let n = Settles { busy_first: 1, calls: AtomicUsize::new(0), watch_ticks: None };
 
     let result = settle(&store, &repo, &n, "u0", &lease, Stage::Claimed, true, &Usage::default(), false,
         Err(Failure::new("interrupted", "supervisor held or stopped")));
@@ -94,7 +101,7 @@ fn the_supervisor_keeps_running_while_attempts_lock_is_held_across_a_settle() {
     let held = OpenOptions::new().read(true).write(true).create(true).truncate(false)
         .open(store.join("receipts/attempts.lock")).unwrap();
     held.try_lock().unwrap();
-    let n = Settles { busy_first: 0, calls: AtomicUsize::new(0) };
+    let n = Settles { busy_first: 0, calls: AtomicUsize::new(0), watch_ticks: None };
 
     thread::scope(|scope| {
         let mut supervisor = Some(scope.spawn(|| super::super::run_with(&store, &repo, &n)));
@@ -115,4 +122,15 @@ fn the_supervisor_keeps_running_while_attempts_lock_is_held_across_a_settle() {
         let stopped = supervisor.unwrap().join().unwrap();
         assert!(stopped.is_ok(), "the supervisor must stop cleanly after the deferred settle: {stopped:?}");
     });
+}
+
+#[test]
+fn an_events_lock_timeout_leaves_the_next_supervisor_tick_running() {
+    let (_temp, store, repo) = store();
+    let n = Settles { busy_first: 0, calls: AtomicUsize::new(0), watch_ticks: Some(AtomicUsize::new(0)) };
+    let result = super::super::run_with(&store, &repo, &n);
+    assert!(result.is_ok(), "a contended watch must leave the supervisor running: {result:?}");
+    assert_eq!(n.watch_ticks.unwrap().load(Ordering::SeqCst), 2);
+    let log = std::fs::read_to_string(store.join("supervise.log")).unwrap();
+    assert!(log.contains("lock=events.lock operation=watch holder: fixture"), "{log}");
 }
