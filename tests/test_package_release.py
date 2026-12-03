@@ -20,8 +20,7 @@ class PackageReleaseTest(unittest.TestCase):
     def test_payload_files_are_declared_and_exist(self):
         self.assertEqual(PACKAGE.PAYLOAD_FILES, [
             'tools/installers/install.ps1', 'tools/installers/uninstall.ps1',
-            'tools/installers/install.sh', 'tools/installers/INSTALL-windows.txt',
-            'tools/installers/INSTALL-linux.txt',
+            'tools/installers/INSTALL-windows.txt',
         ])
         for path in PACKAGE.PAYLOAD_FILES:
             self.assertTrue((ROOT / path).is_file(), path)
@@ -82,9 +81,10 @@ class PackageReleaseTest(unittest.TestCase):
         self.assertFalse(self.out.exists())
 
     def windows_payload(self):
-        archive = self.package()[0]
+        archives = PACKAGE.package_release('2.0.0', self.out, self.axiom, self.chronos)
+        self.assertEqual([p.name for p in archives], ['axiom-chronos-2.0.0-windows-x64.zip'])
         extracted = self.root / 'extracted'
-        with zipfile.ZipFile(archive) as z:
+        with zipfile.ZipFile(archives[0]) as z:
             z.extractall(extracted)
         return extracted
 

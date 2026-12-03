@@ -11,9 +11,7 @@ INSTALLERS = Path(__file__).resolve().parent / 'installers'
 PAYLOAD_FILES = [
     "tools/installers/install.ps1",
     "tools/installers/uninstall.ps1",
-    "tools/installers/install.sh",
-    "tools/installers/INSTALL-windows.txt",
-    "tools/installers/INSTALL-linux.txt"
+    "tools/installers/INSTALL-windows.txt"
 ]
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -37,20 +35,20 @@ def package_release(version, out_dir, windows_axiom=None, windows_chronos=None,
         with zipfile.ZipFile(archive, 'w', zipfile.ZIP_DEFLATED, compresslevel=9) as z:
             z.write(windows_axiom, 'axiom.exe')
             z.write(windows_chronos, 'chronos.exe')
-            for source in PAYLOAD_FILES[:2]:
+            for source in PAYLOAD_FILES[:-1]:
                 z.write(ROOT / source, Path(source).name)
-            z.writestr('INSTALL.txt', install_text('windows', version))
+            z.writestr('INSTALL.txt', install_text(ROOT / PAYLOAD_FILES[-1], version))
         archives.append(archive)
     if linux_axiom:
         archive = out_dir / f'axiom-chronos-{version}-linux-x64.tar.gz'
         with tarfile.open(archive, 'w:gz') as tar:
             for source, name, mode in ((Path(linux_axiom), 'axiom', 0o755),
-                                       (ROOT / PAYLOAD_FILES[2], 'install.sh', 0o755)):
+                                       (INSTALLERS / 'install.sh', 'install.sh', 0o755)):
                 info = tar.gettarinfo(str(source), arcname=name)
                 info.mode = mode
                 with source.open('rb') as stream:
                     tar.addfile(info, stream)
-            content = install_text('linux', version).encode('utf-8')
+            content = install_text(INSTALLERS / 'INSTALL-linux.txt', version).encode('utf-8')
             info = tarfile.TarInfo('INSTALL.txt')
             info.size, info.mode = len(content), 0o644
             tar.addfile(info, io.BytesIO(content))
@@ -70,9 +68,8 @@ def package_release(version, out_dir, windows_axiom=None, windows_chronos=None,
     return archives
 
 
-def install_text(platform, version):
-    source = {'windows': PAYLOAD_FILES[3], 'linux': PAYLOAD_FILES[4]}[platform]
-    return (ROOT / source).read_text(encoding='utf-8').replace('@VERSION@', version)
+def install_text(source, version):
+    return source.read_text(encoding='utf-8').replace('@VERSION@', version)
 
 
 def main():

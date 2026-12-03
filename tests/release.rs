@@ -126,6 +126,30 @@ fn rust_release_contract() {
     ] {
         assert!(ci.contains(required), "CI missing {required}");
     }
+    let ci = workflow_yaml(&root.join(".github/workflows/ci.yml"));
+    let test = &ci["jobs"]["test"];
+    assert_eq!(
+        test["strategy"]["matrix"]["os"],
+        serde_json::json!(["ubuntu-latest", "windows-latest"])
+    );
+    assert_eq!(
+        test["continue-on-error"],
+        "${{ matrix.os == 'ubuntu-latest' }}"
+    );
+    assert!(test["name"]
+        .as_str()
+        .unwrap()
+        .contains("matrix.os == 'ubuntu-latest' && ', 3.1 scope'"));
+    assert!(ci["jobs"]["desktop-smoke"]["continue-on-error"].is_null());
+    let release = workflow_yaml(&root.join(".github/workflows/release.yml"));
+    assert_eq!(
+        release["jobs"]["build"]["strategy"]["matrix"]["include"],
+        serde_json::json!([{
+            "os": "windows-latest",
+            "asset": "axiom-x86_64-pc-windows-msvc.exe",
+            "bin": "target/release/axiom.exe",
+        }])
+    );
     for name in ["README.md", "README.zh-TW.md"] {
         let readme = fs::read_to_string(root.join(name)).unwrap();
         let lower = readme.to_lowercase();

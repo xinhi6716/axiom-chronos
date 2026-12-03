@@ -31,6 +31,8 @@ In routed wishes (the architect routes every map), unit reviews go to the Astra 
 
 ## Install
 
+3.0.0 supports Windows only. The 3.1 plan includes Linux support.
+
 Install and sign in to Claude Code and the Codex CLI, then check that both are on PATH. Download axiom-chronos-3.0.0-windows-x64.zip from [GitHub Releases](https://github.com/xinhi6716/axiom-chronos/releases). It contains `axiom.exe` and `chronos.exe`. Extract the archive and open PowerShell in that folder.
 
 ```powershell

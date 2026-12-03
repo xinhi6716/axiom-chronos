@@ -31,6 +31,8 @@
 
 ## 安裝
 
+3.0.0 只支援 Windows。Linux 支援規劃於 3.1。
+
 先安裝並登入 Claude Code 與 Codex CLI，確認兩者都在 PATH 上。從 [GitHub Releases](https://github.com/xinhi6716/axiom-chronos/releases) 下載 axiom-chronos-3.0.0-windows-x64.zip。安裝包內有 `axiom.exe` 與 `chronos.exe`。解壓縮後，在該資料夾開啟 PowerShell。
 
 ```powershell

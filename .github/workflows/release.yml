@@ -12,9 +12,6 @@ jobs:
           - os: windows-latest
             asset: axiom-x86_64-pc-windows-msvc.exe
             bin: target/release/axiom.exe
-          - os: ubuntu-latest
-            asset: axiom-x86_64-unknown-linux-gnu
-            bin: target/release/axiom
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -42,7 +39,6 @@ jobs:
       - run: cargo test --locked
       - name: Check the vendored Pstack against upstream (pstack_drift::ci_upstream_version_is_current)
         # A newer upstream fails unless engine/pstack-map/pstack-drift-guard.toml pins it by a named ruling.
-        if: runner.os == 'Linux'
         shell: bash
         run: |
           AXIOM_PSTACK_UPSTREAM_JSON="$(curl -fsSL https://raw.githubusercontent.com/cursor/plugins/main/pstack/plugin.json)"
@@ -72,10 +68,6 @@ jobs:
         if: runner.os == 'Windows'
         shell: bash
         run: python tools/package_release.py --version "${GITHUB_REF_NAME#v}" --out-dir dist --windows-axiom target/release/axiom.exe --windows-chronos target/release/chronos.exe
-      - name: Package Linux installer
-        if: runner.os == 'Linux'
-        shell: bash
-        run: python tools/package_release.py --version "${GITHUB_REF_NAME#v}" --out-dir dist --linux-axiom target/release/axiom
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: installers-${{ runner.os }}
