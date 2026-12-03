@@ -149,10 +149,13 @@ fn bridge_review_and_selfcheck_launch_with_only_the_verified_scope() {
     f.git(&["add", "tests/probe.py"]);
     f.git(&["commit", "-qm", "fixture matrix"]);
     let verify = proof_fixture::verify_with_quality(&f.store, "one", "echo ok");
+    let python = common::python();
+    #[cfg(windows)]
+    let python = python.replace('\\', "/");
     f.map(&block("m", "src/lib.rs tests/probe.py", "none", "echo ok"));
     f.unit("one", "m", "pending", &format!(
         "GOAL check the staged change\nRISK trivial\nSCOPE src/lib.rs tests/probe.py\nVERIFY {verify}\nCONTRACT read the verified scope\nTEST_MATRIX\na | behaviour | tests/probe.py::test_scope | checked source | \"{}\" tests/probe.py\nCONTEXT\nFAKE_SELFCHECK {}\n",
-        common::python(), json!({"status":"pass","changed":false,"fixed":0,"findings":[]})
+        python, json!({"status":"pass","changed":false,"fixed":0,"findings":[]})
     ));
     let orch::Begin::Run { attempt_id, .. } = orch::begin_unit(&f.store, "one", "sol", &f.repo, false).unwrap()
         else { panic!("fixture must begin a real attempt") };

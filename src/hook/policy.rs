@@ -164,6 +164,40 @@ pub(super) fn planning_artifact(store: &Path, file: &str, path: &str, cwd: Optio
         && resolved_path(path, cwd).is_some_and(|path| same_path(&path, &real(store).join(&relative)))
 }
 
+#[cfg(windows)]
+fn long_path(path: &Path) -> Option<PathBuf> {
+    use std::{
+        ffi::OsString,
+        os::windows::ffi::{OsStrExt, OsStringExt},
+    };
+    use windows_sys::Win32::Storage::FileSystem::GetLongPathNameW;
+
+    let mut input: Vec<u16> = normalize(path).as_os_str().encode_wide().collect();
+    if input.contains(&0) {
+        return None;
+    }
+    input.push(0);
+    let mut output = vec![0; 32768];
+    let len = unsafe { GetLongPathNameW(input.as_ptr(), output.as_mut_ptr(), output.len() as u32) };
+    let len = len as usize;
+    (len > 0 && len < output.len()).then(|| OsString::from_wide(&output[..len]).into())
+}
+
+fn same_brief_dir(a: &Path, b: &Path) -> bool {
+    if same_path(a, b) {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        // Expand 8.3 spellings without resolving directory links.
+        long_path(a).zip(long_path(b)).is_some_and(|(a, b)| same_path(&a, &b))
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
 pub(super) fn dispatcher_brief(store: &Path, path: &str, cwd: Option<&str>) -> bool {
     let briefs = store.join("briefs");
     let resolved_briefs = real(store).join("briefs");
@@ -171,7 +205,7 @@ pub(super) fn dispatcher_brief(store: &Path, path: &str, cwd: Option<&str>) -> b
         return false;
     }
     absolute(path, cwd).is_some_and(|p| {
-        p.parent().is_some_and(|parent| same_path(parent, &briefs))
+        p.parent().is_some_and(|parent| same_brief_dir(parent, &briefs))
             && p.extension().is_some_and(|ext| ext == "md")
     }) && resolved_path(path, cwd).is_some_and(|p| {
         p.parent().is_some_and(|parent| same_path(parent, &resolved_briefs))

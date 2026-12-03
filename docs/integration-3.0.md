@@ -33,8 +33,8 @@ P4 tip: `2587a38c`. `src/desktop/demo.rs` and `shell.rs` combine p4 UX hosts and
 
 - engine/agents/dispatcher.md: 8889 bytes
 - engine/DISPATCH.md: 2775 bytes
-- engine/skills/wish/SKILL.md: 7909 bytes
-- total: 19573 bytes (cap 20813)
+- engine/skills/wish/SKILL.md: 7995 bytes
+- total: 19659 bytes (cap 20813)
 
 The F0 fixes of 2026-12-03 (headless permissions and map rules, dispatch within the brief gate and live-work guard, self-check and FixRounds convergence, the dispatcher continuation and handoff instructions; merged through int-final a661cdea) moved dispatcher.md from 8785 to 8889 bytes, DISPATCH.md from 2820 to 2775 and SKILL.md from 7893 to 7909: total 19498 to 19573, within the 20813-byte cap and the 20758-byte test limit.
 
