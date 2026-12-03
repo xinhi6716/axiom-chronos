@@ -8,6 +8,8 @@ Windows x64 release with `axiom.exe` and `chronos.exe`. Before upgrading from 2.
 - **Pstack 0.15.48.** Core stages default to Opus at xhigh. The Gemini Neon xhigh seat is available, and `axiom reframe` prints a problem-framing prompt. 核心階段預設使用 Opus xhigh，支援 Gemini Neon xhigh，並加入 `axiom reframe`。
 - **Research.** The opt-in council uses the Gemini API by default for its Argon seat and records usage and cost for each member. 進階研究需主動開啟。Argon 預設透過 Gemini API 執行，議會逐席記錄用量與費用。
 
+- **Desktop limitations.** Before-and-after screenshots and pixel parity evidence move to 3.1. Frame timing and idle CPU use with many wishes still need verification on 3.0.0. A rare one-time freeze of about 300 ms is under investigation. 桌面修正的前後截圖與像素比對證據延至 3.1。3.0.0 的畫面更新耗時及首頁有大量願望時的閒置 CPU 使用率仍待驗證。偶發一次約 300 毫秒的畫面停頓仍在調查。
+
 See [3.0.0 release notes / 發行說明](docs/releases/3.0.0.md).
 
 ## 3.0.0-beta.1
