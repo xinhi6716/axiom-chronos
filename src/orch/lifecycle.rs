@@ -140,7 +140,7 @@ pub(crate) fn checkpoint_stage(store: &Path, unit: &str, attempt: &str, stage: &
             }
             let rows = evidence(store, unit)?;
             let latest = rows.iter().rfind(|r| r.kind == "verify");
-            if stage == "reviewed" && (derive_state(&rows, needs_accept(store, unit)?) != "verified"
+            if stage == "reviewed" && (derive_unit_state(store, unit, &rows, needs_accept(store, unit)?) != "verified"
                 || latest.is_none_or(|r| r.commit != prepared.tree || r.commit.is_empty())) {
                 return Ok(());
             }
@@ -191,7 +191,7 @@ fn write_checkpoint(store: &Path, cp: &Checkpoint) -> Res<()> {
 /// built, with an unchanged brief and that VERIFY passing on its files now.
 fn reusable(store: &Path, u: &Unit, rows: &[Evidence], tree: &str, needs_accept: bool) -> Res<bool> {
     // A matching scope tree alone cannot justify reusing a changed brief.
-    Ok(derive_state(rows, needs_accept) == "built"
+    Ok(derive_unit_state(store, &u.id, rows, needs_accept) == "built"
         && completed_brief_matches(store, &u.id, Path::new(&u.brief))?
         && rows.iter().rev().find(|r| r.kind == "verify").is_some_and(|r| {
             r.exit_code == 0 && !r.commit.is_empty() && tree == r.commit
@@ -202,7 +202,7 @@ fn reusable(store: &Path, u: &Unit, rows: &[Evidence], tree: &str, needs_accept:
 /// that, units.tsv is the record: legacy evidence may never derive verified.
 fn completed_reusable(store: &Path, unit: &str, u: &Unit, rows: &[Evidence], tree: &str) -> Res<bool> {
     let needs = needs_accept(store, unit)?;
-    if !(1..rows.len()).any(|n| derive_state(&rows[..n], needs) == "verified") {
+    if !(1..rows.len()).any(|n| derive_unit_state(store, unit, &rows[..n], needs) == "verified") {
         return Ok(false);
     }
     reusable(store, u, rows, tree, needs)
@@ -287,7 +287,7 @@ pub fn unit_owner(store: &Path, unit: &str) -> Res<Option<Owner>> {
             return Ok(None);
         };
         let rows = evidence(store, unit)?;
-        if derive_state(&rows, needs_accept(store, unit)?) != "verified" {
+        if derive_unit_state(store, unit, &rows, needs_accept(store, unit)?) != "verified" {
             return Ok(None);
         }
         Ok(Some(Owner {
@@ -432,7 +432,7 @@ impl<'a> Scan<'a> {
             .map()?
             .is_none_or(|map| map.modules.iter().any(|m| m.id == u.track)))
     }
-    /// The unit's evidence and derived state, as `derive_state(evidence, needs_accept)`. As in
+    /// The unit's evidence and derived state, including completed review retries. As in
     /// `needs_accept`, the first row with the unit's id decides whether it needs an accept.
     fn unit_state(&self, u: &Unit) -> Res<Rc<UnitState>> {
         if let Some(state) = self.states.borrow().get(&u.id) {
@@ -451,7 +451,7 @@ impl<'a> Scan<'a> {
             state: if matches!(u.state.as_str(), "premise_check" | "rebrief") {
                 u.state.clone()
             } else {
-                derive_state(&rows, needs_accept)
+                derive_unit_state(self.store, &u.id, &rows, needs_accept)
             },
             rows,
             needs_accept,

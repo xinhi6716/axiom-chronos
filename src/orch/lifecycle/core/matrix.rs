@@ -353,7 +353,7 @@ pub(crate) fn pins_after_verify(store: &Path, unit: &str, repo: &Path, attempt: 
             current.as_deref().ok_or_else(|| row_error("red_invalid", &pins[0], "has no current attempt for VERIFY"))?
         }
     };
-    run_head_rows(store, unit, repo, attempt, &brief, &pins).map(|()| true)
+    run_head_rows(store, unit, repo, attempt, &brief, &pins, None).map(|()| true)
 }
 
 pub fn final_matrix(store: &Path, unit: &str, repo: &Path, attempt: &str) -> Res<()> {
@@ -369,12 +369,25 @@ pub(crate) fn check_final_matrix(store: &Path, unit: &str, repo: &Path, attempt:
     if entries.is_empty() {
         return Ok(false);
     }
-    run_head_rows(store, unit, repo, attempt, &brief, &entries)?;
+    run_head_rows(store, unit, repo, attempt, &brief, &entries, None)?;
     proof_inputs::record(store, unit)?;
     Ok(true)
 }
 
-fn run_head_rows(store: &Path, unit: &str, repo: &Path, attempt: &str, brief: &Brief, entries: &[TestRow]) -> Res<()> {
+pub(super) fn refresh_matrix(
+    store: &Path, unit: &str, repo: &Path, attempt: &str, brief: &Brief, check: &Evidence,
+) -> Res<()> {
+    let entries = crate::orch::brief_gate::matrix_rows(brief);
+    if entries.is_empty() {
+        return Err(Failure::new("proof_incomplete", "no TEST_MATRIX rows to refresh"));
+    }
+    run_head_rows(store, unit, repo, attempt, brief, &entries, Some(check))
+}
+
+fn run_head_rows(
+    store: &Path, unit: &str, repo: &Path, attempt: &str, brief: &Brief,
+    entries: &[TestRow], expected: Option<&Evidence>,
+) -> Res<()> {
     let before = with_lock(store, false, || matrix_fence(store, unit, attempt))?;
     if !validate_rows(store, unit, attempt, repo, entries)? { return Err(Failure::new("red_invalid","matrix row has no engine baseline")); }
     let tree = snapshot(repo, &brief.scope);
@@ -383,8 +396,11 @@ fn run_head_rows(store: &Path, unit: &str, repo: &Path, attempt: &str, brief: &B
     let prior = evidence(store, unit)?;
     let verified = prior.iter().rposition(|r| r.kind == "verify")
         .filter(|&i| prior[i].exit_code == 0 && prior[i].commit == tree);
+    if expected.is_some_and(|check| verified.map(|i| &prior[i]) != Some(check)) {
+        return Err(Failure::new("conflict", "VERIFY changed before matrix refresh"));
+    }
     for row in entries {
-        if row.kind == RowKind::Pin {
+        if expected.is_none() && row.kind == RowKind::Pin {
             let command = format!("{attempt}|{}|{}", row.id, row.command);
             let last = verified.and_then(|i| prior[i + 1..].iter().rfind(|r|
                 matches!(r.kind.as_str(), "matrix" | "matrix-not-run") && r.command == command));
@@ -393,7 +409,10 @@ fn run_head_rows(store: &Path, unit: &str, repo: &Path, attempt: &str, brief: &B
                 continue;
             }
         }
-        let result = matrix_command(store, unit, attempt, row, repo, repo, "matrix")?;
+        let mut result = matrix_command(store, unit, attempt, row, repo, repo, "matrix")?;
+        if result.timed_out && result.exit_code == 0 {
+            result.exit_code = 124;
+        }
         let not_run = result.exit_code == 0 && !matches!(row.kind, RowKind::Command | RowKind::Check) && !passing_tests(&result.output);
         if failed.is_none() {
             if result.exit_code != 0 || result.timed_out { failed = Some(row_error("matrix_failed", row, "failed its check")); }
@@ -410,12 +429,16 @@ fn run_head_rows(store: &Path, unit: &str, repo: &Path, attempt: &str, brief: &B
             return Err(Failure::new("conflict", "matrix inputs changed during execution"));
         }
         let rows = evidence(store, unit)?;
-        let start = rows.iter().rposition(|r| r.kind == "verify").map_or(0, |i| i + 1);
+        let latest = rows.iter().rposition(|r| r.kind == "verify");
+        if expected.is_some_and(|check| latest.map(|i| &rows[i]) != Some(check)) {
+            return Err(Failure::new("conflict", "VERIFY changed during matrix refresh"));
+        }
+        let start = latest.map_or(0, |i| i + 1);
         for (row, result, kind) in samples {
             let command = format!("{attempt}|{}|{}", row.id, row.command);
             save_output(store, unit, attempt, row, "matrix", &result.output)?;
             let previous = rows[start..].iter().rfind(|r| matches!(r.kind.as_str(), "matrix" | "matrix-not-run") && r.command == command);
-            if !previous.is_some_and(|r| r.kind == kind && r.exit_code == result.exit_code && r.commit == tree) {
+            if expected.is_some() || !previous.is_some_and(|r| r.kind == kind && r.exit_code == result.exit_code && r.commit == tree) {
                 let append = |name: &str, exit_code| crate::orch::evidence::append_evidence_locked(store, unit, &Evidence {
                     kind: name.into(), command: command.clone(), exit_code, commit: tree.clone(), ts: base::now_iso()
                 });

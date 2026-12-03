@@ -201,7 +201,7 @@ fn begin_inner<R: AsRef<Path>>(
             ));
         }
         let needs_accept = needs_accept(store, unit)?;
-        let state = derive_state(&rows, needs_accept);
+        let state = derive_unit_state(store, unit, &rows, needs_accept);
         if state == "verified"
             && rows
                 .iter()
@@ -327,7 +327,7 @@ pub fn resume_built(store: &Path, unit: &str, repo: &Path) -> Res<bool> {
             );
         }
         let rows = evidence(store, unit)?;
-        Ok(derive_state(&rows, needs_accept(store, unit)?) == "built"
+        Ok(derive_unit_state(store, unit, &rows, needs_accept(store, unit)?) == "built"
             && completed_brief_matches(store, unit, Path::new(&u.brief))?
             && rows
                 .iter()
@@ -405,7 +405,7 @@ fn clear_claim(store: &Path, unit: &str, attempt_id: &str, settle_as: attempts::
         }
         let removed = disk.remove(index);
         let verified_candidate = !removed.module.is_empty() && store.join("modules.md").is_file()
-            && derive_state(&evidence(store,unit)?,needs_accept(store,unit)?) == "verified";
+            && derive_unit_state(store, unit, &evidence(store,unit)?, needs_accept(store,unit)?) == "verified";
         let finished = cp.as_ref().and_then(|c| c.finished.as_ref());
         let needs_events = !after_finish || finished.is_none() || verified_candidate;
         let event_guard = needs_events.then(|| base::events::try_lock(store, "release_claim")).transpose()?;
@@ -549,7 +549,7 @@ pub(crate) fn completed_accept(
             {
                 return Ok(None);
             }
-            states.push((candidate.id.clone(), derive_state(&rows, true)));
+            states.push((candidate.id.clone(), derive_unit_state(store, &candidate.id, &rows, true)));
         }
         Ok(Some(states))
     })
@@ -638,7 +638,7 @@ pub fn accept_if_ready(store: &Path, unit: &str, repo: &Path) -> Res<AutoAccept>
         let other_rows = evidence(store, &other.id)?;
         match built_verify(&other_rows) {
             Some(v) => verify_fence.push((other.id.clone(), v, other_rows[v].commit.clone())),
-            None => pending.push(format!("{}={}", other.id, derive_state(&other_rows, true))),
+            None => pending.push(format!("{}={}", other.id, derive_unit_state(store, &other.id, &other_rows, true))),
         }
     }
     if !pending.is_empty() {
@@ -667,7 +667,7 @@ pub fn accept_if_ready(store: &Path, unit: &str, repo: &Path) -> Res<AutoAccept>
         }
         module_units
             .iter()
-            .map(|u| Ok((u.id.clone(), derive_state(&evidence(store, &u.id)?, true))))
+            .map(|u| Ok((u.id.clone(), derive_unit_state(store, &u.id, &evidence(store, &u.id)?, true))))
             .collect::<Res<Vec<_>>>()
     })?;
     let output: String = result

@@ -1,5 +1,5 @@
 use super::{
-    derive_state, events, evidence, overlaps, parse_brief, parse_map, read_claims, read_units,
+    derive_unit_state, events, evidence, overlaps, parse_brief, parse_map, read_claims, read_units,
     standing_unit, Brief, Map, Module, Unit,
 };
 use crate::{
@@ -372,12 +372,12 @@ impl Dag {
         result
     }
 
-    fn input_state(&self, index: usize, rows: &[super::Evidence]) -> (bool, bool) {
+    fn input_state(&self, store: &Path, index: usize, rows: &[super::Evidence]) -> (bool, bool) {
         let node = &self.nodes[index];
         let known = self.map.is_none() || node.module.is_some();
         let eligible = known && node.brief.is_some() && node.brief_error.is_none();
-        let verified = eligible && derive_state(rows, false) == "verified";
-        let accepted = eligible && derive_state(rows, node.module.is_some()) == "verified";
+        let verified = eligible && derive_unit_state(store, &node.unit.id, rows, false) == "verified";
+        let accepted = eligible && derive_unit_state(store, &node.unit.id, rows, node.module.is_some()) == "verified";
         (verified, accepted)
     }
 }
@@ -533,10 +533,10 @@ pub(super) fn ready_offers_for_map(
             continue;
         }
         let rows = evidence(store, &node.unit.id)?;
-        let state = derive_state(&rows, node.module.is_some());
+        let state = derive_unit_state(store, &node.unit.id, &rows, node.module.is_some());
         let running = claimed.contains(node.unit.id.as_str());
         if !running {
-            (verified[i], accepted[i]) = dag.input_state(i, &rows);
+            (verified[i], accepted[i]) = dag.input_state(store, i, &rows);
         }
         if !accepted[i] {
             details[i] = Some(dependency_detail(node, &rows, &state));
@@ -674,11 +674,11 @@ pub(super) fn missing_for_claim(
         let Some(target) = input.target else { continue };
         let rows = evidence(store, &input.id)?;
         if !claims.iter().any(|claim| claim.unit == input.id) {
-            (verified[target], accepted[target]) = dag.input_state(target, &rows);
+            (verified[target], accepted[target]) = dag.input_state(store, target, &rows);
         }
         let node = &dag.nodes[target];
         if input.require_accept && node.brief_error.is_none() && !accepted[target] {
-            let state = derive_state(&rows, node.module.is_some());
+            let state = derive_unit_state(store, &node.unit.id, &rows, node.module.is_some());
             details[target] = Some(dependency_detail(node, &rows, &state));
         }
     }

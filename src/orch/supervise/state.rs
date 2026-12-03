@@ -187,7 +187,7 @@ pub(super) fn release_ready(store: &Path, unit: &str, entry: &Entry) -> Res<bool
         return Ok(false);
     }
     let rows = crate::orch::evidence(store, unit)?;
-    let ready = crate::orch::derive_state(&rows, false);
+    let ready = crate::orch::derive_unit_state(store, unit, &rows, false);
     if !matches!(ready.as_str(), "pending" | "failed") {
         return Ok(false);
     }

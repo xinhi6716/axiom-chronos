@@ -599,7 +599,7 @@ fn check_unit_verdicts(store: &Path, repo: &Path) -> Res<()> {
             review.exit_code == 0 && same_tree(&current, &review.commit)
         });
         if !reviewed
-            || super::super::derive_state(&rows, super::super::needs_accept(store, &unit.id)?)
+            || super::super::derive_unit_state(store, &unit.id, &rows, super::super::needs_accept(store, &unit.id)?)
                 != "verified"
         {
             return Err(Failure::new(

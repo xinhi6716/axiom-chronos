@@ -340,7 +340,6 @@ fn finish_body(
     })?;
     let mut verify_output = None;
     let mut verify_exit = None;
-    let mut verify_tree = None;
     let mut verify_tail = String::new();
     let mut verify_error = None;
     let mut pack = None;
@@ -374,10 +373,11 @@ fn finish_body(
                 // A finish cut after its VERIFY row ran only part of that VERIFY's quality runs.
                 super::evidence::record_quality(store, unit, repo, &check.commit, &|rows| publish_quality(&check, rows))?;
             }
+            let output = std::fs::read(&output_path).map_err(|e| Failure::new("io", e.to_string()))?;
+            proof_inputs::recover(store, &cp, repo, &check, &output)?;
             verify_exit = Some(check.exit_code);
-            verify_tail = std::fs::read_to_string(&output_path).unwrap_or_default();
+            verify_tail = String::from_utf8_lossy(&output).into_owned();
             verify_output = Some(output_path);
-            verify_tree = Some(check.commit);
         } else {
             super::evidence::guard_verify(store, unit, repo)?;
             let verify_scratch = scratch_dir(store, &[unit, attempt_id, "verify"]);
@@ -410,11 +410,6 @@ fn finish_body(
                     let post_verify_tree = snapshot(repo, &brief.scope);
                     verify_exit = Some(result.exit_code);
                     let path = dir.join(format!("{unit}.verify.txt"));
-                    with_lock(store, false, || {
-                        check_owner(store, unit, attempt_id)?;
-                        base::atomic_write(&path, result.output.as_bytes())
-                            .map_err(|e| Failure::new("io", e.to_string()))
-                    })?;
                     verify_output = Some(path);
                     verify_tail = result
                         .output
@@ -426,6 +421,7 @@ fn finish_body(
                         .rev()
                         .collect();
                     let check = mk("verify", &brief.verify, result.exit_code, post_verify_tree.clone());
+                    let observed = proof_inputs::prepare(store, unit, repo, (attempt_id, cp.evidence_start), &check, result.output.as_bytes())?;
                     super::evidence::append_check_with_requirements(store, unit, repo, &check, &[], || {
                         if result.exit_code != 0 || result.timed_out {
                             return Ok(Vec::new());
@@ -433,15 +429,16 @@ fn finish_body(
                         verify_env.extend(super::evidence::type_environment(&verify_scratch));
                         let run = |command: &str| base::proc::run_shell_env(command, repo, Duration::from_secs(1800), &verify_env);
                         super::evidence::quality_rows(store, unit, repo, &post_verify_tree, &run)
+                    }, || {
+                        check_owner(store, unit, attempt_id)?;
+                        proof_inputs::publish_locked(store, unit, &observed, result.output.as_bytes())
                     })?;
-                    verify_tree = Some(post_verify_tree);
                 }
                 Err(e) => verify_error = Some(e.message),
             }
         }
     }
-    if let (Some(code), Some(tree), Some(output)) = (verify_exit, verify_tree, verify_output.as_deref()) {
-        proof_inputs::observe(store, &cp, repo, &brief.verify, code, tree, output)?;
+    if let (Some(code), Some(_)) = (verify_exit, verify_output.as_deref()) {
         if code == 0 { matrix::pins_after_verify(store, unit, repo, Some(attempt_id))?; }
         proof_inputs::record(store, unit)?;
         if code == 0 {

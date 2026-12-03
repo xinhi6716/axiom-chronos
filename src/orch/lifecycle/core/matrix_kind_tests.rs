@@ -165,11 +165,11 @@ fn pin_rows_rerun_each_verify() {
     crate::orch::append_evidence(&f.store, "u", &Evidence { kind: "run".into(), command: "fake".into(),
         exit_code: 0, commit: cp.base_tree.clone(), ts: base::now_iso() }).unwrap();
     assert_eq!(crate::orch::record_verify(&f.store, "u", &f.repo).unwrap().exit_code, 0);
-    let first = run_head_rows(&f.store, "u", &f.repo, &cp.attempt_id, &brief, &rows);
+    let first = run_head_rows(&f.store, "u", &f.repo, &cp.attempt_id, &brief, &rows, None);
     assert!(first.is_ok(), "each passing VERIFY must run the characterization pin on its tree: {first:?}");
     fs::write(f.repo.join("state"), "regression").unwrap();
     assert_eq!(crate::orch::record_verify(&f.store, "u", &f.repo).unwrap().exit_code, 0);
-    let second = run_head_rows(&f.store, "u", &f.repo, &cp.attempt_id, &brief, &rows);
+    let second = run_head_rows(&f.store, "u", &f.repo, &cp.attempt_id, &brief, &rows, None);
     assert!(second.is_err_and(|e| e.kind == "matrix_failed"), "a prior passing pin must not cover the next VERIFY");
     let evidence = evidence(&f.store, "u").unwrap();
     let checks: Vec<_> = evidence.iter().filter(|r| r.kind == "matrix").map(|r| r.exit_code).collect();

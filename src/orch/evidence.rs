@@ -49,90 +49,11 @@ pub(crate) fn review_passes(rows: &[Evidence], index: usize) -> bool {
         })
 }
 
-pub fn derive_state(rows: &[Evidence], needs_accept: bool) -> String {
-    let Some(i) = rows.iter().rposition(|r| r.kind == "run") else {
-        return "pending".into();
-    };
-    let run = &rows[i];
-    let rest = &rows[i + 1..];
-    if run.exit_code != 0 || rest.iter().any(|r| r.kind == "scope" && r.exit_code != 0) {
-        return "failed".into();
-    }
-    let Some(v) = rest.iter().rposition(|r| r.kind == "verify") else {
-        return "built".into();
-    };
-    if rest[v].exit_code != 0 {
-        return "failed".into();
-    }
-    let mut checks = vec![v];
-    if needs_accept {
-        let Some(a) = rest[v + 1..].iter().rposition(|r| r.kind == "accept") else {
-            return "built".into();
-        };
-        let a = v + 1 + a;
-        if rest[a].exit_code != 0 {
-            return "accept-failed".into();
-        }
-        checks.push(a);
-    }
-    // A review stands until a later VERIFY or ACCEPT saw different files.
-    let reviews: Vec<_> = rest
-        .iter()
-        .enumerate()
-        .filter(|&(n, r)| {
-            r.kind == "review" && checks.iter().all(|&c| n > c || rest[c].commit == r.commit)
-        })
-        .map(|(n, r)| (n, r))
-        .collect();
-    let Some(&(_, last)) = reviews.last() else {
-        return "built".into();
-    };
-    let current: Vec<_> = reviews
-        .iter()
-        .filter(|(_, r)| r.commit == last.commit)
-        .collect();
-    if current.iter().any(|(n, _)| !review_passes(rest, *n)) {
-        return "review-failed".into();
-    }
-    let expected = if carried_by(last).is_some() {
-        *checks.iter().max().unwrap()
-    } else {
-        v
-    };
-    if last.commit.is_empty() || last.commit != rest[expected].commit {
-        return "built".into();
-    }
-    if current.iter().any(|(_, r)| {
-        let command = r
-            .command
-            .split_once(CARRIED_MARK)
-            .map_or(r.command.as_str(), |(command, _)| command);
-        !command.starts_with("engine-astra:")
-            && base::family_of(command) == base::family_of(&run.command)
-    }) {
-        return "built".into();
-    }
-    for required in rest[v + 1..]
-        .iter()
-        .filter(|r| r.kind == "require" && r.commit == rest[v].commit)
-    {
-        if !current.iter().any(|(n, r)| {
-            r.commit == required.commit
-                && if required.command == "engine-astra:" {
-                    r.command.starts_with("engine-astra:")
-                } else {
-                    r.command
-                        .split_once(CARRIED_MARK)
-                        .map_or(r.command.as_str(), |(s, _)| s)
-                        == required.command
-                }
-                && review_passes(rest, *n)
-        }) {
-            return "built".into();
-        }
-    }
-    "verified".into()
-}
+mod review_state;
+pub use review_state::derive_state;
+pub(crate) use review_state::derive_unit_state;
+use review_state::reviewer_command;
+
 use super::{parse_map, read_claims, read_units, unit_brief, with_lock};
 use crate::base::{proc::ShellRun, Failure, Res};
 use std::{
@@ -353,6 +274,23 @@ pub(in crate::orch) fn update_unit_state_with_writer_locked(
     update_unit_state_from_rows(store, &previous, &rows, needs_accept, writer)
 }
 
+/// Refresh legacy cached failures before the scheduler advances dependent modules.
+pub(in crate::orch) fn recover_review_states_locked(store: &Path, map: &super::Map) -> Res<()> {
+    let units = read_units(store)?;
+    if !units.iter().any(|unit| unit.state == "review-failed") {
+        return Ok(());
+    }
+    let claims = read_claims(store)?;
+    for unit in units.iter().filter(|u| u.state == "review-failed" && !claims.iter().any(|c| c.unit == u.id)) {
+        let rows = evidence(store, &unit.id)?;
+        let needs_accept = map.modules.iter().any(|module| module.id == unit.track);
+        if derive_unit_state(store, &unit.id, &rows, needs_accept) == "verified" {
+            update_unit_state_from_rows(store, unit, &rows, needs_accept, None)?;
+        }
+    }
+    Ok(())
+}
+
 fn update_unit_state_from_rows(
     store: &Path,
     previous: &super::Unit,
@@ -361,7 +299,7 @@ fn update_unit_state_from_rows(
     writer: Option<(String, String)>,
 ) -> Res<String> {
     let unit = &previous.id;
-    let state = derive_state(rows, needs_accept);
+    let state = derive_unit_state(store, unit, rows, needs_accept);
     if previous.state != state || writer.is_some() {
         super::store::save_unit_state_with_writer(store, unit, &state, writer)?;
     }
@@ -397,7 +335,7 @@ pub use runner::{
 };
 use runner::{run_scratch, run_scratch_with, unit_module, Build};
 mod quality;
-pub(in crate::orch) use quality::{quality_rows, record_quality, type_environment};
+pub(in crate::orch) use quality::{pool_quality_rows, quality_rows, record_quality, type_environment};
 pub fn record_full(store: &Path, repo: &Path, command: Option<&str>) -> Res<ShellRun> {
     let command = match command {
         Some(c) if !c.trim().is_empty() => c.to_string(),
@@ -582,10 +520,7 @@ fn review_event(
     repo: &Path,
     supplied: Option<&super::Verdict>,
 ) -> Res<()> {
-    let reviewer = row
-        .command
-        .split_once(CARRIED_MARK)
-        .map_or(row.command.as_str(), |(s, _)| s);
+    let reviewer = reviewer_command(row);
     let commit = &row.commit;
     let rs = evidence(store, unit)?;
     let n = rs.iter().filter(|r| r.kind == "review").count();

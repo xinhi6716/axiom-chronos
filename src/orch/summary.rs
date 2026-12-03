@@ -1,5 +1,5 @@
 use crate::base::{Failure, Res};
-use crate::orch::{derive_state, evidence, needs_accept, read_units, Severity, Verdict};
+use crate::orch::{derive_unit_state, evidence, needs_accept, read_units, Severity, Verdict};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -197,7 +197,7 @@ pub fn next_for(store: &Path, unit: &str) -> Res<Next> {
     ) {
         return Ok(Next::Fix);
     }
-    Ok(match derive_state(&rows, needs).as_str() {
+    Ok(match derive_unit_state(store, unit, &rows, needs).as_str() {
         "verified" => Next::Done,
         "built" => {
             let verify = rows.iter().rposition(|r| r.kind == "verify");

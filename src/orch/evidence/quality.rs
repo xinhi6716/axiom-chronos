@@ -116,7 +116,7 @@ fn pool_types(store: &Path, unit: &str, repo: &Path, command: &str) -> Res<Shell
     run_scratch_with(store, command, repo, &dir, Build::Lane(&module), &type_environment(&dir)).map(|(result, _)| result)
 }
 
-pub(super) fn pool_quality_rows(store: &Path, unit: &str, repo: &Path, tree: &str) -> Res<Vec<Evidence>> {
+pub(in crate::orch) fn pool_quality_rows(store: &Path, unit: &str, repo: &Path, tree: &str) -> Res<Vec<Evidence>> {
     let run = |command: &str| pool_types(store, unit, repo, command);
     quality_rows(store, unit, repo, tree, &run)
 }

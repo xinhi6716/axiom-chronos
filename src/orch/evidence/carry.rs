@@ -355,7 +355,7 @@ pub fn append_check(
     repo: &Path,
     check: &Evidence,
 ) -> Res<Option<Vec<String>>> {
-    append_check_with_requirements(store, unit, repo, check, &[], || Ok(Vec::new()))
+    append_check_with_requirements(store, unit, repo, check, &[], || Ok(Vec::new()), || Ok(()))
 }
 
 pub(in crate::orch) fn append_check_with_requirements(
@@ -365,6 +365,7 @@ pub(in crate::orch) fn append_check_with_requirements(
     check: &Evidence,
     required: &[&str],
     produce: impl FnOnce() -> Res<Vec<Evidence>>,
+    publish: impl FnOnce() -> Res<()>,
 ) -> Res<Option<Vec<String>>> {
     if !["accept", "verify"].contains(&check.kind.as_str()) {
         return Err(invalid("expected an accept or verify row"));
@@ -414,6 +415,7 @@ pub(in crate::orch) fn append_check_with_requirements(
                 format!("{unit} changed during evidence comparison"),
             ));
         }
+        publish()?;
         append_evidence_locked(store, unit, check)?;
         if let Ok(rows) = &produced {
             for row in rows {

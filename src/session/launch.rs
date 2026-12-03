@@ -74,7 +74,7 @@ fn require_pilot(home: &Path, goal: Option<&goal::Goal>, cwd: &Path) -> Res<()> 
         .find(|m| m.id == pilot.track && !m.accept_command.trim().is_empty())
         .ok_or_else(missing)?;
     let rows = orch::evidence(&store, &pilot.id)?;
-    if orch::derive_state(&rows, true) != "verified" {
+    if orch::derive_unit_state(&store, &pilot.id, &rows, true) != "verified" {
         return Err(missing());
     }
     let brief = orch::unit_brief(&store, &pilot.id)?;

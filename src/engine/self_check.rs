@@ -539,7 +539,7 @@ pub fn rerun(
         ));
     }
     let rows = orch::evidence(store, unit)?;
-    let derived = orch::derive_state(&rows, orch::needs_accept(store, unit)?);
+    let derived = orch::derive_unit_state(store, unit, &rows, orch::needs_accept(store, unit)?);
     let run = rows.iter().rposition(|r| r.kind == "run");
     if !matches!(derived.as_str(), "built" | "accept-failed")
         || !run.is_some_and(|i| rows[i].exit_code == 0)

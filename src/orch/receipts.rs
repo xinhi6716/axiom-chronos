@@ -178,7 +178,7 @@ pub fn compute(store: &Path, cap: u64) -> Res<Receipts> {
     for &unit in &standing {
         let rows = super::evidence(store, &unit.id)?;
         let needs_accept = tracks.contains(&first_by_id[unit.id.as_str()].track);
-        if super::derive_state(&rows, needs_accept) == "verified" {
+        if super::derive_unit_state(store, &unit.id, &rows, needs_accept) == "verified" {
             let ts = &rows.last().expect("verified requires evidence").ts;
             let time = parse_timestamp(ts)
                 .ok_or_else(|| invalid(format!("invalid evidence timestamp: {ts}")))?;

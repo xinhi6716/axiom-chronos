@@ -27,7 +27,7 @@ pub(super) fn module_verified_using(store: &Path, module: &str, map: Option<&orc
             Some(map) => map.modules.iter().any(|m| m.id == module),
             None => orch::needs_accept(store, &u.id)?,
         };
-        if orch::derive_state(&rows, needs_accept) != "verified" || !smoke_current(store, &u.id, &rows)? {
+        if orch::derive_unit_state(store, &u.id, &rows, needs_accept) != "verified" || !smoke_current(store, &u.id, &rows)? {
             return Ok(false);
         }
     }

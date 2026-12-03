@@ -392,6 +392,7 @@ fn claim_ready_using(
             return Ok(pass);
         }
         let map = &pass.map;
+        orch::evidence::recover_review_states_locked(store, map)?;
         let history = events::read_events(store, 0)?;
         let state = states_from(&history);
         let free = if offer_units {

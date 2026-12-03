@@ -787,3 +787,7 @@ fn perf_unit_is_not_held_to_the_quality_type_check() {
         "{receipt}"
     );
 }
+
+#[cfg(test)]
+#[path = "proof_receipts/f0_refresh.rs"]
+mod f0_refresh;
