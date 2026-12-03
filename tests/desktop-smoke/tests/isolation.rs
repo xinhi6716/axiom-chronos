@@ -357,7 +357,7 @@ mod input {
         if command_hits(&source) > 0 {
             errors.push(format!("{}: spawns outside isolation_support", driver.display()));
         }
-        for file in ["png_support/native.rs", "perf_support/scenarios.rs"] {
+        for file in ["png_support/native.rs", "perf_support/app.rs"] {
             let source = fs::read_to_string(root.join(file)).unwrap();
             if !source.contains("isolation::launch") {
                 errors.push(format!("{file}: missing isolation::launch"));

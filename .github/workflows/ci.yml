@@ -30,6 +30,23 @@ jobs:
         run: echo 'CARGO_HOME=D:/cargo-home' >> "$GITHUB_ENV"
       - run: cargo build --locked
       - run: python tools/laya/fetch.py --runtime
+      - name: Give the arch ratchet its reference (docs/architecture/a20-evidence.md)
+        # tests/arch_gates.rs compares the tree with the integrator's baseline. On main and on tags
+        # the committed baseline is that copy; a pull request compares with its target branch and
+        # any other branch with its merge-base on main.
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          TARGET: ${{ github.base_ref }}
+        run: |
+          if [ "$EVENT" = pull_request ]; then
+            echo "AXIOM_ARCH_BASE_REF=origin/$TARGET" >> "$GITHUB_ENV"
+          elif [ "$GITHUB_REF" = refs/heads/main ] || [ "${GITHUB_REF#refs/tags/}" != "$GITHUB_REF" ]; then
+            git show HEAD:engine/arch/baseline.json > "$RUNNER_TEMP/arch-baseline.json"
+            echo "AXIOM_ARCH_BASELINE=$RUNNER_TEMP/arch-baseline.json" >> "$GITHUB_ENV"
+          else
+            echo "AXIOM_ARCH_BASE_REF=origin/main" >> "$GITHUB_ENV"
+          fi
       - run: cargo test --locked --no-fail-fast
       - run: cargo run --locked -- --version
   desktop-smoke:

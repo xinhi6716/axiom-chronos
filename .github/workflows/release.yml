@@ -33,6 +33,12 @@ jobs:
         shell: bash
         run: echo 'CARGO_HOME=D:/cargo-home' >> "$GITHUB_ENV"
       - run: python tools/laya/fetch.py --runtime
+      - name: Give the arch ratchet the integrator baseline (docs/architecture/a20-evidence.md)
+        # A release tag is an integrated commit, so its committed baseline is the integrator's copy.
+        shell: bash
+        run: |
+          git show HEAD:engine/arch/baseline.json > "$RUNNER_TEMP/arch-baseline.json"
+          echo "AXIOM_ARCH_BASELINE=$RUNNER_TEMP/arch-baseline.json" >> "$GITHUB_ENV"
       - run: cargo test --locked
       - name: Check the vendored Pstack against upstream (pstack_drift::ci_upstream_version_is_current)
         # A newer upstream fails unless engine/pstack-map/pstack-drift-guard.toml pins it by a named ruling.

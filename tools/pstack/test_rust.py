@@ -17,4 +17,4 @@ class RustPstackAcceptance(unittest.TestCase):
             cwd=repo, capture_output=True, text=True, env=os.environ.copy(),
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("2 passed", result.stdout)
+        self.assertIn("test result: ok. 3 passed; 0 failed", result.stdout)
