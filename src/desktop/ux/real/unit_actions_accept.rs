@@ -246,8 +246,14 @@ fn retry_adds_a_fix_unit_but_not_while_claimed_or_at_fix_rounds() {
         units.iter().find(|u| u.id == "u1").unwrap().superseded_by(),
         Some("u1-retry1")
     );
+    let record_run = |unit| orch::append_evidence(&f.store, unit, &orch::Evidence {
+        kind: "run".into(), command: "fixture".into(), exit_code: 0,
+        commit: String::new(), ts: "fixture".into(),
+    }).unwrap();
+    record_run("u1-retry1");
     let r = a.act("s1", "u1-retry1", &UnitActionKind::Retry, "k3").unwrap();
     assert!(r.accepted, "{}", r.message);
+    record_run("u1-retry1-retry1");
     // A third round in the chain hits fix_rounds.
     let r = a
         .act("s1", "u1-retry1-retry1", &UnitActionKind::Retry, "k4")

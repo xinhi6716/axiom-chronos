@@ -1,6 +1,9 @@
 use super::*;
 use crate::orch::lifecycle::Scan;
 
+mod fix_rounds;
+use fix_rounds::{rounds, MAX_FIX_ROUNDS};
+
 pub(super) fn supersede<'a>(store: &'a Path, id: &str, by: &str) -> Res<(Unit, Scan<'a>)> {
     let scan = Scan::new(store)?;
     let mut rows = scan.units().to_vec();
@@ -312,18 +315,14 @@ pub(super) fn commit_fix(
 /// order the command makes them. It writes nothing.
 #[derive(PartialEq)]
 pub(super) struct RouteInputs {
-    round: u32,
+    rounds: Vec<String>,
+    grant: Option<String>,
     findings: Vec<serde_json::Value>,
     failed_parent: bool,
 }
 impl RouteInputs {
     pub(super) fn read(store: &Path, old: &str, rows: &[Unit]) -> Res<Self> {
-        let mut round = 0u32;
-        for u in rows.iter().filter(|u| standing_unit(rows,u).is_some_and(|end| end.id == old)) {
-            if fixed_unit(store,&u.id)?.is_some() {
-                round = round.checked_add(1).ok_or_else(|| fail("fix round count overflow"))?;
-            }
-        }
+        let (rounds, grant) = rounds(store, old, rows)?;
         let findings = match std::fs::read(crate::orch::verdict_path(store,old)) {
             Ok(bytes) => {
                 let v: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| Failure::new("invalid_findings",format!("cannot read parent findings: {e}")))?;
@@ -338,14 +337,19 @@ impl RouteInputs {
         let failed_parent = ["run", "verify", "accept", "scope", "review"].into_iter().any(|kind| {
             active.iter().rfind(|row| row.kind == kind).is_some_and(|row| row.exit_code != 0)
         });
-        Ok(Self { round, findings, failed_parent })
+        Ok(Self { rounds, grant, findings, failed_parent })
     }
     pub(super) fn check_route(&self, store: &Path, old: &str, force: bool) -> Res<()> {
         use crate::orch::hooks::{self,FixRoute,UnitId};
+        if self.grant.is_some() {
+            crate::orch::premise::require_standing_receipt(store, old, None)?;
+            return Ok(());
+        }
         if self.findings.is_empty() && !self.failed_parent {
             return Ok(());
         }
-        let (state, message) = match hooks::before_fix_route(store, &UnitId::new(old), self.round, &self.findings)? {
+        let round = u32::try_from(self.rounds.len()).map_err(|_| fail("fix round count overflow"))?;
+        let (state, message) = match hooks::before_fix_route(store, &UnitId::new(old), round, &self.findings)? {
             FixRoute::Fix => return Ok(()),
             FixRoute::Rebrief { reason } => ("rebrief", reason),
             FixRoute::PremiseCheck { tree } => ("premise_check", format!("check the premise for {old} at {tree}")),
@@ -361,7 +365,8 @@ impl RouteInputs {
 }
 
 pub(crate) fn fix_rounds_exhausted(store: &Path, unit: &str) -> Res<bool> {
-    Ok(RouteInputs::read(store, unit, &read_units(store)?)?.round >= 2)
+    let (rounds, grant) = rounds(store, unit, &read_units(store)?)?;
+    Ok(rounds.len() >= MAX_FIX_ROUNDS && grant.is_none())
 }
 
 pub(super) fn plan_fix(
@@ -371,6 +376,7 @@ pub(super) fn plan_fix(
     old: &str,
     explicit: Option<(crate::codex::routing::Tier, crate::codex::routing::Effort)>,
     reason: Option<&str>,
+    inputs: &RouteInputs,
 ) -> Res<FixPlan> {
     use crate::codex::routing::{
         self, Effort, Escalation, FixRecord, Risk, Routing, Rule, Tier,
@@ -389,16 +395,10 @@ pub(super) fn plan_fix(
     let scan = Scan::with_units(store, rows.clone());
     rows.push(row.clone());
     supersede_rows(store, &mut rows, old, &row.id, &scan)?;
-    let mut fix_units = Vec::new();
-    for unit in &chain {
-        if fixed_unit(store, unit)?.is_some() {
-            fix_units.push(unit.as_str());
-        }
-    }
-    if fix_units.len() >= 2 {
+    if inputs.rounds.len() >= MAX_FIX_ROUNDS && inputs.grant.is_none() {
         return Ok(FixPlan::Rounds(Failure::new("fix_rounds", format!(
-            "fix_rounds: fix units {} already belong to this chain; report to the core, which can waive the findings or close the wish as blocked",
-            fix_units.join(", ")
+            "fix_rounds: fix units {} already belong to this chain; report to the core for adjudication, waiver or blocked close",
+            inputs.rounds.join(", ")
         ))));
     }
     let parent = rows.iter().find(|u| u.id == old).unwrap();

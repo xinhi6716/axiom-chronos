@@ -316,6 +316,9 @@ fn third_round_unchanged() {
     assert_eq!(add(p, "origin", &b, None, false).exit_code, 0);
     assert_eq!(add(p, "one", &b, Some("origin"), false).exit_code, 0);
     assert_eq!(add(p, "two", &b, Some("one"), false).exit_code, 0);
+    for unit in ["one", "two"] {
+        record_implementation(p, unit);
+    }
     let before = snapshot(p);
     let o = add(p, "three", &b, Some("two"), false);
     assert!(o.stderr.contains("fix_rounds"), "{}", o.stderr);
@@ -324,26 +327,42 @@ fn third_round_unchanged() {
     assert_eq!(fixed_unit(p, "two").unwrap().as_deref(), Some("one"));
 }
 
+fn record_implementation(store: &Path, unit: &str) {
+    append_evidence(store, unit, &Evidence {
+        kind:"run".into(), command:"fixture".into(), exit_code:0,
+        commit:String::new(), ts:"fixture".into(),
+    }).unwrap();
+}
+
 #[test]
 fn fix_round_limit_counts_implementation_even_if_lint_prevents_run_receipt() {
     use axiom::orch::events::{append_event, WORKER_STARTED};
     let (dir, brief) = setup();
     let p = dir.path();
     ok(p, &["unit", "add", "origin", "--track", "core", "--brief", &brief], false);
-    for (unit, old) in [("red-refused", "origin"), ("brief-refused", "red-refused")] {
-        let result = add(p, unit, &brief, Some(old), false);
-        assert_eq!(result.exit_code, 0, "{result:?}");
-    }
-    let linted = add(p, "lint-refused", &brief, Some("brief-refused"), false);
+    let matrix_brief = p.join("matrix.md");
+    fs::write(&matrix_brief, "GOAL g\nRISK trivial\nSCOPE src/a\nVERIFY echo ok\nTEST_MATRIX red | failure | src/a::case | checks x | echo failure\n").unwrap();
+    let matrix_brief = matrix_brief.to_str().unwrap();
+    let result = add(p, "red-refused", matrix_brief, Some("origin"), false);
+    assert_eq!(result.exit_code, 0, "{result:?}");
+    // An older bridge reported a worker start and only then rejected a missing RED.
+    append_event(p, WORKER_STARTED, None, Some("red-refused"),
+        serde_json::json!({"attempt":"1-rejected"})).unwrap();
+    let result = add(p, "brief-refused", &brief, Some("red-refused"), false);
+    assert_eq!(result.exit_code, 0, "{result:?}");
+    let linted = add(p, "lint-refused", matrix_brief, Some("brief-refused"), false);
     assert_eq!(linted.exit_code, 0, "pre-implementation refusals must leave room for a fix: {linted:?}");
-    append_event(p, WORKER_STARTED, None, Some("lint-refused"),
-        serde_json::json!({"attempt":"1-lint","detail":{"message":"worker started"}})).unwrap();
+    append_evidence(p, "lint-refused", &Evidence {
+        kind:"red".into(), command:"1-lint|red|echo failure".into(), exit_code:101,
+        commit:"tree:fixture".into(), ts:"fixture".into(),
+    }).unwrap();
+    for _ in 0..2 {
+        append_event(p, WORKER_STARTED, None, Some("lint-refused"),
+            serde_json::json!({"attempt":"1-lint"})).unwrap();
+    }
     let result = add(p, "implemented", &brief, Some("lint-refused"), false);
     assert_eq!(result.exit_code, 0, "{result:?}");
-    append_evidence(p, "implemented", &Evidence {
-        kind:"run".into(), command:"fixture".into(), exit_code:0,
-        commit:String::new(), ts:"fixture".into(),
-    }).unwrap();
+    record_implementation(p, "implemented");
     let blocked = add(p, "third", &brief, Some("implemented"), false);
     assert!(blocked.stderr.starts_with("error: fix_rounds:")
         && blocked.stderr.contains("lint-refused, implemented")
@@ -351,7 +370,6 @@ fn fix_round_limit_counts_implementation_even_if_lint_prevents_run_receipt() {
         "two distinct implementation rounds must exhaust the original cap: {blocked:?}");
 }
 
-mod common;
 fn dispatch_fixture() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf, axiom::bridge::Bridge) {
     dispatch_fixture_with_fake_flags(&[])
 }

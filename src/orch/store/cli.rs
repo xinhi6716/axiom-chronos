@@ -153,9 +153,9 @@ pub fn run(store: &Path, args: &[String], json: bool, force: bool) -> Output {
                     if completed.is_none() {
                         let inputs = changes::RouteInputs::read(store, old, &rows)?;
                         inputs.check_route(store, old, force)?;
-                        route_inputs = Some(inputs);
                         let planned = validate_add_brief(store, &row)
-                            .and_then(|_| plan_fix(store, rows, &row, old, explicit, reason_arg));
+                            .and_then(|_| plan_fix(store, rows, &row, old, explicit, reason_arg, &inputs));
+                        route_inputs = Some(inputs);
                         if let Ok(FixPlan::Write { .. }) = planned {
                             fix_readiness_scan(store, &row.id)?;
                             scanned = true;
@@ -186,10 +186,11 @@ pub fn run(store: &Path, args: &[String], json: bool, force: bool) -> Output {
                         validate_add_brief(store, &row)?;
                         let (rows, record, brief_text, updated) =
                             match {
-                                if Some(&changes::RouteInputs::read(store,old,&rows)?) != route_inputs.as_ref() {
+                                let inputs = changes::RouteInputs::read(store, old, &rows)?;
+                                if Some(&inputs) != route_inputs.as_ref() {
                                     return Err(Failure::new("conflict", "parent findings or fix round changed during routing"));
                                 }
-                                plan_fix(store, rows, &row, old, explicit, reason_arg)?
+                                plan_fix(store, rows, &row, old, explicit, reason_arg, &inputs)?
                             } {
                                 FixPlan::Rounds(error) => {
                                     add_adjudication_locked(store, "fix_rounds", old)?;
