@@ -24,8 +24,12 @@ pub fn python() -> String {
         .into()
 }
 pub fn fake(name: &str) -> Vec<String> {
+    fake_with_python(name, &python())
+}
+
+pub fn fake_with_python(name: &str, python: &str) -> Vec<String> {
     vec![
-        python(),
+        python.to_owned(),
         "-I".into(),
         repo_root()
             .join("tests/fakes")

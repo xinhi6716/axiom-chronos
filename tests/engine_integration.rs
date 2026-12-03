@@ -113,8 +113,14 @@ impl Fixture {
     }
 
     fn cli(&self) -> Command {
+        self.cli_with_python(&common::python())
+    }
+
+    fn cli_with_python(&self, python: &str) -> Command {
         let mut command = base::proc::cmd(env!("CARGO_BIN_EXE_axiom"));
         let log = format!("--fake-log={}", self.home.join("codex.jsonl").display());
+        let mut codex = common::fake_with_python("fake_codex", python);
+        codex.extend([common::tested_codex_flag(), log]);
         command
             .current_dir(&self.repo)
             .env("AXIOM_HOME", &self.home)
@@ -124,15 +130,15 @@ impl Fixture {
             .env_remove("ORCH_STORE")
             .env(
                 "AXIOM_CODEX_CMD",
-                json!(common::fake_codex(&[&common::tested_codex_flag(), &log])).to_string(),
+                json!(codex).to_string(),
             )
             .env(
                 "AXIOM_CLAUDE_CMD",
-                json!(common::fake("fake_claude")).to_string(),
+                json!(common::fake_with_python("fake_claude", python)).to_string(),
             )
             .env(
                 "AXIOM_AGY_CMD",
-                json!(common::fake("fake_member")).to_string(),
+                json!(common::fake_with_python("fake_member", python)).to_string(),
             )
             .env("FAKE_CLAUDE_RECORD", self.home.join("claude.json"));
         command
@@ -1785,8 +1791,9 @@ fn hosted_fixture(f: &Fixture, script: &str) -> HostedFixture {
     fs::write(&dispatcher, script).unwrap();
     let calls = f.home.join("dispatcher.jsonl");
     let flag = format!("--fake-log={}", calls.display());
+    // Stage one compact runtime for the dispatcher and the map-arena providers.
     let python = common::compact_python(&f.home.join("fixture-python"));
-    let mut command = f.cli();
+    let mut command = f.cli_with_python(&python);
     common::set_home(&mut command, &f.home);
     let process = FixtureChild(command.args(["serve", "--no-tray"])
         .env("AXIOM_CLAUDE_CMD", json!([python, "-I", dispatcher, flag]).to_string())
@@ -2731,7 +2738,7 @@ fn cli_wish_with(f: &mut Fixture, wish: &str, script: &str, options: &[&str], sl
     fs::write(&dispatcher, script).unwrap();
     let flag = format!("--fake-log={}", f.home.join("dispatcher.jsonl").display());
     let python = common::compact_python(&f.home.join("fixture-python"));
-    let out = f.cli()
+    let out = f.cli_with_python(&python)
         .env("AXIOM_CLAUDE_CMD", json!([python, "-I", dispatcher, flag]).to_string())
         .env("AXIOM_CODEX_MAX_PARALLEL", slots.to_string())
         .stdin(Stdio::null())
