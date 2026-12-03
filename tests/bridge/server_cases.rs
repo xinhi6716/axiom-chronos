@@ -775,3 +775,7 @@ fn goal_files_without_provenance_stay_readable_and_keep_their_shape() {
     assert!(saved.get("provenance").is_none());
     assert_eq!(saved["custom"], 1);
 }
+
+#[cfg(test)]
+#[path = "fulltest_cases.rs"]
+mod fulltest_cases;

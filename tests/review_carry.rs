@@ -267,3 +267,51 @@ fn carried_review_keeps_reviewer_family_and_must_match_latest_check() {
     ];
     assert_eq!(derive_state(&rows, true), "built");
 }
+
+
+#[test]
+fn f0_a_new_review_supersedes_only_a_completed_finding_free_review() {
+    for (finding, newer_reviewer, newer_tree, expected) in [
+        (false, "engine-astra:model", "tree:base", "verified"),
+        (true, "engine-astra:model", "tree:base", "fix"),
+        (false, "engine-astra:other", "tree:base", "fix"),
+        (false, "engine-astra:model", "tree:other", "review"),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let store = axiom::orch::store_for(temp.path(), "demo").unwrap();
+        std::fs::create_dir_all(&store).unwrap();
+        let brief = store.join("u.brief");
+        std::fs::write(&brief, "GOAL fixture\nSCOPE u.txt\nVERIFY echo ok\n").unwrap();
+        std::fs::write(store.join("units.tsv"), format!(
+            "id\ttrack\tstate\tbranch\tpr\tsha\tbrief\nu\tm\treview-failed\t\t\t\t{}\n", brief.display(),
+        )).unwrap();
+        std::fs::write(store.join("modules.md"),
+            "## m\nPURPOSE fixture\nPATHS u.txt\nDEPENDS none\nCONTRACT c\nACCEPT t `echo ok`\n",
+        ).unwrap();
+        for (kind, reviewer, exit, tree) in [
+            ("run", "gpt-worker", 0, "tree:base"),
+            ("verify", "echo ok", 0, "tree:base"),
+            ("accept", "echo ok", 0, "tree:base"),
+            ("review", "engine-astra:model", 1, "tree:base"),
+            ("review", newer_reviewer, 0, newer_tree),
+        ] {
+            append_evidence(&store, "u", &row(kind, reviewer, exit, tree, "1")).unwrap();
+        }
+        for (n, reviewer, tree, findings, pass) in [
+            (1, "engine-astra:model", "tree:base", if finding { serde_json::json!([{"number":1}]) } else { serde_json::json!([]) }, false),
+            (2, newer_reviewer, newer_tree, serde_json::json!([]), true),
+        ] {
+            axiom::orch::events::append_event(&store, "review_recorded", None, Some("u"),
+                serde_json::json!({"review_id":axiom::orch::review_id("u",n), "reviewer":reviewer, "tree":tree, "findings":findings, "pass":pass})).unwrap();
+        }
+        let rows = evidence(&store, "u").unwrap();
+        let state = axiom::orch::next_step_for(&store, "u").unwrap();
+        assert_eq!(state, expected);
+        let scheduled = axiom::orch::lifecycle::scheduler::next(&store, None, std::time::Duration::ZERO).unwrap();
+        let verified = expected == "verified";
+        assert_eq!(scheduled.verified.iter().any(|m| m == "m"), verified);
+        assert_eq!(axiom::orch::read_units(&store).unwrap()[0].state,
+            if verified { "verified" } else { "review-failed" });
+        assert_eq!(rows.iter().filter(|r| r.kind == "review").count(), 2);
+    }
+}

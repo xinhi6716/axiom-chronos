@@ -307,7 +307,10 @@ fn gate_through_each_entry() {
             {"kind":"lint", "status":"PASS", "command":"axiom lint --code", "exit":0},
             {"kind":"matrix", "status":"PASS", "command":"echo ok", "exit":0}
         ],
-        "e04_proof": {"kind":"log", "status":"PASS", "artifact":"reports/one.evidence.tsv"},
+        "e04_proof": {
+            "kind":"journey", "status":"PASS", "artifact":"reports/one.evidence.tsv",
+            "feature":"review fixture", "end_state":"fixture VERIFY complete", "writes":false
+        },
         "e05_limits": {"status":"PASS", "not_run":[]}
     })).unwrap();
     let brief = f.store.join("one.brief");

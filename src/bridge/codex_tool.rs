@@ -226,7 +226,7 @@ fn run(b: &Bridge, a: &Value, metering: &mut Value) -> Res<Value> {
             Ok(begin) => begin,
             Err(e) if e.kind == "already_running" || e.kind == "already_verified" => {
                 let rows = orch::evidence(root, u)?;
-                let state = orch::derive_state(&rows, orch::needs_accept(root, u)?);
+                let state = orch::derive_unit_state(root, u, &rows, orch::needs_accept(root, u)?);
                 let owner = refused_owner.expect("refused begin records its owner under the lock");
                 let mut result = json!({"status":"refused", "error":e.to_json(), "unit":u, "state":state, "owner":owner});
                 if cycle {

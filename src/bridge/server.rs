@@ -315,11 +315,16 @@ pub fn serve(config: Config, input: impl BufRead, output: impl Write + Send + 's
                         base::progress::Progress::new(token, move |msg| write_msg(&writer, msg))
                     });
                 let result = base::progress::scope(progress, || {
-                    call(
-                        &b,
-                        params["name"].as_str().unwrap_or(""),
-                        params.get("arguments").unwrap_or(&Value::Null),
-                    )
+                    let name = params["name"].as_str().unwrap_or("");
+                    let args = params.get("arguments").unwrap_or(&Value::Null);
+                    let run = || call(&b, name, args);
+                    if name == "orch" && args["args"].as_array().is_some_and(|args| {
+                        args.iter().find(|arg| *arg != "--json").is_some_and(|arg| arg == "fulltest")
+                    }) {
+                        fulltest_progress(run)
+                    } else {
+                        run()
+                    }
                 });
                 write_msg(&o, json!({"jsonrpc":"2.0","id":id,"result":result}));
             }));
@@ -348,6 +353,23 @@ pub fn serve(config: Config, input: impl BufRead, output: impl Write + Send + 's
     drop(bridge);
     0
 }
+fn fulltest_progress(run: impl FnOnce() -> Value) -> Value {
+    use std::{sync::mpsc, time::Duration};
+    let Some(progress) = base::progress::current() else { return run() };
+    thread::scope(|scope| {
+        let (done, running) = mpsc::channel::<()>();
+        scope.spawn(move || {
+            progress.emit("FULL TEST started");
+            while running.recv_timeout(Duration::from_secs(5)) == Err(mpsc::RecvTimeoutError::Timeout) {
+                progress.emit("FULL TEST is running");
+            }
+        });
+        let result = run();
+        drop(done);
+        result
+    })
+}
+
 fn write_msg<W: Write>(out: &Mutex<W>, msg: Value) {
     let mut o = out.lock().unwrap_or_else(|e| e.into_inner());
     let _ = serde_json::to_writer(&mut *o, &msg);

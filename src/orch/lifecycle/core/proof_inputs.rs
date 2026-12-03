@@ -3,8 +3,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::{fs, io::ErrorKind};
 
-#[derive(Serialize, Deserialize)]
-struct Verify {
+#[derive(Serialize, Deserialize, PartialEq)]
+pub(in crate::orch) struct Verify {
     attempt_id: String,
     evidence_start: usize,
     revision: Option<String>,
@@ -36,39 +36,107 @@ pub(super) fn head_commit(repo: &Path) -> Res<Option<String>> {
     Ok(output.status.success().then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned()))
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(super) fn observe(store: &Path, cp: &Checkpoint, repo: &Path, command: &str, exit: i32,
-    tree: String, output: &Path) -> Res<()> {
+fn observation_path(store: &Path, unit: &str) -> PathBuf {
+    store.join("reports").join(format!("{unit}.engine-verify.json"))
+}
+
+fn output_path(store: &Path, unit: &str) -> PathBuf {
+    store.join("reports").join(format!("{unit}.verify.txt"))
+}
+
+fn read_optional(path: &Path) -> Res<Option<Vec<u8>>> {
+    match fs::read(path) {
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        result => result.map(Some).map_err(io),
+    }
+}
+
+fn read_verify(store: &Path, unit: &str) -> Res<Option<Verify>> {
+    read_optional(&observation_path(store, unit))?.map(|bytes| {
+        serde_json::from_slice(&bytes).map_err(|e| invalid(e.to_string()))
+    }).transpose()
+}
+
+pub(in crate::orch) fn manual_binding(
+    store: &Path, unit: &str, attempt: Option<String>, run_index: usize,
+) -> Res<(String, usize)> {
+    let attempt = attempt.unwrap_or_else(|| "legacy".into());
+    let start = read_verify(store, unit)?
+        .filter(|v| v.attempt_id == attempt && v.evidence_start <= run_index)
+        .map_or(run_index, |v| v.evidence_start);
+    Ok((attempt, start))
+}
+
+pub(in crate::orch) fn prepare(
+    store: &Path, unit: &str, repo: &Path, binding: (&str, usize), check: &Evidence, output: &[u8],
+) -> Res<Verify> {
     let revision = head_commit(repo)?;
-    let brief = unit_brief(store, &cp.unit)?;
+    let brief = unit_brief(store, unit)?;
+    let (attempt, evidence_start) = binding;
     let journey = if surface_required(&brief) {
-        let binding = base::verify::ProofBinding { tree: tree.clone(), attempt: cp.attempt_id.clone() };
-        Some((crate::orch::proof::journey()?.proof)(store, &cp.unit, &binding)?
+        let binding = base::verify::ProofBinding { tree: check.commit.clone(), attempt: attempt.to_owned() };
+        Some((crate::orch::proof::journey()?.proof)(store, unit, &binding)?
             .ok_or_else(|| invalid("missing journey proof for the owned VERIFY attempt"))?)
     } else {
         None
     };
-    with_lock(store, false, || {
-        check_owner(store, &cp.unit, &cp.attempt_id)?;
-        let observed = Verify {
-            attempt_id: cp.attempt_id.clone(), evidence_start: cp.evidence_start,
-            tree, revision, journey, command: command.to_owned(), exit,
-            output_sha256: crate::seams::sha256_hex(&fs::read(output).map_err(io)?),
-        };
-        let bytes = serde_json::to_vec_pretty(&observed).map_err(|e| invalid(e.to_string()))?;
-        base::atomic_write(&store.join("reports").join(format!("{}.engine-verify.json", cp.unit)), &bytes).map_err(io)
+    Ok(Verify {
+        attempt_id: attempt.to_owned(), evidence_start,
+        tree: check.commit.clone(), revision, journey, command: check.command.clone(), exit: check.exit_code,
+        output_sha256: crate::seams::sha256_hex(output),
     })
 }
 
-fn observed_rows(store: &Path, unit: &str, verify: &Verify, rows: &[Evidence]) -> Res<Value> {
+/// Publish the observation before the output, under the store lock used by receipt readers.
+pub(in crate::orch) fn publish_locked(
+    store: &Path, unit: &str, observed: &Verify, output: &[u8],
+) -> Res<()> {
+    let path = observation_path(store, unit);
+    let old = read_optional(&path)?;
+    let bytes = serde_json::to_vec_pretty(observed).map_err(|e| invalid(e.to_string()))?;
+    base::atomic_write(&path, &bytes).map_err(io)?;
+    if let Err(error) = base::atomic_write(&output_path(store, unit), output) {
+        let restored = match old {
+            Some(bytes) => base::atomic_write(&path, &bytes),
+            None => fs::remove_file(&path),
+        };
+        restored.map_err(|rollback| invalid(format!("VERIFY publication failed: {error}; observation restore failed: {rollback}")))?;
+        return Err(io(error));
+    }
+    Ok(())
+}
+
+pub(super) fn recover(store: &Path, cp: &Checkpoint, repo: &Path, check: &Evidence, output: &[u8]) -> Res<()> {
+    let prepared = prepare(store, &cp.unit, repo, (&cp.attempt_id, cp.evidence_start), check, output)?;
+    with_lock(store, false, || {
+        check_owner(store, &cp.unit, &cp.attempt_id)?;
+        if evidence(store, &cp.unit)?.iter().rfind(|r| r.kind == "verify") != Some(check)
+            || fs::read(output_path(store, &cp.unit)).map_err(io)? != output {
+            return Err(Failure::new("conflict", "VERIFY changed during recovery"));
+        }
+        if let Some(previous) = read_verify(store, &cp.unit)?
+            .filter(|old| old.attempt_id == cp.attempt_id && old.matches(check)) {
+            if previous.output_sha256 != prepared.output_sha256 {
+                return Err(invalid("VERIFY output no longer matches its recorded digest"));
+            }
+            return Ok(());
+        }
+        publish_locked(store, &cp.unit, &prepared, output)
+    })
+}
+
+fn observed_rows(store: &Path, unit: &str, verify: &Verify, rows: &[Evidence], checks_start: usize) -> Res<Value> {
     let report_dir = store.join("reports");
     let output = format!("{unit}.verify.txt");
     let output_bytes = fs::read(report_dir.join(&output)).map_err(io)?;
     if crate::seams::sha256_hex(&output_bytes) != verify.output_sha256 {
         return Err(invalid("VERIFY output no longer matches its recorded digest"));
     }
-    let runs = rows.get(verify.evidence_start..).ok_or_else(|| invalid("missing attempt evidence"))?;
-    let latest = runs.iter().rfind(|r| r.kind == "verify").ok_or_else(|| invalid("missing VERIFY row"))?;
+    let attempt = rows.get(verify.evidence_start..).ok_or_else(|| invalid("missing attempt evidence"))?;
+    let index = attempt.iter().rposition(|r| r.kind == "verify").ok_or_else(|| invalid("missing VERIFY row"))?;
+    let latest = &attempt[index];
+    let runs = rows.get(checks_start.max(verify.evidence_start)..)
+        .ok_or_else(|| invalid("missing check evidence"))?;
     if !verify.matches(latest) {
         return Err(Failure::new("conflict", "VERIFY changed while preparing proof"));
     }
@@ -87,7 +155,7 @@ fn observed_rows(store: &Path, unit: &str, verify: &Verify, rows: &[Evidence]) -
                 checks.push(json!({"kind":"matrix","status":status(result.exit_code),"command":row.command,"exit":result.exit_code}));
             }
         }
-        if repro["status"] == "NOT_RUN" && runs.iter().any(|r| matches!(r.kind.as_str(), "red" | "existing") && r.command == key && r.exit_code != 0) {
+        if repro["status"] == "NOT_RUN" && attempt.iter().any(|r| matches!(r.kind.as_str(), "red" | "existing") && r.command == key && r.exit_code != 0) {
             let hash = matrix::reproduction_digest(store, unit, &verify.attempt_id, row, rows)?;
             repro = json!({"status":"PASS","command":row.command,"red_output_sha256":hash});
         }
@@ -122,22 +190,18 @@ fn observed_rows(store: &Path, unit: &str, verify: &Verify, rows: &[Evidence]) -
     Ok(receipt)
 }
 
-pub(super) fn record(store: &Path, unit: &str) -> Res<()> {
-    let candidate = with_lock(store, false, || {
-        let bytes = match fs::read(store.join("reports").join(format!("{unit}.engine-verify.json"))) {
-            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
-            result => result.map_err(io)?,
-        };
-        let verify: Verify = serde_json::from_slice(&bytes).map_err(|e| invalid(e.to_string()))?;
-        if verify.tree.is_empty() { return Ok(None); }
+pub(in crate::orch) fn record(store: &Path, unit: &str) -> Res<()> {
+    with_lock(store, false, || {
+        let Some(verify) = read_verify(store, unit)? else { return Ok(()) };
+        if verify.tree.is_empty() { return Ok(()); }
         let rows = evidence(store, unit)?;
         if rows.iter().rfind(|row| row.kind == "verify").is_some_and(|latest| !verify.matches(latest)) {
-            return Ok(None);
+            return Ok(());
         }
         if read_claims(store)?.iter().any(|c| c.unit == unit && c.attempt != verify.attempt_id) {
             return Err(Failure::new("conflict", "proof observation belongs to a previous claim"));
         }
-        let receipt = observed_rows(store, unit, &verify, &rows)?;
+        let receipt = observed_rows(store, unit, &verify, &rows, 0)?;
         let history = match fs::read_to_string(store.join("evidence/proof.jsonl")) {
             Err(e) if e.kind() == ErrorKind::NotFound => String::new(),
             result => result.map_err(io)?,
@@ -145,17 +209,17 @@ pub(super) fn record(store: &Path, unit: &str) -> Res<()> {
         for line in history.lines().rev() {
             let row: Value = serde_json::from_str(line).map_err(|e| invalid(e.to_string()))?;
             if row["unit"] == unit && row["attempt_id"] == verify.attempt_id && row["tree"] == verify.tree {
-                if row == receipt || row["producer"] != "orch-core" { return Ok(None); }
+                if row == receipt || row["producer"] != "orch-core" { return Ok(()); }
                 break;
             }
         }
-        Ok(Some(receipt))
-    })?;
-    if let Some(receipt) = candidate {
-        crate::orch::proof::record(store, unit, &receipt)?;
-    }
-    Ok(())
+        crate::orch::proof::record_locked(store, unit, &receipt)
+    })
 }
+
+#[path = "refresh_proof.rs"]
+mod refresh_proof;
+pub(in crate::orch) use refresh_proof::refresh;
 
 #[cfg(test)]
 mod tests {
@@ -177,7 +241,7 @@ mod tests {
             Evidence { kind: "red".into(), command: "1-aaa|a|run-case".into(), exit_code: 1, commit: "tree:test".into(), ts: "then".into() },
             Evidence { kind: "verify".into(), command: verify.command.clone(), exit_code: 0, commit: verify.tree.clone(), ts: "now".into() },
         ];
-        let result = observed_rows(&store, "u", &verify, &rows);
+        let result = observed_rows(&store, "u", &verify, &rows, 0);
         assert!(!result.as_ref().is_ok_and(|r| r["e02_repro"]["status"] == "PASS"),
             "a named transcript without an original-base row receipt cannot certify E02: {result:?}");
     }
@@ -209,12 +273,8 @@ pub(in crate::orch) fn run_journey(
     })
 }
 
-pub(in crate::orch) fn record_journey(
-    store: &Path, unit: &str, repo: &Path, command: &str,
-    exit: i32, tree: String, output: &Path,
-) -> Res<()> {
+pub(in crate::orch) fn record_journey(store: &Path, unit: &str, exit: i32) -> Res<()> {
     let cp = read_checkpoint(store, unit)?;
-    observe(store, &cp, repo, command, exit, tree, output)?;
     record(store, unit)?;
     if exit == 125 {
         crate::orch::proof::block_missing_journey(store, unit, &cp.attempt_id)?;

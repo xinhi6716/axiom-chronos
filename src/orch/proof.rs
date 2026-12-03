@@ -120,28 +120,30 @@ fn load(path: &Path) -> Res<Vec<Value>> {
 /// Stores the v1 evidence row for a unit attempt. Re-recording the same attempt
 /// replaces that row without dropping evidence from other attempts.
 pub fn record(store: &Path, unit: &str, receipt: &Value) -> Res<()> {
+    with_lock(store, false, || record_locked(store, unit, receipt))
+}
+
+pub(super) fn record_locked(store: &Path, unit: &str, receipt: &Value) -> Res<()> {
     unit_key(unit)?;
     valid_shape(unit, receipt)?;
-    with_lock(store, false, || {
-        let dir = store.join("evidence");
-        let path = dir.join("proof.jsonl");
-        let mut rows = load(&path)?;
-        if let Some(old) = rows
-            .iter_mut()
-            .find(|r| r["unit"] == unit && r["attempt_id"] == receipt["attempt_id"])
-        {
-            *old = receipt.clone();
-        } else {
-            rows.push(receipt.clone());
-        }
-        let mut data = Vec::new();
-        for row in rows {
-            serde_json::to_writer(&mut data, &row).map_err(|e| incomplete(e.to_string()))?;
-            data.push(b'\n');
-        }
-        fs::create_dir_all(&dir).map_err(io)?;
-        base::atomic_write(&path, &data).map_err(io)
-    })
+    let dir = store.join("evidence");
+    let path = dir.join("proof.jsonl");
+    let mut rows = load(&path)?;
+    if let Some(old) = rows
+        .iter_mut()
+        .find(|r| r["unit"] == unit && r["attempt_id"] == receipt["attempt_id"])
+    {
+        *old = receipt.clone();
+    } else {
+        rows.push(receipt.clone());
+    }
+    let mut data = Vec::new();
+    for row in rows {
+        serde_json::to_writer(&mut data, &row).map_err(|e| incomplete(e.to_string()))?;
+        data.push(b'\n');
+    }
+    fs::create_dir_all(&dir).map_err(io)?;
+    base::atomic_write(&path, &data).map_err(io)
 }
 
 #[derive(Clone, Copy)]
@@ -317,7 +319,7 @@ fn missing_check(store: &Path, module: &str, unit: &str, class: Class, receipt: 
     ))
 }
 
-fn quality_runs(receipt: &Value, brief: &parse::Brief) -> bool {
+pub(super) fn quality_runs(receipt: &Value, brief: &parse::Brief) -> bool {
     let rows = runs(&receipt["e03_run"]);
     let ran = |kind: &str, command: &str| {
         rows.iter()

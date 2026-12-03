@@ -407,7 +407,7 @@ fn build(
                 } else {
                     rows.iter().any(|r| r.kind == "accept")
                 };
-                unit.state = super::derive_state(&rows, needs_accept);
+                unit.state = super::derive_unit_state(store, &unit.id, &rows, needs_accept);
             }
             if unit.state == "verified"
                 && (extras.stale_units.contains(&unit.id)

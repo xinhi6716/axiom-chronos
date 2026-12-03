@@ -409,23 +409,20 @@ pub(crate) fn record_verify_tree(store: &Path, unit: &str, repo: &Path) -> Res<(
         u.refuse_superseded()?;
     }
     let rows = evidence(store, unit)?;
-    let base = rows
-        .iter()
-        .rev()
-        .find(|r| r.kind == "run")
-        .filter(|r| r.exit_code == 0)
+    let run_index = rows.iter().rposition(|r| r.kind == "run")
+        .filter(|&index| rows[index].exit_code == 0)
         .ok_or_else(|| {
             invalid(format!(
                 "unit {unit} has no completed worker run to verify; dispatch it with codex_run"
             ))
-        })?
-        .commit
-        .as_str();
+        })?;
+    let base = rows[run_index].commit.as_str();
     let brief = unit_brief(store, unit)?;
     guard_verify(store, unit, repo)?;
     let module = unit_module(store, unit)?;
     let tree = required_snapshot(repo, &brief.scope)?;
     use crate::orch::lifecycle::proof_inputs;
+    let attempt = current_attempt_in(store, unit, &rows)?;
     let journey = proof_inputs::surface_required(&brief);
     let cached = if !journey && store.join("evidence/accept.jsonl").is_file() && needs_accept(store, unit)? {
         crate::orch::validation::verify_reuse_for_tree(
@@ -531,13 +528,10 @@ pub(crate) fn record_verify_tree(store: &Path, unit: &str, repo: &Path) -> Res<(
         crate::storage::Class::Evidence,
         &owner,
     )?;
-    base::atomic_write(
-        &dir.join(format!("{unit}.verify.txt")),
-        result.output.as_bytes(),
-    )
-    .map_err(io)?;
     let required = required_reviews(store)?;
     let check = row("verify", &brief.verify, result.exit_code, tree.clone());
+    let binding = proof_inputs::manual_binding(store, unit, attempt.clone(), run_index)?;
+    let observed = proof_inputs::prepare(store, unit, repo, (&binding.0, binding.1), &check, result.output.as_bytes())?;
     append_check_with_requirements(
         store,
         unit,
@@ -549,10 +543,20 @@ pub(crate) fn record_verify_tree(store: &Path, unit: &str, repo: &Path) -> Res<(
         } else {
             Ok(Vec::new())
         },
+        || {
+            let current = evidence(store, unit)?;
+            let establishes_verify = |r: &&Evidence| matches!(r.kind.as_str(), "run" | "scope" | "verify");
+            if current.iter().filter(establishes_verify).ne(rows.iter().filter(establishes_verify))
+                || current_attempt_in(store, unit, &current)? != attempt
+                || unit_brief(store, unit)?.text != brief.text
+            {
+                return Err(Failure::new("conflict", "unit build inputs changed during VERIFY"));
+            }
+            proof_inputs::publish_locked(store, unit, &observed, result.output.as_bytes())
+        },
     )?;
     if journey {
-        proof_inputs::record_journey(store, unit, repo, &brief.verify, result.exit_code,
-            tree.clone(), &dir.join(format!("{unit}.verify.txt")))?;
+        proof_inputs::record_journey(store, unit, result.exit_code)?;
     }
     Ok((result, tree))
 }

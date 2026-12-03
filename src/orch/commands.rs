@@ -312,6 +312,10 @@ pub fn run_extra(store: &Path, args: &[String], json: bool) -> Option<Output> {
                 if !read_units(store)?.iter().any(|u| u.id == *unit) {
                     return Err(Failure::new("not_found", format!("unit {unit} not found")));
                 }
+                if has("--refresh-proof") {
+                    let value = lifecycle::proof_inputs::refresh(store, unit, repo)?;
+                    return Ok((0, value.to_string(), value));
+                }
                 let (result, checked) = record_verify_tree(store, unit, repo)?;
                 let (pack, pack_error) = if result.exit_code == 0 {
                     let pins_ran = lifecycle::pins_after_verify(store, unit, repo, None)?;
@@ -357,6 +361,9 @@ pub fn run_extra(store: &Path, args: &[String], json: bool) -> Option<Output> {
             }
             "accept" | "fulltest" => {
                 let repo = Path::new(option("--repo")?);
+                if cmd == "fulltest" {
+                    super::store::reclaim_full_lock(store)?;
+                }
                 if cmd == "fulltest" && (has("--platform") || !["--command","--external","--exit","--log"].iter().any(|s| has(s))) {
                     let platform = has("--platform").then(|| option("--platform")).transpose()?;
                     if platform.is_some_and(|p| !["windows", "linux"].contains(&p)) { return Err(invalid("--platform must be windows or linux")); }

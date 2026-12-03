@@ -288,7 +288,7 @@ pub(crate) fn view(store: &Path, warnings: &mut Said) -> Option<View> {
             .and_then(|path| std::fs::metadata(path).ok())
             .map(|meta| base::read_view::Stamp::of(&meta));
         UnitView {
-            derived: orch::derive_state(&rows, needs_accept),
+            derived: orch::derive_unit_state(store, &id, &rows, needs_accept),
             attempts: rows.iter().filter(|r| r.kind == "run").count(),
             claim: claims
                 .iter()

@@ -194,7 +194,7 @@ pub(super) fn unit_reply(
     let mut state = if reused {
         "verified".to_string()
     } else {
-        orch::derive_state(
+        orch::derive_unit_state(root, unit,
             &orch::evidence(root, unit)?,
             orch::needs_accept(root, unit)?,
         )
@@ -345,7 +345,7 @@ pub(super) fn unit_reply(
             }
         }
         if reviewed_primary {
-            state = orch::derive_state(
+            state = orch::derive_unit_state(root, unit,
                 &orch::evidence(root, unit)?,
                 orch::needs_accept(root, unit)?,
             );

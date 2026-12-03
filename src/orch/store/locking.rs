@@ -259,6 +259,22 @@ pub(super) fn clear_dead_lock(path: &Path, pid: &str, raw: &str, force: bool) ->
     }
     cleared
 }
+/// Older FULL TEST runners left a PID marker in the store root.
+pub(in crate::orch) fn reclaim_full_lock(store: &Path) -> Res<()> {
+    let path = store.join("full.lock");
+    let raw = match std::fs::read_to_string(&path) {
+        Ok(raw) => raw,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(Failure::new("io", format!("{}: {error}", path.display()))),
+    };
+    let first = raw.lines().next().unwrap_or("").trim();
+    let pid = first.strip_prefix("pid=").unwrap_or(first);
+    if dead(pid) && (clear_dead_lock(&path, pid, &raw, false) || !path.exists()) {
+        return Ok(());
+    }
+    Err(locked_out(format!("{}: FULL TEST holder is active or unknown", path.display())))
+}
+
 /// The kind of the error a wait for the store lock ends with at its deadline.
 pub const LOCK_TIMEOUT: &str = "lock_timeout";
 fn locked_out(message: String) -> Failure {
