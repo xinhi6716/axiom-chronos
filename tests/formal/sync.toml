@@ -5,11 +5,11 @@
 [[model]]
 name = "UnitLease"
 covered = ["src/orch/supervise/mod.rs", "src/orch/supervise/state.rs", "src/orch/supervise/cycle.rs", "src/orch/supervise/pool.rs", "src/orch/supervise/decisions.rs", "src/orch/lifecycle.rs", "src/orch/lifecycle/core/claims_impl.rs", "src/orch/lifecycle/core/finish_impl.rs", "src/orch/lifecycle/core/reservation.rs", "src/orch/store.rs"]
-sync_commit = "23290c0c0656aa072e4a2c9e316f0164d0774728"
-previous_sync = "40aa50aa2606dc84c0534fac192253da93887432"
+sync_commit = "001513189243a6d47aeda3e456758a63e1bf5f83"
+previous_sync = "23290c0c0656aa072e4a2c9e316f0164d0774728"
 outcomes = ["in_sync"]
-commits_read = ["23290c0c0656aa072e4a2c9e316f0164d0774728"]
-note = "AM-268. The worker can report usage before lint returns. Admission, lease ownership, interruption and finish transitions retain the existing sequence. Reran UnitLease and its broken variants."
+commits_read = ["90f7e1b055ed569025286939a49bf96f726937ee"]
+note = "AM-269. Sampled worker progress and retrying a busy watch leave the lease state machine, fencing and settlement rules intact. Reran UnitLease and the broken variants."
 
 [model.as_is]
 StaleFinishRefused = "holds"
@@ -35,11 +35,11 @@ InterruptedNeverRetried = "breaks"
 [[model]]
 name = "LockOrder"
 covered = ["src/base/events.rs", "src/base/locks.rs", "src/base/proc.rs", "src/bridge/codex_tool.rs", "src/codex/run.rs", "src/codex/slots.rs", "src/orch/evidence/carry.rs", "src/orch/evidence/full.rs", "src/orch/evidence/runner.rs", "src/orch/lifecycle.rs", "src/orch/lifecycle/core/claims_impl.rs", "src/orch/lifecycle/core/claims_leaf.rs", "src/orch/lifecycle/core/finish_impl.rs", "src/orch/lifecycle/core/matrix.rs", "src/orch/lifecycle/core/reservation.rs", "src/orch/receipts.rs", "src/orch/store.rs", "src/orch/store/locking.rs", "src/orch/supervise/cycle.rs", "src/orch/supervise/pool.rs", "src/orch/validation.rs", "src/orch/worktrees/queue.rs", "src/setup/mod.rs", "src/storage/lane.rs", "src/storage/lane/builds.rs"]
-sync_commit = "c920044fe49f811d9c028c875e18ab86b4d4c84c"
-previous_sync = "fe4bddaa5ceeca9ea87fefe81a1d5276b0490490"
+sync_commit = "001513189243a6d47aeda3e456758a63e1bf5f83"
+previous_sync = "c920044fe49f811d9c028c875e18ab86b4d4c84c"
 outcomes = ["in_sync"]
-commits_read = ["23290c0c0656aa072e4a2c9e316f0164d0774728", "21ee6bad1f4399318f25367d9fa38f0a05b31d65", "c920044fe49f811d9c028c875e18ab86b4d4c84c"]
-note = "AM-268. The bridge records usage before lint returns and reads archived RED evidence before the self-check call. Lock ranks, publication fences and worker guard ordering retain their existing sequence. Reran LockOrder and its broken variants."
+commits_read = ["001513189243a6d47aeda3e456758a63e1bf5f83", "bfcb6e0709fd555de098c9108163729df49c1561", "90f7e1b055ed569025286939a49bf96f726937ee"]
+note = "AM-269. Common event writers validate the prefix before the Events lock, then refresh and publish under it. The Events-to-Clock nesting and all lock ranks and limits remain in order. Timing writes after OS unlock. Reran LockOrder and the broken variants."
 
 [model.as_is]
 NoWaitCycle = "holds"
