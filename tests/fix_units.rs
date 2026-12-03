@@ -1,5 +1,6 @@
 #[path = "common/arena.rs"]
 mod arena_fixture;
+mod common;
 
 use axiom::orch::*;
 use std::{collections::BTreeMap, fs, path::Path};
@@ -109,6 +110,7 @@ fn fix_rounds_adjudication_requires_current_standing_premise() {
             commit: String::new(), ts: "fixture".into(),
         }).unwrap();
     }
+    record_implementation(p, "fix1");
     let repo = tempfile::tempdir().unwrap();
     let repo = repo.path();
     assert!(axiom::base::proc::cmd("git").args(["init", "-q"]).current_dir(repo).status().unwrap().success());
@@ -234,6 +236,10 @@ mod fix_rounds_bridge {
         }
 
         fn with_candidate_edit(choice: &str, edit: bool) -> Self {
+            Self::with_ruling(choice, edit, None)
+        }
+
+        fn with_ruling(choice: &str, edit: bool, ruling: Option<Value>) -> Self {
             axiom::cli::compose::compose();
             let home = tempfile::tempdir().unwrap();
             let store = store_for(home.path(), "demo").unwrap();
@@ -254,12 +260,17 @@ mod fix_rounds_bridge {
                 Self::evidence(&store, kind, &commit, 0);
             }
             brief_gate::pre_review_lint(&store, "fix2", repo.path()).unwrap();
+            record_implementation(&store, "fix1");
             policy::set(&store, "dual_core", "on").unwrap();
             let script = home.path().join("fake-script.json");
-            fs::write(&script, json!([{
+            let mut replies = vec![json!({
                 "match": "AXIOM-ENGINE co_core fix_rounds",
                 "reply":{"choice":choice,"reason":"fixture"}
-            }]).to_string()).unwrap();
+            })];
+            if let Some(ruling) = ruling {
+                replies.push(json!({"match":"AXIOM-ENGINE adjudicator fix_rounds","reply":ruling}));
+            }
+            fs::write(&script, json!(replies).to_string()).unwrap();
             let log = home.path().join("fake.jsonl");
             let mut codex = common::fake_codex(&[
                 &format!("--fake-log={}", log.display()),
@@ -374,6 +385,38 @@ mod fix_rounds_bridge {
         assert!(result["error"]["kind"] == "premise_check" && f.waive_count() == 0,
             "bridge FixRounds must recheck the premise before writing a waiver after dual judgment: {result}");
     }
+
+    #[test]
+    fn granted_fix_round_requires_its_standing_premise_and_admits_one_successor() {
+        let f = Fixture::with_ruling("adjudicate", false, Some(json!({
+            "decision":"grant_fix","reason":"The successor can repair the recorded defect.","evidence":["E1"]
+        })));
+        fs::write(f.store.join("reports/fix2.verify.txt"), "Repro and new repair evidence").unwrap();
+        f.record_premise();
+        let args = ["unit", "add", "fix3", "--track", "core", "--brief", &f.brief, "--fixes", "fix2"];
+        let ruled = f.call(&args);
+        assert_eq!(ruled["adjudication"]["decision"], "grant_fix", "{ruled}");
+        assert!(fixed_unit(&f.store, "fix3").unwrap().is_none());
+        assert_eq!(f.waive_count(), 0);
+
+        fs::write(f.repo.path().join("src/a"), "changed after the ruling\n").unwrap();
+        let stale = call(&f.store, &args, true);
+        assert!(stale.stderr.contains("prerequisite must match the current standing tree"), "{stale:?}");
+        assert!(fixed_unit(&f.store, "fix3").unwrap().is_none());
+        fs::write(f.repo.path().join("src/a"), "candidate\n").unwrap();
+        axiom::engine::adjudicator::overturn(&f.store, ruled["adjudication"]["id"].as_str().unwrap(),
+            "Withdraw the grant").unwrap();
+        let revoked = call(&f.store, &args, true);
+        assert!(revoked.stderr.starts_with("error: fix_rounds:"), "{revoked:?}");
+        let ruled = f.call(&args);
+        assert_eq!(ruled["adjudication"]["decision"], "grant_fix", "{ruled}");
+        let added = f.call(&args);
+        assert_eq!(added["exit_code"], 0, "{added}");
+        assert_eq!(fixed_unit(&f.store, "fix3").unwrap().as_deref(), Some("fix2"));
+        assert_eq!(f.waive_count(), 0);
+        let next = add(&f.store, "fix4", &f.brief, Some("fix3"), false);
+        assert!(next.stderr.contains("fix_rounds:"), "{next:?}");
+    }
 }
 
 fn add(store: &Path, id: &str, brief: &str, old: Option<&str>, json: bool) -> Output {
@@ -446,156 +489,7 @@ fn snapshot(store: &Path) -> BTreeMap<String, Vec<u8>> {
     files
 }
 
-#[test]
-#[cfg(debug_assertions)]
-fn interrupted_fix_add_replays_each_persisted_step_once() {
-    let mut failures = Vec::new();
-    for cut in ["fix_prepared", "fix_units", "fix_evidence", "fix_routing", "fix_brief"] {
-        let (dir, brief) = setup();
-        let store = dir.path();
-        assert_eq!(add(store, "origin", &brief, None, false).exit_code, 0);
-        let command = || {
-            let mut cmd = axiom::base::proc::cmd(env!("CARGO_BIN_EXE_axiom"));
-            common::set_home(&mut cmd, store);
-            cmd.env("ORCH_STORE", store).args([
-                "orch", "unit", "add", "fix", "--track", "core", "--brief", &brief,
-                "--fixes", "origin",
-            ]);
-            cmd
-        };
-        let stopped = command().env("AXIOM_TEST_CRASH_AT", cut).output().unwrap();
-        assert_eq!(stopped.status.code(), Some(86), "{cut}: interruption seam");
-        let restarted = command().output().unwrap();
-        if !restarted.status.success() {
-            failures.push(format!("{cut}: {}", String::from_utf8_lossy(&restarted.stderr)));
-            continue;
-        }
-        let rows = axiom::orch::store::read_units(store).unwrap();
-        assert_eq!(rows.iter().filter(|u| u.id == "fix").count(), 1, "{cut}");
-        assert_eq!(rows.iter().find(|u| u.id == "origin").unwrap().superseded_by(), Some("fix"), "{cut}");
-        let evidence = evidence(store, "fix").unwrap();
-        assert_eq!(evidence.iter().filter(|r| r.kind == FIXES_KIND && r.command == "origin").count(), 1, "{cut}");
-        let route = routing::read_fix(store, "fix").unwrap().unwrap();
-        assert_eq!((route.parent.as_str(), route.tier, route.effort), ("origin", Tier::Sol, Effort::High), "{cut}");
-        let parsed = axiom::orch::parse::parse_brief(&fs::read_to_string(&brief).unwrap()).unwrap();
-        assert_eq!((parsed.tier.as_deref(), parsed.effort.as_deref()), (Some("sol"), Some("high")), "{cut}");
-        let complete = snapshot(store);
-        if !command().output().unwrap().status.success() {
-            failures.push(format!("{cut}: repeated fix add failed"));
-        }
-        assert_eq!(snapshot(store), complete, "{cut}: repeated fix add changed committed files");
-    }
-    assert!(failures.is_empty(), "fix add must recover each interrupted write: {failures:?}");
-}
-
-#[test]
-#[cfg(debug_assertions)]
-fn interrupted_fix_restores_a_relative_brief_from_another_directory() {
-    let (dir, brief) = setup();
-    let store = dir.path();
-    assert_eq!(add(store, "origin", &brief, None, false).exit_code, 0);
-    let before = fs::read(&brief).unwrap();
-    let cli = || {
-        let mut cmd = axiom::base::proc::cmd(env!("CARGO_BIN_EXE_axiom"));
-        common::set_home(&mut cmd, store);
-        cmd.env("ORCH_STORE", store);
-        cmd
-    };
-    let stopped = cli().current_dir(store)
-        .env("AXIOM_TEST_CRASH_AT", "fix_brief")
-        .args(["orch", "unit", "add", "fix", "--track", "core",
-            "--brief", "brief.md", "--fixes", "origin"])
-        .output().unwrap();
-    assert_eq!(stopped.status.code(), Some(86), "relative brief write must be reached");
-    assert_ne!(fs::read(&brief).unwrap(), before);
-
-    let other = tempfile::tempdir().unwrap();
-    let restarted = cli().current_dir(other.path())
-        .args(["orch", "unit", "add", "independent", "--track", "core"])
-        .output().unwrap();
-    assert!(restarted.status.success(), "{}", String::from_utf8_lossy(&restarted.stderr));
-    assert_eq!(fs::read_to_string(&brief).unwrap(), String::from_utf8(before).unwrap(),
-        "fix recovery must restore the original brief across working directories");
-    assert!(evidence(store, "fix").unwrap().is_empty());
-    assert!(routing::read_fix(store, "fix").unwrap().is_none());
-}
-
-#[test]
-#[cfg(debug_assertions)]
-fn fix_recovery_preserves_evidence_appended_after_interruption() {
-    for cut in ["fix_prepared", "fix_evidence"] {
-        let (dir, brief) = setup();
-        let store = dir.path();
-        assert_eq!(add(store, "origin", &brief, None, false).exit_code, 0);
-        let evidence_row = |command: &str| Evidence {
-            kind: "verify".into(), command: command.into(), exit_code: 0,
-            commit: String::new(), ts: "2026-01-01T00:00:00Z".into(),
-        };
-        append_evidence(store, "fix", &evidence_row("before interruption")).unwrap();
-        crash_add_fix(store, &brief, cut, &[]);
-        append_evidence(store, "fix", &evidence_row("after interruption")).unwrap();
-        ok(store, &["unit", "add", "other", "--track", "core"], false);
-        let commands: Vec<_> = evidence(store, "fix").unwrap().into_iter().map(|r| r.command).collect();
-        assert_eq!(commands, ["before interruption", "after interruption"],
-            "{cut}: fix recovery must keep evidence written by another operation");
-    }
-}
-
-#[cfg(debug_assertions)]
-fn crash_add_fix(store: &Path, brief: &str, cut: &str, extra: &[&str]) {
-    let mut cmd = axiom::base::proc::cmd(env!("CARGO_BIN_EXE_axiom"));
-    common::set_home(&mut cmd, store);
-    let stopped = cmd.env("ORCH_STORE", store).env("AXIOM_TEST_CRASH_AT", cut)
-        .args(["orch", "unit", "add", "fix", "--track", "core", "--brief", brief,
-            "--fixes", "origin"])
-        .args(extra).output().unwrap();
-    assert_eq!(stopped.status.code(), Some(86), "{cut}: {}", String::from_utf8_lossy(&stopped.stderr));
-}
-
-#[test]
-#[cfg(debug_assertions)]
-fn final_brief_write_failure_rolls_back_all_files() {
-    for existing in [false, true] {
-        let (dir, brief) = setup();
-        let p = dir.path();
-        assert_eq!(add(p, "origin", &brief, None, false).exit_code, 0);
-        let evidence_path = p.join("reports/fix.evidence.tsv");
-        let fix_path = p.join("routing/fix.fix.json");
-        if existing {
-            append_evidence(p, "fix", &Evidence {
-                kind: "verify".into(),
-                command: "echo previous".into(),
-                exit_code: 0,
-                commit: String::new(),
-                ts: "2026-01-01T00:00:00Z".into(),
-            }).unwrap();
-            fs::create_dir_all(fix_path.parent().unwrap()).unwrap();
-            fs::write(&fix_path, b"previous fix record\n").unwrap();
-        }
-        fs::create_dir_all(p.join("receipts/nested")).unwrap();
-        fs::write(p.join("receipts/nested/sentinel.json"), b"{}\n").unwrap();
-        let before = snapshot(p);
-        let original_evidence = fs::read(&evidence_path).ok();
-        let original_fix = fs::read(&fix_path).ok();
-        let original_brief = fs::read(&brief).unwrap();
-
-        // A child-local hook fails only after units, evidence and routing were written.
-        let out = std::process::Command::new(env!("CARGO_BIN_EXE_axiom"))
-            .args(["orch", "unit", "add", "fix", "--track", "core", "--brief", &brief,
-                "--fixes", "origin"])
-            .env("ORCH_STORE", p)
-            .env("AXIOM_TEST_FAIL_FIX_BRIEF_WRITE", "1")
-            .output().unwrap();
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        assert!(!out.status.success(), "{stderr}");
-        assert!(stderr.contains("injected fix brief write failure"), "{stderr}");
-        assert_eq!(fs::read(p.join("units.tsv")).unwrap(), before["units.tsv"]);
-        assert_eq!(fs::read(&evidence_path).ok(), original_evidence);
-        assert_eq!(fs::read(&fix_path).ok(), original_fix);
-        assert_eq!(fs::read(&brief).unwrap(), original_brief);
-        assert_eq!(snapshot(p), before, "existing artifacts: {existing}");
-    }
-}
+include!("fix_units/transactions.rs");
 
 #[test]
 fn two_fixes_succeed_and_third_is_refused_without_writes() {
@@ -633,6 +527,9 @@ fn two_fixes_succeed_and_third_is_refused_without_writes() {
         units.iter().map(|u| u.state.as_str()).collect::<Vec<_>>(),
         ["superseded:fix1", "superseded:fix2", "pending"]
     );
+    for unit in ["fix1", "fix2"] {
+        record_implementation(p, unit);
+    }
     let before = snapshot(p);
     let third = add(p, "fix3", &brief, Some("fix2"), false);
     assert_eq!(third.exit_code, 1);
@@ -679,6 +576,9 @@ fn ordinary_supersede_and_branched_fix_chains() {
     ok(p, &["unit", "supersede", "other", "--by", "fix1"], false);
     assert_eq!(add(p, "fix2", &brief, Some("other"), false).exit_code, 1);
     assert_eq!(add(p, "fix2", &brief, Some("fix1"), false).exit_code, 0);
+    for unit in ["fix1", "fix2"] {
+        record_implementation(p, unit);
+    }
     let before = snapshot(p);
     let out = add(p, "fix3", &brief, Some("fix2"), false);
     assert!(out.stderr.contains("fix_rounds:"), "{}", out.stderr);
@@ -732,6 +632,7 @@ fn fix_units_in_separate_branches_count_after_they_merge() {
     assert_eq!(add(p, "fix1", &brief, Some("left"), false).exit_code, 0);
     assert_eq!(add(p, "fix2", &brief, Some("right"), false).exit_code, 0);
     for id in ["fix1", "fix2"] {
+        record_implementation(p, id);
         ok(p, &["unit", "supersede", id, "--by", "merge"], false);
     }
     let before = snapshot(p);
@@ -795,693 +696,4 @@ fn legacy_parent_defaults() {
     assert_eq!(value["routing"]["effort"], "high");
 }
 
-#[test]
-fn ladder_every_step() {
-    use axiom::codex::routing::{write_snapshot, Effort, Risk, RoutingSnapshot, Rule, Tier};
-    let cases = [
-        (Tier::Terra, Some(Effort::Medium), "sol", "high"),
-        (Tier::Luna, None, "sol", "high"),
-        (Tier::Sol, Some(Effort::Low), "sol", "high"),
-        (Tier::Sol, Some(Effort::Medium), "sol", "high"),
-        (Tier::Sol, Some(Effort::High), "sol", "xhigh"),
-        (Tier::Sol, Some(Effort::Xhigh), "sol", "xhigh"),
-        (Tier::Sol, Some(Effort::Max), "sol", "max"),
-        (Tier::Astra, Some(Effort::High), "sol", "xhigh"),
-        (Tier::Astra, Some(Effort::Xhigh), "sol", "xhigh"),
-    ];
-    for (tier, effort, expected_tier, expected_effort) in cases {
-        let (dir, brief) = setup();
-        let p = dir.path();
-        assert_eq!(add(p, "origin", &brief, None, false).exit_code, 0);
-        write_snapshot(
-            p,
-            &RoutingSnapshot {
-                unit: "origin".into(),
-                attempt_id: "a".into(),
-                role: "worker".into(),
-                tier: Some(tier),
-                effort,
-                risk: Some(Risk::Standard),
-                model: String::new(),
-                rule: Rule::Brief,
-                reason: String::new(),
-                settings_version: None,
-            },
-        )
-        .unwrap();
-        let out = add(p, "fix", &brief, Some("origin"), true);
-        assert_eq!(out.exit_code, 0, "{}", out.stderr);
-        let value: serde_json::Value = serde_json::from_str(&out.stdout).unwrap();
-        assert_eq!(
-            value["routing"]["tier"], expected_tier,
-            "{tier:?}/{effort:?}"
-        );
-        assert_eq!(
-            value["routing"]["effort"], expected_effort,
-            "{tier:?}/{effort:?}"
-        );
-    }
-}
-
-#[test]
-fn escalates_sol_high_to_xhigh() {
-    use axiom::codex::routing::{
-        read_fix, write_snapshot, Effort, Risk, RoutingSnapshot, Rule, Tier,
-    };
-    let (dir, brief) = setup();
-    let p = dir.path();
-    assert_eq!(add(p, "origin", &brief, None, false).exit_code, 0);
-    write_snapshot(
-        p,
-        &RoutingSnapshot {
-            unit: "origin".into(),
-            attempt_id: "a".into(),
-            role: "worker".into(),
-            tier: Some(Tier::Sol),
-            effort: Some(Effort::High),
-            risk: Some(Risk::Standard),
-            model: String::new(),
-            rule: Rule::Brief,
-            reason: String::new(),
-            settings_version: None,
-        },
-    )
-    .unwrap();
-    let out = add(p, "fix", &brief, Some("origin"), true);
-    assert_eq!(out.exit_code, 0, "{}", out.stderr);
-    let v: serde_json::Value = serde_json::from_str(&out.stdout).unwrap();
-    assert_eq!(v["routing"]["tier"], "sol");
-    assert_eq!(v["routing"]["effort"], "xhigh");
-    assert_eq!(v["routing"]["rule"], "fix_escalation");
-    let record = read_fix(p, "fix").unwrap().unwrap();
-    assert_eq!(record.parent_tier, Some(Tier::Sol));
-    assert_eq!(record.parent_effort, Some(Effort::High));
-    assert!(fs::read_to_string(&brief)
-        .unwrap()
-        .starts_with("GOAL g\nTIER sol\nEFFORT xhigh\n"));
-}
-
-#[test]
-fn exception_needs_both_flags() {
-    let (dir, brief) = setup();
-    let p = dir.path();
-    assert_eq!(add(p, "origin", &brief, None, false).exit_code, 0);
-    let before = snapshot(p);
-    for extra in [
-        vec!["--routing", "sol/high"],
-        vec!["--reason", "x"],
-        vec!["--routing", "sol/high", "--reason", " "],
-        vec!["--routing", "sol/ultra", "--reason", "x"],
-    ] {
-        let mut args = vec![
-            "unit", "add", "fix", "--track", "core", "--brief", &brief, "--fixes", "origin",
-        ];
-        args.extend(extra);
-        let out = call(p, &args, false);
-        assert!(out.stderr.contains("invalid_argument"), "{}", out.stderr);
-        assert_eq!(snapshot(p), before);
-        assert!(!p.join("routing/fix.fix.json").exists());
-    }
-    let out = call(
-        p,
-        &[
-            "unit",
-            "add",
-            "other",
-            "--track",
-            "core",
-            "--brief",
-            &brief,
-            "--routing",
-            "sol/high",
-            "--reason",
-            "x",
-        ],
-        false,
-    );
-    assert!(out.stderr.contains("invalid_argument"), "{}", out.stderr);
-    assert_eq!(snapshot(p), before);
-}
-
-use axiom::codex::routing::{self, Effort, Risk, RoutingSnapshot, Rule, Tier};
-fn parent(p: &Path, tier: Tier, effort: Effort, risk: Risk) {
-    routing::write_snapshot(
-        p,
-        &RoutingSnapshot {
-            unit: "origin".into(),
-            attempt_id: "a".into(),
-            role: "worker".into(),
-            tier: Some(tier),
-            effort: Some(effort),
-            risk: Some(risk),
-            model: String::new(),
-            rule: Rule::Brief,
-            reason: String::new(),
-            settings_version: None,
-        },
-    )
-    .unwrap();
-}
-fn exception(p: &Path, brief: &str, route: &str, reason: &str) -> Output {
-    call(
-        p,
-        &[
-            "unit",
-            "add",
-            "fix",
-            "--track",
-            "core",
-            "--brief",
-            brief,
-            "--fixes",
-            "origin",
-            "--routing",
-            route,
-            "--reason",
-            reason,
-        ],
-        true,
-    )
-}
-#[test]
-fn sol_xhigh_without_failed_rounds_stays_on_sol() {
-    let (d, b) = setup();
-    let p = d.path();
-    assert_eq!(add(p, "origin", &b, None, false).exit_code, 0);
-    parent(p, Tier::Sol, Effort::Xhigh, Risk::Standard);
-    let o = add(p, "fix", &b, Some("origin"), true);
-    assert_eq!(o.exit_code, 0, "{}", o.stderr);
-    let v: serde_json::Value = serde_json::from_str(&o.stdout).unwrap();
-    assert_eq!(v["routing"]["tier"], "sol");
-    assert_eq!(v["routing"]["effort"], "xhigh");
-    assert!(fs::read_to_string(b)
-        .unwrap()
-        .starts_with("GOAL g\nTIER sol\nEFFORT xhigh\n"));
-}
-#[test]
-fn parent_from_map_when_no_snapshot() {
-    for (lines, snap, expected) in [
-        (
-            "  default sol/high standard reason\n  origin terra/medium trivial reason",
-            false,
-            "high",
-        ),
-        ("  default sol/high standard reason", false, "xhigh"),
-        ("  default sol/high standard reason", true, "high"),
-    ] {
-        let (d, b) = setup();
-        let p = d.path();
-        assert_eq!(add(p, "origin", &b, None, false).exit_code, 0);
-        fs::write(p.join("modules.md"),format!("## core\nPURPOSE x\nPATHS src/a\nDEPENDS none\nCONTRACT x\nACCEPT test `echo ok`\nROUTING\n{lines}\n")).unwrap();
-        if snap {
-            parent(p, Tier::Terra, Effort::Medium, Risk::Trivial);
-        }
-        let o = add(p, "fix", &b, Some("origin"), true);
-        assert_eq!(o.exit_code, 0, "{}", o.stderr);
-        let v: serde_json::Value = serde_json::from_str(&o.stdout).unwrap();
-        assert_eq!(v["routing"]["tier"], "sol");
-        assert_eq!(v["routing"]["effort"], expected);
-    }
-}
-#[test]
-fn explicit_exception() {
-    let (d, b) = setup();
-    let p = d.path();
-    assert_eq!(add(p, "origin", &b, None, false).exit_code, 0);
-    parent(p, Tier::Sol, Effort::Xhigh, Risk::Standard);
-    let o = exception(p, &b, "astra/high", "needs astra");
-    assert_eq!(o.exit_code, 0, "{}", o.stderr);
-    let v: serde_json::Value = serde_json::from_str(&o.stdout).unwrap();
-    assert_eq!(v["routing"]["rule"], "plan_exception");
-    assert_eq!(v["routing"]["reason"], "needs astra");
-    assert_eq!(v["routing"]["tier"], "astra");
-    assert_eq!(v["routing"]["effort"], "high");
-    let r = routing::read_fix(p, "fix").unwrap().unwrap();
-    assert_eq!(
-        (r.tier, r.effort, r.rule, r.reason.as_str()),
-        (
-            Tier::Astra,
-            Effort::High,
-            Rule::PlanException,
-            "needs astra"
-        )
-    );
-    assert!(fs::read_to_string(b)
-        .unwrap()
-        .starts_with("GOAL g\nTIER astra\nEFFORT high\n"));
-}
-#[test]
-fn exception_rubric_violation() {
-    let (d, b) = setup();
-    let p = d.path();
-    assert_eq!(add(p, "origin", &b, None, false).exit_code, 0);
-    parent(p, Tier::Sol, Effort::Xhigh, Risk::Parser);
-    let before = snapshot(p);
-    let o = exception(p, &b, "terra/medium", "x");
-    assert!(o.stderr.contains("routing_rubric"), "{}", o.stderr);
-    assert_eq!(snapshot(p), before);
-}
-#[test]
-fn saturated_parent() {
-    let (d, b) = setup();
-    let p = d.path();
-    assert_eq!(add(p, "origin", &b, None, false).exit_code, 0);
-    parent(p, Tier::Astra, Effort::Max, Risk::Standard);
-    let before = snapshot(p);
-    let o = add(p, "fix", &b, Some("origin"), false);
-    assert!(o.stderr.contains("escalation_saturated"), "{}", o.stderr);
-    assert_eq!(snapshot(p), before);
-    assert!(routing::read_fix(p, "fix").unwrap().is_none());
-    let o = exception(p, &b, "astra/max", "x");
-    assert_eq!(o.exit_code, 0, "{}", o.stderr);
-}
-#[test]
-fn brief_line_mismatch() {
-    let (d, b) = setup();
-    let p = d.path();
-    assert_eq!(add(p, "origin", &b, None, false).exit_code, 0);
-    parent(p, Tier::Sol, Effort::Xhigh, Risk::Standard);
-    fs::write(&b, "GOAL g\nTIER astra\nSCOPE src/a\nVERIFY echo ok\n").unwrap();
-    let before = snapshot(p);
-    let o = add(p, "fix", &b, Some("origin"), false);
-    assert!(o.stderr.contains("routing_mismatch"), "{}", o.stderr);
-    assert_eq!(snapshot(p), before);
-    fs::write(
-        &b,
-        "GOAL g\nTIER sol\nEFFORT xhigh\nSCOPE src/a\nVERIFY echo ok\n",
-    )
-    .unwrap();
-    let o = add(p, "fix", &b, Some("origin"), false);
-    assert_eq!(o.exit_code, 0, "{}", o.stderr);
-    let t = fs::read_to_string(b).unwrap();
-    assert_eq!(t.matches("TIER ").count(), 1);
-    assert_eq!(t.matches("EFFORT ").count(), 1);
-}
-#[test]
-fn duplicate_add_writes_no_record() {
-    let (d, b) = setup();
-    let p = d.path();
-    assert_eq!(add(p, "origin", &b, None, false).exit_code, 0);
-    let before = snapshot(p);
-    assert_ne!(add(p, "origin", &b, Some("origin"), false).exit_code, 0);
-    assert_eq!(snapshot(p), before);
-    assert!(routing::read_fix(p, "origin").unwrap().is_none());
-}
-#[test]
-fn concurrent_adds_one_record() {
-    let (d, b) = setup();
-    let p = d.path();
-    assert_eq!(add(p, "origin", &b, None, false).exit_code, 0);
-    let r = std::thread::scope(|s| {
-        let a = s.spawn(|| add(p, "one", &b, Some("origin"), false));
-        let c = s.spawn(|| add(p, "two", &b, Some("origin"), false));
-        [a.join().unwrap(), c.join().unwrap()]
-    });
-    assert_eq!(r.iter().filter(|o| o.exit_code == 0).count(), 1);
-    assert_eq!(
-        ["one", "two"]
-            .iter()
-            .filter(|id| routing::read_fix(p, id).unwrap().is_some())
-            .count(),
-        1
-    );
-}
-#[test]
-fn third_round_unchanged() {
-    let (d, b) = setup();
-    let p = d.path();
-    assert_eq!(add(p, "origin", &b, None, false).exit_code, 0);
-    assert_eq!(add(p, "one", &b, Some("origin"), false).exit_code, 0);
-    assert_eq!(add(p, "two", &b, Some("one"), false).exit_code, 0);
-    let before = snapshot(p);
-    let o = add(p, "three", &b, Some("two"), false);
-    assert!(o.stderr.contains("fix_rounds"), "{}", o.stderr);
-    assert_eq!(snapshot(p), before);
-    assert!(routing::read_fix(p, "three").unwrap().is_none());
-    assert_eq!(fixed_unit(p, "two").unwrap().as_deref(), Some("one"));
-}
-
-mod common;
-fn dispatch_fixture() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf, axiom::bridge::Bridge) {
-    dispatch_fixture_with_fake_flags(&[])
-}
-
-fn dispatch_fixture_with_fake_flags(flags: &[&str]) -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf, axiom::bridge::Bridge) {
-    let d = tempfile::tempdir().unwrap();
-    let repo = d.path().join("repo");
-    fs::create_dir_all(repo.join("src")).unwrap();
-    fs::write(repo.join("src/mod.py"), "fixture").unwrap();
-    for args in [
-        vec!["init", "-q"],
-        vec!["add", "src/mod.py"],
-        vec![
-            "-c",
-            "user.name=Test",
-            "-c",
-            "user.email=test@example.com",
-            "commit",
-            "-qm",
-            "fixture",
-        ],
-    ] {
-        assert!(axiom::base::proc::cmd("git")
-            .args(args)
-            .current_dir(&repo)
-            .status()
-            .unwrap()
-            .success());
-    }
-    let p = axiom::orch::store_for(d.path(), "demo").unwrap();
-    fs::create_dir_all(&p).unwrap();
-    ok(&p, &["init"], false);
-    fs::write(
-        p.join("modules.md"),
-        "## core\nPURPOSE x\nPATHS src/mod.py\nDEPENDS none\nCONTRACT x\nACCEPT test `echo ok`\n",
-    )
-    .unwrap();
-    let log = d.path().join("codex.log");
-    let wrapper = d.path().join("fake.py");
-    fs::write(&wrapper,"import os,runpy,sys\nos.environ['FAKE_CODEX_LOG']=sys.argv[1]\nos.environ['FAKE_CODEX_MODELS']='gpt-6.2-sol,gpt-6.2-astra'\nsys.argv=sys.argv[2:]\nrunpy.run_path(sys.argv[0],run_name='__main__')\n").unwrap();
-    let mut cfg = axiom::bridge::Config::from_home(Some(d.path().into()));
-    let mut cmd = vec![
-        common::python(),
-        wrapper.to_string_lossy().into_owned(),
-        log.to_string_lossy().into_owned(),
-        common::repo_root()
-            .join("tests/fakes/fake_codex.py")
-            .to_string_lossy()
-            .into_owned(),
-    ];
-    cmd.extend(flags.iter().map(|flag| flag.to_string()));
-    cfg.codex = Ok(cmd);
-    cfg.wsl = None;
-    cfg.on_windows = false;
-    (d, repo, p, axiom::bridge::Bridge::new(cfg))
-}
-
-fn dispatch_brief(store: &Path, unit: &str, verify: &str) -> String {
-    let path = store.join(format!("{unit}.brief"));
-    let risk = if unit == "origin" { "RISK novel\n" } else { "" };
-    fs::write(&path, format!("GOAL g\n{risk}SCOPE src/mod.py\nVERIFY {verify}\n")).unwrap();
-    path.to_string_lossy().into_owned()
-}
-
-fn ensure_dispatch_arena(store: &Path, unit: &str) {
-    if unit_brief(store, unit).unwrap().risk.as_deref() == Some("novel")
-        && axiom::engine::arena::active(store, unit).unwrap().is_none()
-    {
-        arena_fixture::close_design(store, unit);
-    }
-}
-
-fn dispatch(bridge: &axiom::bridge::Bridge, repo: &Path, unit: &str) -> serde_json::Value {
-    let store = axiom::orch::store_for(repo.parent().unwrap(), "demo").unwrap();
-    ensure_dispatch_arena(&store, unit);
-    let result = axiom::bridge::call(
-        bridge,
-        "codex_run",
-        &serde_json::json!({"project":"demo","unit":unit,"role":"terra","cwd":repo}),
-    )["structuredContent"]
-        .clone();
-    if result["state"] == "failed" {
-        let tree = axiom::orch::snapshot(repo, &["src/mod.py".into()]);
-        fs::write(
-            store.join(format!("reports/{unit}.verdict.json")),
-            serde_json::json!({
-                "unit": unit, "tree": tree, "verdict":"fail",
-                "findings":[{"class":"real_defect","severity":"major","text":"fixture VERIFY regression"}]
-            }).to_string(),
-        ).unwrap();
-    }
-    result
-}
-
-fn gate_worker(brief: &str, gate: &Path) {
-    let text = fs::read_to_string(brief).unwrap();
-    fs::write(brief, format!("{text}CONTEXT\nFAKE_GATE {}\n", gate.display())).unwrap();
-}
-
-fn wait_for_turn(log: &Path, run: &std::thread::ScopedJoinHandle<'_, serde_json::Value>) {
-    use std::time::{Duration, Instant};
-    let deadline = Instant::now() + Duration::from_secs(20);
-    loop {
-        if fs::read_to_string(log).is_ok_and(|raw| raw.contains("\"turn/start\"")) {
-            return;
-        }
-        assert!(!run.is_finished() && Instant::now() < deadline, "worker did not start");
-        std::thread::sleep(Duration::from_millis(10));
-    }
-}
-
-fn assert_dispatch(log: &Path, model: &str, effort: &str) {
-    let raw = fs::read_to_string(log).unwrap();
-    let last = |method: &str, field: &str| {
-        raw.lines().rev()
-            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
-            .find(|entry| entry["method"] == method)
-            .unwrap()["params"][field].clone()
-    };
-    assert_eq!(last("thread/start", "model"), model, "launched model");
-    assert_eq!(last("turn/start", "effort"), effort, "launched effort");
-}
-
-#[test]
-#[cfg(debug_assertions)]
-fn parent_dispatch_after_interruption_uses_original_shared_brief() {
-    let (dir, repo, store, bridge) = dispatch_fixture();
-    let brief = dispatch_brief(&store, "origin", "echo ok");
-    let before = fs::read(&brief).unwrap();
-    assert_eq!(add(&store, "origin", &brief, None, false).exit_code, 0);
-    parent(&store, Tier::Sol, Effort::Xhigh, Risk::Novel);
-    ensure_dispatch_arena(&store, "origin");
-    crash_add_fix(&store, &brief, "fix_brief", &["--routing", "astra/xhigh", "--reason", "recorded judgement"]);
-    assert_ne!(fs::read(&brief).unwrap(), before, "shared brief rewrite must be reached");
-    let result = dispatch(&bridge, &repo, "origin");
-    assert_eq!(result["model"], "gpt-6.2-sol", "parent dispatch must keep its original route: {result}");
-    assert_dispatch(&dir.path().join("codex.log"), "gpt-6.2-sol", "xhigh");
-    assert_eq!(fs::read(&brief).unwrap(), before);
-    assert!(evidence(&store, "fix").unwrap().is_empty());
-}
-
-#[test]
-fn astra_escalation_requires_recorded_judgement_or_two_failed_sol_rounds() {
-    let (d, repo, store, bridge) = dispatch_fixture();
-    let log = d.path().join("codex.log");
-    let origin = dispatch_brief(&store, "origin", "exit 1");
-    assert_eq!(add(&store, "origin", &origin, None, false).exit_code, 0);
-    let first = dispatch(&bridge, &repo, "origin");
-    assert_eq!(first["state"], "failed", "origin must fail VERIFY: {first}");
-    assert_dispatch(&log, "gpt-6.2-sol", "xhigh");
-
-    let fix = dispatch_brief(&store, "fix1", "exit 1");
-    let out = add(&store, "fix1", &fix, Some("origin"), false);
-    assert_eq!(out.exit_code, 0, "{}", out.stderr);
-    let record = routing::read_fix(&store, "fix1").unwrap().unwrap();
-    assert_eq!((record.tier, record.effort), (Tier::Sol, Effort::Xhigh),
-        "one failed Sol round must stay on Sol");
-    let second = dispatch(&bridge, &repo, "fix1");
-    assert_eq!(second["state"], "failed", "first fix must fail VERIFY: {second}");
-    assert_dispatch(&log, "gpt-6.2-sol", "xhigh");
-
-    let fix = dispatch_brief(&store, "fix2", "echo ok");
-    let out = add(&store, "fix2", &fix, Some("fix1"), false);
-    assert_eq!(out.exit_code, 0, "a generated fix must carry the parent risk: {}", out.stderr);
-    let record = routing::read_fix(&store, "fix2").unwrap().unwrap();
-    assert_eq!((record.tier, record.effort, record.rule), (Tier::Astra, Effort::Xhigh, Rule::FixEscalation),
-        "two failed Sol rounds on the fix chain permit Astra");
-    let last = dispatch(&bridge, &repo, "fix2");
-    assert_eq!(last["state"], "built", "{last}");
-    assert_dispatch(&log, "gpt-6.2-astra", "xhigh");
-}
-
-#[test]
-fn successful_round_does_not_count_as_a_sol_failure() {
-    let (d, repo, store, bridge) = dispatch_fixture();
-    let origin = dispatch_brief(&store, "origin", "echo ok");
-    assert_eq!(add(&store, "origin", &origin, None, false).exit_code, 0);
-    let result = dispatch(&bridge, &repo, "origin");
-    assert_eq!(result["state"], "built", "{result}");
-    let fix = dispatch_brief(&store, "fix", "exit 1");
-    let out = add(&store, "fix", &fix, Some("origin"), false);
-    assert_eq!(out.exit_code, 0, "{}", out.stderr);
-    let failed = dispatch(&bridge, &repo, "fix");
-    assert_eq!(failed["state"], "failed", "{failed}");
-    let routes = axiom::orch::receipts::read_routing(&store).unwrap();
-    for (unit, report) in [("origin", result), ("fix", failed)] {
-        assert!(routes.iter().any(|route| route.unit == unit
-            && report["attempt_id"] == route.attempt && route.tier.as_deref() == Some("sol")),
-            "{unit} must have matching Sol routing evidence");
-    }
-    let next = dispatch_brief(&store, "next", "echo ok");
-    let out = add(&store, "next", &next, Some("fix"), false);
-    assert_eq!(out.exit_code, 0, "{}", out.stderr);
-    let record = routing::read_fix(&store, "next").unwrap().unwrap();
-    assert_eq!((record.tier, record.effort), (Tier::Sol, Effort::Xhigh),
-        "one success and one failure on an evidenced chain must stay on Sol");
-    let next = dispatch(&bridge, &repo, "next");
-    assert_eq!(next["state"], "built", "{next}");
-    assert_dispatch(&d.path().join("codex.log"), "gpt-6.2-sol", "xhigh");
-}
-
-#[test]
-fn routing_receipt_io_failure_resumes_the_same_sol_round() {
-    for name in ["routing.jsonl", "routing.lock"] {
-        let (d, repo, store, bridge) = dispatch_fixture();
-        let origin = dispatch_brief(&store, "origin", "exit 1");
-        let gate = d.path().join("finish-turn");
-        gate_worker(&origin, &gate);
-        assert_eq!(add(&store, "origin", &origin, None, false).exit_code, 0);
-        ensure_dispatch_arena(&store, "origin");
-        let blocked = store.join("receipts").join(name);
-        let stopped = std::thread::scope(|scope| {
-            let run = scope.spawn(|| dispatch(&bridge, &repo, "origin"));
-            wait_for_turn(&d.path().join("codex.log"), &run);
-            fs::create_dir(&blocked).unwrap();
-            fs::write(&gate, "go").unwrap();
-            run.join().unwrap()
-        });
-        assert_eq!(stopped["error"]["kind"], "io",
-            "{name}: routing receipt IO must stop before settling: {stopped}");
-        let attempt = routing::read_snapshot(&store, "origin").unwrap().unwrap().attempt_id;
-        let receipts = fs::read_to_string(store.join("receipts/attempts.jsonl")).unwrap();
-        assert!(receipts.lines().all(|line| {
-            let row: serde_json::Value = serde_json::from_str(line).unwrap();
-            row["attempt_id"] != attempt || row["kind"] != "settle"
-        }), "{name}: attempt was settled before the routing receipt");
-        fs::remove_dir(&blocked).unwrap();
-        let resumed = dispatch(&bridge, &repo, "origin");
-        assert_eq!(resumed["state"], "failed", "{name}: {resumed}");
-        assert_eq!(resumed["attempt_id"], attempt, "{name}: resume the same attempt");
-        let routes = axiom::orch::receipts::read_routing(&store).unwrap();
-        assert_eq!(routes.iter().filter(|r| r.unit == "origin" && r.attempt == attempt).count(), 1, "{name}");
-        let calls = fs::read_to_string(d.path().join("codex.log")).unwrap();
-        assert_eq!(calls.lines().filter(|line| {
-            serde_json::from_str::<serde_json::Value>(line).unwrap()["method"] == "turn/start"
-        }).count(), 1, "{name}: recovery must not run the worker again");
-
-        if name == "routing.lock" {
-            let fix = dispatch_brief(&store, "fix", "exit 1");
-            let out = add(&store, "fix", &fix, Some("origin"), false);
-            assert_eq!(out.exit_code, 0, "{}", out.stderr);
-            let failed = dispatch(&bridge, &repo, "fix");
-            assert_eq!(failed["state"], "failed", "{failed}");
-            let next = dispatch_brief(&store, "next", "echo ok");
-            let out = add(&store, "next", &next, Some("fix"), false);
-            assert_eq!(out.exit_code, 0, "{}", out.stderr);
-            let record = routing::read_fix(&store, "next").unwrap().unwrap();
-            assert_eq!(record.tier, Tier::Astra, "the recovered Sol failure must count once for escalation");
-        }
-    }
-}
-
-#[test]
-#[cfg(windows)]
-fn routing_receipt_failure_with_blocked_claim_write_resumes_the_checkpoint() {
-    use std::os::windows::fs::OpenOptionsExt;
-    let (dir, repo, store, bridge) = dispatch_fixture();
-    let gate = dir.path().join("finish-turn");
-    let brief = dispatch_brief(&store, "origin", "exit 1");
-    gate_worker(&brief, &gate);
-    assert_eq!(add(&store, "origin", &brief, None, false).exit_code, 0);
-    ensure_dispatch_arena(&store, "origin");
-    let blocked = store.join("receipts/routing.jsonl");
-    let log = dir.path().join("codex.log");
-    let (stopped, claims) = std::thread::scope(|scope| {
-        let run = scope.spawn(|| dispatch(&bridge, &repo, "origin"));
-        wait_for_turn(&log, &run);
-        fs::create_dir(&blocked).unwrap();
-        let claims = fs::OpenOptions::new().read(true).share_mode(3).open(store.join("claims.tsv"));
-        fs::write(&gate, "go").unwrap();
-        (run.join().unwrap(), claims.unwrap())
-    });
-    assert_eq!(stopped["error"]["kind"], "io", "both writes must fail before settlement: {stopped}");
-    let checkpoint: serde_json::Value = serde_json::from_slice(&fs::read(store.join("checkpoints/origin.json")).unwrap()).unwrap();
-    assert_eq!(checkpoint["pid"], 0, "suspension must reach its checkpoint write");
-    assert_eq!(checkpoint["stage"], "worker_done");
-    drop(claims);
-    fs::remove_dir(&blocked).unwrap();
-    let recovered = dispatch(&bridge, &repo, "origin");
-    assert_eq!(recovered["attempt_id"], checkpoint["attempt_id"],
-        "a failed claims.tsv write must allow the same checkpoint to resume: {recovered}");
-    assert_eq!(recovered["state"], "failed", "{recovered}");
-    assert_eq!(fs::read_to_string(log).unwrap().matches("\"turn/start\"").count(), 1);
-    assert_eq!(axiom::orch::receipts::read_routing(&store).unwrap().len(), 1);
-}
-
-#[test]
-fn bridge_role_spend_preserves_unknown_codex_tokens() {
-    let (_d, repo, store, bridge) = dispatch_fixture_with_fake_flags(&["--fake-usage=none"]);
-    let origin = dispatch_brief(&store, "origin", "exit 1");
-    assert_eq!(add(&store, "origin", &origin, None, false).exit_code, 0);
-    let report = dispatch(&bridge, &repo, "origin");
-    assert_eq!(report["state"], "failed", "{report}");
-    let events = axiom::orch::events::read_events(&store, 0).unwrap();
-    let rows: Vec<_> = events.iter().filter(|e| e.kind == "role_spend"
-        && e.data["call"] == "codex_run" && e.data["attempt_id"] == report["attempt_id"]).collect();
-    assert_eq!(rows.len(), 1);
-    for field in ["input_tokens", "output_tokens", "usd"] {
-        assert_eq!(rows[0].data.get(field), Some(&serde_json::Value::Null),
-            "missing Bridge Codex {field} must be recorded as null");
-    }
-}
-
-fn two_failed_rounds() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf, axiom::bridge::Bridge, String) {
-    let (d, repo, store, bridge) = dispatch_fixture();
-    let origin = dispatch_brief(&store, "origin", "exit 1");
-    assert_eq!(add(&store, "origin", &origin, None, false).exit_code, 0);
-    let result = dispatch(&bridge, &repo, "origin");
-    assert_eq!(result["state"], "failed", "{result}");
-    let first = dispatch_brief(&store, "fix", "exit 1");
-    let out = exception(&store, &first, "sol/max", "reproduce with Sol");
-    assert_eq!(out.exit_code, 0, "{}", out.stderr);
-    let result = dispatch(&bridge, &repo, "fix");
-    assert_eq!(result["state"], "failed", "{result}");
-    let attempt = result["attempt_id"].as_str().unwrap().to_owned();
-    (d, repo, store, bridge, attempt)
-}
-
-#[test]
-fn unreadable_attempt_evidence_refuses_before_fix_persistence() {
-    let (_d, _, store, _, _) = two_failed_rounds();
-    let attempt_log = store.join("receipts/attempts.jsonl");
-    fs::write(attempt_log, "invalid attempt evidence\n").unwrap();
-    let next = dispatch_brief(&store, "next", "echo ok");
-    let before = snapshot(&store);
-    let out = add(&store, "next", &next, Some("fix"), false);
-    assert!(out.exit_code != 0 && out.stderr.contains("attempts.jsonl"),
-        "invalid attempt evidence must refuse the fix: {out:?}");
-    assert_eq!(snapshot(&store), before);
-}
-
-#[test]
-fn stale_attempt_on_fix_chain_does_not_count_as_a_failure() {
-    let (d, repo, store, bridge, second_attempt) = two_failed_rounds();
-    let mut origin = routing::read_snapshot(&store, "origin").unwrap().unwrap();
-    origin.attempt_id = second_attempt;
-    routing::write_snapshot(&store, &origin).unwrap();
-    let next = dispatch_brief(&store, "next", "echo ok");
-    let out = add(&store, "next", &next, Some("fix"), false);
-    assert_eq!(out.exit_code, 0, "{}", out.stderr);
-    let record = routing::read_fix(&store, "next").unwrap().unwrap();
-    assert_eq!(record.tier, Tier::Sol, "another unit's attempt must not count");
-    let result = dispatch(&bridge, &repo, "next");
-    assert_eq!(result["state"], "built", "{result}");
-    assert_dispatch(&d.path().join("codex.log"), "gpt-6.2-sol", "max");
-}
-
-#[test]
-fn recorded_judgement_can_launch_astra_without_failed_rounds() {
-    let (d, repo, store, bridge) = dispatch_fixture();
-    let origin = dispatch_brief(&store, "origin", "echo ok");
-    assert_eq!(add(&store, "origin", &origin, None, false).exit_code, 0);
-    parent(&store, Tier::Sol, Effort::Xhigh, Risk::Novel);
-    let fix = dispatch_brief(&store, "fix", "echo ok");
-    let result = exception(&store, &fix, "astra/high", "owner authorised Astra");
-    assert_eq!(result.exit_code, 0, "{}", result.stderr);
-    let record = routing::read_fix(&store, "fix").unwrap().unwrap();
-    assert_eq!((record.tier, record.rule, record.reason.as_str()),
-        (Tier::Astra, Rule::PlanException, "owner authorised Astra"));
-    let result = dispatch(&bridge, &repo, "fix");
-    assert_eq!(result["state"], "built", "{result}");
-    assert_dispatch(&d.path().join("codex.log"), "gpt-6.2-astra", "high");
-}
+include!("fix_units/routing.rs");

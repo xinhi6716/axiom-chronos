@@ -1,4 +1,6 @@
 mod coverage;
+mod decision_schema;
+pub(crate) use decision_schema::confidence_fields;
 use super::{
     asset,
     budgets::Role,
@@ -94,7 +96,9 @@ impl Case {
                 finding,
                 needs,
             } => format!("Needs check: unit {unit}, finding {finding}, needs {needs}"),
-            Self::FixRounds { unit } => format!("Fix rounds: unit {unit}"),
+            Self::FixRounds { unit } => format!(
+                "Fix rounds: unit {unit}. Use grant_fix to authorize one rebriefed successor that repairs the supported defect. Cite evidence and explain the change needed. Use block to refuse, with a reason. Use waive only when the remaining review findings can safely be waived, with a runtime artifact and a why answer."
+            ),
             Self::SelfCheckCoverage { unit, .. } => format!(
                 "Fix rounds: unit {unit}. Waive only supplemental untested findings, and only if each required CONTRACT behavior is already evidenced. Block if any finding is a defect or a material missing check. Cite the self-check report and runtime evidence."),
 
@@ -110,11 +114,12 @@ impl Case {
             _ => None,
         }
     }
-    fn allowed(&self, d: &str) -> bool {
+    fn decisions(&self) -> &'static [&'static str] {
         match self {
-            Self::NeedsCheck { .. } => matches!(d, "pass" | "block"),
-            Self::FixRounds { .. } | Self::SelfCheckCoverage { .. } => matches!(d, "waive" | "block"),
-            _ => matches!(d, "answer" | "block"),
+            Self::NeedsCheck { .. } => &["pass", "block"],
+            Self::FixRounds { .. } => &["grant_fix", "block", "waive"],
+            Self::SelfCheckCoverage { .. } => &["waive", "block"],
+            _ => &["answer", "block"],
         }
     }
 }
@@ -214,7 +219,7 @@ pub(crate) fn adjudicate_from(
         case: case.name(),
         pack,
         cwd: repo,
-        schema: ruling_schema(),
+        schema: decision_schema::ruling_schema(case),
         timeout_s: 600,
     };
     let response = |call: &EngineCall<'_>| match author {
@@ -265,11 +270,11 @@ pub(crate) fn adjudicate_from(
     let Some((decision, reason, ids, answer)) = parsed() else {
         return failed(store, case, Failure::new("invalid_response", "invalid adjudication response"));
     };
-    if !case.allowed(&decision) || reason.trim().is_empty() {
+    if !case.decisions().contains(&decision.as_str()) || reason.trim().is_empty() {
         return failed(store, case, Failure::new("invalid_response", "missing reason or invalid decision for case"));
     }
     let cited: Vec<_> = evidence.iter().filter(|e| ids.contains(&e.id)).collect();
-    if decision == "pass" && cited.is_empty() {
+    if matches!(decision.as_str(), "pass" | "grant_fix") && cited.is_empty() {
         return person(store, case, "missing_evidence");
     }
     if decision == "waive" {
@@ -421,36 +426,6 @@ pub(crate) fn response_confidence(value: &Value, repo: &Path, store: &Path) -> R
         }
         _ => Err(invalid("invalid confidence tier")),
     }
-}
-
-pub(crate) fn ruling_schema() -> Value {
-    let mut schema = json!({"type":"object","required":["decision","reason","evidence"],"additionalProperties":false,
-        "properties":{
-            "decision":{"type":"string"},
-            "reason":{"type":"string"},
-            "evidence":{"type":"array","items":{"type":"string"}},
-            "answer":{"type":"string"},
-            "why_answer":{"type":"object","properties":{
-                "cited":{"type":"array","items":{"type":"object","properties":{
-                    "quote":{"type":"string"},"source":{"type":"string"}
-                }}},
-                "inferred":{"type":"array","items":{"type":"object","properties":{
-                    "claim":{"type":"string"},"basis":{"type":"string"}
-                }}},
-                "unanswered":{"type":"array","items":{"type":"object","properties":{
-                    "question":{"type":"string"},"searched":{"type":"array","items":{"type":"string"}}
-                }}}
-            }}
-        }
-    });
-    confidence_fields(&mut schema["properties"]);
-    schema
-}
-
-pub(crate) fn confidence_fields(properties: &mut Value) {
-    properties["confidence"] = json!({"enum":["direct","inferred","unknown"]});
-    properties["quote"] = json!({"type":"string"});
-    properties["searched"] = json!({"type":"array","items":{"type":"string"}});
 }
 
 fn failed_why(store: &Path, case: &Case, error: Failure, trail: &BTreeMap<String, String>) -> Res<Outcome> {
@@ -775,25 +750,27 @@ pub fn apply(store: &Path, case: &Case, ruling: &Ruling) -> Res<()> {
     Ok(())
 }
 pub fn overturn(store: &Path, ruling_id: &str, reason: &str) -> Res<Event> {
-    if !events::read_events(store, 0)?
-        .iter()
-        .any(|e| e.kind == kinds::ADJUDICATION && e.data["id"] == ruling_id)
-    {
-        return Err(Failure::new(
-            "not_found",
-            format!("adjudication {ruling_id} not found"),
-        ));
-    }
-    let event = events::append_event(
-        store,
-        kinds::ADJUDICATION_OVERTURNED,
-        None,
-        None,
-        json!({"id":ruling_id,"reason":reason,"on_behalf_of_person":false}),
-    )?;
-    line(
-        store,
-        &format!("- [person] overturned {ruling_id}: {reason}"),
-    )?;
-    Ok(event)
+    orch::with_lock(store, false, || {
+        if !events::read_events(store, 0)?
+            .iter()
+            .any(|e| e.kind == kinds::ADJUDICATION && e.data["id"] == ruling_id)
+        {
+            return Err(Failure::new(
+                "not_found",
+                format!("adjudication {ruling_id} not found"),
+            ));
+        }
+        let event = events::append_event(
+            store,
+            kinds::ADJUDICATION_OVERTURNED,
+            None,
+            None,
+            json!({"id":ruling_id,"reason":reason,"on_behalf_of_person":false}),
+        )?;
+        line(
+            store,
+            &format!("- [person] overturned {ruling_id}: {reason}"),
+        )?;
+        Ok(event)
+    })
 }

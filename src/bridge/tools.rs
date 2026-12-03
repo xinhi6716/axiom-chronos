@@ -483,7 +483,12 @@ pub fn dispatch(b: &Bridge, n: &str, a: &Value) -> Res<Value> {
                     }
                     if policy::load(&path)?.adjudicator.enabled {
                         match adjudicate(b, &path, cwd, &Case::FixRounds { unit: unit.clone() })? {
-                            Outcome::Ruled(r) => result["adjudication"] = ruling(&r),
+                            Outcome::Ruled(r) => {
+                                result["adjudication"] = ruling(&r);
+                                if r.decision == "grant_fix" {
+                                    result["next"] = json!("Rebrief the successor according to the ruling and retry unit add --fixes.");
+                                }
+                            }
                             Outcome::Person { reason } => {
                                 result["person_requests"] = json!([reason])
                             }

@@ -262,6 +262,10 @@ fn wish_acceptance_fix_unit_escalation() {
     let value: Value = serde_json::from_str(&out.stdout).unwrap();
     assert_eq!(value["routing"]["tier"], "astra");
     assert_eq!(value["routing"]["effort"], "xhigh");
+    orch::append_evidence(&w.store, "fix2", &orch::Evidence {
+        kind:"run".into(), command:"fixture".into(), exit_code:0,
+        commit:String::new(), ts:"fixture".into(),
+    }).unwrap();
     let fix3 = write_brief("fix3", "echo ok");
     let out = orch::run(&w.store, &["unit", "add", "fix3", "--track", "escalation", "--brief", &fix3, "--fixes", "fix2"]
         .into_iter().map(str::to_owned).collect::<Vec<_>>(), true, false);
