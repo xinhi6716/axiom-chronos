@@ -6,6 +6,7 @@
 *.png binary
 
 # Preserve byte-sensitive fixtures and the vendored upstream snapshot.
+licenses/pstack-MIT.txt text eol=crlf
 tests/fixtures/orch/stores/old-crlf/** -text
 tests/fixtures/laya/** -text
 tests/fixtures/phase7/** -text
