@@ -5,11 +5,11 @@
 [[model]]
 name = "UnitLease"
 covered = ["src/orch/supervise/mod.rs", "src/orch/supervise/state.rs", "src/orch/supervise/cycle.rs", "src/orch/supervise/pool.rs", "src/orch/supervise/decisions.rs", "src/orch/lifecycle.rs", "src/orch/lifecycle/core/claims_impl.rs", "src/orch/lifecycle/core/finish_impl.rs", "src/orch/lifecycle/core/reservation.rs", "src/orch/store.rs"]
-sync_commit = "d9395eec9b997ffa7fb4264f77b9cae00a01176c"
-previous_sync = "001513189243a6d47aeda3e456758a63e1bf5f83"
+sync_commit = "275b7ded90dd81a0f0598ddf50fe163e533ae80c"
+previous_sync = "d9395eec9b997ffa7fb4264f77b9cae00a01176c"
 outcomes = ["in_sync"]
-commits_read = ["badff84ea6216f8f6a0662608c021c255e7e6a07", "4082144dc0a2ea28df3a2e83046b84b72b6c7491", "be7f7716c3958a3f9f20787dddf320b2e30432f1", "6b6090b2446694ea1f2439799dd007aa7b1c9cf3", "5b780b3e1a1cb72364bbf286d00a4dae1e259531", "a46bd36b38966e4392a884e266a85498faf352cd", "b4d860fd34f9eab07268d7817ac733fcfc882890"]
-note = "Claim reentry treats uncertain owner liveness conservatively. Releasing provider slots between completed turns leaves claim fencing and lease settlement intact. Reran the model and broken variants."
+commits_read = ["275b7ded90dd81a0f0598ddf50fe163e533ae80c", "4bcae703091a3bbd9033d6854d6c250e1f4115bd", "5f4d5a4b9af4a50229e407e63432df024174f1c3", "2a0495cafa3f5e027c25abeaa6f78a6d1f5d7d14", "cf637bc3d0ce3b7b1819605fcab2b4b870d9d37f", "e9413492898794cbde1eeba0912e62b5510425b2"]
+note = "Same-tree review retries change derived evidence state. Claim ownership, lease fencing, completed steps and interruption handling remain in sync. VERIFY observation recovery rechecks the owning attempt. Reran all five rules and their broken variants."
 
 [model.as_is]
 StaleFinishRefused = "holds"
@@ -35,11 +35,11 @@ InterruptedNeverRetried = "breaks"
 [[model]]
 name = "LockOrder"
 covered = ["src/base/events.rs", "src/base/locks.rs", "src/base/proc.rs", "src/bridge/codex_tool.rs", "src/codex/run.rs", "src/codex/slots.rs", "src/orch/evidence/carry.rs", "src/orch/evidence/full.rs", "src/orch/evidence/runner.rs", "src/orch/lifecycle.rs", "src/orch/lifecycle/core/claims_impl.rs", "src/orch/lifecycle/core/claims_leaf.rs", "src/orch/lifecycle/core/finish_impl.rs", "src/orch/lifecycle/core/matrix.rs", "src/orch/lifecycle/core/reservation.rs", "src/orch/receipts.rs", "src/orch/store.rs", "src/orch/store/locking.rs", "src/orch/supervise/cycle.rs", "src/orch/supervise/pool.rs", "src/orch/validation.rs", "src/orch/worktrees/queue.rs", "src/setup/mod.rs", "src/storage/lane.rs", "src/storage/lane/builds.rs"]
-sync_commit = "d9395eec9b997ffa7fb4264f77b9cae00a01176c"
-previous_sync = "001513189243a6d47aeda3e456758a63e1bf5f83"
+sync_commit = "275b7ded90dd81a0f0598ddf50fe163e533ae80c"
+previous_sync = "d9395eec9b997ffa7fb4264f77b9cae00a01176c"
 outcomes = ["in_sync"]
-commits_read = ["d9395eec9b997ffa7fb4264f77b9cae00a01176c", "5961532c3eea95bc493d0bad5a13bed9c91f09eb", "06b0bad630b1817c38094597796dc3365b7aafb0", "1110ed54616d596df68d28f3c184b8fa0a9753e5", "badff84ea6216f8f6a0662608c021c255e7e6a07", "4082144dc0a2ea28df3a2e83046b84b72b6c7491", "be7f7716c3958a3f9f20787dddf320b2e30432f1", "101b37a95251388f4dc4300261abe65b6e2fee78", "6b6090b2446694ea1f2439799dd007aa7b1c9cf3", "5b780b3e1a1cb72364bbf286d00a4dae1e259531", "a46bd36b38966e4392a884e266a85498faf352cd", "40262fea2ee244a7da2d914cd07214c3c78a44fe", "b4d860fd34f9eab07268d7817ac733fcfc882890"]
-note = "ACCEPT reuse rechecks the publication fence. Provider turns release their lane hold before lint, and disk probes use the selected build volume. Cargo layout v2 invalidation uses the existing evidence and Cargo profile lock order. Reran the model and broken variants."
+commits_read = ["275b7ded90dd81a0f0598ddf50fe163e533ae80c", "4bcae703091a3bbd9033d6854d6c250e1f4115bd", "5f4d5a4b9af4a50229e407e63432df024174f1c3", "2a0495cafa3f5e027c25abeaa6f78a6d1f5d7d14", "cf637bc3d0ce3b7b1819605fcab2b4b870d9d37f", "8b49f16c68d515a6caac4ef316f22c9fc8fef0e9", "e9413492898794cbde1eeba0912e62b5510425b2"]
+note = "VERIFY and matrix preparation run outside the store lock. Publication rechecks ownership and captured inputs under the existing lock. Legacy FULL TEST marker cleanup precedes build locking. The D1 order, deadlines, build lock graph and reservation fence remain in sync. Reran all five rules and their broken variants."
 
 [model.as_is]
 NoWaitCycle = "holds"
