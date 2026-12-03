@@ -1,3 +1,4 @@
+mod coverage;
 use super::{
     asset,
     budgets::Role,
@@ -63,7 +64,6 @@ pub struct Ruling {
     pub evidence: Vec<String>,
     pub answer: Option<String>,
 }
-
 impl Case {
     fn name(&self) -> &'static str {
         match self {
@@ -130,7 +130,6 @@ fn person(store: &Path, case: &Case, reason: &str) -> Res<Outcome> {
         reason: reason.into(),
     })
 }
-
 fn failed(store: &Path, case: &Case, error: Failure) -> Res<Outcome> {
     events::append_event(
         store,
@@ -190,7 +189,10 @@ pub(crate) fn adjudicate_from(
     }
     let premise = case.fix_unit().map(|unit| orch::premise::require_standing_receipt(store, unit, Some(repo))).transpose()?;
     let why = match &premise {
-        Some(premise) => match why_trail(store, repo, &premise.unit) {
+        Some(premise) => match match case {
+            Case::SelfCheckCoverage { .. } => coverage::premise_trail(store, premise),
+            _ => why_trail(store, repo, &premise.unit),
+        } {
             Ok(trail) => trail,
             Err(error) => return failed(store, case, error),
         },
@@ -206,7 +208,7 @@ pub(crate) fn adjudicate_from(
         pack.push_str(&format!("\n[{}] {}", item.id, item.text));
     }
     if case.fix_unit().is_some() {
-        let record = json!({"commits":why.commits,"pr_discussions":why.discussions,"sources":why.sources});
+        let record = json!({"commits":why.commits,"pr_discussions":why.discussions,"sources":why.sources,"runtime_records":why.runtime_records});
         pack.push_str(&format!("\n{}\nWhy record trail: {record}", super::pstack::skill("why")?));
         events::append_event(store, "why_trail", None, case.unit(), record)?;
     }
@@ -466,11 +468,12 @@ struct WhyTrail {
     commits: BTreeMap<String, String>,
     discussions: BTreeMap<String, String>,
     sources: Vec<Value>,
+    runtime_records: BTreeMap<String, String>,
 }
 
 impl WhyTrail {
     fn citations(&self) -> BTreeMap<String, String> {
-        self.commits.iter().chain(self.discussions.iter())
+        self.commits.iter().chain(&self.discussions).chain(&self.runtime_records)
             .map(|(key, value)| (key.clone(), value.clone())).collect()
     }
 }

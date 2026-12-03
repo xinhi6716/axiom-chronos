@@ -24,8 +24,10 @@ pub(super) fn run(b: &Bridge, store: &Path, unit: &str, repo: &Path) -> Res<Valu
         return Err(Failure::new("conflict", "the standing self-check changed during countersign"));
     }
     let result = adjudicator::adjudicate(b.codex()?.as_ref(), store, repo, &case, evidence, false)?;
-    let Outcome::Ruled(result) = result else {
-        return Err(Failure::new("selfcheck_waiver", "the adjudicator did not issue a coverage waiver"));
+    let result = match result {
+        Outcome::Ruled(result) => result,
+        Outcome::Person { reason } => return Err(Failure::new("selfcheck_waiver",
+            format!("the adjudicator did not issue a coverage waiver: {reason}"))),
     };
     waiver::apply(store, unit, repo, &report_sha256, &premise, &result)?;
     let pack = orch::hooks::reviewer_start(store, &orch::hooks::UnitId::new(unit), repo)?;

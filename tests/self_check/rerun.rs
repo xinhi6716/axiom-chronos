@@ -146,7 +146,7 @@ fn coverage_waiver_uses_dual_judgment_and_keeps_the_original_report() {
         {"match":"AXIOM-ENGINE co_core fix_rounds","reply":{"choice":"adjudicate","reason":"the matrix passed"}},
         {"match":"AXIOM-ENGINE adjudicator fix_rounds","reply":{
             "decision":"waive","reason":"the matrix exercises the required behavior","evidence":["E1","E2"],
-            "why_answer":{"cited":[{"source":commit,"quote":"Keep the named matrix check."}],"inferred":[],"unanswered":[]}
+            "why_answer":{"cited":[{"source":"premise:one","quote":"The named check tests the behavior."}],"inferred":[],"unanswered":[]}
         }}
     ]).to_string()).unwrap();
     let bridge = Bridge::new(Config {
