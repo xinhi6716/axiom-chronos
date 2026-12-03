@@ -189,10 +189,7 @@ pub(crate) fn adjudicate_from(
     }
     let premise = case.fix_unit().map(|unit| orch::premise::require_standing_receipt(store, unit, Some(repo))).transpose()?;
     let why = match &premise {
-        Some(premise) => match match case {
-            Case::SelfCheckCoverage { .. } => coverage::premise_trail(store, premise),
-            _ => why_trail(store, repo, &premise.unit),
-        } {
+        Some(premise) => match coverage::trail_for_fix(store, repo, case, premise) {
             Ok(trail) => trail,
             Err(error) => return failed(store, case, error),
         },
