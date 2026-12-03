@@ -145,6 +145,21 @@ pub(super) fn standing_fence(
     Ok((receipt, fence))
 }
 
+pub(crate) fn publish_on_standing_premise<T>(
+    store: &Path, unit: &str, binding: &Value, mut publish: impl FnMut() -> Res<T>,
+) -> Res<T> {
+    let (receipt, fence) = standing_fence(store, unit)?;
+    if receipt.binding() != *binding {
+        return Err(Failure::new("premise_check", "the standing premise changed before publication"));
+    }
+    fence.with_lock(store, || {
+        if standing_receipt(store, unit)? != receipt {
+            return Err(Failure::new("premise_check", "the standing premise changed during publication"));
+        }
+        publish()
+    })
+}
+
 pub(crate) fn with_blocked_close<T>(
     store: &Path,
     mut publish: impl FnMut(&dyn Fn() -> Res<()>) -> Res<T>,

@@ -679,7 +679,7 @@ fn worker(
     .and_then(|()| {
         *usage = Usage::default();
         cycle::implementation_with_lint(&server, &req, store, Some(stop), &env, &roots, lane.as_ref(),
-            &mut before_turn, &mut || (resources.lint)(store, unit, repo))
+            &mut before_turn, &mut || (resources.lint)(store, unit, repo), &mut |_| {})
     });
     if let Err(error) = &implementation {
         if error.kind == "interrupted"

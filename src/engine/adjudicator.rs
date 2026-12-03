@@ -32,6 +32,10 @@ pub enum Case {
     FixRounds {
         unit: String,
     },
+    SelfCheckCoverage {
+        unit: String,
+        report_sha256: String,
+    },
     CloseAsk {
         question: String,
     },
@@ -64,21 +68,21 @@ impl Case {
     fn name(&self) -> &'static str {
         match self {
             Self::NeedsCheck { .. } => "needs_check",
-            Self::FixRounds { .. } => "fix_rounds",
+            Self::FixRounds { .. } | Self::SelfCheckCoverage { .. } => "fix_rounds",
             Self::CloseAsk { .. } => "close_ask",
             Self::CouncilDispute { .. } => "council_dispute",
         }
     }
     fn unit(&self) -> Option<&str> {
         match self {
-            Self::NeedsCheck { unit, .. } | Self::FixRounds { unit } => Some(unit),
+            Self::NeedsCheck { unit, .. } | Self::FixRounds { unit } | Self::SelfCheckCoverage { unit, .. } => Some(unit),
             _ => None,
         }
     }
     fn subject(&self) -> String {
         match self {
             Self::NeedsCheck { unit, finding, .. } => format!("{unit}#{finding}"),
-            Self::FixRounds { unit } => unit.clone(),
+            Self::FixRounds { unit } | Self::SelfCheckCoverage { unit, .. } => unit.clone(),
             Self::CloseAsk { question } => question.clone(),
             Self::CouncilDispute { claim, .. } => claim.clone(),
         }
@@ -91,16 +95,25 @@ impl Case {
                 needs,
             } => format!("Needs check: unit {unit}, finding {finding}, needs {needs}"),
             Self::FixRounds { unit } => format!("Fix rounds: unit {unit}"),
+            Self::SelfCheckCoverage { unit, .. } => format!(
+                "Fix rounds: unit {unit}. Waive only supplemental untested findings, and only if each required CONTRACT behavior is already evidenced. Block if any finding is a defect or a material missing check. Cite the self-check report and runtime evidence."),
+
             Self::CloseAsk { question } => format!("Question: {question}"),
             Self::CouncilDispute { claim, positions } => {
                 format!("Claim: {claim}\nPositions:\n{}", positions.join("\n"))
             }
         }
     }
+    fn fix_unit(&self) -> Option<&str> {
+        match self {
+            Self::FixRounds { unit } | Self::SelfCheckCoverage { unit, .. } => Some(unit),
+            _ => None,
+        }
+    }
     fn allowed(&self, d: &str) -> bool {
         match self {
             Self::NeedsCheck { .. } => matches!(d, "pass" | "block"),
-            Self::FixRounds { .. } => matches!(d, "waive" | "block"),
+            Self::FixRounds { .. } | Self::SelfCheckCoverage { .. } => matches!(d, "waive" | "block"),
             _ => matches!(d, "answer" | "block"),
         }
     }
@@ -175,10 +188,7 @@ pub(crate) fn adjudicate_from(
     if evidence.is_empty() {
         return person(store, case, "missing_evidence");
     }
-    let premise = match case {
-        Case::FixRounds { unit } => Some(orch::premise::require_standing_receipt(store, unit, Some(repo))?),
-        _ => None,
-    };
+    let premise = case.fix_unit().map(|unit| orch::premise::require_standing_receipt(store, unit, Some(repo))).transpose()?;
     let why = match &premise {
         Some(premise) => match why_trail(store, repo, &premise.unit) {
             Ok(trail) => trail,
@@ -195,7 +205,7 @@ pub(crate) fn adjudicate_from(
     for item in &evidence {
         pack.push_str(&format!("\n[{}] {}", item.id, item.text));
     }
-    if matches!(case, Case::FixRounds { .. }) {
+    if case.fix_unit().is_some() {
         let record = json!({"commits":why.commits,"pr_discussions":why.discussions,"sources":why.sources});
         pack.push_str(&format!("\n{}\nWhy record trail: {record}", super::pstack::skill("why")?));
         events::append_event(store, "why_trail", None, case.unit(), record)?;
@@ -278,14 +288,22 @@ pub(crate) fn adjudicate_from(
             return person(store, case, "missing_why_trail");
         }
     }
+    if let Case::SelfCheckCoverage { unit, .. } = case {
+        let reports = [super::self_check::report_path(store, unit), super::self_check::waiver::archive(store, unit)];
+        if decision == "waive" && (!cited.iter().any(|e| e.path.as_ref().is_some_and(|p| reports.contains(p)))
+            || !cited.iter().any(|e| e.path.as_ref().is_some_and(|p| !reports.contains(p))))
+        {
+            return person(store, case, "missing_coverage_evidence");
+        }
+    }
     let subject = case.subject();
-    if let (Case::FixRounds { unit }, Some(before)) = (case, &premise) {
+    if let (Some(unit), Some(before)) = (case.fix_unit(), &premise) {
         if orch::premise::require_standing_receipt(store, unit, Some(repo))? != *before {
             return Err(Failure::new("premise_check", "the verified premise changed during adjudication"));
         }
     }
     let id = orch::with_lock(store, false, || {
-        if let (Case::FixRounds { unit }, Some(before)) = (case, &premise) {
+        if let (Some(unit), Some(before)) = (case.fix_unit(), &premise) {
             if orch::premise::standing_receipt(store, unit)? != *before {
                 return Err(Failure::new("premise_check", "the verified premise changed during adjudication"));
             }
@@ -302,6 +320,9 @@ pub(crate) fn adjudicate_from(
             "why_answer":value.get("why_answer"),"on_behalf_of_person":true});
         if let Some(premise) = &premise {
             data["premise"] = premise.binding();
+        }
+        if let Case::SelfCheckCoverage { report_sha256, .. } = case {
+            data["selfcheck_sha256"] = json!(report_sha256);
         }
         events::append_event(store, kinds::ADJUDICATION, None, case.unit(), data)?;
         line(
@@ -684,6 +705,14 @@ pub fn evidence_for(store: &Path, repo: &Path, case: &Case) -> Res<Vec<Evidence>
         store,
         store.join("reports").join(format!("{unit}.verify.txt")),
     )?;
+    if let Case::SelfCheckCoverage { .. } = case {
+        let archived = super::self_check::waiver::archive(store, unit);
+        let report = if archived.exists() { archived } else { super::self_check::report_path(store, unit) };
+        add_file(&mut pack, &mut seen, repo, store, report)?;
+        let contract = orch::unit_brief(store, unit)?.contract.join("\n");
+        pack.push(Evidence { id: format!("E{}", pack.len() + 1), path: None, text: cap(&contract) });
+        return Ok(pack);
+    }
     for event in events::read_events(store, 0)?
         .into_iter()
         .filter(|e| e.unit.as_deref() == Some(unit))

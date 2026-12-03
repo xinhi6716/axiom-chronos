@@ -1,3 +1,6 @@
+mod delta;
+pub(crate) mod waiver;
+
 use crate::{
     base::{Failure, Res},
     codex::{AppServer, RunRequest},
@@ -148,7 +151,7 @@ pub fn recorded_evidence(store: &Path, unit: &str, attempt_id: &str, tree: &str)
     Ok(out)
 }
 
-fn report_path(store: &Path, unit: &str) -> std::path::PathBuf {
+pub(super) fn report_path(store: &Path, unit: &str) -> std::path::PathBuf {
     store.join("reports").join(format!("{unit}.selfcheck.json"))
 }
 
@@ -156,52 +159,68 @@ fn report_path(store: &Path, unit: &str) -> std::path::PathBuf {
 const PREVIOUS_FINDINGS: usize = 20;
 const PREVIOUS_FINDING_CHARS: usize = 400;
 
-/// The findings of the failed self-check of `attempt_id` on `tree` this check re-runs, so
-/// the re-run answers them instead of starting blind. Empty when the latest report is not
-/// a failure of that attempt on that tree.
-pub fn previous_findings(store: &Path, unit: &str, attempt_id: &str, tree: &str) -> String {
-    let Some(report) = std::fs::read(report_path(store, unit))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-    else {
-        return String::new();
+#[derive(Deserialize)]
+struct PreviousRound {
+    attempt_id: String,
+    status: String,
+    tree: String,
+    findings: Vec<Finding>,
+}
+
+fn read_round(store: &Path, unit: &str) -> Res<Option<PreviousRound>> {
+    let bytes = match std::fs::read(report_path(store, unit)) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(Failure::new("selfcheck", e.to_string())),
     };
-    if report["status"] != "fail" || report["attempt_id"] != attempt_id || report["tree"] != tree {
-        return String::new();
+    serde_json::from_slice(&bytes).map(Some).map_err(|e| Failure::new("selfcheck", e.to_string()))
+}
+
+fn previous_round(store: &Path, unit: &str, attempt_id: &str) -> Res<Option<PreviousRound>> {
+    if let Some(round) = read_round(store, unit)?
+        .filter(|round| round.status == "fail" && round.attempt_id == attempt_id)
+    {
+        return Ok(Some(round));
     }
-    let findings: Vec<Finding> =
-        serde_json::from_value(report["findings"].clone()).unwrap_or_default();
+    let Some(parent) = orch::store::fixed_unit(store, unit)? else { return Ok(None) };
+    Ok(read_round(store, &parent)?.filter(|round| round.status == "fail"))
+}
+
+fn describe_previous(round: &PreviousRound) -> String {
     let mut out = String::from(
-        "\nPREVIOUS SELF-CHECK\nA self-check of this attempt on these same files failed with the findings below. Answer each one: report it again while it stands, and drop it only when the recorded engine evidence above shows it is not a defect.\n",
+        "\nPREVIOUS SELF-CHECK\nJudge these findings again. To answer one, use reference previous:N, keep its kind, and explain your judgment in detail. Set fixed=true only for a previous finding resolved by evidence. Return an explicit judgment for every previous finding. On a re-check, new coverage ideas must name their behavior's source as path::case or path:start-end::case (1-based lines on the current tree). New untested suggestions on unchanged files become follow-ups. Regressions, vacuous checks and contract mismatches still block.\n",
     );
-    for f in findings.iter().take(PREVIOUS_FINDINGS) {
+    for (index, f) in round.findings.iter().take(PREVIOUS_FINDINGS).enumerate() {
         let line = format!("{} {}: {}", f.kind, f.reference, f.detail);
-        let line: String = line
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ")
-            .chars()
-            .take(PREVIOUS_FINDING_CHARS)
-            .collect();
-        out.push_str(&format!("- {line}\n"));
+        let line: String = line.split_whitespace().collect::<Vec<_>>().join(" ")
+            .chars().take(PREVIOUS_FINDING_CHARS).collect();
+        out.push_str(&format!("- {line}\n  previous:{}\n", index + 1));
     }
-    if findings.is_empty() {
+    if round.findings.is_empty() {
         out.push_str("- no findings were listed; the check failed on its verdict or on edits outside SCOPE\n");
     }
     out
 }
 
-/// The complete self-check brief: the role, the unit brief, the recorded engine evidence
-/// for `attempt_id` on `tree`, the findings of a failed earlier check of that attempt on
-/// that tree, and the unit diff.
+/// Previous findings of this attempt on the same files.
+pub fn previous_findings(store: &Path, unit: &str, attempt_id: &str, tree: &str) -> String {
+    read_round(store, unit).ok().flatten()
+        .filter(|round| round.status == "fail" && round.attempt_id == attempt_id && round.tree == tree)
+        .map(|round| describe_previous(&round)).unwrap_or_default()
+}
+
+/// The role, unit brief, recorded engine evidence, and the unit diff.
 pub fn brief(store: &Path, unit: &str, attempt_id: &str, tree: &str, diff: &str) -> Res<String> {
+    build_brief(store, unit, attempt_id, tree, diff, &previous_findings(store, unit, attempt_id, tree), "")
+}
+
+fn build_brief(store: &Path, unit: &str, attempt_id: &str, tree: &str, diff: &str, previous: &str, red: &str) -> Res<String> {
     let role = super::asset("roles/self-check.md")
         .ok_or_else(|| Failure::new("selfcheck", "roles/self-check.md is not embedded"))?;
     Ok(format!(
-        "{role}\n\nJudge read-only: do not edit files. Report unresolved findings for the worker. For an untested case, give its test reference as path::case.\n{}\n{}{}\nDiff:\n{diff}",
+        "{role}\n\nJudge read-only: do not edit files. Report unresolved findings for the worker.\n{}\n{}{red}{previous}\nDiff:\n{diff}",
         orch::unit_brief(store, unit)?.text,
         recorded_evidence(store, unit, attempt_id, tree)?,
-        previous_findings(store, unit, attempt_id, tree)
     ))
 }
 
@@ -269,25 +288,27 @@ pub fn run(
         return Err(Failure::new("selfcheck", "self-check requires a bounded SCOPE"));
     }
     let judged = orch::snapshot(repo, &brief.scope);
-    let tree = judged.strip_prefix("tree:")
+    let judged_oid = judged.strip_prefix("tree:")
         .ok_or_else(|| Failure::new("selfcheck", "cannot snapshot scope"))?;
     let base = attempt_base(store, unit, attempt_id)?;
     refuse_spent(store, unit, attempt_id, &judged)?;
-    let diff = crate::base::proc::cmd("git")
-        .current_dir(repo)
-        .args(["--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv", &base, tree, "--"])
-        .args(&brief.scope)
-        .output()
-        .map_err(|e| Failure::new("selfcheck", e.to_string()))?;
-    if !diff.status.success() {
-        return Err(Failure::new("selfcheck", "cannot read diff"));
-    }
+    let previous = previous_round(store, unit, attempt_id)?;
+    let files = orch::report::verified_files(repo, &judged)?;
+    let before = previous.as_ref().map(|round| orch::report::verified_files(repo, &round.tree)).transpose()?;
+    let previous_tree = previous.as_ref().and_then(|round| round.tree.strip_prefix("tree:"));
+    let diff = match previous_tree {
+        Some(prior) if prior == judged_oid => "Previous judged tree to current tree: no changes.".to_owned(),
+        Some(prior) => format!("Previous judged tree to current tree:\n{}", delta::diff(repo, prior, judged_oid, &brief.scope, false)?),
+        None => format!("Attempt's starting worktree (may include earlier attempts) to current tree:\n{}",
+            delta::diff(repo, &base, judged_oid, &brief.scope, false)?),
+    };
+    let red = orch::lifecycle::recorded_red_for_selfcheck(store, unit, attempt_id, repo, &brief)?;
     let settings = policy::effective_models(home, store)?.models.self_check;
     let mut scope = crate::base::proc::ReadScope::new(match home {
         Some(home) => home,
         None => codex.slot_home()?,
     }, repo);
-    scope.tree = orch::report::verified_files(repo, &judged)?;
+    scope.tree = files.clone();
     let codex = codex.confined(Box::new(move |argv, args| {
         crate::seams::launch_codex(argv, args, &scope)
     }));
@@ -298,12 +319,14 @@ pub fn run(
         effort: Some(settings.effort.clone()),
         sandbox: "read-only".into(),
         output_schema: Some(schema),
-        brief: self::brief(
+        brief: build_brief(
             store,
             unit,
             attempt_id,
             &judged,
-            &String::from_utf8_lossy(&diff.stdout),
+            &diff,
+            &previous.as_ref().map(describe_previous).unwrap_or_default(),
+            &red,
         )?,
         cwd: repo.to_string_lossy().into_owned(),
         lean: true,
@@ -330,21 +353,55 @@ pub fn run(
         return Err(Failure::new("selfcheck", "cannot snapshot scope"));
     }
     let changed = answer.changed || tree != judged;
-    let mut routed = 0;
+    let mut routed = false;
     let mut findings = Vec::new();
+    let mut follow_ups = Vec::new();
+    let mut resolved = Vec::new();
+    let mut outstanding = previous.as_ref().map(|round| round.findings.iter().cloned().map(Some).collect::<Vec<_>>())
+        .unwrap_or_default();
+    let mut touched = std::collections::BTreeMap::new();
     for mut finding in answer.findings {
-        if !changed && finding.kind == "untested"
+        let prior = finding.reference.strip_prefix("previous:")
+            .and_then(|index| index.parse::<usize>().ok())
+            .and_then(|index| index.checked_sub(1))
+            .and_then(|index| outstanding.get_mut(index))
+            .filter(|prior| prior.as_ref().is_some_and(|prior| prior.kind == finding.kind));
+        if let Some(prior) = prior.and_then(Option::take) {
+            if finding.fixed && !finding.detail.trim().is_empty() {
+                resolved.push(json!({"finding":prior,"reason":finding.detail}));
+                routed = true;
+            } else {
+                findings.push(prior);
+            }
+            continue;
+        }
+        let is_coverage = !changed && !finding.fixed && finding.kind == "untested";
+        let unchanged = if is_coverage {
+            match (&before, previous_tree) {
+                (Some(before), Some(prior)) => delta::unchanged(
+                    repo, prior, judged_oid, before, &files, &mut touched, &finding,
+                )?,
+                _ => false,
+            }
+        } else {
+            false
+        };
+        if unchanged {
+            follow_ups.push(finding);
+            routed = true;
+        } else if is_coverage
             && orch::proof::route_coverage(store, unit, &brief, &finding.reference, &finding.detail)?
         {
-            routed += 1;
+            routed = true;
         } else {
             finding.fixed = false;
             findings.push(finding);
         }
     }
+    findings.extend(outstanding.into_iter().flatten());
     let result = SelfCheck {
         status: if changed || answer.fixed != 0 || !findings.is_empty()
-            || !(answer.status == "pass" || (answer.status == "fail" && routed > 0)) {
+            || !(answer.status == "pass" || (answer.status == "fail" && routed)) {
             "fail".into()
         } else {
             "pass".into()
@@ -355,7 +412,7 @@ pub fn run(
         thread_id: report["thread_id"].as_str().unwrap_or_default().into(),
         tree,
     };
-    let data = json!({"unit":unit,"attempt_id":attempt_id,"base_tree":format!("tree:{base}"),"tree":result.tree,"model":model,"effort":settings.effort,"thread_id":result.thread_id,"status":result.status,"changed":result.changed,"fixed":result.fixed,"findings":result.findings});
+    let data = json!({"unit":unit,"attempt_id":attempt_id,"base_tree":format!("tree:{base}"),"tree":result.tree,"model":model,"effort":settings.effort,"thread_id":result.thread_id,"status":result.status,"changed":result.changed,"fixed":result.fixed,"findings":result.findings,"follow_ups":follow_ups,"resolved_findings":resolved});
     let dir = store.join("reports");
     std::fs::create_dir_all(&dir).map_err(|e| Failure::new("io", e.to_string()))?;
     let path = report_path(store, unit);
