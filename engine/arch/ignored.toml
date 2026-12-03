@@ -79,7 +79,7 @@ resolution = "remove"
 [[ignore]]
 file = "tests/desktop-smoke/tests/perf_gates.rs"
 test = "evidence::final_perf_passes_for_every_gate"
-reason = "final performance run (perf-final) has not run yet; perf-final re-enables this test"
+reason = "This test remains ignored in 3.0.0. AM-2026-12-03-266 assigns the final performance run to capture-harness-3-1 for 3.1."
 owner = "perf-final"
 resolution = "remove"
 
@@ -174,7 +174,7 @@ runner = "captures-final, Windows (cargo test --locked --offline --manifest-path
 [[ignore]]
 file = "tests/desktop-smoke/tests/release_evidence.rs"
 test = "evidence::all_views_all_gates_pass"
-reason = "final capture, performance and release gates have not run yet; release re-enables this test"
+reason = "This test remains ignored in 3.0.0. AM-2026-12-03-266 assigns the final capture and performance runs to capture-harness-3-1 for 3.1."
 owner = "release"
 resolution = "remove"
 
