@@ -115,7 +115,7 @@ fn refresh(path: &Path, cached: Option<Log>) -> Res<Log> {
     };
     let stamp = read_view::Stamp::of(&file.metadata().map_err(io)?);
     let mut log = match cached {
-        Some(log) if log.stamp.as_ref() == Some(&stamp) => return Ok(log),
+        Some(log) if log.stamp.as_ref() == Some(&stamp) && stamp.len == log.valid_len as u64 => return Ok(log),
         Some(log) if stamp.len >= log.valid_len as u64 => log,
         _ => Log { events: vec![], valid_len: 0, stamp: None },
     };
@@ -211,6 +211,35 @@ pub fn append_if(
 #[cfg(test)]
 mod compare_append_tests {
     use super::*;
+    #[test]
+    fn append_rechecks_a_repaired_tail_even_with_the_same_file_stamp() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path();
+        let first = append_event(store, "first", None, None, json!({})).unwrap();
+        let mut second = first.clone();
+        second.seq = 2;
+        second.kind = "second".into();
+        let mut line = serde_json::to_vec(&second).unwrap();
+        line.push(b'\n');
+        let mut torn = line.clone();
+        torn[0] = b'!';
+        let path = store.join("events.jsonl");
+        let mut file = OpenOptions::new().read(true).write(true).open(&path).unwrap();
+        let prefix = file.seek(SeekFrom::End(0)).unwrap();
+        file.write_all(&torn).unwrap();
+        let stamp = file.metadata().unwrap().modified().unwrap();
+        let _view = read_view::open();
+        assert_eq!(read_events(store, 0).unwrap(), [first]);
+        file.seek(SeekFrom::Start(prefix)).unwrap();
+        file.write_all(&line).unwrap();
+        file.set_times(fs::FileTimes::new().set_modified(stamp)).unwrap();
+        drop(file);
+
+        let third = append_event(store, "third", None, None, json!({})).unwrap();
+        assert_eq!(third.seq, 3, "repair under a coarse file stamp must not lose a complete foreign row");
+        assert_eq!(read_events(store, 1).unwrap(), [second, third]);
+    }
+
     #[test]
     fn predicate_checks_history_before_append() {
         let dir = tempfile::tempdir().unwrap();
