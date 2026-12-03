@@ -158,8 +158,8 @@ pub(crate) fn recorded_red_for_selfcheck(store: &Path, unit: &str, attempt: &str
         let change = if old.is_empty() {
             "new file"
         } else {
-            let original = git(&["cat-file", "blob", &format!("{original}:{path}")])?;
-            let frozen = git(&["cat-file", "blob", &format!("{red}:{path}")])?;
+            let original = git(&["cat-file", "blob", &format!("{original}:./{path}")])?;
+            let frozen = git(&["cat-file", "blob", &format!("{red}:./{path}")])?;
             if original == frozen { "unchanged" }
             else if frozen.starts_with(&original) { "append-only" }
             else { "existing bytes changed" }
