@@ -236,7 +236,7 @@ mod tests {
         fs::write(&node, "").unwrap();
         let argv = [shim.to_string_lossy().into_owned()];
         let native = Native::resolve(Provider::Codex, &argv).unwrap();
-        assert_eq!(native.program, node);
+        assert_eq!(native.program, plain_path(node.canonicalize().unwrap()));
         assert_eq!(
             native.args,
             [plain_path(entry.canonicalize().unwrap()).to_string_lossy()]
@@ -252,7 +252,7 @@ mod tests {
         let executable = vendor.join("codex.exe");
         fs::write(&executable, "").unwrap();
         let native = Native::resolve(Provider::Codex, &argv).unwrap();
-        assert_eq!(native.program, executable);
+        assert_eq!(native.program, plain_path(executable.canonicalize().unwrap()));
         assert!(native.args.is_empty());
     }
 }

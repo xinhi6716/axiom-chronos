@@ -719,7 +719,8 @@ mod tests {
         let ledger = Ledger::open(root).unwrap();
         let entry = ledger.register(&parent, class, &owner, serde_json::json!({})).unwrap();
         let path = if action == Action::Delete { &parent } else { &child };
-        let item = planned(&entry, path.to_path_buf(), action, "test", Some(7));
+        // Plans use the registered path spelling, even when TEMP is an 8.3 path.
+        let item = planned(&entry, ledger::normalize(path), action, "test", Some(7));
         let (paused, pause) = mpsc::channel();
         let (continue_io, resume) = mpsc::channel::<()>();
         let (leased, lease) = mpsc::channel();
@@ -731,7 +732,9 @@ mod tests {
                     let _ = resume.recv();
                 }).0
             });
-            pause.recv().unwrap();
+            if pause.recv().is_err() {
+                panic!("{action:?} exited before I/O: {}", cleanup.join().unwrap().outcome);
+            }
             let parent = &parent;
             let child = &child;
             scope.spawn(move || {

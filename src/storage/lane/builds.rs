@@ -339,7 +339,9 @@ fn cargo_profiles(target: &Path) -> Res<Vec<PathBuf>> {
     }
     let mut profiles = Vec::new();
     for dir in dirs {
-        if dir.join(FINGERPRINT).try_exists().map_err(io)? {
+        if dir.join(FINGERPRINT).try_exists().map_err(io)?
+            || dir.join("build").try_exists().map_err(io)?
+        {
             profiles.push(dir);
         }
     }
@@ -358,6 +360,18 @@ fn forget_fingerprints(store: &Path, target: &Path, packages: &BTreeSet<String>)
                 .map(|(package, _)| package);
             if package.is_some_and(|package| packages.contains(package)) {
                 fs::remove_dir_all(&unit).map_err(io)?;
+            }
+        }
+        // Cargo 1.100+ keeps fingerprints under build/<package>/<unit>/.
+        for package in subdirs(&profile.join("build"))? {
+            if packages.contains(package.file_name().unwrap_or_default().to_string_lossy().as_ref()) {
+                for unit in subdirs(&package)? {
+                    match fs::remove_dir_all(unit.join("fingerprint")) {
+                        Ok(()) => (),
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                        Err(e) => return Err(io(e)),
+                    }
+                }
             }
         }
     }

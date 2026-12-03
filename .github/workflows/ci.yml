@@ -57,10 +57,37 @@ jobs:
           $runtime = Join-Path $env:RUNNER_TEMP 'axiom-test-python'
           python -I -B tests/fakes/stage_python.py $runtime
           "AXIOM_TEST_PYTHON=$(Join-Path $runtime 'python.exe')" >> $env:GITHUB_ENV
-          # Keep test worktrees on the workspace volume so the real disk guard can run there.
+          # Keep test worktrees on the workspace volume.
           "TEMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
           "TMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
+          if (-not (Get-Command rg -ErrorAction SilentlyContinue)) {
+            choco install ripgrep --yes --no-progress
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+          rg --version
+      - name: Cache dependencies for offline Windows test subprocesses
+        if: runner.os == 'Windows'
+        run: |
+          cargo fetch --locked
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo fetch --locked --manifest-path tests/desktop-smoke/Cargo.toml
+      - name: Test on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $volumes = @($env:RUNNER_TEMP, $env:GITHUB_WORKSPACE) |
+            ForEach-Object { [IO.Path]::GetPathRoot($_) } | Sort-Object -Unique |
+            ForEach-Object { [IO.DriveInfo]::new($_) }
+          $volumes | ForEach-Object { Write-Host "$($_.Name) has $($_.AvailableFreeSpace) bytes available" }
+          if ($volumes | Where-Object { $_.AvailableFreeSpace -lt 100GB }) {
+            # Hosted runners are disposable. Integration tests exercise builds, while
+            # build_space_tests verify the real threshold with their own injected probe.
+            $env:AXIOM_FAKE_DISK = Join-Path $env:RUNNER_TEMP 'axiom-test-disk.json'
+            '{"free_bytes": 214748364800}' | Set-Content -Encoding utf8NoBOM $env:AXIOM_FAKE_DISK
+          }
+          cargo test --locked --no-fail-fast
       - run: cargo test --locked --no-fail-fast
+        if: runner.os != 'Windows'
       - run: cargo run --locked -- --version
   desktop-smoke:
     permissions:

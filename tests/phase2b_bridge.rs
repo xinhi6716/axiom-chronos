@@ -684,7 +684,8 @@ fn tool_dual_core_off_preserves_reply() {
     g.project = Some("demo".into());
     let goal_file = f.temp.path().join("goals/s.json");
     fs::write(&goal_file, serde_json::to_vec(&g).unwrap()).unwrap();
-    let cfg = axiom::bridge::server::Config::from_home(Some(f.temp.path().into()));
+    let mut cfg = axiom::bridge::server::Config::from_home(Some(f.temp.path().into()));
+    cfg.codex = Ok(common::fake("fake_codex"));
     let bridge = axiom::bridge::server::Bridge::new(cfg);
     let run = || {
         axiom::bridge::server::call(&bridge, "goal", &json!({"session":"s","status":"done"}))
