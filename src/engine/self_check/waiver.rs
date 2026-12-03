@@ -36,8 +36,17 @@ pub(in crate::engine) fn evidence_path(store: &Path, unit: &str, digest: &str) -
     Err(Failure::new("conflict", "the self-check report has changed"))
 }
 
+fn require_idle(store: &Path, unit: &str) -> Res<()> {
+    let brief = orch::unit_brief(store, unit)?;
+    if orch::read_claims(store)?.iter().any(|claim| claim.unit == unit || orch::parse::overlaps(&brief.scope, &claim.scope)) {
+        return Err(Failure::new("busy", "a worker owns the self-check scope"));
+    }
+    Ok(())
+}
+
 pub(crate) fn candidate(store: &Path, unit: &str, repo: &Path) -> Res<(String, Value)> {
     base::require_slug("unit", unit)?;
+    require_idle(store, unit)?;
     let bytes = read_prior(store, unit)?;
     let digest = crate::seams::sha256_hex(&bytes);
     let report: Value = serde_json::from_slice(&bytes).map_err(|e| Failure::new("selfcheck_waiver", e.to_string()))?;
@@ -54,13 +63,14 @@ pub(crate) fn candidate(store: &Path, unit: &str, repo: &Path) -> Res<(String, V
         return Err(ineligible());
     }
     let premise = orch::premise::require_standing_receipt(store, unit, Some(repo))?;
+    let binding = premise.binding();
     if premise.unit != unit || premise.tree != tree
         || !orch::evidence(store, unit)?.iter().rev().take_while(|r| r.kind != "verify")
-            .any(|r| r.kind == "premise" && r.exit_code == 0 && r.commit == tree)
+            .any(|r| r.kind == "premise" && r.exit_code == 0 && r.commit == tree && binding["sha256"] == r.command)
     {
         return Err(Failure::new("premise_check", "coverage waiver needs a passing premise on the current tree"));
     }
-    Ok((digest, premise.binding()))
+    Ok((digest, binding))
 }
 
 pub(crate) fn apply(store: &Path, unit: &str, repo: &Path, digest: &str, premise: &Value, ruling: &Ruling) -> Res<()> {
@@ -73,6 +83,7 @@ pub(crate) fn apply(store: &Path, unit: &str, repo: &Path, digest: &str, premise
         return Err(Failure::new("conflict", "the self-check report or premise changed during judgment"));
     }
     orch::premise::publish_on_standing_premise(store, unit, premise, || {
+        require_idle(store, unit)?;
         let prior = read_prior(store, unit)?;
         if crate::seams::sha256_hex(&prior) != digest
             || !orch::events::read_events(store, 0)?.iter().any(|e| {

@@ -132,6 +132,13 @@ fn coverage_waiver_uses_dual_judgment_and_keeps_the_original_report() {
     let commit = git(&["rev-parse", "HEAD"]);
     let premise = orch::premise::record(&f.store, "one", "The named check tests the behavior.", "git hash-object src/matrix.py").unwrap();
     assert_eq!(premise["exit_code"], 0, "{premise}");
+    let failed = orch::premise::record(&f.store, "one", "The superseding premise fails.", "git diff --exit-code HEAD~1 HEAD -- src").unwrap();
+    assert_eq!(failed["exit_code"], 1, "{failed}");
+    let denied = call(&worker, "orch", &json!({"project":"demo",
+        "args":["selfcheck","one","--repo",f.repo,"--waive-coverage"]}))["structuredContent"].clone();
+    assert_eq!(denied["error"]["kind"], "premise_check", "{denied}");
+    assert_eq!(orch::premise::record(&f.store, "one", "The named check tests the behavior.", "git hash-object src/matrix.py").unwrap()["exit_code"], 0);
+
     let script = f._temp.path().join("waiver-script.json");
     fs::write(&script, json!([
         {"match":"AXIOM-ENGINE co_core fix_rounds","reply":{"choice":"adjudicate","reason":"the matrix passed"}},
