@@ -156,7 +156,7 @@ fn is_perf(name: &str) -> bool {
         .any(|part| matches!(part, "perf" | "performance"))
 }
 
-fn class(store: &Path, module: &str, scope: &[String], test_only: impl FnOnce() -> bool) -> Res<Class> {
+fn class(store: &Path, module: &str, scope: &[String], test_only: impl FnOnce(bool) -> bool) -> Res<Class> {
     if is_perf(module) || scope.iter().any(|p| is_perf(p)) {
         return Ok(Class::Perf);
     }
@@ -168,11 +168,14 @@ fn class(store: &Path, module: &str, scope: &[String], test_only: impl FnOnce() 
     }) {
         return Ok(Class::Perf);
     }
-    if scope.iter().any(|p| {
+    let (mut desktop, mut wide) = (false, false);
+    for p in scope {
         let normalized = p.replace('\\', "/");
         let p = normalized.trim_start_matches("./");
-        matches!(p, "src/desktop" | "src/desktop.rs" | "src" | "src/" | "." | "") || p.starts_with("src/desktop/")
-    }) && !test_only() {
+        desktop |= matches!(p, "src/desktop" | "src/desktop.rs") || p.starts_with("src/desktop/");
+        wide |= matches!(p, "src" | "src/" | "." | "");
+    }
+    if (desktop || wide) && !test_only(!desktop) {
         Ok(Class::Ui)
     } else {
         Ok(Class::Quality)
@@ -187,25 +190,34 @@ pub(super) fn quality_class(store: &Path, unit: &str, repo: &Path, tree: &str, r
         .map(|u| u.track)
         .ok_or_else(|| Failure::new("not_found", format!("unit {unit} not found")))?;
     let scope = unit_brief(store, unit)?.scope;
-    Ok(matches!(class(store, &track, &scope, || desktop_test_only(repo, "HEAD", tree, &scope, rows))?, Class::Quality))
+    let class = class(store, &track, &scope, |wide| {
+        desktop_test_only(repo, "HEAD", tree, &scope, rows, wide, || super::lifecycle::proof_base(store, unit))
+            .unwrap_or(false)
+    })?;
+    Ok(matches!(class, Class::Quality))
 }
 
-type DesktopTestOnly = fn(&Path, &str, &str, &str, &str, &[String]) -> Res<bool>;
+type DesktopTestOnly = fn(&Path, &str, Option<&str>, &str, Option<&str>, &[String]) -> Res<Option<bool>>;
 static DESKTOP_TEST_ONLY: std::sync::OnceLock<DesktopTestOnly> = std::sync::OnceLock::new();
 
 pub(crate) fn install_desktop_test_classifier(classify: DesktopTestOnly) {
     DESKTOP_TEST_ONLY.set(classify).expect("desktop test classifier already installed");
 }
 
-fn desktop_test_only(repo: &Path, revision: &str, tree: &str, scope: &[String], rows: &[Evidence]) -> bool {
-    let Some(run) = rows.iter().rfind(|row| row.kind == "run" && row.exit_code == 0)
-        .and_then(|row| row.commit.strip_prefix("tree:")) else { return false; };
-    DESKTOP_TEST_ONLY.get().zip(tree.strip_prefix("tree:")).is_some_and(|(classify, tree)| {
-        let current_source = super::snapshot(repo, &["src/".to_owned()]);
-        current_source.strip_prefix("tree:").is_some_and(|source| {
-            classify(repo, revision, run, tree, source, scope).unwrap_or(false)
-        })
-    })
+fn desktop_test_only(repo: &Path, revision: &str, tree: &str, scope: &[String], rows: &[Evidence],
+    wide: bool, checkpoint_base: impl FnOnce() -> Option<String>) -> Option<bool> {
+    let (classify, tree) = DESKTOP_TEST_ONLY.get().zip(tree.strip_prefix("tree:"))?;
+    let run = rows.iter().rfind(|row| row.kind == "run" && row.exit_code == 0)
+        .and_then(|row| row.commit.strip_prefix("tree:"));
+    if wide {
+        let base = if run.is_none() { checkpoint_base() } else { None };
+        let base = run.or_else(|| base.as_deref().and_then(|base| base.strip_prefix("tree:")));
+        return classify(repo, revision, base, tree, None, scope).unwrap_or(Some(false));
+    }
+    let run = run?;
+    let source = super::snapshot(repo, &["src/".to_owned()]);
+    let source = source.strip_prefix("tree:")?;
+    classify(repo, revision, Some(run), tree, Some(source), scope).unwrap_or(Some(false))
 }
 
 fn read_json(path: &Path) -> Res<Option<Value>> {
@@ -406,7 +418,8 @@ pub fn gate(store: &Path, unit: &str) -> Res<()> {
     gate_with_repo(store, unit, None)
 }
 
-pub(super) fn gate_with_repo(store: &Path, unit: &str, repo: Option<&Path>) -> Res<()> {
+/// Runs the proof gate with Git evidence from the unit's checkout when available.
+pub fn gate_with_repo(store: &Path, unit: &str, repo: Option<&Path>) -> Res<()> {
     unit_key(unit)?;
     let u = read_units(store)?
         .into_iter()
@@ -425,11 +438,20 @@ pub(super) fn gate_with_repo(store: &Path, unit: &str, repo: Option<&Path>) -> R
     let r = receipt.unwrap_or(&Value::Null);
     let rows = evidence(store, unit)?;
     let verify = rows.iter().rfind(|row| row.kind == "verify");
-    let class = class(store, &u.track, &brief.scope, || {
-        let (Some(repo), Some(verify), Some(revision)) = (repo, verify, text(&r["e01_revision"]["commit"]))
-            else { return false; };
+    let class = class(store, &u.track, &brief.scope, |wide| {
+        let Some(repo) = repo else { return false; };
+        let revision = text(&r["e01_revision"]["commit"]);
+        if wide {
+            let classify = |tree: &str| desktop_test_only(repo, revision.unwrap_or("HEAD"), tree,
+                &brief.scope, &rows, true, || super::lifecycle::proof_base(store, unit));
+            return verify.filter(|row| row.exit_code == 0)
+                .and_then(|row| classify(&row.commit))
+                .or_else(|| classify(&super::snapshot(repo, &brief.scope)))
+                .unwrap_or(false);
+        }
+        let (Some(verify), Some(revision)) = (verify, revision) else { return false; };
         verify.exit_code == 0 && r["tree"] == verify.commit
-            && desktop_test_only(repo, revision, &verify.commit, &brief.scope, &rows)
+            && desktop_test_only(repo, revision, &verify.commit, &brief.scope, &rows, false, || None).unwrap_or(false)
             && super::snapshot(repo, &brief.scope) == verify.commit
     })?;
     if !matches!(class, Class::Quality) && !meets_class(class, &r["e04_proof"]) {

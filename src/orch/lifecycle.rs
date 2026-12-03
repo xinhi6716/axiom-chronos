@@ -161,6 +161,11 @@ fn read_checkpoint(store: &Path, unit: &str) -> Res<Checkpoint> {
     serde_json::from_slice(&bytes).map_err(|e| Failure::new("io", e.to_string()))
 }
 
+pub(super) fn proof_base(store: &Path, unit: &str) -> Option<String> {
+    let checkpoint = read_checkpoint(store, unit).ok()?;
+    (checkpoint.unit == unit).then_some(checkpoint.base_tree)
+}
+
 pub(super) fn active_worker_base(store: &Path, unit: &str) -> Res<Option<(String, String)>> {
     let bytes = match std::fs::read(checkpoint_path(store, unit)) {
         Ok(bytes) => bytes,

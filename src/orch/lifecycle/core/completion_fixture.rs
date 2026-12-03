@@ -85,13 +85,17 @@ pub fn quality_proof(store: &Path, unit: &str, attempt: &str, revision: &str, tr
 
 #[allow(dead_code)]
 pub fn proof_for_verify(store: &Path, unit: &str, revision: &str) {
+    proof_for_verify_with_repo(store, unit, revision, None);
+}
+
+pub fn proof_for_verify_with_repo(store: &Path, unit: &str, revision: &str, repo: Option<&Path>) {
     let attempt = orch::current_attempt(store, unit).unwrap().unwrap_or_else(|| "1".into());
     let verify = orch::evidence(store, unit).unwrap().into_iter()
         .rfind(|row| row.kind == "verify").expect("fixture needs a VERIFY row");
     assert_eq!(verify.exit_code, 0);
     assert!(!verify.commit.is_empty());
     quality_receipt(store, unit, &attempt, revision, &verify.commit);
-    orch::proof::gate(store, unit).unwrap();
+    orch::proof::gate_with_repo(store, unit, repo).unwrap();
 }
 
 #[allow(dead_code)]

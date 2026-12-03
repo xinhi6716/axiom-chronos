@@ -88,7 +88,7 @@ impl Fixture {
         }
     }
     fn prove_verify(&self, unit: &str) {
-        proof_fixture::proof_for_verify(&self.store, unit, &proof_fixture::git_head(&self.repo));
+        proof_fixture::proof_for_verify_with_repo(&self.store, unit, &proof_fixture::git_head(&self.repo), Some(&self.repo));
     }
     fn built(&self) {
         self.add("u", "m", "a.txt new.txt");

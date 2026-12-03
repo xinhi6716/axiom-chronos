@@ -11,19 +11,35 @@ use syn::{
     Item,
 };
 
-/// Prove that the desktop delta leaves production source unchanged. Missing Git
-/// objects, unknown module declarations, and unparseable source fail closed.
+/// Prove that the desktop delta leaves production source unchanged. A scoped
+/// source snapshot is needed for module context only when SCOPE omits part of src.
+/// No comparable pair of trees returns `None` so the caller can try the worktree.
 pub(crate) fn desktop_test_only(
     repo: &Path,
     revision: &str,
-    run: &str,
+    run: Option<&str>,
     candidate: &str,
-    current_source: &str,
+    current_source: Option<&str>,
     scope: &[String],
-) -> Res<bool> {
+) -> Res<Option<bool>> {
     let git = Git(repo);
-    let revision = git.revision(revision)?;
-    let (run, candidate) = git.trees(run, candidate)?;
+    let wide = current_source.is_none();
+    let revision = match git.revision(revision) {
+        Ok(revision) => Some(revision),
+        Err(_) if wide && revision != "HEAD" => git.revision("HEAD").ok(),
+        Err(_) if wide => None,
+        Err(error) => return Err(error),
+    };
+    let run_trees = run.and_then(|run| git.trees(run, candidate).ok());
+    let trees = run_trees.or_else(|| {
+        if !wide {
+            return None;
+        }
+        git.trees(revision.as_deref()?, candidate).ok()
+    });
+    let Some((mut base, candidate)) = trees else {
+        return Ok(None);
+    };
     let scope: Vec<_> = scope.iter().map(|path| path.replace('\\', "/")).collect();
     let changes = |base: &str| {
         let mut args = vec![
@@ -38,24 +54,29 @@ pub(crate) fn desktop_test_only(
             &candidate,
             "--",
         ];
-        args.extend(scope.iter().map(|path| path.trim_start_matches("./")));
+        if wide {
+            args.extend(["src/desktop", "src/desktop.rs"]);
+        } else {
+            args.extend(scope.iter().map(|path| path.trim_start_matches("./")));
+        }
         git.text(&args)
     };
-    let mut base = run.as_str();
-    let mut delta = changes(base)?;
-    if !delta.split_terminator('\0').skip(1).step_by(2).any(desktop) {
-        base = &revision;
-        delta = changes(base)?;
+    let mut delta = changes(&base)?;
+    if let Some(revision) = revision.as_ref().filter(|revision| revision.as_str() != base) {
+        if !delta.split_terminator('\0').skip(1).step_by(2).any(desktop) {
+            delta = changes(revision)?;
+            base.clone_from(revision);
+        }
     }
     let before = Tree {
         git: &git,
-        tree: base,
-        context: &revision,
+        tree: &base,
+        context: revision.as_deref().unwrap_or(&base),
         scope: &scope,
     };
     let after = Tree {
         tree: &candidate,
-        context: current_source,
+        context: current_source.unwrap_or(&candidate),
         ..before
     };
     let mut fields = delta.split_terminator('\0');
@@ -74,19 +95,19 @@ pub(crate) fn desktop_test_only(
             || !["000000", "100644", "100755"].contains(&new_mode)
             || old_mode != "000000" && new_mode != "000000" && old_mode != new_mode
         {
-            return Ok(false);
+            return Ok(Some(false));
         }
         let old = before.production(file, old_mode != "000000")?;
         let new = after.production(file, new_mode != "000000")?;
         if old != new {
-            return Ok(false);
+            return Ok(Some(false));
         }
     }
-    Ok(true)
+    Ok(Some(true))
 }
 
 fn desktop(path: &str) -> bool {
-    path.starts_with("src/desktop/") || path == "src/desktop.rs"
+    path.starts_with("src/desktop/") || matches!(path, "src/desktop" | "src/desktop.rs")
 }
 
 #[derive(Clone, Copy)]

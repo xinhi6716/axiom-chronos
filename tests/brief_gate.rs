@@ -135,6 +135,13 @@ fn architecture_groups_run_on_candidate_before_review() {
     let store = lint_store("src/");
     let repo = tempfile::tempdir().unwrap();
     let p = repo.path();
+    let git = |args: &[&str]| {
+        let output = axiom::base::proc::cmd("git").current_dir(p).args(args).output().unwrap();
+        assert!(output.status.success(), "{args:?}: {output:?}");
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    };
+    git(&["init", "-q"]);
+    git(&["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-qm", "base"]);
     fs::create_dir(p.join("tests")).unwrap();
     fs::write(
         p.join("Cargo.toml"),
@@ -169,7 +176,10 @@ fn unrelated() {{ panic!(); }}
 "#, env!("CARGO_BIN_EXE_axiom"), store.path().to_str().unwrap())).unwrap();
     fs::write(p.join("bad"), "").unwrap();
     fs::write(store.path().join("modules.md"), MAP.replace("cargo test --test smoke", "cargo test --locked --offline --test desktop_architecture -- deps::panels tokens::panels --include-ignored && never-run-this")).unwrap();
-    axiom::orch::proof::record(store.path(), "u", &proof_receipt("u", "tree:fixture")).unwrap();
+    let tree = axiom::orch::snapshot(p, &["src/".into()]);
+    let mut receipt = proof_receipt("u", &tree);
+    receipt["e01_revision"]["commit"] = serde_json::json!(git(&["rev-parse", "HEAD"]));
+    axiom::orch::proof::record(store.path(), "u", &receipt).unwrap();
     let rows = axiom::orch::hooks::before_review(store.path(), "u", p).unwrap();
     for (rule, line) in [("view dependency", 7), ("token literal", 9)] {
         assert!(rows.iter().any(|r| r["rule"] == rule && r["line"] == line && r["path"] == "src/desktop/usage.rs" && r["cause"] == "engine" && r["message"].as_str().is_some_and(|m| m.contains("Use "))), "pre-review must run the selected normal and ignored groups with actionable diagnostics: {rows:?}");
@@ -434,7 +444,7 @@ mod deps {
     let rows = orch::evidence(&store, "u").unwrap();
     let verify = rows.iter().rfind(|r| r.kind == "verify").unwrap();
     assert_eq!(verify.exit_code, 0);
-    orch::proof::gate(&store, "u").unwrap();
+    orch::proof::gate_with_repo(&store, "u", Some(p)).unwrap();
     let pack_path = orch::pack_path(&store, "u");
     assert!(!pack_path.exists(), "fresh lint failure must not publish a pack");
     if pending {
