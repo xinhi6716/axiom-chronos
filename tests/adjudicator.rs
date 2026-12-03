@@ -551,6 +551,20 @@ fn evidence_pack_limits_and_excludes_other_material() {
 }
 
 #[test]
+fn fix_rounds_evidence_keeps_decisions_without_codex_progress() {
+    let f = Fixture::new(json!({}));
+    fs::write(f.store.join("reports/u.verify.txt"), "passing VERIFY").unwrap();
+    events::append_event(&f.store, "codex_turn", None, Some("u"),
+        json!({"method":"item/reasoning/textDelta"})).unwrap();
+    events::append_event(&f.store, "adjudication_pending", None, Some("u"),
+        json!({"id":"decision-1"})).unwrap();
+    let pack = adjudicator::evidence_for(&f.store, &f.repo, &Case::FixRounds { unit: "u".into() }).unwrap();
+    assert!(pack.iter().any(|e| e.text.contains("passing VERIFY")));
+    assert!(pack.iter().any(|e| e.text.contains("decision-1")));
+    assert!(pack.iter().all(|e| !e.text.contains("codex_turn")), "{pack:?}");
+}
+
+#[test]
 fn existing_rulings_and_metered_spend_do_not_cut_off_adjudication() {
     let f = Fixture::new(json!({"decision":"pass","reason":"confirmed","evidence":["E1"]}));
     f.enable();

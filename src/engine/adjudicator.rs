@@ -714,7 +714,8 @@ pub fn evidence_for(store: &Path, repo: &Path, case: &Case) -> Res<Vec<Evidence>
     }
     for event in events::read_events(store, 0)?
         .into_iter()
-        .filter(|e| e.unit.as_deref() == Some(unit))
+        .filter(|e| e.unit.as_deref() == Some(unit)
+            && !(matches!(case, Case::FixRounds { .. }) && e.kind == "codex_turn"))
     {
         let text = serde_json::to_string(&event)
             .map_err(|e| Failure::new("invalid_argument", e.to_string()))?;
