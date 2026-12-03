@@ -15,6 +15,8 @@ pub const UNIT_STATE: &str = "unit_state";
 pub const ACTIVITY_START: &str = "activity_start";
 pub const ACTIVITY_FINISH: &str = "activity_finish";
 pub const HEARTBEAT: &str = "heartbeat";
+pub const PERSON_REQUEST: &str = "person_request";
+pub const PERSON_REQUEST_RESOLVED: &str = "person_request_resolved";
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Event {
@@ -27,6 +29,19 @@ pub struct Event {
     pub unit: Option<String>,
     #[serde(default)]
     pub data: Value,
+}
+
+pub(crate) fn person_request_resolution(log: &[Event], seq: u64) -> Option<&Event> {
+    log.iter().find(|event| event.kind == PERSON_REQUEST_RESOLVED
+        && event.data["request_seq"].as_u64() == Some(seq))
+}
+
+pub(crate) fn fix_rounds_request<'a>(log: &'a [Event], unit: &str, premise: &Value) -> Option<&'a Event> {
+    let request = log.iter().rfind(|event| event.kind == PERSON_REQUEST
+        && event.unit.as_deref() == Some(unit) && event.data["subject"] == unit
+        && event.data["case"] == "fix_rounds" && event.data["premise"] == *premise
+        && event.data.get("selfcheck_sha256").is_none())?;
+    Some(person_request_resolution(log, request.seq).unwrap_or(request))
 }
 
 fn io(e: std::io::Error) -> Failure {

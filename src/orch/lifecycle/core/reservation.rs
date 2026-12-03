@@ -51,7 +51,9 @@ impl Reservation {
             let o = claim_owner(store, c, &units);
             let description = owner_text(&o);
             *owner = Some(o);
-            if leaf_for(store).lock("claims")?.get(unit).is_some_and(|a| a.attempt_id == c.attempt) || c.pid.parse().ok().is_some_and(base::proc::pid_alive) {
+            let owner_may_be_alive = !c.pid.is_empty()
+                && c.pid.parse::<u32>().map_or(true, |pid| pid == 0 || base::proc::pid_alive(pid));
+            if leaf_for(store).lock("claims")?.get(unit).is_some_and(|a| a.attempt_id == c.attempt) || owner_may_be_alive {
                 return Err(Failure::new("already_running", format!("unit {unit} is already running: {description}")));
             }
             let reserved_id = committed_id(&c.attempt);

@@ -261,14 +261,25 @@ fn resume_target_in(
     if !supervised || goal.reason.as_deref() == Some(base::goal::DISK_SPACE_REASON) {
         goal::resume_disk_space(&config.home, session, &*preflight::os_probe())?;
     }
+    let reply = match message {
+        Some(message) => crate::engine::adjudicator::person_request::resume_message(&config.home, &goal, &cwd, message)?,
+        None => None,
+    };
     let reopened = if supervised {
         goal::reopen_supervised(&config.home, session)?
     } else {
         goal::reopen(&config.home, session)?
     };
-    let prompt = message.map_or_else(|| format!(
-        "{CONTINUE_TAG} {}", hook::stop_reason_in(&config.home, session, &reopened),
-    ), str::to_owned);
+    let prompt = if let Some(reply) = reply {
+        format!("Owner answered person_request:{} with {} for {}. The engine recorded the answer in events.jsonl#{}. Reason: {}",
+            reply.data["request_seq"], reply.data["decision"].as_str().unwrap_or_default(),
+            reply.data["subject"].as_str().unwrap_or_default(), reply.seq,
+            reply.data["reason"].as_str().unwrap_or_default())
+    } else {
+        message.map_or_else(|| format!(
+            "{CONTINUE_TAG} {}", hook::stop_reason_in(&config.home, session, &reopened),
+        ), str::to_owned)
+    };
     Ok((prompt, cwd))
 }
 

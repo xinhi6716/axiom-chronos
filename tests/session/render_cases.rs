@@ -27,6 +27,7 @@ fn command_and_message() {
         "mcp__plugin_chronos_bridge__graph_explore",
         "mcp__plugin_chronos_bridge__memory_digest",
         "mcp__plugin_chronos_bridge__goal",
+        "mcp__plugin_chronos_bridge__bridge_status",
     ];
     assert_eq!(TOOLS, tools);
     let expected: Vec<String> = [
@@ -80,8 +81,8 @@ fn headless_dispatch_uses_bridge_and_read_tools_without_shell_permissions() {
     let tools = |flag: &str| args.windows(2).find(|p| p[0] == flag).unwrap()[1].as_str();
     assert!(tools("--disallowedTools").split(',').any(|tool| tool == "Bash"),
         "headless Bash cannot fall back to project settings");
-    for tool in ["Read", "Glob", "Grep", "mcp__plugin_chronos_bridge__orch"] {
-        assert!(tools("--allowedTools").split(',').any(|allowed| allowed == tool));
+    for tool in ["Read", "Glob", "Grep", "mcp__plugin_chronos_bridge__orch", "mcp__plugin_chronos_bridge__bridge_status"] {
+        assert!(tools("--allowedTools").split(',').any(|allowed| allowed == tool), "missing {tool}");
     }
 }
 #[test]

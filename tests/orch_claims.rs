@@ -53,6 +53,33 @@ fn resumed_attempt_cannot_adopt_missing_dirty_baseline() {
 }
 
 #[test]
+fn claim_reentry_requires_a_dead_owner_or_a_recorded_handback() {
+    let f = Fixture::new();
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "dead_baseline_owner"])
+        .env("BASELINE_STORE", &f.store)
+        .env("BASELINE_REPO", &f.repo)
+        .spawn().unwrap();
+    let dead_pid = child.id();
+    assert!(child.wait().unwrap().success());
+    let path = f.store.join("claims.tsv");
+    let original = fs::read_to_string(&path).unwrap();
+    let attempt = original.lines().nth(1).unwrap().split('\t').nth(1).unwrap();
+    for pid in [std::process::id().to_string(), "unknown".into()] {
+        let held = original.replace(&format!("\t{dead_pid}\t"), &format!("\t{pid}\t"));
+        fs::write(&path, &held).unwrap();
+        let result = orch::begin_unit(&f.store, "a", "worker", &f.repo, false);
+        assert!(result.err().is_some_and(|e| e.kind == "already_running"),
+            "claim must remain held when PID {pid} has not been confirmed dead");
+        assert_eq!(fs::read_to_string(&path).unwrap(), held);
+    }
+    fs::write(&path, &original).unwrap();
+    let resumed = f.begin();
+    assert_eq!(resumed, attempt, "re-entry must keep the checkpoint's logical attempt");
+    assert!(orch::abort_unit(&f.store, "a", &resumed));
+}
+
+#[test]
 fn dead_baseline_owner() {
     if let (Some(store), Some(repo)) = (std::env::var_os("BASELINE_STORE"),std::env::var_os("BASELINE_REPO")) {
         assert!(matches!(orch::begin_unit(Path::new(&store),"a","worker",Path::new(&repo),false),Ok(Begin::Run {..})));
