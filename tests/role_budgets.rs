@@ -33,7 +33,12 @@ fn call(role: Role, cwd: &Path) -> EngineCall<'_> {
         case: "test",
         pack: "evidence".into(),
         cwd,
-        schema: json!({"type":"object", "required":["answer"]}),
+        schema: json!({
+            "type":"object",
+            "properties":{"answer":{"type":"string"}},
+            "required":["answer"],
+            "additionalProperties":false
+        }),
         timeout_s: 10,
     }
 }
