@@ -130,6 +130,10 @@ The `UserPromptSubmit` hook supplies a bounded launch context packet with the go
 
 The bridge resolves `codex` from `PATH`. Override it with a JSON array, e.g. `AXIOM_CODEX_CMD='["/opt/codex/bin/codex"]'`. A missing executable fails the call with `not_installed`. Memory needs SQLite with FTS5 trigram support, which `axiom doctor` checks.
 
+The [plugin manifest](../engine/.claude-plugin/plugin.json) sets the Claude Code MCP timeout to 20 hours (72,000,000 ms). The bundled release FULL TEST can run 19 suites at 1,800 seconds each plus a 30-second toolchain check, twice with the infrastructure retry. That uses 19 hours and one minute of command time. Headless sessions use the same manifest via `--plugin-dir`.
+
+Claude Code gets a `job_id` with `status: running` when long validation or worker calls start. Call `bridge_status` with that ID for the original result. Each query waits up to 60 seconds. Query the same ID again if the job is still running. IDs live in the current bridge process. Synchronous MCP clients can still receive FULL TEST progress notifications when they send a progress token.
+
 <a id="code-graph"></a>
 
 ### Optional code graph

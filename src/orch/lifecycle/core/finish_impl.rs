@@ -401,7 +401,7 @@ fn finish_body(
                 let result = if proof_inputs::surface_required(&brief) {
                     proof_inputs::run_journey(store, unit, repo, &brief)?
                 } else {
-                    base::proc::run_shell_env(&brief.verify, repo, Duration::from_secs(1800), &verify_env)?
+                    base::proc::run_shell_env(&brief.verify, repo, crate::orch::validation::VALIDATION_COMMAND_TIMEOUT, &verify_env)?
                 };
                 Ok((result, hold))
             });
@@ -427,7 +427,7 @@ fn finish_body(
                             return Ok(Vec::new());
                         }
                         verify_env.extend(super::evidence::type_environment(&verify_scratch));
-                        let run = |command: &str| base::proc::run_shell_env(command, repo, Duration::from_secs(1800), &verify_env);
+                        let run = |command: &str| base::proc::run_shell_env(command, repo, crate::orch::validation::VALIDATION_COMMAND_TIMEOUT, &verify_env);
                         super::evidence::quality_rows(store, unit, repo, &post_verify_tree, &run)
                     }, || {
                         check_owner(store, unit, attempt_id)?;

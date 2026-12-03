@@ -23,9 +23,11 @@ mod toolchain_id;
 pub use blast::caller_verify_targets;
 pub(crate) use full::require_integration_suite;
 pub use full::{
-    done_gate, fulltest, fulltest_with_linux_runner, integration_gate, FullTestRecord,
+    done_gate, fulltest, fulltest_command_budget, fulltest_with_linux_runner, integration_gate, FullTestRecord,
     CI_FULL_PROVENANCE, LINUX_RUNNER,
 };
+
+pub(crate) const VALIDATION_COMMAND_TIMEOUT: Duration = Duration::from_secs(1800);
 pub use gates::{
     break_is_tolerated, check_legacy_symbols, check_module_red, check_parity,
     check_perf_ceiling_claim, classify_babysit_blockers, classify_failure, record_ci_observation,

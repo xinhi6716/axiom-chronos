@@ -1,4 +1,65 @@
 use super::*;
+
+#[test]
+fn claude_collects_fulltest_by_job_id() {
+    use std::{io::{BufRead, BufReader}, process::{Command, Stdio}, sync::mpsc, time::Duration};
+
+    let root = common::temp();
+    let repo = root.path().join("repo");
+    fs::create_dir(&repo).unwrap();
+    assert!(Command::new("git").args(["init", "-q"]).current_dir(&repo).status().unwrap().success());
+    fs::write(repo.join("check.py"), r#"
+import pathlib, time
+for _ in range(500):
+    if pathlib.Path('.git/release').exists():
+        print('job result')
+        break
+    time.sleep(.02)
+else:
+    raise SystemExit('fixture gate was not released')
+"#).unwrap();
+
+    let mut child = common::set_home(&mut Command::new(env!("CARGO_BIN_EXE_axiom")), root.path())
+        .arg("bridge").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let (tx, rx) = mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            tx.send(serde_json::from_str::<Value>(&line).unwrap()).unwrap();
+        }
+    });
+    let mut send = |id, method, params| {
+        writeln!(stdin, "{}", json!({"id":id,"method":method,"params":params})).unwrap();
+    };
+    let receive = |id| {
+        let reply = rx.recv_timeout(Duration::from_secs(8)).expect("bridge did not answer");
+        assert_eq!(reply["id"], id, "{reply}");
+        reply["result"].clone()
+    };
+    send(1, "initialize", json!({"clientInfo":{"name":"claude-code","version":"2.1.329"}}));
+    receive(1);
+    send(2, "tools/call", json!({"name":"orch","arguments":{"project":"demo","args":["--json","fulltest","--repo",repo,"--command","python check.py"]}}));
+    let queued = receive(2);
+    assert_eq!(queued["isError"], false, "{queued}");
+    assert_eq!(queued["structuredContent"]["status"], "running", "{queued}");
+    let job = queued["structuredContent"]["job_id"].as_str().unwrap();
+
+    send(3, "tools/call", json!({"name":"bridge_status","arguments":{"job_id":job}}));
+    send(4, "ping", json!({}));
+    receive(4);
+    fs::write(repo.join(".git/release"), "").unwrap();
+    let result = receive(3);
+    check(&result, "completed");
+    assert!(result["structuredContent"]["stdout"].as_str().unwrap().contains("job result"), "{result}");
+
+    send(5, "tools/call", json!({"name":"bridge_status","arguments":{"job_id":job}}));
+    assert_eq!(receive(5), result);
+    drop(stdin);
+    assert!(child.wait().unwrap().success());
+    reader.join().unwrap();
+}
+
 #[test]
 fn f0_fulltest_keeps_the_bridge_alive_and_reclaims_a_dead_holder() {
     use std::{sync::mpsc, time::Duration};

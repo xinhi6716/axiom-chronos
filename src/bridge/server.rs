@@ -13,6 +13,8 @@ use std::{
     thread,
 };
 
+mod jobs;
+
 pub struct Config {
     pub data_home: Option<PathBuf>,
     pub codex: Res<Vec<String>>,
@@ -85,6 +87,9 @@ impl Bridge {
             list.as_array_mut()
                 .unwrap()
                 .push(super::council_tool::descriptor());
+        }
+        if self.client_version.get().is_some() {
+            jobs::describe(&mut list);
         }
         list
     }
@@ -267,6 +272,10 @@ fn call_body_for(body: impl FnOnce() -> Res<Value>, approval: bool) -> Value {
     if failed && payload.get("error").map_or(true, Value::is_null) {
         payload["error"] = json!({"kind":"tool_failed","message":"tool did not complete"});
     }
+    tool_result(payload, failed)
+}
+
+fn tool_result(payload: Value, failed: bool) -> Value {
     json!({"content":[{"type":"text","text":serde_json::to_string_pretty(&payload).unwrap()}],"structuredContent":payload,"isError":failed})
 }
 pub fn serve(config: Config, input: impl BufRead, output: impl Write + Send + 'static) -> i32 {
@@ -281,7 +290,8 @@ pub fn serve(config: Config, input: impl BufRead, output: impl Write + Send + 's
     }
     let bridge = Arc::new(bridge);
     let out = Arc::new(Mutex::new(output));
-    let mut jobs = Vec::new();
+    let mut workers = Vec::new();
+    let mut jobs = HashMap::new();
     for line in input.lines() {
         let Ok(line) = line else { break };
         if line.trim().is_empty() {
@@ -303,9 +313,28 @@ pub fn serve(config: Config, input: impl BufRead, output: impl Write + Send + 's
         let method = msg["method"].as_str().unwrap_or("").to_owned();
         let params = msg.get("params").cloned().unwrap_or(json!({}));
         if method == "tools/call" {
+            let name = params["name"].as_str().unwrap_or("");
+            let args = &params["arguments"];
+            if bridge.client_version.get().is_some() {
+                if name == "bridge_status" {
+                    if let Some(job_id) = args["job_id"].as_str() {
+                        workers.push(jobs::query(&out, &jobs, id, job_id));
+                        continue;
+                    }
+                }
+                if jobs::should_run_in_background(name, args) {
+                    let (job_id, job) = jobs::start(&mut jobs);
+                    let b = bridge.clone();
+                    let name = name.to_owned();
+                    let args = args.clone();
+                    workers.push(thread::spawn(move || job.finish(call(&b, &name, &args))));
+                    write_result(&out, id, jobs::pending(&job_id));
+                    continue;
+                }
+            }
             let b = bridge.clone();
             let o = out.clone();
-            jobs.push(thread::spawn(move || {
+            workers.push(thread::spawn(move || {
                 let progress = params
                     .pointer("/_meta/progressToken")
                     .filter(|v| v.is_string() || v.is_i64() || v.is_u64())
@@ -326,7 +355,7 @@ pub fn serve(config: Config, input: impl BufRead, output: impl Write + Send + 's
                         run()
                     }
                 });
-                write_msg(&o, json!({"jsonrpc":"2.0","id":id,"result":result}));
+                write_result(&o, id, result);
             }));
             continue;
         }
@@ -347,11 +376,15 @@ pub fn serve(config: Config, input: impl BufRead, output: impl Write + Send + 's
         };
         write_msg(&out, json!({"jsonrpc":"2.0","id":id,"result":result}));
     }
-    for job in jobs {
+    for job in workers {
         let _ = job.join();
     }
     drop(bridge);
     0
+}
+
+fn write_result<W: Write>(out: &Mutex<W>, id: Value, result: Value) {
+    write_msg(out, json!({"jsonrpc":"2.0","id":id,"result":result}));
 }
 fn fulltest_progress(run: impl FnOnce() -> Value) -> Value {
     use std::{sync::mpsc, time::Duration};

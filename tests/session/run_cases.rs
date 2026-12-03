@@ -171,10 +171,35 @@ fn execute(
     }
     record["log_path"] = paths[0].to_string_lossy().to_string().into();
     record["home"] = home.to_string_lossy().to_string().into();
+    let argv = record["argv"].as_array().unwrap();
+    if let Some(flag) = argv.iter().position(|v| v == "--plugin-dir") {
+        let dir = Path::new(argv[flag + 1].as_str().unwrap());
+        record["plugin_manifest"] = serde_json::from_slice(
+            &std::fs::read(dir.join(".claude-plugin/plugin.json")).unwrap(),
+        ).unwrap();
+    }
     (code, String::from_utf8(output).unwrap(), record, lines)
 }
 fn empty() -> Box<dyn BufRead + Send> {
     Box::new(Cursor::new(Vec::<u8>::new()))
+}
+#[test]
+fn bridge_timeout_covers_engine_validation() {
+    let root = common::repo_root();
+    let budget = axiom::orch::validation::fulltest_command_budget(&root).unwrap();
+    let minimum = (budget + Duration::from_secs(59 * 60)).as_millis();
+    let source: Value = serde_json::from_slice(
+        &std::fs::read(root.join("engine/.claude-plugin/plugin.json")).unwrap(),
+    ).unwrap();
+    let (code, output, headless, _) = execute("ok", empty(), false);
+    assert_eq!(code, 0, "{output}");
+    let timeouts = [&source, &headless["plugin_manifest"]]
+        .map(|manifest| manifest["mcpServers"]["bridge"]["timeout"].as_u64());
+    println!("bridge timeout (source, headless): {timeouts:?}, engine budget plus headroom: {minimum} ms");
+    assert!(
+        timeouts.iter().all(|value| value.is_some_and(|ms| u128::from(ms) >= minimum)),
+        "source and headless bridge timeout must each cover {minimum} ms, got {timeouts:?}",
+    );
 }
 #[test]
 fn background_results_wait_for_a_result_after_last_notification() {
