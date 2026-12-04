@@ -4,7 +4,7 @@
     "tools/bench/bench.py": "cb79f5632e7c336eb5f1ebd410dff093f9b9c757eb507cced7a9c5ac34307353",
     "tools/bench/gate.py": "10bf603d905a4cb12e5ac1e7f49d6a77832ffc2bcf8d0c7152e8ab24bb2747cc",
     "tools/bench/compiler.py": "5f12c8744fe49658f5d6625994da00d3448cae8fc1ced2d033d34aaf5fcb0c3b",
-    "tools/bench/limits.json": "b65dc7398d798189a198278438322f9ded682ef8e624b3488954caae3d4801d8",
+    "tools/bench/limits.json": "0f95228f5d7b59da8934c6a1941c49c4beb78786d5fabdcabc9f15f8d939edc1",
     "tools/bench/fixtures/vetted.json": "9b62d01ed3d22da6064b99c8b223cdb43a5b2c8bbb943027697cdf481f31d404"
   },
   "measure_exit_code": 1,
@@ -285,14 +285,14 @@
       "verdict": "no measurable difference",
       "passed": true,
       "reasons": [],
-      "limits_sha256": "b65dc7398d798189a198278438322f9ded682ef8e624b3488954caae3d4801d8"
+      "limits_sha256": "0f95228f5d7b59da8934c6a1941c49c4beb78786d5fabdcabc9f15f8d939edc1"
     },
     "slower": {
       "exit_code": 1,
       "verdict": "slower",
       "passed": false,
       "reasons": [],
-      "limits_sha256": "b65dc7398d798189a198278438322f9ded682ef8e624b3488954caae3d4801d8"
+      "limits_sha256": "0f95228f5d7b59da8934c6a1941c49c4beb78786d5fabdcabc9f15f8d939edc1"
     },
     "component_amdahl": {
       "exit_code": 1,
@@ -302,7 +302,7 @@
         "claimed component speedup exceeds Amdahl bound 1.1111111111111112",
         "claimed speedup lacks measured end-to-end support"
       ],
-      "limits_sha256": "b65dc7398d798189a198278438322f9ded682ef8e624b3488954caae3d4801d8"
+      "limits_sha256": "0f95228f5d7b59da8934c6a1941c49c4beb78786d5fabdcabc9f15f8d939edc1"
     },
     "parallel_amdahl": {
       "exit_code": 1,
@@ -312,7 +312,7 @@
         "claimed parallel speedup exceeds Amdahl bound 1.6",
         "claimed speedup lacks measured end-to-end support"
       ],
-      "limits_sha256": "b65dc7398d798189a198278438322f9ded682ef8e624b3488954caae3d4801d8"
+      "limits_sha256": "0f95228f5d7b59da8934c6a1941c49c4beb78786d5fabdcabc9f15f8d939edc1"
     },
     "missing_limiter": {
       "exit_code": 1,
