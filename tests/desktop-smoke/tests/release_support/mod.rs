@@ -68,8 +68,9 @@ pub fn release_exe(name: &str) -> Result<PathBuf, String> {
 }
 
 pub fn existing_release_exe(repo: &Path, name: &str) -> Result<PathBuf, String> {
+    let target = std::env::var_os("CARGO_TARGET_DIR").unwrap_or_else(|| "target".into());
     let path = repo
-        .join("target")
+        .join(target)
         .join("release")
         .join(format!("{name}.exe"));
     if path.is_file() {
