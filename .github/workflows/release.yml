@@ -42,7 +42,13 @@ jobs:
           # The sandbox stages fake providers from a Python runtime without reparse points.
           $runtime = Join-Path $env:RUNNER_TEMP 'axiom-test-python'
           python -I -B tests/fakes/stage_python.py $runtime
-          "AXIOM_TEST_PYTHON=$(Join-Path $runtime 'python.exe')" >> $env:GITHUB_ENV
+          # Forward slashes: engine ACCEPT commands only admit portable words (run 47232682680).
+          "AXIOM_TEST_PYTHON=$((Join-Path $runtime 'python.exe').Replace('\', '/'))" >> $env:GITHUB_ENV
+          # Same test environment as local runs: tests never touch a default Axiom home.
+          $testHome = (Join-Path $env:RUNNER_TEMP 'axiom-test-home').Replace('\', '/')
+          New-Item -ItemType Directory -Force $testHome | Out-Null
+          "AXIOM_HOME=$testHome" >> $env:GITHUB_ENV
+          "AXIOM_TEST_FORBID_DEFAULT_HOME=1" >> $env:GITHUB_ENV
           # Keep test worktrees on the workspace volume.
           "TEMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
           "TMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
