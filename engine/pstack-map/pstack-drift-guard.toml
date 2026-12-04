@@ -1,7 +1,9 @@
 pstack_version = "0.15.48"
-rulings = ["R13", "PB-51", "PB-52", "AM-2026-11-25-193", "AM-2026-12-01-235"]
-# 3.0 stays on 0.15.48: upstream 0.15.49 only adds Lean 4 proof compilation to /statechart; the sync is 3.1's first unit.
-upstream_pin = { version = "0.15.49", ruling = "AM-2026-12-01-235" }
+rulings = ["R13", "PB-51", "PB-52", "AM-2026-11-25-193", "AM-2026-12-01-235", "AM-2026-12-05-338"]
+# 3.0 stays on 0.15.48: upstream 0.15.49 adds Lean 4 proof compilation to /statechart (AM-2026-12-01-235), 0.15.50 tightens
+# statechart prose and 0.15.51 adds the /no-prose skill, eval playbook controls and a /reframe recipe (AM-2026-12-05-338).
+# None changes a skill 3.0 ships; the sync is 3.1's first unit.
+upstream_pin = { version = "0.15.51", ruling = "AM-2026-12-05-338" }
 co_module_notes = [{ id = "PL-032", module = "ab-freeze", ruling = "R7", note = "Candidate-visible blinding is implemented by ab-freeze; evolve-loop owns the row entry. This note does not duplicate that entry." }]
 
 # Shared Pstack IDs have one canonical entry in the primary owner's fragment.

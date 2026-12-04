@@ -1518,13 +1518,13 @@ fn fixture_upstream_newer_is_pinned_only_by_a_named_ruling() {
 }
 
 #[test]
-fn real_drift_guard_reports_the_ruled_pin_for_upstream_0_15_49() {
+fn real_drift_guard_reports_the_ruled_pin_for_upstream_0_15_51() {
     let text = fs::read_to_string(repo().join("engine/pstack-map/pstack-drift-guard.toml")).unwrap();
     let map = guard::parse_map(&text).unwrap();
     assert_eq!(
-        guard::upstream_status(&map.metadata, "{\"version\":\"0.15.49\"}"),
-        Ok("Pstack 0.15.48 pinned behind upstream 0.15.49 by ruling AM-2026-12-01-235".to_owned()),
-        "3.0 stays on 0.15.48 behind upstream 0.15.49 by AM-2026-12-01-235"
+        guard::upstream_status(&map.metadata, "{\"version\":\"0.15.51\"}"),
+        Ok("Pstack 0.15.48 pinned behind upstream 0.15.51 by ruling AM-2026-12-05-338".to_owned()),
+        "3.0 stays on 0.15.48 behind upstream 0.15.51 by AM-2026-12-05-338"
     );
 }
 
