@@ -63,12 +63,12 @@ jobs:
             ForEach-Object { [IO.Path]::GetPathRoot($_) } | Sort-Object -Unique |
             ForEach-Object { [IO.DriveInfo]::new($_) }
           $volumes | ForEach-Object { Write-Host "$($_.Name) has $($_.AvailableFreeSpace) bytes available" }
-          if ($volumes | Where-Object { $_.AvailableFreeSpace -lt 100GB }) {
-            # Hosted runners are disposable. Integration tests exercise builds, while
-            # build_space_tests verify the real threshold with their own injected probe.
-            $env:AXIOM_FAKE_DISK = Join-Path $env:RUNNER_TEMP 'axiom-test-disk.json'
-            '{"free_bytes": 214748364800}' | Set-Content -Encoding utf8NoBOM $env:AXIOM_FAKE_DISK
-          }
+          # Hosted runners are disposable, and the suite itself writes tens of GiB of build
+          # output: a volume that starts above 100 GiB still drops below it mid-run (run
+          # 47210288986: D: 144 GiB at start, 71 GiB later). Integration tests therefore always
+          # use a fake disk; build_space_tests verify the real threshold with their own probe.
+          $env:AXIOM_FAKE_DISK = Join-Path $env:RUNNER_TEMP 'axiom-test-disk.json'
+          '{"free_bytes": 214748364800}' | Set-Content -Encoding utf8NoBOM $env:AXIOM_FAKE_DISK
           cargo test --locked
       - name: Check the vendored Pstack against upstream (pstack_drift::ci_upstream_version_is_current)
         # A newer upstream fails unless engine/pstack-map/pstack-drift-guard.toml pins it by a named ruling.
