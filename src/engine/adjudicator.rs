@@ -227,22 +227,30 @@ pub(crate) fn adjudicate_from(
         Ok(v) => v,
         Err(e) => return failed(store, case, e),
     };
-    if let Some(answer) = value.get("why_answer") {
-        if let Err(err) = validate_why_answer(answer, &trail) {
-            call.pack.push_str(&format!("\nThe why answer was refused. {}", err.message));
-            value = match response(&call) {
-                Ok(value) => value,
-                Err(err) => return failed(store, case, err),
-            };
-            match value.get("why_answer") {
-                Some(answer) => {
-                    if let Err(err) = validate_why_answer(answer, &trail) {
-                        return failed_why(store, case, err, &trail);
-                    }
+    let why_answer = value.get("why_answer");
+    let retry_prompt = match why_answer {
+        Some(answer) => validate_why_answer(answer, &trail).err()
+            .map(|err| format!("\nThe why answer was refused. {}", err.message)),
+        None if value["decision"] == "waive" && !trail.is_empty() =>
+            Some("\nA waive needs a why_answer that cites the record trail; quote the trail verbatim.".into()),
+        None => None,
+    };
+    if let Some(prompt) = retry_prompt {
+        call.pack.push_str(&prompt);
+        let retried = match response(&call) {
+            Ok(value) => value,
+            Err(err) => return failed(store, case, err),
+        };
+        match retried.get("why_answer") {
+            Some(answer) => {
+                if let Err(err) = validate_why_answer(answer, &trail) {
+                    return failed_why(store, case, err, &trail);
                 }
-                None => return failed_why(store, case, Failure::new("invalid_response", "missing retried why answer"), &trail),
             }
+            None if why_answer.is_some() => return failed_why(store, case, Failure::new("invalid_response", "missing retried why answer"), &trail),
+            None => (),
         }
+        value = retried;
     }
     let confidence = match response_confidence(&value, repo, store) {
         Ok(confidence) => confidence,

@@ -23,6 +23,9 @@ struct Fixture {
 }
 impl Fixture {
     fn new(reply: Value) -> Self {
+        Self::with_script(json!([{"match":"AXIOM-ENGINE adjudicator", "reply":reply}]))
+    }
+    fn with_script(responses: Value) -> Self {
         axiom::cli::compose::compose();
         let temp = common::temp();
         let store = temp.path().join("store");
@@ -31,11 +34,7 @@ impl Fixture {
         fs::create_dir_all(&repo).unwrap();
         let script = temp.path().join("script.json");
         let log = temp.path().join("log.jsonl");
-        fs::write(
-            &script,
-            json!([{"match":"AXIOM-ENGINE adjudicator", "reply":reply}]).to_string(),
-        )
-        .unwrap();
+        fs::write(&script, responses.to_string()).unwrap();
         let mut cmd = common::fake("fake_codex");
         cmd.push(format!("--fake-script={}", script.display()));
         cmd.push(format!("--fake-log={}", log.display()));
@@ -272,6 +271,45 @@ fn why_ruling_without_record_trail_refused() {
     let mut evidence = item();
     evidence[0].path = Some(artifact);
     assert_person(f.run(&Case::FixRounds { unit: "u".into() }, evidence, false), "missing_why_trail");
+}
+
+fn run_waive_missing_why(retry_answer: Option<Value>) -> (Outcome, usize) {
+    let first = json!({"decision":"waive","reason":"covered","evidence":["E1","E2"]});
+    let mut retry = first.clone();
+    if let Some(answer) = retry_answer {
+        retry["why_answer"] = answer;
+    }
+    let f = Fixture::with_script(json!([
+        {"match":"quote the trail verbatim", "reply":retry},
+        {"match":"AXIOM-ENGINE adjudicator", "reply":first}
+    ]));
+    f.prepare_fix_rounds();
+    let report = br#"{"findings":[{"kind":"untested"}]}"#;
+    fs::write(f.store.join("reports/u.selfcheck.json"), report).unwrap();
+    fs::write(f.store.join("reports/u.verify.txt"), "verified behavior").unwrap();
+    let case = Case::SelfCheckCoverage { unit: "u".into(), report_sha256: axiom::base::sha256_hex(report) };
+    let evidence = adjudicator::evidence_for(&f.store, &f.repo, &case).unwrap();
+    let outcome = f.run(&case, evidence, false);
+    let turns = f.log().iter().filter(|event| event["method"] == "turn/start").count();
+    (outcome, turns)
+}
+
+#[test]
+fn waive_missing_why_accepts_a_cited_retry() {
+    let (outcome, turns) = run_waive_missing_why(Some(json!({
+        "cited":[{"source":"premise:u","quote":"The premise is in premise.txt."}],
+        "inferred":[], "unanswered":[]
+    })));
+    assert!(matches!(&outcome, Outcome::Ruled(r) if r.decision == "waive"),
+        "expected a waive ruling after the cited retry, got {outcome:?}");
+    assert_eq!(turns, 2);
+}
+
+#[test]
+fn waive_missing_why_twice_requests_a_person() {
+    let (outcome, turns) = run_waive_missing_why(None);
+    assert_person(outcome, "missing_why_trail");
+    assert_eq!(turns, 2);
 }
 
 #[test]
