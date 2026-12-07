@@ -108,9 +108,8 @@ fn a_new_coverage_hole_in_changed_behavior_still_blocks() {
     assert_eq!(f.report()["follow_ups"], json!([]));
 }
 
-#[test]
-fn coverage_waiver_uses_dual_judgment_and_keeps_the_original_report() {
-    use axiom::bridge::{call, Bridge, Config};
+fn twice_failed_coverage() -> (Fixture, axiom::bridge::Bridge) {
+    use axiom::bridge::call;
     let f = Fixture::new(answer("untested"), "");
     let (worker, initial) = built_through_bridge(&f);
     assert_eq!(initial["error"]["kind"], "selfcheck_required", "{initial}");
@@ -121,6 +120,13 @@ fn coverage_waiver_uses_dual_judgment_and_keeps_the_original_report() {
     set_answer(&f, &answer("untested"), &unchanged);
     let rerun = call(&worker, "orch", &args)["structuredContent"].clone();
     assert_eq!(rerun["error"]["kind"], "selfcheck_failed", "{rerun}");
+    (f, worker)
+}
+
+#[test]
+fn coverage_waiver_uses_dual_judgment_and_keeps_the_original_report() {
+    use axiom::bridge::{call, Bridge, Config};
+    let (f, worker) = twice_failed_coverage();
     let prior = f.report();
     let git = |args: &[&str]| {
         let output = axiom::base::proc::cmd("git").args(args).current_dir(&f.repo).output().unwrap();
@@ -163,6 +169,108 @@ fn coverage_waiver_uses_dual_judgment_and_keeps_the_original_report() {
     assert_eq!(f.report()["findings"], json!([]));
     assert_eq!(f.report()["waiver"]["findings"], prior["findings"]);
     assert_eq!(orch::selfcheck_state(&f.store, "one").unwrap(), orch::SelfCheckState::Passed);
+}
+
+fn coverage_owner_request() -> (Fixture, u64) {
+    use axiom::engine::adjudicator::{adjudicate, Case, Outcome};
+    let (f, _) = twice_failed_coverage();
+    let premise = orch::premise::record(&f.store, "one", "The matrix checks the behavior.", "git hash-object src/matrix.py").unwrap();
+    assert_eq!(premise["exit_code"], 0, "{premise}");
+    let bytes = fs::read(f.store.join("reports/one.selfcheck.json")).unwrap();
+    let case = Case::SelfCheckCoverage { unit: "one".into(), report_sha256: axiom::seams::sha256_hex(&bytes) };
+    assert!(matches!(adjudicate(&f.server, &f.store, &f.repo, &case, vec![], true).unwrap(), Outcome::Person { .. }));
+    let request = orch::events::read_events(&f.store, 0).unwrap().into_iter().rfind(|e| e.kind == "person_request").unwrap();
+    let goals = f._temp.path().join("goals");
+    fs::create_dir_all(&goals).unwrap();
+    fs::write(goals.join("owner.json"), json!({"wish":"Check coverage","project":"demo","cwd":f.repo,"status":"active"}).to_string()).unwrap();
+    (f, request.seq)
+}
+
+fn owner_reply(f: &Fixture, seq: u64, reply: &Value) -> axiom::base::Res<()> {
+    let config = axiom::session::Config::with_home(f._temp.path().to_owned());
+    axiom::session::resume_target(&config, "owner", Some(&format!("person_request:{seq} {reply}"))).map(|_| ())
+}
+
+fn coverage_waive() -> Value {
+    json!({"decision":"waive","reason":"The matrix covers the required behavior.",
+        "why_answer":{"cited":[{"source":"premise:one","quote":"The matrix checks the behavior."}],"inferred":[],"unanswered":[]}})
+}
+
+#[test]
+fn coverage_owner_waive_applies_once() {
+    let (f, seq) = coverage_owner_request();
+    let reply = coverage_waive();
+    owner_reply(&f, seq, &reply).unwrap();
+    owner_reply(&f, seq, &reply).unwrap();
+    let report = f.report();
+    assert_eq!(report["status"], "pass");
+    assert_eq!(report["waiver"]["ruling"], seq.to_string());
+    let log = orch::events::read_events(&f.store, 0).unwrap();
+    let request = log.iter().find(|e| e.seq == seq).unwrap();
+    let resolved: Vec<_> = log.iter().filter(|e| e.kind == "person_request_resolved").collect();
+    assert_eq!(resolved.len(), 1);
+    let data = &resolved[0].data;
+    assert_eq!(data["request_seq"], seq);
+    assert_eq!(data["on_behalf_of_person"], false);
+    assert_eq!(data["why_answer"], reply["why_answer"]);
+    assert_eq!(data["selfcheck_sha256"], report["waiver"]["report_sha256"]);
+    assert_eq!(data["selfcheck_sha256"], request.data["selfcheck_sha256"]);
+    assert!(request.data["premise"].is_object());
+    assert_eq!(data["premise"], request.data["premise"]);
+    assert_eq!(orch::selfcheck_state(&f.store, "one").unwrap(), orch::SelfCheckState::Passed);
+    assert_eq!(orch::evidence(&f.store, "one").unwrap().iter().filter(|r| r.kind == "selfcheck" && r.exit_code == 0).count(), 1);
+}
+
+#[test]
+fn coverage_owner_block_resolves_without_waiving() {
+    let (f, seq) = coverage_owner_request();
+    let before = f.report();
+    let block = json!({"decision":"block","reason":"Keep the finding open."});
+    for invalid in [json!({"decision":"grant_fix","reason":"Try again."}), json!({"decision":"block","reason":" "})] {
+        assert_eq!(owner_reply(&f, seq, &invalid).unwrap_err().kind, "invalid_argument");
+    }
+    owner_reply(&f, seq, &block).unwrap();
+    let log = orch::events::read_events(&f.store, 0).unwrap();
+    let resolution = log.iter().find(|e| e.kind == "person_request_resolved" && e.data["request_seq"] == seq).unwrap();
+    assert_eq!(resolution.data["decision"], "block");
+    assert_eq!(resolution.data["on_behalf_of_person"], false);
+    assert_eq!(owner_reply(&f, seq, &coverage_waive()).unwrap_err().kind, "conflict");
+    axiom::engine::adjudicator::overturn(&f.store, &seq.to_string(), "Revisit this decision").unwrap();
+    assert_eq!(owner_reply(&f, seq, &block).unwrap_err().kind, "conflict");
+    assert_eq!(f.report(), before);
+    assert_eq!(orch::selfcheck_state(&f.store, "one").unwrap(), orch::SelfCheckState::Failed);
+}
+
+#[test]
+fn coverage_owner_waive_requires_a_matching_why_answer() {
+    let (f, seq) = coverage_owner_request();
+    let mut reply = coverage_waive();
+    reply.as_object_mut().unwrap().remove("why_answer");
+    assert_eq!(owner_reply(&f, seq, &reply).unwrap_err().kind, "missing_why_trail");
+    let mut forged = coverage_waive();
+    forged["why_answer"]["cited"][0]["quote"] = json!("absent from premise");
+    assert_eq!(owner_reply(&f, seq, &forged).unwrap_err().kind, "invalid_why_answer");
+    assert!(orch::events::read_events(&f.store, 0).unwrap().iter().all(|e| e.kind != "person_request_resolved"));
+    assert_eq!(f.report()["status"], "fail");
+}
+
+#[test]
+fn coverage_owner_waive_refuses_a_changed_report_or_premise() {
+    let (f, seq) = coverage_owner_request();
+    let reply = coverage_waive();
+    let path = f.store.join("reports/one.selfcheck.json");
+    let bytes = fs::read(&path).unwrap();
+    let mut changed = f.report();
+    changed["findings"][0]["detail"] = json!("Another supplemental case.");
+    fs::write(&path, changed.to_string()).unwrap();
+    assert_eq!(owner_reply(&f, seq, &reply).unwrap_err().kind, "conflict");
+    assert_eq!(f.report(), changed);
+    fs::write(&path, &bytes).unwrap();
+    let premise = orch::premise::record(&f.store, "one", "A different premise.", "git hash-object src/matrix.py").unwrap();
+    assert_eq!(premise["exit_code"], 0);
+    assert_eq!(owner_reply(&f, seq, &reply).unwrap_err().kind, "premise_check");
+    assert_eq!(fs::read(path).unwrap(), bytes);
+    assert!(orch::events::read_events(&f.store, 0).unwrap().iter().all(|e| e.kind != "person_request_resolved"));
 }
 
 #[test]

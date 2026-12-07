@@ -37,10 +37,14 @@ pub(crate) fn person_request_resolution(log: &[Event], seq: u64) -> Option<&Even
 }
 
 pub(crate) fn fix_rounds_request<'a>(log: &'a [Event], unit: &str, premise: &Value) -> Option<&'a Event> {
+    fix_rounds_request_for(log, unit, premise, None)
+}
+
+pub(crate) fn fix_rounds_request_for<'a>(log: &'a [Event], unit: &str, premise: &Value, report: Option<&Value>) -> Option<&'a Event> {
     let request = log.iter().rfind(|event| event.kind == PERSON_REQUEST
         && event.unit.as_deref() == Some(unit) && event.data["subject"] == unit
         && event.data["case"] == "fix_rounds" && event.data["premise"] == *premise
-        && event.data.get("selfcheck_sha256").is_none())?;
+        && event.data.get("selfcheck_sha256") == report)?;
     Some(person_request_resolution(log, request.seq).unwrap_or(request))
 }
 

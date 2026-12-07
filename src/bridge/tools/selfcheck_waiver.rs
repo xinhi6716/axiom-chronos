@@ -29,7 +29,7 @@ pub(super) fn run(b: &Bridge, store: &Path, unit: &str, repo: &Path) -> Res<Valu
         Outcome::Person { reason } => return Err(Failure::new("selfcheck_waiver",
             format!("the adjudicator did not issue a coverage waiver: {reason}"))),
     };
-    waiver::apply(store, unit, repo, &report_sha256, &premise, &result)?;
+    waiver::apply_on_standing_premise(store, unit, repo, &report_sha256, &premise, &result)?;
     let pack = orch::hooks::reviewer_start(store, &orch::hooks::UnitId::new(unit), repo)?;
     Ok(json!({"status":"completed","store":store,"exit_code":0,"unit":unit,
         "selfcheck":"pass","state":"passed","next":"review","pack":pack.path,
