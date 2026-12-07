@@ -1,5 +1,14 @@
 # Changelog
 
+## 3.0.1
+
+Windows x64 fix release. Close Claude Code sessions and both programs before upgrading. Windows x64 修正版。升級前請關閉 Claude Code 工作階段與兩個程式。
+
+- **Coverage waivers can be answered.** The owner can now reply `waive` or `block` to a self-check coverage waiver request with `axiom wish --resume`. In 3.0.0 the engine raised this request and then refused every reply. 自我檢查覆蓋豁免的請求現在可以由人回覆。
+- **A waive without its reasons is asked again.** A waive ruling that comes without a why answer gets one more request for that answer before the case goes to the owner. 裁決選擇豁免卻沒附理由時，會再要求一次理由，之後才轉給人。
+
+See [3.0.1 release notes / 發行說明](docs/releases/3.0.1.md).
+
 ## 3.0.0
 
 Windows x64 release with `axiom.exe` and `chronos.exe`. Before upgrading from 2.0.1, close both programs. Before upgrading from 3.0.0-beta.1, choose **Quit** in the Windows system tray. Windows x64 正式版，含 CLI 與桌面應用程式。從 2.0.1 升級前，請先關閉兩個程式。從 3.0.0-beta.1 升級前，請先在 Windows 系統匣選擇 **Quit**。

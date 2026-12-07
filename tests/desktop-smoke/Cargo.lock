@@ -541,7 +541,7 @@ dependencies = [
 
 [[package]]
 name = "axiom-chronos"
-version = "3.0.0"
+version = "3.0.1"
 dependencies = [
  "embed-resource",
  "flate2",
