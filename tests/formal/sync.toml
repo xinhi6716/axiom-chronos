@@ -35,11 +35,11 @@ InterruptedNeverRetried = "breaks"
 [[model]]
 name = "LockOrder"
 covered = ["src/base/events.rs", "src/base/locks.rs", "src/base/proc.rs", "src/bridge/codex_tool.rs", "src/codex/run.rs", "src/codex/slots.rs", "src/orch/evidence/carry.rs", "src/orch/evidence/full.rs", "src/orch/evidence/runner.rs", "src/orch/lifecycle.rs", "src/orch/lifecycle/core/claims_impl.rs", "src/orch/lifecycle/core/claims_leaf.rs", "src/orch/lifecycle/core/finish_impl.rs", "src/orch/lifecycle/core/matrix.rs", "src/orch/lifecycle/core/reservation.rs", "src/orch/receipts.rs", "src/orch/store.rs", "src/orch/store/locking.rs", "src/orch/supervise/cycle.rs", "src/orch/supervise/pool.rs", "src/orch/validation.rs", "src/orch/worktrees/queue.rs", "src/setup/mod.rs", "src/storage/lane.rs", "src/storage/lane/builds.rs"]
-sync_commit = "275b7ded90dd81a0f0598ddf50fe163e533ae80c"
-previous_sync = "d9395eec9b997ffa7fb4264f77b9cae00a01176c"
+sync_commit = "9dc1d6bd27c92fdf76e2c20fabdea765bca55ccc"
+previous_sync = "275b7ded90dd81a0f0598ddf50fe163e533ae80c"
 outcomes = ["in_sync"]
-commits_read = ["275b7ded90dd81a0f0598ddf50fe163e533ae80c", "4bcae703091a3bbd9033d6854d6c250e1f4115bd", "5f4d5a4b9af4a50229e407e63432df024174f1c3", "2a0495cafa3f5e027c25abeaa6f78a6d1f5d7d14", "cf637bc3d0ce3b7b1819605fcab2b4b870d9d37f", "8b49f16c68d515a6caac4ef316f22c9fc8fef0e9", "e9413492898794cbde1eeba0912e62b5510425b2"]
-note = "VERIFY and matrix preparation run outside the store lock. Publication rechecks ownership and captured inputs under the existing lock. Legacy FULL TEST marker cleanup precedes build locking. The D1 order, deadlines, build lock graph and reservation fence remain in sync. Reran all five rules and their broken variants."
+commits_read = ["9dc1d6bd27c92fdf76e2c20fabdea765bca55ccc", "4b5d0f33a8e1d5fc8414c401eeb6ba4579c96cfa"]
+note = "3.0.1: the only covered change is a pure filter in src/base/events.rs (fix_rounds_request_for matches a request by its optional self-check report digest). It takes no lock and changes no acquisition order; owner replies to coverage waivers reuse the existing store lock and standing-premise publication order of the automatic waiver path. The D1 order, deadlines, build lock graph and reservation fence remain in sync. Reran all five rules and their broken variants (formal_models fixture_lock_order_follows_d1_and_broken_variants_fail)."
 
 [model.as_is]
 NoWaitCycle = "holds"
