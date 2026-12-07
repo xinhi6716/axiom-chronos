@@ -1,10 +1,12 @@
 use super::{
     events::{
-        fix_rounds_request, person_request_resolution, PERSON_REQUEST, PERSON_REQUEST_RESOLVED,
+        fix_rounds_request, fix_rounds_request_for, person_request_resolution, PERSON_REQUEST,
+        PERSON_REQUEST_RESOLVED,
     },
     *,
 };
 use kinds::{ADJUDICATION, ADJUDICATION_OVERTURNED};
+use crate::engine::self_check::waiver;
 
 pub(crate) fn record(store: &Path, case: &Case, reason: &str, ruling: Option<&str>) -> Res<Event> {
     let mut data = json!({"case":case.name(),"subject":case.subject(),
@@ -35,8 +37,12 @@ pub(crate) fn record(store: &Path, case: &Case, reason: &str, ruling: Option<&st
             events::append_event(store, PERSON_REQUEST, None, Some(unit), data)
         });
     }
-    if let Case::SelfCheckCoverage { report_sha256, .. } = case {
-        data["selfcheck_sha256"] = json!(report_sha256);
+    if let Case::SelfCheckCoverage { unit, report_sha256 } = case {
+        return orch::with_lock(store, false, || {
+            data["selfcheck_sha256"] = json!(report_sha256);
+            data["premise"] = binding(store, unit)?;
+            events::append_event(store, PERSON_REQUEST, None, Some(unit), data)
+        });
     }
     events::append_event(store, PERSON_REQUEST, None, case.unit(), data)
 }
@@ -125,7 +131,6 @@ fn resolve(store: &Path, repo: &Path, seq: u64, reply: Reply) -> Res<Event> {
                 && event.kind == PERSON_REQUEST
                 && event.wish == orch::wish_of_store(store)
                 && event.data["case"] == "fix_rounds"
-                && event.data.get("selfcheck_sha256").is_none()
         })
         .ok_or_else(|| {
             Failure::new(
@@ -140,19 +145,28 @@ fn resolve(store: &Path, repo: &Path, seq: u64, reply: Reply) -> Res<Event> {
         .ok_or_else(|| {
             Failure::new("invalid_argument", "request has no standing FixRounds unit")
         })?;
-    let case = Case::FixRounds { unit: unit.into() };
+    let report = request.data.get("selfcheck_sha256");
+    let case = match report {
+        Some(Value::String(digest)) => Case::SelfCheckCoverage { unit: unit.into(), report_sha256: digest.clone() },
+        Some(_) => return Err(Failure::new("invalid_argument", "coverage request needs a report digest")),
+        None => Case::FixRounds { unit: unit.into() },
+    };
     if !case.decisions().contains(&reply.decision.as_str()) || reply.reason.trim().is_empty() {
         return Err(Failure::new(
             "invalid_argument",
-            "reply needs a reason and a decision of grant_fix, block or waive",
+            if report.is_some() { "reply needs a reason and a decision of waive or block" }
+            else { "reply needs a reason and a decision of grant_fix, block or waive" },
         ));
     }
     // Watch pairs request and resolution by ID. Adjudicator requests use their event sequence as ID.
     let id = seq.to_string();
     let premise = &request.data["premise"];
-    let data = json!({"id":id,"request_seq":seq,"case":case.name(),"subject":unit,
+    let mut data = json!({"id":id,"request_seq":seq,"case":case.name(),"subject":unit,
         "decision":reply.decision,"reason":reply.reason,"evidence":reply.evidence,
         "why_answer":reply.why_answer,"premise":premise,"on_behalf_of_person":false});
+    if let Some(digest) = report {
+        data["selfcheck_sha256"] = digest.clone();
+    }
     let check_reply = |log: &[Event], event: &Event| {
         if overturned(log, event) {
             Err(Failure::new(
@@ -168,12 +182,12 @@ fn resolve(store: &Path, repo: &Path, seq: u64, reply: Reply) -> Res<Event> {
             ))
         }
     };
-    let publish = || {
-        let log = events::read_events(store, 0)?;
-        if let Some(event) = person_request_resolution(&log, seq) {
-            return check_reply(&log, event);
+    let existing = person_request_resolution(&log, seq).map(|e| check_reply(&log, e)).transpose()?;
+    let publish = |log: &[Event]| {
+        if let Some(event) = person_request_resolution(log, seq) {
+            return check_reply(log, event);
         }
-        if fix_rounds_request(&log, unit, premise).map(|event| event.seq) != Some(seq) {
+        if fix_rounds_request_for(log, unit, premise, report).map(|event| event.seq) != Some(seq) {
             return Err(Failure::new(
                 "conflict",
                 "the FixRounds request has been superseded",
@@ -187,10 +201,13 @@ fn resolve(store: &Path, repo: &Path, seq: u64, reply: Reply) -> Res<Event> {
             data.clone(),
         )
     };
-    let event = if let Some(event) = person_request_resolution(&log, seq) {
-        check_reply(&log, event)?
-    } else if reply.decision == "block" {
-        orch::with_lock(store, false, publish)?
+    let publish_current = || publish(&events::read_events(store, 0)?);
+    if reply.decision == "block" {
+        return existing.map_or_else(|| orch::with_lock(store, false, publish_current), Ok);
+    }
+    let ruling = Ruling { id, decision: reply.decision, reason: reply.reason, evidence: reply.evidence, answer: None };
+    let event = if let Some(event) = existing.filter(|_| report.is_none()) {
+        event
     } else {
         let standing = orch::premise::require_standing_receipt(store, unit, Some(repo))?;
         if standing.unit != unit || standing.binding() != *premise {
@@ -199,17 +216,42 @@ fn resolve(store: &Path, repo: &Path, seq: u64, reply: Reply) -> Res<Event> {
                 "the FixRounds request no longer matches the verified premise",
             ));
         }
+        if let Case::SelfCheckCoverage { report_sha256, .. } = &case {
+            let why = reply.why_answer.as_ref().ok_or_else(|| Failure::new("missing_why_trail", "waive requires a why answer"))?;
+            let trail = coverage::trail_for_fix(store, repo, &case, &standing)?.citations();
+            validate_why_answer(why, &trail)?;
+            return orch::premise::publish_on_standing_premise(store, unit, premise, || {
+                let log = events::read_events(store, 0)?;
+                if let Some(event) = person_request_resolution(&log, seq) {
+                    let event = check_reply(&log, event)?;
+                    if waiver::already_applied(store, unit, report_sha256, &ruling)? {
+                        return Ok(event);
+                    }
+                }
+                // The publication lock pins the receipt already checked against the repository.
+                let (digest, binding) = waiver::candidate_with_receipt(store, unit, || orch::premise::standing_receipt(store, unit))
+                    .map_err(|error| if error.kind == "selfcheck_waiver" {
+                        Failure::new("conflict", "the self-check report is no longer eligible for the requested waiver")
+                    } else { error })?;
+                if digest != *report_sha256 || binding != *premise {
+                    return Err(Failure::new("conflict", "the self-check report or premise changed since the request"));
+                }
+                let event = publish(&log)?;
+                waiver::apply(store, unit, report_sha256, premise, &ruling)?;
+                Ok(event)
+            });
+        }
         if !orch::store::fix_rounds_exhausted(store, unit)? {
             return Err(Failure::new(
                 "conflict",
                 "FixRounds is no longer awaiting a decision",
             ));
         }
-        if reply.decision == "waive" {
+        if ruling.decision == "waive" {
             let evidence = evidence_for(store, repo, &case)?;
             let cited: Vec<_> = evidence
                 .iter()
-                .filter(|item| reply.evidence.contains(&item.id))
+                .filter(|item| ruling.evidence.contains(&item.id))
                 .collect();
             let trail = coverage::trail_for_fix(store, repo, &case, &standing)?.citations();
             if let Some(gap) = waiver_gap(store, repo, &cited, &trail, reply.why_answer.as_ref())? {
@@ -221,18 +263,8 @@ fn resolve(store: &Path, repo: &Path, seq: u64, reply: Reply) -> Res<Event> {
             validate_why_answer(reply.why_answer.as_ref().unwrap(), &trail)?;
             waiver_verdict(store, &standing, &orch::evidence(store, unit)?)?;
         }
-        orch::premise::publish_on_standing_premise(store, unit, premise, publish)?
+        orch::premise::publish_on_standing_premise(store, unit, premise, publish_current)?
     };
-    apply(
-        store,
-        &case,
-        &Ruling {
-            id,
-            decision: reply.decision,
-            reason: reply.reason,
-            evidence: reply.evidence,
-            answer: None,
-        },
-    )?;
+    apply(store, &case, &ruling)?;
     Ok(event)
 }
