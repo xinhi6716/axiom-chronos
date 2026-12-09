@@ -49,7 +49,9 @@ HISTORICAL SVG REVISIONS
 
 The dated entries below describe earlier local vector assets. Statements about
 no remote images or raster dependencies apply to those revisions, not to the
-current PNG README artwork. The historical assets and notices are retained.
+current PNG README artwork. The four readme-cover*.svg covers and the eight
+chronos-threshold-*.svg dividers were removed on 2026-12-10 because nothing
+referenced them; they remain in git history. The notices are retained.
 
 Axiom Chronos — shared celestial field refinement, 2026-10-28
 
@@ -77,8 +79,8 @@ safety information remains in the READMEs. English and Traditional Chinese
 share the same responsive light/dark art. This is an identity metaphor, not a
 scientific instrument or a claim of production maturity. Chronos remains beta.
 
-Earlier assets are retained for compatibility; the four decorative threshold
-images are no longer inserted between README sections. Existing font and
+The decorative threshold images were no longer inserted between README
+sections and were removed on 2026-12-10. Existing font and
 upstream notices are preserved below.
 
 Axiom — Celestial Order editorial refinement, 2026-10-27

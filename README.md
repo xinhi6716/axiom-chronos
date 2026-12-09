@@ -21,10 +21,6 @@ Give Chronos a change to make in your Git repository. It turns the request into 
 
 Note: Every wish starts with Astra: Astra plans the change, `chronos:critic` reviews the plan, and the core rules on it before any unit is built.
 
-For work spanning modules, the architect compares candidate maps from different model families and records a cross-family judgment. The map specifies contracts and acceptance checks. The scheduler releases modules when their dependencies pass and gives each writer a separate worktree.
-
-The engineer role routes Codex workers to Sol by default. An Astra route needs a recorded judgment or two failed Sol rounds with evidence. Workers write tests first. Chronos records the failed assertion, runs verification and self-check, and requires a journey proof for UI work.
-
 In routed wishes (the architect routes every map), unit reviews go to the Astra reviewer on Codex unless policy sets `reviewer` (`claude`, `astra-max` or `both`). Claude makes one verification pass for Astra's blocker and major findings. Codex verifies blocker and major findings from Claude. `chronos:critic` (Claude) reviews the plan, and a Haiku narrator writes the final report from the engine digest and the core's rulings.
 
 <a id="begin"></a>
@@ -59,27 +55,15 @@ The wish can edit project files and send project context to your configured mode
 
 On Windows, open **Axiom Chronos** from the Start menu or run `chronos`. Press Ctrl+N to choose a project and start a wish.
 
-In Run, select a unit to see its brief, report, verification output and review. Mini shows the run in a compact window. The bottom strip shows quota windows from fresh plan snapshots and uses celestial vector glyphs for live per-model concurrency. Mini shows the parallel total when space is short.
-
-Usage shows recorded tokens and cost. Settings offers English and Traditional Chinese and light and dark themes. The summary board defaults to Codex luna with a Haiku fallback. In Settings you can choose Haiku or turn summaries off.
-
-Closing the window leaves service-hosted wishes running. See the [desktop guide](docs/app-design.md#closing-the-window).
+In Run, select a unit to see its brief, report, verification output and review. Usage shows recorded tokens and cost. Closing the window leaves service-hosted wishes running. See the [desktop guide](docs/app-design.md#closing-the-window).
 
 ## Council and optional costs
 
 Enable advanced research to add a council before planning. Astra, Fable and Argon take part in each round by default. Argon uses the Gemini API with `GEMINI_API_KEY`. Personal Antigravity via `agy` requires explicit opt-in. Read the [Antigravity FAQ warning](https://antigravity.google/docs/faq) before enabling it. A failed seat is recorded as degraded.
 
-The council keeps a metering record for each member. It includes the model, cached and uncached input tokens, output tokens and USD cost. Missing usage or pricing is recorded as `unknown`. The council has no caps on tokens or dollars.
+The council keeps a metering record for each member. It includes the model, cached and uncached input tokens, output tokens and USD cost. Missing usage or pricing is recorded as `unknown`. The council has no caps on tokens or dollars. Each member reads authorized evidence read-only and never reads another member's work directory. Astra reads authorized evidence read-only.
 
-Each member reads authorized evidence read-only and never reads another member's work directory. Astra reads authorized evidence read-only.
-
-The round setting `AXIOM_COUNCIL_ROUNDS` defaults to three per dialogue phase. To ask for two rounds at most for a wish, run:
-
-```powershell
-axiom wish --advanced-research --council-rounds 2 "Add a test for an empty input file in the CLI"
-```
-
-Council calls consume model usage in addition to the wish. The [council guide](engine/research/COUNCIL.md) explains the phases and how usage is recorded.
+`AXIOM_COUNCIL_ROUNDS` sets the most rounds per dialogue phase, with a default of three. Use `--council-rounds` to set it for one wish. Council calls consume model usage in addition to the wish. The [council guide](engine/research/COUNCIL.md) explains the phases and how usage is recorded.
 
 ## Status
 
