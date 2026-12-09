@@ -21,10 +21,6 @@
 
 每次 wish 都先由 Astra 規劃，`chronos:critic` 審查計畫，核心裁決後才開始建置。
 
-工作跨模組時，架構師比較不同模型家族提出的候選模組圖，並記錄跨家族裁決。模組圖定義契約與驗收檢查。排程器在相依項目通過後放行模組，每位寫入者有獨立的 worktree。
-
-工程師角色預設將 Codex 工作分配給 Sol。指派 Astra 須有裁決紀錄，或有兩輪 Sol 失敗的證據。工作者先寫測試，Chronos 記錄失敗斷言，接著執行驗證與自我檢查。介面工作須有操作流程證據。
-
 在有路由的願望中（architect 會為每份模組圖設定路由），單元審查預設交給 Codex 上的 Astra 審查員，除非政策設定了 `reviewer`（`claude`、`astra-max` 或 `both`）。Astra 的 blocker 與 major 發現會由 Claude 複核一次。Claude 的 blocker 與 major 發現由 Codex 複核。`chronos:critic`（Claude）審查計畫，Haiku 敘述員依引擎摘要與核心裁決撰寫最終報告。
 
 <a id="begin"></a>
@@ -59,13 +55,7 @@ axiom wish "替 CLI 加一個空輸入檔案的測試"
 
 在 Windows 的開始功能表開啟 **Axiom Chronos**，或執行 `chronos`。按 Ctrl+N 選擇專案並開始許願。
 
-在 Run 選取單元後，可以查看工作簡報、報告、驗證輸出與審查結果。迷你視窗以緊湊版面呈現進度。底欄顯示新鮮方案快照中的額度視窗，並以天體向量圖符呈現各模型即時並行數。迷你視窗空間不足時顯示並行總數。
-
-Usage 顯示記錄的 token 與費用。Settings 可切換英文、繁體中文與深淺色主題。
-
-摘要面板預設使用 Codex luna，失敗時改用 Haiku。你也可以直接選用 Haiku 或關閉摘要。
-
-關閉視窗後，背景服務託管的願望會繼續執行。詳見[桌面應用程式指南](docs/app-design.md#closing-the-window)。
+在 Run 選取單元後，可以查看工作簡報、報告、驗證輸出與審查結果。Usage 顯示記錄的 token 與費用。關閉視窗後，背景服務託管的願望會繼續執行。詳見[桌面應用程式指南](docs/app-design.md#closing-the-window)。
 
 ## 議會與額外費用
 
@@ -73,13 +63,7 @@ Usage 顯示記錄的 token 與費用。Settings 可切換英文、繁體中文�
 
 議會為每位成員計量模型、已快取與未快取的輸入 token、輸出 token 及美元費用。缺少用量或定價時記為 `unknown`。議會的 token 與費用不設上限。每位成員可以唯讀方式讀取授權證據，且不得讀取其他成員的工作目錄。Astra 也以唯讀方式讀取授權證據。
 
-`AXIOM_COUNCIL_ROUNDS` 預設讓每個對話階段至多跑三輪。若要將單次願望的每階段上限設為兩輪，可執行下列指令。
-
-```powershell
-axiom wish --advanced-research --council-rounds 2 "替 CLI 加一個空輸入檔案的測試"
-```
-
-議會會在願望之外增加模型用量。[議會指南](engine/research/COUNCIL.md)說明各階段及計量方式。
+`AXIOM_COUNCIL_ROUNDS` 設定每個對話階段至多跑幾輪，預設三輪，單次願望則可用 `--council-rounds` 另行設定。議會會在願望之外增加模型用量。[議會指南](engine/research/COUNCIL.md)說明各階段及計量方式。
 
 ## 狀態
 
